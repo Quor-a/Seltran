@@ -275,6 +275,30 @@ object PluginManager {
         "已交给系统安装器，确认后自动出现在列表"
     }.getOrElse { "安装失败：${it.message}" }
 
+    /**
+     * 用**本地文件**交给系统安装器 —— 官方插件桌面里「非 Seltran 签名」那条通道的落点。
+     *
+     * 为什么不直接复用 [install] 的 SAF uri：DocumentsProvider 给的 content:// 直接
+     * `ACTION_VIEW` 时，不少 ROM 的包安装器不肯自己 openInputStream，表现是点了没反应。
+     * 先拷到自己 cacheDir 里一个真实文件、再用 FileProvider 出一枚带读权限的 uri，稳得多。
+     *
+     * 装完由 [list] 扫 `com.seltran.plugin` 认领；没写这个 meta 的 APK 就是个普通 App，
+     * 不会进插件列表 —— 这是普通插件自己的契约，不是这里能兜的。
+     */
+    fun installFile(ctx: Context, path: String): String = runCatching {
+        val f = java.io.File(path)
+        if (!f.isFile || f.length() == 0L) return "文件不存在或是空的：$path"
+        val authority = ctx.packageName + ".fileprovider"
+        val uri = androidx.core.content.FileProvider.getUriForFile(ctx, authority, f)
+        val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        ctx.startActivity(intent)
+        "已按「普通 APK 插件」交给系统安装器，装完回「设置 › 插件」启用"
+    }.getOrElse { "安装失败：${it.message}" }
+
     /** 跳系统卸载确认页。 */
     fun uninstall(ctx: Context, pkg: String): String = runCatching {
         val intent = android.content.Intent(

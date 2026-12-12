@@ -359,7 +359,7 @@ class MainActivity : ComponentActivity() {
                             Route.WORKFLOW -> com.seltran.auto.ui.WorkflowScreen(onClose = { pop() })
                             // 工具箱：工具包运行器（插件 = 一个 App，AI 也能直接调它们的单元）
                             Route.KALEIDO -> com.seltran.kaleido.KaleidoHomeScreen(onClose = { pop() })
-                            // 官方插件桌面：同签名 APK 装进 Seltran 私有目录，宿主 Activity 承载插件界面
+                            // 插件：同签名 APK 装进 Seltran 私有目录，它本身就是完整软件，界面由宿主 Activity 整块承载
                             Route.OFFICIAL_DESKTOP ->
                                 com.seltran.ui.screens.OfficialPluginDesktop(onClose = { pop() })
                             // 虚拟机：gVisor（runsc）用户态内核，引擎随 APK 以 .so 形态分发

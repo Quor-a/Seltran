@@ -10,12 +10,15 @@ import java.security.MessageDigest
 import java.util.zip.ZipFile
 
 /**
- * 官方插件（第二种 APK 插件模式）—— **装进 Seltran 自己家里**的 APK。
+ * 插件（装进 Seltran 自己家里那种）—— 第二种 APK 插件模式。
+ *
+ * 它是**完整软件**：APK 自带图标与 Activity/界面，只是不装进手机系统，而装进 Seltran 的私有
+ * 目录、由 Seltran 的宿主 Activity 把它的视图整块呈现出来。不是「无 UI 的工具插件」。
  *
  * 与第一种模式（[PluginManager]：系统里另装一个 APK，靠 ContentProvider 给 AI 加工具）并存，
  * 两者互不干扰第一种已经完善，这里一行都不动它。
  *
- * 官方插件的契约（对齐 ZorvAI 的 apk-plugin-arch，但**不认任何内置签名**）：
+ * 插件的契约（对齐 ZorvAI 的 apk-plugin-arch，但**不认任何内置签名**）：
  *  1. APK 必须与 **Seltran 自身**同签名（用 release keystore 签出来），否则一律拒装；
  *  2. `<application>` 里声明 `com.seltran.official.entry` = 入口类全限定名；
  *     也可以在 APK 的 `assets/seltran_entry.txt` 里写类名（对齐 zorv_entry.txt 的动态发现）；
@@ -58,6 +61,15 @@ object OfficialPluginManager {
         val version: String = "",
         val entry: String = "",
         val reason: String = "",
+        /**
+         * 这不是「装进 Seltran 的插件」，但也不是错误 —— 它是**另一种插件模式**。
+         *
+         * 用户 2026-12-13 裁定：「官方插件是一种，没有 Seltran 签名是另外一种，都说了两种模式」。
+         * 所以签名不符 / 没有进 Seltran 的入口时，**不许拒装**，只在这里标一下「该转到另一条通道」：
+         * 普通 APK 插件 = 系统安装器装进手机，由 [PluginManager] 扫 `com.seltran.plugin`
+         * 把它的能力注册成 `plugin_` 开头的 AI 工具。两条通道并行，互不替代。
+         */
+        val legacy: Boolean = false,
     )
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
@@ -88,7 +100,7 @@ object OfficialPluginManager {
         prefs(ctx).edit().putString(KEY, arr.toString()).apply()
     }
 
-    /** 本机全部签名指纹（SHA-256 of 证书字节）。官方插件只认这一把钥匙。 */
+    /** 本机全部签名指纹（SHA-256 of 证书字节）。装进 Seltran 的插件只认这一把钥匙。 */
     fun hostSignatures(ctx: Context): Set<String> = runCatching {
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
             PackageManager.GET_SIGNING_CERTIFICATES
@@ -146,15 +158,21 @@ object OfficialPluginManager {
         val apk = apkSignatures(ctx, path)
         if (apk.isEmpty()) return Probe(false, pkg, reason = "APK 没有签名")
         if (host != apk) {
+            // 签名不同 = 普通 APK 插件，不是"非法包"。交给系统安装器那条通道。
             return Probe(
                 false, pkg,
-                reason = "签名不匹配：官方插件必须用 Seltran 的 release 签名（不是内置签名、不认 ZorvAI 签名）",
+                reason = "没有 Seltran 签名：按「普通 APK 插件」安装（系统安装器，装完回设置 › 插件）",
+                legacy = true,
             )
         }
         val meta = info.applicationInfo?.metaData
         val entry = meta?.getString(META_ENTRY)?.takeIf { it.isNotBlank() }
             ?: entryFromAsset(path)?.takeIf { it.isNotBlank() }
-            ?: return Probe(false, pkg, reason = "缺少入口声明：$META_ENTRY（或 assets/$ENTRY_ASSET）")
+            ?: return Probe(
+                false, pkg,
+                reason = "没有插件入口声明（$META_ENTRY / assets/$ENTRY_ASSET）：按「普通插件」安装",
+                legacy = true,
+            )
         val name = meta?.getString(META_NAME)?.takeIf { it.isNotBlank() }
             ?: info.applicationInfo?.loadLabel(ctx.packageManager)?.toString()?.takeIf { it.isNotBlank() }
             ?: pkg

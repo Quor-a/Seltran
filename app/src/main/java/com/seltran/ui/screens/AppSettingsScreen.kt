@@ -1554,8 +1554,18 @@ private fun UsbAdbSection(context: android.content.Context) {
 
 /* ==================== 插件（APK 插件架构 · v1.9.50 重做） ==================== */
 
+/**
+ * 普通 APK 插件（任意签名 · 系统安装器装进手机）。
+ *
+ * 🔴 2026-12-13 用户裁定：装进 Seltran 的那种是「插件」—— 完整软件、界面跑在 Seltran 里；
+ * 没有 Seltran 签名的是「普通插件」，是另外一种模式。两者都保留。
+ * 与 `OfficialPluginDesktop`（只收 Seltran 同签名、装进私有目录、宿主 Activity 承载界面）
+ * 本页是另一条通道：普通插件（任意签名、系统安装器装进手机）。两者**并行**，谁都不替代谁。
+ * 所以本页由设置和插件桌面共用同一份实现
+ * （[embedded] = true 时少画一层自己的滚动容器外壳）。
+ */
 @androidx.compose.runtime.Composable
-private fun PluginsContent(context: android.content.Context) {
+internal fun PluginsContent(context: android.content.Context, embedded: Boolean = false) {
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var tick by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
     var loading by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(true) }
@@ -1563,6 +1573,8 @@ private fun PluginsContent(context: android.content.Context) {
         androidx.compose.runtime.mutableStateOf<List<com.seltran.data.PluginManager.Plugin>>(emptyList())
     }
     var expandedPkg by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
+    // 安装回执：交给系统安装器之后人得知道"这一步已经交出去了"，否则像点了没反应
+    var installMsg by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf("") }
     var showDoc by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
         as? android.content.ClipboardManager
@@ -1576,17 +1588,33 @@ private fun PluginsContent(context: android.content.Context) {
         loading = false
     }
 
-    // 系统安装器：选 APK → 交给 PM
+    // 系统安装器：选 APK → 先落成 cacheDir 里的实体文件 → FileProvider 出带读权限的 uri。
+    // 直接用 SAF 的 content:// 走 ACTION_VIEW，部分 ROM 的包安装器不肯 openInputStream，
+    // 表现就是"选了文件之后没动静"。（与 OfficialPluginDesktop 的非签名通道同一条路径）
     val installLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.GetContent()
     ) { uri ->
         if (uri != null) {
-            com.seltran.data.PluginManager.install(context, uri)
-            tick++
+            installMsg = "正在读取所选 APK…"
+            scope.launch {
+                installMsg = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching {
+                        val f = java.io.File(context.cacheDir, "plugin_incoming.apk")
+                        context.contentResolver.openInputStream(uri)?.use { ins ->
+                            f.outputStream().use { out -> ins.copyTo(out) }
+                        } ?: error("读不到所选 APK")
+                        com.seltran.data.PluginManager.installFile(context, f.absolutePath)
+                    }.getOrElse { "安装失败：${it.message ?: it.javaClass.simpleName}" }
+                }
+                tick++
+            }
         }
     }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+    Column(
+        (if (embedded) Modifier.fillMaxWidth() else Modifier.fillMaxSize())
+            .verticalScroll(rememberScrollState()),
+    ) {
         // ── 概览 ──
         val active = plugins.count { it.enabled }
         val toolTotal = plugins.filter { it.enabled }.sumOf { it.toolCount }
@@ -1622,6 +1650,12 @@ private fun PluginsContent(context: android.content.Context) {
                         "注册成 AI 可调用的工具（名字以 plugin_ 开头）；未声明能力层的插件只能被拉起。",
                     fontSize = 11.sp, color = Ink3, lineHeight = 16.sp,
                 )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "本页收**任意签名**的普通插件（装进手机、系统安装器确认）。装进 Seltran 的那种是另一套：" +
+                        "对话页 ⋮ ›「插件」—— 它是一个完整软件，自带图标与界面，界面直接跑在 Seltran 里。两套并存，互不替代。",
+                    fontSize = 10.5.sp, color = Ink4, lineHeight = 15.sp,
+                )
             }
         }
 
@@ -1640,8 +1674,9 @@ private fun PluginsContent(context: android.content.Context) {
             }
         }
         Text(
-            "选好文件后由系统安装器确认；装完回到本页自动出现。",
-            fontSize = 10.sp, color = Ink4,
+            installMsg.ifBlank { "选好文件后由系统安装器确认；装完回到本页自动出现。" },
+            fontSize = 10.sp,
+            color = if (installMsg.isBlank()) Ink4 else Ink2,
             modifier = Modifier.padding(top = 5.dp, start = 2.dp),
         )
 

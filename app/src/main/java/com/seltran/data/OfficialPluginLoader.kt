@@ -10,7 +10,7 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 官方插件运行时：把同签名的 APK 用 DexClassLoader 装进**当前进程**，
+ * 插件运行时（装进 Seltran 的那种）：把同签名的 APK 用 DexClassLoader 装进**当前进程**，
  * 让入口类交出一棵 View，由宿主 Activity 当舞台画出来。
  *
  * 对齐 ZorvAI apk-plugin-arch 的两处关键做法：

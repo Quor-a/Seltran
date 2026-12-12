@@ -9,7 +9,7 @@ import com.seltran.data.OfficialPluginLoader
 import com.seltran.data.OfficialPluginManager
 
 /**
- * 官方插件的宿主舞台。
+ * 插件（装进 Seltran 的那种）的宿主舞台 —— 插件的界面就跑在这里，全屏、整块。
  *
  * 插件 APK 没被系统安装，它自己的 Activity 起不来；这里由 Seltran 提供 Activity，
  * 插件只交出一棵 View（同 ZorvAI 的 PluginSurfaceActivity / Kaleido 的宿主页思路）。

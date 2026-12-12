@@ -485,12 +485,6 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
                                 leadingIcon = { MenuIcon(Icons.Rounded.Widgets) },
                             )
                             DropdownMenuItem(
-                                // 即「安装 Seltran 插件 APK」那一页
-                                text = { Text("插件", fontSize = 14.sp) },
-                                onClick = { openLayer("plugins") },
-                                leadingIcon = { MenuIcon(Icons.Rounded.Extension) },
-                            )
-                            DropdownMenuItem(
                                 // 脚本匣（SeltranBox）：AI 用 seltranbox 工具写的脚本、以及你自己
                                 // 导入/手写的 .sbox 都落在这里。之前引擎通了但**人看不到**任何东西。
                                 text = { Text("脚本匣", fontSize = 14.sp) },
@@ -540,11 +534,13 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
                                 leadingIcon = { MenuIcon(Icons.Rounded.Widgets) },
                             )
                             DropdownMenuItem(
-                                // 官方插件桌面：只收 Seltran 同签名 APK，图标桌面式入口。
-                                // 与上面的「工具箱」是两套插件模式，互不替代。
-                                text = { Text("官方插件桌面", fontSize = 14.sp) },
+                                // 插件：装进 Seltran 里的**完整软件** —— 同签名、自带图标与界面，
+                                // 界面由 Seltran 的宿主 Activity 整块承载（不是"无 UI 的工具插件"）。
+                                // 同一页的「普通插件」是另一条通道：任意签名、系统安装器装进手机。
+                                // 🔴 2026-12-13 用户裁定：名字就叫「插件」，不叫"官方插件/官方插件桌面"。
+                                text = { Text("插件", fontSize = 14.sp) },
                                 onClick = { moreMenuOpen = false; onOpenOfficial() },
-                                leadingIcon = { MenuIcon(Icons.Rounded.Apps) },
+                                leadingIcon = { MenuIcon(Icons.Rounded.Extension) },
                             )
                             DropdownMenuItem(
                                 // 与「终端」并列但语义不同：终端是 Alpine 文件环境，

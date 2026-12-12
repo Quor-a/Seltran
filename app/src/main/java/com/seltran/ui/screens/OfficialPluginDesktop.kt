@@ -2,12 +2,15 @@ package com.seltran.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +32,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -38,54 +43,61 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.launch
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.seltran.data.OfficialPluginLoader
 import com.seltran.data.OfficialPluginManager
 import com.seltran.ui.components.dropletPress
 import com.seltran.ui.components.pressableOn
-import com.seltran.ui.theme.AccentInk
 import com.seltran.ui.theme.AppBackdrop
 import com.seltran.ui.theme.GlassLevel
+import com.seltran.ui.theme.Haptic
 import com.seltran.ui.theme.Ink
 import com.seltran.ui.theme.Ink2
 import com.seltran.ui.theme.Ink3
 import com.seltran.ui.theme.Ink4
+import com.seltran.ui.theme.Paper3
 import com.seltran.ui.theme.Radius
 import com.seltran.ui.theme.frost
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.PI
-import kotlin.math.sin
 
 /**
- * 官方插件桌面 —— 手机桌面那一套，但跑在 Seltran 自己的页面里。
+ * 插件桌面（2026-12-13 重做：用户判词「你这个也设计的不像手机桌面一大堆乱七八糟的东西」）。
  *
- * app-craft-pro V3.0 落点：
- *  · 规则 1：整页是 [AppBackdrop]（灰底 → 四极柔光场 → 掠射光 → 颗粒），玻璃有光可折；
- *  · 规则 2：图标底清透无色、顶左亮棱与同色焦散底影由 [frost] 统一给；
- *  · 规则 3：同心圆角 R_inner = R_outer - pad（外 16 → 图标底 8 / 主角卡内 14）；
- *  · 规则 4：只有顶部统计卡透一抹淡彩，其余 80% 保持清透；
- *  · 规则 5/7：按压走水滴体积守恒；点图标先飞一颗液珠撞进统计卡，再开插件（有因果）；
- *  · 规则 6：约 0.20s 原位响应，不做新旧文字叠影；
- *  · 规则 8/10：不用删除线、不用 Emoji 当图标（图标从插件 APK 读）、不堆粒子。
+ * ## 手机桌面长什么样
+ *
+ * 一条都不能忘：
+ *  1. **整屏是壁纸**，不是一个白底上摆着几张卡。桌面第一眼应该读到"这片地"。
+ *  2. **图标就是内容**：四列网格、图标大、下面只有一行名字。没有版本号、没有小标题、没有统计。
+ *  3. **底部一条托盘**兜住最常用的几个动作，圆角大、半透明，图标不带文字标签。
+ *  4. **没有说明文字**。桌面不该教人用法；要说明的东西要么收进长按，要么干脆不要。
+ *  5. **长按图标 → 桌面抖起来**，每个图标角上冒出「×」，点空白处退出编辑态。
+ *
+ * ## 上一版为什么"乱七八糟"
+ *
+ * 顶上一条标题+副标题、一块"已安装 N 个"的大数字卡、一个「桌面」小标题、
+ * 每格下面还挂着版本号、底部三颗带文字的按钮 + 一段插件契约说明。七样东西抢一块屏，
+ * 而真正的内容（图标）只占中间一小条 —— 这是信息面板，不是桌面。
+ *
+ * 现在全删了，只留：壁纸 + 返回 + 四列图标 + 托盘。安装/普通插件/重扫收进托盘，
+ * 插件契约收进空桌面时的一句话提示（不占常驻版面）。
  */
 @Composable
 fun OfficialPluginDesktop(onClose: () -> Unit) {
@@ -94,20 +106,27 @@ fun OfficialPluginDesktop(onClose: () -> Unit) {
     var plugins by remember { mutableStateOf<List<OfficialPluginManager.Plugin>>(emptyList()) }
     var notice by remember { mutableStateOf("") }
     var confirmUninstall by remember { mutableStateOf<OfficialPluginManager.Plugin?>(null) }
-    // 图标中心 / 统计卡中心（根坐标），用来画那条"飞行轨迹"
-    val iconCenters = remember { mutableMapOf<String, Offset>() }
-    var heroCenter by remember { mutableStateOf<Offset?>(null) }
-    var flight by remember { mutableStateOf<Flight?>(null) }
-    var flightProgress by remember { mutableStateOf(0f) }
+    // 另一条通道（普通插件，任意签名）的列表，原地弹出
+    var legacyOpen by remember { mutableStateOf(false) }
+    // 桌面编辑态：长按任一图标进入，点空白退出
+    var editing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(tick) {
         plugins = withContext(Dispatchers.IO) { OfficialPluginManager.list(ctx) }
+        if (plugins.isEmpty()) editing = false
+    }
+    // 回执自己退场：桌面不该留一条常驻消息
+    LaunchedEffect(notice) {
+        if (notice.isNotBlank()) {
+            delay(3200)
+            notice = ""
+        }
     }
 
     val pickApk = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        notice = "正在校验签名…"
+        notice = "正在校验…"
         scope.launch {
             val msg = withContext(Dispatchers.IO) {
                 runCatching {
@@ -116,41 +135,34 @@ fun OfficialPluginDesktop(onClose: () -> Unit) {
                         f.outputStream().use { out -> ins.copyTo(out) }
                     } ?: error("读不到所选 APK")
                     val pre = OfficialPluginManager.probe(ctx, f.absolutePath)
-                    if (!pre.ok) "安装被拒绝：${pre.reason}"
-                    else {
-                        val res = OfficialPluginManager.install(ctx, f.absolutePath)
-                        if (res.ok) "已安装官方插件「${res.name}」" else "安装失败：${res.reason}"
+                    when {
+                        pre.ok -> {
+                            val res = OfficialPluginManager.install(ctx, f.absolutePath)
+                            if (res.ok) "已装好「${res.name}」" else "装不上：${res.reason}"
+                        }
+                        // 两种模式：没有 Seltran 签名不是"拒装"，是另一条通道（普通插件）
+                        pre.legacy -> com.seltran.data.PluginManager.installFile(ctx, f.absolutePath)
+                        else -> "装不上：${pre.reason}"
                     }
-                }.getOrElse { "安装失败：${it.message ?: it.javaClass.simpleName}" }
+                }.getOrElse { "装不上：${it.message ?: it.javaClass.simpleName}" }
             }
             notice = msg
             tick++
         }
     }
 
-    // 液珠飞到统计卡后真正打开插件：动画有因，落点有果。
-    LaunchedEffect(flight) {
-        val f = flight ?: return@LaunchedEffect
-        val anim = Animatable(0f)
-        anim.animateTo(1f, animationSpec = tween(210)) { flightProgress = value }
-        flight = null
-        flightProgress = 0f
-        val p = plugins.firstOrNull { it.pkg == f.pkg }
-        if (p != null) ctx.startActivity(OfficialPluginActivity.intent(ctx, p.pkg))
-    }
-
     confirmUninstall?.let { victim ->
         com.seltran.ui.theme.GlassAlertDialog(
             onDismissRequest = { confirmUninstall = null },
-            title = { Text("卸载「${victim.name}」？", fontWeight = FontWeight.SemiBold) },
-            text = { Text("插件文件和它自己的数据会一起删掉，AI 也不会再看到它的工具。") },
+            title = { Text("移除「${victim.name}」？", fontWeight = FontWeight.SemiBold) },
+            text = { Text("插件文件和它自己的数据会一起删掉。") },
             confirmButton = {
                 androidx.compose.material3.TextButton(onClick = {
                     OfficialPluginManager.uninstall(ctx, victim.pkg)
                     confirmUninstall = null
-                    notice = "已卸载 ${victim.name}"
+                    notice = "已移除 ${victim.name}"
                     tick++
-                }) { Text("卸载", color = com.seltran.ui.theme.Err) }
+                }) { Text("移除", color = com.seltran.ui.theme.Err) }
             },
             dismissButton = {
                 androidx.compose.material3.TextButton(onClick = { confirmUninstall = null }) { Text("取消") }
@@ -158,198 +170,191 @@ fun OfficialPluginDesktop(onClose: () -> Unit) {
         )
     }
 
+    // 编辑态：整屏图标极轻地抖（±0.8°），与手指触碰一一对应 —— 这是"长按住了"的唯一信号
+    val jiggle = rememberInfiniteTransition(label = "deskJiggle")
+    val jiggleAngle by jiggle.animateFloat(
+        initialValue = -0.8f,
+        targetValue = 0.8f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(140, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "deskJiggleAngle",
+    )
+
+    // ── 另一条通道：普通插件列表（任意签名，系统安装器装的那种）──
+    //    复用设置 › 插件那一页的同一个实现，避免"两份列表各说各话"。
+    if (legacyOpen) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { legacyOpen = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            AppBackdrop(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
+                Column(Modifier.fillMaxSize()) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier.size(34.dp).clip(CircleShape)
+                                .pressableOn(onClick = { legacyOpen = false })
+                                .frost(GlassLevel.Standard, Radius.pill),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.ArrowBack, "返回", Modifier.size(17.dp), tint = Ink2)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("普通插件", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                            Text(
+                                "任意签名 · 装进手机 · 不带界面也能用它的工具",
+                                fontSize = 10.5.sp, color = Ink3, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Box(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 14.dp)) {
+                        PluginsContent(ctx, embedded = true)
+                    }
+                }
+            }
+        }
+    }
+
     AppBackdrop(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) {
-        Column(Modifier.fillMaxSize()) {
-            // ── 顶栏 ──
+        // ① 壁纸：整片底，自上而下一道光。不是卡片堆 —— 桌面先要"有地"，图标才有地方站。
+        Box(
+            Modifier.fillMaxSize().background(
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.00f to Color.White.copy(alpha = 0.62f),
+                        0.34f to Color.White.copy(alpha = 0.10f),
+                        0.72f to Color.Transparent,
+                        1.00f to Ink.copy(alpha = 0.022f),
+                    ),
+                ),
+            ),
+        )
+
+        Column(
+            Modifier.fillMaxSize().pointerInput(editing) {
+                detectTapGestures { if (editing) editing = false }
+            },
+        ) {
+            // ② 顶栏只放返回。手机桌面没有标题、没有副标题、没有说明。
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
-                    Modifier.size(36.dp).clip(RoundedCornerShape(12.dp))
-                        .pressableOn(onClick = onClose).frost(GlassLevel.Standard, Radius.inner),
+                    Modifier.size(34.dp).clip(CircleShape)
+                        .frost(GlassLevel.Standard, Radius.pill)
+                        .pressableOn(onClick = { if (editing) editing = false else onClose() }),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.ArrowBack, "返回", Modifier.size(18.dp), tint = Ink2)
+                    Icon(Icons.Rounded.ArrowBack, "返回", Modifier.size(17.dp), tint = Ink2)
                 }
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("官方插件", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                Spacer(Modifier.weight(1f))
+                if (editing) {
                     Text(
-                        "只运行 Seltran 签名的插件 · 与普通 APK 插件并存",
-                        fontSize = 10.5.sp, color = Ink3, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        "完成", fontSize = 12.5.sp, color = Ink,
+                        modifier = Modifier.clip(RoundedCornerShape(Radius.row))
+                            .frost(GlassLevel.Standard, Radius.inner)
+                            .pressableOn(onClick = { editing = false })
+                            .padding(horizontal = 11.dp, vertical = 6.dp),
                     )
                 }
             }
 
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                // ① 唯一一块透彩主角卡：大数字等宽，不左右晃
-                Box(
-                    Modifier.fillMaxWidth().padding(horizontal = 14.dp)
-                        .onGloballyPositioned { c ->
-                            val p = c.positionInRoot()
-                            heroCenter = Offset(p.x + c.size.width / 2f, p.y + c.size.height / 2f)
-                        }
-                        .frost(GlassLevel.Raised, Radius.card, baseAlpha = 0.08f),
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text("已安装", fontSize = 11.sp, color = Ink3)
-                            Row(verticalAlignment = Alignment.Bottom) {
-                                Text(
-                                    "${plugins.size}",
-                                    fontSize = 32.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Ink,
-                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    "个官方插件可打开",
-                                    fontSize = 11.sp, color = Ink3,
-                                    modifier = Modifier.padding(bottom = 7.dp),
-                                )
-                            }
-                        }
-                        Text(
-                            "同签名校验\n已开启",
-                            fontSize = 10.sp, color = Ink3, lineHeight = 15.sp,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.End,
-                        )
-                    }
-                }
-
-                if (notice.isNotBlank()) {
-                    Text(
-                        notice, fontSize = 11.sp, color = Ink2,
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
-                    )
-                }
-
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "桌面", fontSize = 11.sp, color = Ink3, fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(start = 18.dp, bottom = 4.dp),
-                )
-
+            // ③ 图标：四列，就是这一屏的全部内容
+            Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (plugins.isEmpty()) {
                     Column(
-                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 26.dp),
+                        Modifier.fillMaxSize(),
                         horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
                     ) {
-                        Box(
-                            Modifier.size(58.dp).clip(RoundedCornerShape(18.dp))
-                                .frost(GlassLevel.Sunken, Radius.card),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Rounded.Add, "", Modifier.size(24.dp), tint = Ink4)
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        Text("桌面还是空的", fontSize = 13.sp, color = Ink2)
-                        Text(
-                            "点下面的「安装官方插件」选 APK。签名不对会被直接拒绝。",
-                            fontSize = 11.sp, color = Ink4,
-                        )
+                        Text("桌面上还没有插件", fontSize = 13.sp, color = Ink3)
+                        Spacer(Modifier.height(5.dp))
+                        Text("托盘里的 + 装一个", fontSize = 11.sp, color = Ink4)
                     }
                 } else {
-                    // 四列图标网格：真机 393dp 宽下正好四个 76dp 图标 + 间距
-                    plugins.chunked(4).forEach { row ->
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                        ) {
-                            row.forEach { p ->
-                                PluginIcon(
-                                    plugin = p,
-                                    onCenter = { iconCenters[p.pkg] = it },
-                                    onOpen = {
-                                        val from = iconCenters[p.pkg]
-                                        val to = heroCenter
-                                        if (from != null && to != null) {
-                                            flight = Flight(p.pkg, from, to)
-                                        } else {
-                                            ctx.startActivity(OfficialPluginActivity.intent(ctx, p.pkg))
-                                        }
-                                    },
-                                    onLong = { confirmUninstall = p },
-                                )
+                    Column(
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                            .padding(top = 10.dp, bottom = 6.dp),
+                    ) {
+                        plugins.chunked(4).forEach { row ->
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                row.forEach { p ->
+                                    DeskIcon(
+                                        plugin = p,
+                                        editing = editing,
+                                        jiggleAngle = jiggleAngle,
+                                        onOpen = { ctx.startActivity(OfficialPluginActivity.intent(ctx, p.pkg)) },
+                                        onLong = {
+                                            if (!editing) {
+                                                Haptic.impact(ctx)
+                                                editing = true
+                                            } else {
+                                                confirmUninstall = p
+                                            }
+                                        },
+                                        onRemove = { confirmUninstall = p },
+                                    )
+                                }
+                                repeat(4 - row.size) { Spacer(Modifier.width(72.dp)) }
                             }
-                            repeat(4 - row.size) { Spacer(Modifier.width(76.dp)) }
                         }
                     }
                 }
-
-                Spacer(Modifier.height(10.dp))
-                // Dock：三个动作，玻璃材质与主界面完全一致（规则 6）
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    DockButton(Icons.Rounded.Add, "安装官方插件") { pickApk.launch("*/*") }
-                    DockButton(Icons.Rounded.Refresh, "刷新") {
-                        tick++
-                        notice = "已重新扫描桌面"
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                // 契约说明贴在桌面底部：不藏进设置里，装插件的人第一眼就知道怎么写
-                Box(
-                    Modifier.fillMaxWidth().padding(horizontal = 14.dp)
-                        .frost(GlassLevel.Sunken, Radius.inner),
-                ) {
-                    Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                        Text("插件契约", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = Ink2)
-                        Text(
-                            "① 用 Seltran release 签名  " +
-                                "② meta-data com.seltran.official.entry（或 assets/seltran_entry.txt）  " +
-                                "③ 入口类 public View createView(Context)",
-                            fontSize = 10.sp, color = Ink4, lineHeight = 15.sp,
-                        )
-                    }
-                }
-                Spacer(Modifier.height(18.dp))
             }
-        }
 
-        // ── 飞行液珠：跨区操作的轨迹（规则 7）──
-        Canvas(Modifier.fillMaxSize()) {
-            val f = flight ?: return@Canvas
-            // 动画进度由 LaunchedEffect 里的 Animatable 推进；这里用一个更轻的
-            // 帧驱动：progress 从 0 到 1 的 210ms，由 rememberInfinite 不适合，
-            // 所以用效果里写回的 Float 状态（见 Flight.progress）。
-            val t = flightProgress.coerceIn(0f, 1f)
-            val eased = 1f - (1f - t) * (1f - t)
-            val x = f.from.x + (f.to.x - f.from.x) * eased
-            val y = f.from.y + (f.to.y - f.from.y) * eased - 38f * sin((PI * t).toFloat())
-            // 尾迹：三颗越来越淡的小液珠，不是满屏粒子
-            for (i in 3 downTo 1) {
-                val k = (t - i * 0.035f).coerceAtLeast(0f)
-                val ex = f.from.x + (f.to.x - f.from.x) * (1f - (1f - k) * (1f - k))
-                val ey = f.from.y + (f.to.y - f.from.y) * (1f - (1f - k) * (1f - k)) -
-                    38f * sin((PI * k).toFloat())
-                drawCircle(AccentInk.copy(alpha = 0.18f - i * 0.045f), radius = 9f - i, center = Offset(ex, ey))
+            // ④ 回执：一行，几秒后自己走
+            if (notice.isNotBlank()) {
+                Text(
+                    notice, fontSize = 10.5.sp, color = Ink3,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 5.dp),
+                )
             }
-            drawCircle(AccentInk.copy(alpha = 0.20f), radius = 19f, center = Offset(x, y))
-            drawCircle(Color.White.copy(alpha = 0.85f), radius = 7f, center = Offset(x, y))
+
+            // ⑤ 托盘：手机桌面底部那一条。图标不带文字标签，圆角大、半透明。
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 12.dp)
+                    .clip(RoundedCornerShape(Radius.sheet))
+                    .frost(GlassLevel.Raised, Radius.sheet, baseAlpha = 0.12f)
+                    .padding(vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // 两种模式都从这一颗 + 进：签门在同一处判断，人不需要先知道自己是哪一种。
+                DockIcon(Icons.Rounded.Add, "安装插件") { pickApk.launch("*/*") }
+                DockIcon(Icons.Rounded.Extension, "普通插件") { legacyOpen = true }
+                DockIcon(Icons.Rounded.Refresh, "重新扫描") {
+                    tick++
+                    notice = "已重新扫描"
+                }
+            }
         }
     }
 }
 
-private data class Flight(
-    val pkg: String,
-    val from: Offset,
-    val to: Offset,
-)
-
+/**
+ * 桌面上的一个图标：58dp 圆角方片 + 图标本体 + 下面一行名字。
+ *
+ * 没有任何第二行信息（版本号已删）。长按进编辑态 / 编辑态里长按直接问「移除」。
+ * 编辑态时整个图标随 [jiggleAngle] 轻抖，右上角那枚「×」才是唯一能点掉的入口。
+ */
 @Composable
-private fun PluginIcon(
+private fun DeskIcon(
     plugin: OfficialPluginManager.Plugin,
-    onCenter: (Offset) -> Unit,
+    editing: Boolean,
+    jiggleAngle: Float,
     onOpen: () -> Unit,
     onLong: () -> Unit,
+    onRemove: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val icon by produceState<android.graphics.Bitmap?>(null, plugin.apkPath) {
@@ -360,66 +365,66 @@ private fun PluginIcon(
                 val d = info?.applicationInfo?.loadIcon(ctx.packageManager)
                 val bmp = android.graphics.Bitmap.createBitmap(96, 96, android.graphics.Bitmap.Config.ARGB_8888)
                 val c = android.graphics.Canvas(bmp)
-                d?.setBounds(8, 8, 88, 88)
+                d?.setBounds(6, 6, 90, 90)
                 d?.draw(c)
                 bmp
             }.getOrNull()
         }
     }
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.width(76.dp).onGloballyPositioned { c ->
-            val p = c.positionInRoot()
-            onCenter(Offset(p.x + c.size.width / 2f, p.y + c.size.height / 2f))
-        },
-    ) {
-        // 外 16 圆角 → 图标底 8（同心公式）；按压用体积守恒水滴弹簧
-        Box(
-            Modifier.size(64.dp).clip(RoundedCornerShape(Radius.card))
-                .frost(GlassLevel.Raised, Radius.inner)
-                .dropletPress(onClick = onOpen, context = ctx)
-                .pointerInput(Unit) { detectTapGestures(onLongPress = { onLong() }) },
-            contentAlignment = Alignment.Center,
-        ) {
-            if (icon != null) {
-                Image(
-                    icon!!.asImageBitmap(), plugin.name,
-                    Modifier.size(38.dp),
-                    colorFilter = null,
-                )
-            } else {
-                Text(
-                    plugin.name.take(1).uppercase(),
-                    fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Ink2,
-                )
+
+    Column(Modifier.width(72.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.size(66.dp), contentAlignment = Alignment.Center) {
+            Box(
+                Modifier.size(58.dp)
+                    .graphicsLayer { rotationZ = if (editing) jiggleAngle else 0f }
+                    .clip(RoundedCornerShape(17.dp))
+                    .frost(GlassLevel.Raised, Radius.card)
+                    .dropletPress(onClick = { if (!editing) onOpen() }, context = ctx)
+                    .pointerInput(editing) { detectTapGestures(onLongPress = { onLong() }) },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (icon != null) {
+                    Image(icon!!.asImageBitmap(), plugin.name, Modifier.size(36.dp))
+                } else {
+                    Text(
+                        plugin.name.take(1).uppercase(),
+                        fontSize = 21.sp, fontWeight = FontWeight.SemiBold, color = Ink2,
+                    )
+                }
+            }
+            if (editing) {
+                Box(
+                    Modifier.align(Alignment.TopEnd).size(20.dp).clip(CircleShape)
+                        .background(Ink)
+                        .pressableOn(onClick = onRemove, scale = 0.86f),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Close, "移除", Modifier.size(11.dp), tint = Color.White)
+                }
             }
         }
-        Spacer(Modifier.height(5.dp))
+        Spacer(Modifier.height(4.dp))
         Text(
-            plugin.name, fontSize = 10.5.sp, color = Ink2,
+            plugin.name, fontSize = 11.sp, color = Ink2,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.pressableOn(onClick = onLong, context = ctx),
         )
-        Text(plugin.version, fontSize = 9.sp, color = Ink4,
-            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
     }
 }
 
+/** 托盘里的一格：只有一枚图标，不带文字标签（手机桌面就是这样）。 */
 @Composable
-private fun DockButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+private fun DockIcon(
+    icon: ImageVector,
     label: String,
     onClick: () -> Unit,
 ) {
-    Row(
-        Modifier.clip(RoundedCornerShape(Radius.row))
-            .frost(GlassLevel.Standard, Radius.inner)
-            .pressableOn(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    val ctx = LocalContext.current
+    Box(
+        Modifier.size(46.dp).clip(RoundedCornerShape(15.dp))
+            .background(Paper3)
+            .dropletPress(onClick = onClick, context = ctx),
+        contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, label, Modifier.size(16.dp), tint = Ink2)
-        Spacer(Modifier.width(6.dp))
-        Text(label, fontSize = 11.5.sp, color = Ink2)
+        Icon(icon, label, Modifier.size(21.dp), tint = Ink2)
     }
 }
