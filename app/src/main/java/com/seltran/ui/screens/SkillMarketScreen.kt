@@ -255,7 +255,7 @@ fun SkillMarketScreen(onInstalled: (Int) -> Unit = {}) {
                         Text(
                             "重试", fontSize = 13.sp, color = AccentInk,
                             modifier = Modifier
-                                .background(Paper3, RoundedCornerShape(9.dp))
+                                .background(Paper3, RoundedCornerShape(8.dp))
                                 .pressable({ reloadKey++ }, scale = 0.94f)
                                 .padding(horizontal = 18.dp, vertical = 8.dp),
                         )
@@ -419,7 +419,7 @@ private fun MarketChip(label: String, active: Boolean, onClick: () -> Unit) {
         maxLines = 1,
         softWrap = false,
         modifier = Modifier
-            .background(if (active) AccentInk else Paper3, RoundedCornerShape(9.dp))
+            .background(if (active) AccentInk else Paper3, RoundedCornerShape(8.dp))
             .pressable(onClick, scale = 0.94f)
             .padding(horizontal = 11.dp, vertical = 6.dp),
     )
@@ -479,7 +479,7 @@ private fun RemoteRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .background(Paper3, RoundedCornerShape(11.dp))
+            .background(Paper3, RoundedCornerShape(12.dp))
             .pressable(onClick, scale = 0.985f)
             .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -503,13 +503,13 @@ private fun RemoteRow(
             installed -> Text(
                 "已装", fontSize = 11.sp, color = Ok,
                 modifier = Modifier
-                    .background(Paper, RoundedCornerShape(7.dp))
+                    .background(Paper, RoundedCornerShape(8.dp))
                     .padding(horizontal = 9.dp, vertical = 4.dp),
             )
             else -> Text(
                 "下载", fontSize = 11.5.sp, color = AccentInk,
                 modifier = Modifier
-                    .background(Paper, RoundedCornerShape(7.dp))
+                    .background(Paper, RoundedCornerShape(8.dp))
                     .padding(horizontal = 11.dp, vertical = 4.dp),
             )
         }
@@ -522,7 +522,7 @@ private fun InstalledRow(s: SeltranSkill, onRemove: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
-            .background(Paper3, RoundedCornerShape(11.dp))
+            .background(Paper3, RoundedCornerShape(12.dp))
             .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -547,7 +547,7 @@ private fun InstalledRow(s: SeltranSkill, onRemove: () -> Unit) {
         Text(
             "卸载", fontSize = 11.sp, color = Err,
             modifier = Modifier
-                .background(Paper, RoundedCornerShape(7.dp))
+                .background(Paper, RoundedCornerShape(8.dp))
                 .pressable(onRemove, scale = 0.94f)
                 .padding(horizontal = 10.dp, vertical = 4.dp),
         )

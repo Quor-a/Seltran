@@ -1,5 +1,6 @@
 package com.seltran.voicepet.ui
 
+import com.seltran.ui.components.pressableOn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -310,7 +311,7 @@ fun VoiceSttContent() {
                         models.forEach { m ->
                             Row(
                                 Modifier.fillMaxWidth()
-                                    .clickable {
+                                    .pressableOn {
                                         model = m
                                         VoiceServiceCfg.setStt(
                                             ctx, VoiceServiceCfg.Endpoint(followMain, url, key, m)
@@ -360,7 +361,7 @@ fun VoiceSttContent() {
                     LANGS.forEach { (code, label) ->
                         Row(
                             Modifier.fillMaxWidth()
-                                .clickable {
+                                .pressableOn {
                                     language = code
                                     SttPrefs.setLanguage(ctx, code)
                                     langDialog = false

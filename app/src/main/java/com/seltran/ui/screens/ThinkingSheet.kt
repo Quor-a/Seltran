@@ -1,5 +1,6 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.components.pressableOn
 import android.content.Context
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -21,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import com.seltran.ui.components.dropletPress
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
@@ -118,7 +120,7 @@ fun ThinkingSheet(vm: ChatViewModel, context: Context, onDismiss: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.Psychology, null, Modifier.size(18.dp), tint = Accent)
                 Spacer(Modifier.width(7.dp))
-                Text("思考强度", fontSize = 17.sp, color = Ink, fontWeight = FontWeight.SemiBold)
+                Text("思考强度", fontSize = 18.sp, color = Ink, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.weight(1f))
                 Text(
                     cfg.model.ifBlank { "未配置模型" },
@@ -167,9 +169,9 @@ fun ThinkingSheet(vm: ChatViewModel, context: Context, onDismiss: () -> Unit) {
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(Paper3)
-                    .border(0.4.dp, Line, RoundedCornerShape(10.dp))
+                    .border(0.4.dp, Line, RoundedCornerShape(12.dp))
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 if (spec.wirePreview.isBlank()) {
@@ -284,8 +286,8 @@ fun ThinkingSheet(vm: ChatViewModel, context: Context, onDismiss: () -> Unit) {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(9.dp))
-                    .clickable { showAdvanced = !showAdvanced; hapticTick(context) }
+                    .clip(RoundedCornerShape(8.dp))
+                    .pressableOn { showAdvanced = !showAdvanced; hapticTick(context) }
                     .padding(vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -358,12 +360,12 @@ private fun DialectBadge(spec: ReasoningSpec) {
     Box(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(11.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(bg)
             .border(
                 1.dp,
                 if (!ok) WarnInk.copy(alpha = 0.35f) else Line,
-                RoundedCornerShape(11.dp),
+                RoundedCornerShape(12.dp),
             )
             .padding(horizontal = 13.dp, vertical = 11.dp),
     ) {
@@ -419,9 +421,9 @@ private fun LevelSegmented(
     BoxWithConstraints(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(11.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(Paper3)
-            .border(0.4.dp, Line, RoundedCornerShape(11.dp))
+            .border(0.4.dp, Line, RoundedCornerShape(12.dp))
             .padding(3.dp),
     ) {
         val w = maxWidth
@@ -462,7 +464,7 @@ private fun LevelSegmented(
                         .weight(1f)
                         .height(30.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable(enabled = enabled) { onSelect(def.key) },
+                        .pressableOn(enabled = enabled) { onSelect(def.key) },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -505,9 +507,9 @@ private fun ProbeSection(
         Box(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .background(if (probing) Paper3 else AccentSoft)
-                .border(0.4.dp, if (probing) Line else Accent.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
+                .border(0.4.dp, if (probing) Line else Accent.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
                 .pressable({ onProbe() }, context, enabled = !probing)
                 .padding(vertical = 11.dp),
             contentAlignment = Alignment.Center,
@@ -551,49 +553,76 @@ private fun ProbeSection(
     }
 }
 
-/** 强制方言的行选择器。 */
+/**
+ * 强制方言选择器（app-craft-pro 规则 4/5 · Compose 落地）：
+ * 旧的 8 行单列 Radio 是"灰白表格"的观感来源 —— 每项同尺寸、同权重、一路往下铺。
+ * 现在收成**两列芯片阵**：一张卡就是一个方言，选中态用 AccentSoft + 左缘墨条，
+ * 未选中压到更弱；点击走 dropletPress（水滴张力回弹 + 轻震）。
+ * 8 项从 8 行降到 4 行，一屏能看完，不再需要滚动去找。
+ */
 @Composable
 private fun ForceDialectRow(cfg: ModelConfig, context: Context, onChange: (String) -> Unit) {
-    // CUSTOM 有独立输入框，不混进这一列单选里
+    // CUSTOM 有独立输入框，不混进这一组芯片里
     val options = listOf(ReasoningEngine.AUTO to "自动推断") +
         ReasoningDialect.entries.filter { it != ReasoningDialect.CUSTOM }.map { it.name to it.label }
-    Column {
-        options.forEach { (value, label) ->
-            val on = cfg.forceDialect == value ||
-                (value == ReasoningEngine.AUTO && cfg.forceDialect.isBlank())
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { hapticTick(context); onChange(value) }
-                    .padding(horizontal = 8.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+    options.chunked(2).forEach { pair ->
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            pair.forEach { (value, label) ->
+                val on = cfg.forceDialect == value ||
+                    (value == ReasoningEngine.AUTO && cfg.forceDialect.isBlank())
                 Box(
                     Modifier
-                        .size(14.dp)
-                        .clip(CircleShape)
-                        .background(if (on) Accent else Color.Transparent)
-                        .border(0.4.dp, if (on) Accent else Line, CircleShape),
-                    contentAlignment = Alignment.Center,
+                        .weight(1f)
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (on) AccentSoft else Paper3)
+                        .then(
+                            if (on) Modifier.border(
+                                0.5.dp, Accent.copy(alpha = 0.22f), RoundedCornerShape(8.dp)
+                            ) else Modifier
+                        )
+                        .dropletPress({ onChange(value) }, context),
                 ) {
-                    if (on) Box(Modifier.size(5.dp).clip(CircleShape).background(OnAccent))
-                }
-                Spacer(Modifier.width(9.dp))
-                Text(
-                    label, fontSize = 12.sp,
-                    color = if (on) AccentInk else Ink2,
-                    fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
-                )
-                if (value != ReasoningEngine.AUTO) {
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        ReasoningDialect.valueOf(value).wire,
-                        fontSize = 9.sp, color = Ink4, fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.alpha(0.9f),
-                    )
+                    // 选中态左缘一道墨条 + 右上角一颗墨点：
+                    // AccentSoft 与 Paper3 在浅雾灰上明度差极小，光靠底色分不出选中，
+                    // 所以加一个明确的点，一眼可见（技能规则 10：别让用户猜）。
+                    if (on) {
+                        Box(
+                            Modifier.width(2.5.dp).fillMaxHeight()
+                                .background(Accent)
+                        )
+                        Box(
+                            Modifier.align(Alignment.TopEnd)
+                                .padding(top = 5.dp, end = 5.dp)
+                                .size(5.dp).clip(CircleShape)
+                                .background(Accent)
+                        )
+                    }
+                    Column(
+                        Modifier.fillMaxHeight().padding(start = 10.dp, end = 14.dp),
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Text(
+                            label, fontSize = 11.5.sp,
+                            color = if (on) AccentInk else Ink3,
+                            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                        )
+                        if (value != ReasoningEngine.AUTO) {
+                            Text(
+                                ReasoningDialect.valueOf(value).wire,
+                                fontSize = 8.5.sp, color = Ink4,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                 }
             }
+            if (pair.size == 1) Spacer(Modifier.weight(1f))
         }
     }
 }
@@ -617,7 +646,7 @@ private fun CustomJsonField(value: String, context: Context, onApply: (String) -
         Box(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(9.dp))
+                .clip(RoundedCornerShape(8.dp))
                 .background(Paper3)
                 .border(
                     1.dp,
@@ -626,7 +655,7 @@ private fun CustomJsonField(value: String, context: Context, onApply: (String) -
                         parsed == null -> Err
                         else -> Accent.copy(alpha = 0.4f)
                     },
-                    RoundedCornerShape(9.dp),
+                    RoundedCornerShape(8.dp),
                 )
                 .padding(horizontal = 10.dp, vertical = 8.dp),
         ) {
@@ -673,7 +702,7 @@ private fun CustomJsonField(value: String, context: Context, onApply: (String) -
                 Spacer(Modifier.width(8.dp))
                 Box(
                     Modifier
-                        .clip(RoundedCornerShape(7.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .background(if (valid) Accent else Paper3)
                         .pressable(
                             {

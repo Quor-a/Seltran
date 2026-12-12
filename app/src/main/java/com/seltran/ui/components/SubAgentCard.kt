@@ -1,5 +1,6 @@
 package com.seltran.ui.components
 
+import com.seltran.ui.components.pressable
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -73,7 +74,7 @@ fun SubAgentCard(
         Box(
             modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(Color(0x55E4E6E9))
                 .padding(14.dp),
         ) {
@@ -86,9 +87,9 @@ fun SubAgentCard(
     Box(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
             .frost(GlassLevel.Standard, 14.dp)
-            .clickable(onClick = onOpen)
+            .pressable(onOpen)
             .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 10.dp),
     ) {
         Column(Modifier.fillMaxWidth()) {
@@ -189,9 +190,9 @@ fun SubAgentDeliverCard(
     Box(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
             .frost(GlassLevel.Standard, 14.dp)
-            .clickable(onClick = onOpen)
+            .pressable(onOpen)
             .padding(14.dp),
     ) {
         Column(Modifier.fillMaxWidth()) {
@@ -250,7 +251,7 @@ private fun StatusBadge(status: String, accent: Color) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
-            .clip(RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(24.dp))
             .background(accent.copy(alpha = 0.12f))
             .padding(horizontal = 8.dp, vertical = 2.dp),
     ) {
@@ -280,7 +281,7 @@ private fun CardTextButton(label: String, tint: Color, onClick: () -> Unit) {
         Modifier
             .clip(RoundedCornerShape(8.dp))
             .border(BorderStroke(0.5f.dp, Line), RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
+            .pressable(onClick)
             .padding(horizontal = 10.dp, vertical = 4.dp),
     ) {
         Text(label, fontSize = 11.sp, color = tint, fontWeight = FontWeight.Medium)

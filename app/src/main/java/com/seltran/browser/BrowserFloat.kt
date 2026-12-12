@@ -444,7 +444,7 @@ private fun MiniBtn(
     Box(
         Modifier
             .size(size)
-            .clip(RoundedCornerShape(7.dp))
+            .clip(RoundedCornerShape(8.dp))
             .pointerInput(Unit) { detectTapGestures { if (enabled) onClick() } },
         contentAlignment = Alignment.Center,
     ) {

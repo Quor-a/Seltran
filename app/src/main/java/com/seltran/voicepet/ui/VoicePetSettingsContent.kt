@@ -341,7 +341,7 @@ private fun AddInteractionDialog(context: Context, onDismiss: () -> Unit) {
                 )
                 Spacer(Modifier.height(10.dp))
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                         .background(Paper2)
                         .pressable({ animPicker = !animPicker })
                         .padding(horizontal = 12.dp, vertical = 12.dp),

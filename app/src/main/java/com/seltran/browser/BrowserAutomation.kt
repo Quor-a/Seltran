@@ -30,6 +30,19 @@ object BrowserAutomation {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
+    /**
+     * 本次调用里浏览器专有截图的 PNG base64。
+     *
+     * `browser` 是单工具批量动作，返回体是 JSON 文本；截图是二进制，没法直接塞进
+     * 文本结果里给模型看。这里用一个调用期的暂存位：截图 op 把 base64 放进来，
+     * 顶层返回体带一个 `"screenshot":"<base64>"` 字段，由 BrowserTools→ToolDispatch
+     * 抽出来走 ToolOutcome.imageBase64 回传（和主屏截图同一条图片通道）。
+     * 每次 run 开头清空，避免上一批的图泄漏到这一批。
+     */
+    @Volatile
+    var lastScreenshot: String? = null
+        private set
+
     /** 把一个 URL 或一句搜索词变成可导航地址。 */
     fun normalizeUrl(input: String): String {
         val t = input.trim()
@@ -63,6 +76,7 @@ object BrowserAutomation {
         // 用户就算把它收成一个球，也能看出 AI 还在操作。
         BrowserHub.agentBusy = true
         BrowserHub.agentLabel = ""
+        lastScreenshot = null
         return try {
             runBatch(argsJson)
         } finally {
@@ -791,12 +805,122 @@ object BrowserAutomation {
                     else push(true, op, o.toString())
                 }
 
-                /** 把开发者工具面板叫到前台：用户可以亲眼看抓到的请求与日志。 */
+                /**
+                 * 浏览器专有截图：只截当前 WebView 的页面内容，不碰手机主屏。
+                 * 结果与 MediaTools 主屏截图、virtual_screen 虚拟屏截图是独立通道。
+                 * 图片走返回体的 screenshot 字段回传给模型；full_page=false（当前视口）。
+                 */
+                "screenshot", "shot", "screenshot_page" -> {
+                    val bytes = engine.screenshot()
+                    if (bytes == null || bytes.isEmpty()) {
+                        push(false, op, "浏览器截图失败：${engine.lastError.ifBlank { "视图未就绪" }}")
+                    } else {
+                        lastScreenshot = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                        push(
+                            true, op,
+                            "已截取当前网页视口 ${bytes.size / 1024} KB（${engine.url}）· 画面见附图；" +
+                                "这是浏览器页面截图，不是手机主屏。",
+                        )
+                    }
+                }
+
+                /**
+                 * 开发者工具「元素」栏：把拾取到的元素信息回给模型。
+                 * pick=true 时发起拾取（面板会叫到元素栏供用户点选）；否则读上次拾取结果。
+                 */
+                "elements", "element", "pick" -> {
+                    if (bool(a, "pick")) {
+                        BrowserHub.fullRequest = true
+                        BrowserHub.panelRequest = "elements"
+                        BrowserDevTools.startPick(engine)
+                        push(true, op, "已开启元素拾取：请在页面点一下要检查的元素，选完再调 elements 读结果")
+                    } else {
+                        BrowserDevTools.flushNow()
+                        val txt = pickedText()
+                        if (txt.isBlank()) {
+                            push(false, op, "还没有拾取到元素（先 elements{do:\"pick\"} 或让用户点「选择页面元素」）")
+                        } else {
+                            push(true, op, txt)
+                        }
+                    }
+                }
+
+                /**
+                 * 开发者工具「存储」栏：读当前页的 Cookie / localStorage / sessionStorage。
+                 * do=clear 时清 localStorage（Cookie 清理仍走 cookie{do:"clear"}）。
+                 */
+                "storage", "store" -> {
+                    val sub = (str(a, "do") ?: "list").lowercase()
+                    if (sub == "clear") {
+                        val r = engine.eval("(function(){try{localStorage.clear();sessionStorage.clear();return 'ok'}catch(e){return String(e)}})()")
+                        push(true, op, "已请求清空 localStorage/sessionStorage（${JsKit.unquote(r ?: "")}）")
+                    } else {
+                        push(true, op, storageDump(engine, str(a, "url")))
+                    }
+                }
+
+                /**
+                 * 开发者模式（六栏）。
+                 *
+                 * 🔴 2026-12-12 用户裁定后重做：「AI 操作浏览器开发者模式还是不调用工具，
+                 *    它去唤起 UI」。旧实现这里**只**做两件事：置 `fullRequest`、置
+                 *    `panelRequest` —— 面板被叫到前台，**一个字节的数据都没回给模型**。
+                 *    模型收到的结果是一句「已打开开发者工具」，它当然认为干完了；
+                 *    用户看到的是浏览器整屏弹出、AI 什么也没查到。
+                 *
+                 * 现在的语义：**先取数据（这是工具该干的事），是否同时把面板显示给用户
+                 * 只由 `show` 决定**，默认 `false` —— 取数据不应该抢走用户的屏幕。
+                 * `tab` 决定取哪一栏：
+                 *   net/capture → 请求列表；console → 日志与异常；elements → 上次拾取结果；
+                 *   storage → Cookie/localStorage/sessionStorage；info → 当前页；crawl → 抓取用法提示。
+                 */
                 "devtools", "dev" -> {
-                    val t = (str(a, "tab") ?: "net").lowercase()
-                    BrowserHub.fullRequest = true
-                    BrowserHub.panelRequest = t
-                    push(true, op, "已打开开发者工具（$t）")
+                    // 栏目别名先归一到界面认的六个值：界面 LaunchedEffect 只接
+                    // net/console/elements/storage/info/crawl，别名（requests、logs…）
+                    // 传进去会落到 devTab = "requests" 这种不存在的栏 → 面板空白。
+                    val raw = (str(a, "tab") ?: str(a, "do") ?: "net").lowercase()
+                    val t = when (raw) {
+                        "net", "capture", "network", "requests", "netlog", "har" -> "net"
+                        "console", "logs", "log" -> "console"
+                        "elements", "element", "pick" -> "elements"
+                        "storage", "store" -> "storage"
+                        "crawl", "scrape" -> "crawl"
+                        "info", "page" -> "info"
+                        else -> raw
+                    }
+                    // show 的缺省必须是 false：用 bool() 的"没写=false"语义正好，
+                    // 但为了和旧行为（旧版无条件打开面板）区分，这里额外看有没有显式写 show。
+                    val show = if (a.containsKey("show")) bool(a, "show") else false
+                    val limit = int(a, "limit") ?: 40
+                    val data = when (t) {
+                        "net" -> {
+                            BrowserDevTools.flushNow()
+                            BrowserDevTools.brief(limit, str(a, "filter") ?: "")
+                        }
+                        "console" -> {
+                            BrowserDevTools.flushNow()
+                            BrowserDevTools.consoleText(limit)
+                        }
+                        "elements" -> pickedText().ifBlank {
+                            "还没有拾取到元素：先 elements{do:\"pick\"} 让用户点一下页面元素。"
+                        }
+                        "storage" -> storageDump(engine, str(a, "url"))
+                        "info" -> {
+                            val s = engine.snapshot(0)
+                            "url=${s.url}\ntitle=${s.title}\nready=${s.ready}\n渲染=$RENDERER" +
+                                "\n节点：链接 ${s.links.size} · 输入框 ${s.inputs.size}"
+                        }
+                        // 抓取栏没有"最近一次结果"这种全局状态（每次 crawl 都是同步返回的），
+                        // 面板只是把上次抓到的行画出来给用户看。模型要数据必须自己调 crawl。
+                        "crawl" -> "抓取栏只负责把上次结果展示给用户；要数据请用 crawl{item,fields,next,pages} 动作，" +
+                            "结果会直接回到工具返回值里。"
+                        else -> "未知开发者工具栏目：$raw（可用 net/console/elements/storage/crawl/info）"
+                    }
+                    if (show) {
+                        BrowserHub.fullRequest = true
+                        BrowserHub.panelRequest = t
+                    }
+                    push(true, op, data + if (show) "\n（开发者工具面板已同时显示给用户）" else "")
                 }
 
                 else -> push(false, op, "未知 op：$op")
@@ -815,6 +939,9 @@ object BrowserAutomation {
                 BrowserCerts.activeCertId?.let { id -> BrowserCerts.certs.firstOrNull { it.id == id }?.label }
                     ?: BrowserCerts.systemAlias ?: ""
             ))
+            // 浏览器专有截图：base64 放这里，由 BrowserTools/ToolDispatch 抽成图片消息。
+            // 只有在本次调用真的截过图时才带这个字段，避免每次工具调用都背一大段 base64。
+            lastScreenshot?.let { b64 -> append(",\"screenshot\":").append(JsKit.q(b64)) }
             append(",\"page\":").append(snap.toJson()).append('}')
         }
     }
@@ -829,6 +956,51 @@ object BrowserAutomation {
         r.url.isNotBlank() && before.isNotBlank() && !r.url.trimEnd('/').equals(before.trimEnd('/'), true) ->
             "已点击 $what → 已跳转到 ${r.url}（${r.title}）"
         else -> "已点击 $what（页面没有跳转，仍在 ${r.url.ifBlank { before }}）"
+    }
+
+    /**
+     * 存储栏的正文：Cookie + localStorage + sessionStorage。
+     * `storage` 动作与 `devtools{tab:"storage"}` 共用这一份，避免两条通道各写一套、
+     * 以后只改一处就出现「面板里有、模型拿到的是空」这种偏差。
+     */
+    private suspend fun storageDump(engine: BrowserEngine, urlArg: String?): String {
+        val url = urlArg ?: engine.url
+        val cookie = BrowserNet.cookies(url)
+        val js = """
+            (function(){
+              function dump(s){
+                try { var o={}; for(var i=0;i<s.length&&i<200;i++){var k=s.key(i);o[k]=String(s.getItem(k)==null?'':s.getItem(k)).slice(0,4000);} return o; }
+                catch(e){ return {}; }
+              }
+              return JSON.stringify({l:dump(localStorage), s:dump(sessionStorage)});
+            })()
+        """.trimIndent()
+        val body = JsKit.unquote(engine.eval(js) ?: "")
+        val o = runCatching { org.json.JSONObject(body) }.getOrNull()
+        return buildString {
+            append("URL: ").append(url).append("\n[Cookies]\n")
+            append(cookie.ifBlank { "（无）" }).append("\n[localStorage]\n")
+            append(o?.optJSONObject("l")?.toString(2)?.take(6000).orEmpty().ifBlank { "（空）" })
+            append("\n[sessionStorage]\n")
+            append(o?.optJSONObject("s")?.toString(2)?.take(6000).orEmpty().ifBlank { "（空）" })
+        }
+    }
+
+    /** 上次拾取到的元素（没有则空串）。elements 动作与 devtools{tab:"elements"} 共用。 */
+    private fun pickedText(): String {
+        val p = BrowserDevTools.picked ?: return ""
+        return buildString {
+            append("选择器：").append(p.selector).append('\n')
+            append("标签：").append(p.tag).append(" · ").append(p.box).append('\n')
+            if (p.text.isNotBlank()) append("文字：").append(p.text).append('\n')
+            if (p.attrs.isNotEmpty()) {
+                append("[属性]\n"); p.attrs.forEach { (k, v) -> append(k).append("=").append(v).append('\n') }
+            }
+            if (p.styles.isNotEmpty()) {
+                append("[样式]\n"); p.styles.forEach { (k, v) -> append(k).append(": ").append(v).append('\n') }
+            }
+            append("[HTML]\n").append(p.html.take(2000))
+        }
     }
 
     /** 从 JS 返回体里挑一句人话（失败原因原样带出）。 */

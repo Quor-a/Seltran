@@ -1,5 +1,6 @@
 package com.seltran.auto.ui
 
+import com.seltran.ui.components.pressableOn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -62,10 +63,10 @@ fun AutoCard(
     Box(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(11.dp))
+            .clip(RoundedCornerShape(12.dp))
             .frost(GlassLevel.Standard, 11.dp)
-            .border(0.5.dp, Line, RoundedCornerShape(11.dp))
-            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
+            .border(0.5.dp, Line, RoundedCornerShape(12.dp))
+            .then(if (onClick != null) Modifier.pressableOn { onClick() } else Modifier),
     ) { content() }
 }
 
@@ -97,9 +98,9 @@ fun AutoField(
             .fillMaxWidth()
             // 多行框要能"长高"但也要有底线：只给 heightIn，别写死高度
             .then(if (singleLine) Modifier.height(minHeight) else Modifier.heightIn(min = minHeight))
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(Paper2)
-            .border(0.5.dp, Line, RoundedCornerShape(10.dp))
+            .border(0.5.dp, Line, RoundedCornerShape(12.dp))
             .padding(horizontal = 11.dp, vertical = if (singleLine) 10.dp else 10.dp),
     ) {
         if (value.isEmpty()) {
@@ -127,10 +128,10 @@ fun AutoChip(
 ) {
     Box(
         modifier
-            .clip(RoundedCornerShape(9.dp))
+            .clip(RoundedCornerShape(8.dp))
             .background(if (selected) AccentSoft else Paper2)
-            .border(0.5.dp, if (selected) Ink.copy(alpha = 0.18f) else Line, RoundedCornerShape(9.dp))
-            .clickable { onClick() }
+            .border(0.5.dp, if (selected) Ink.copy(alpha = 0.18f) else Line, RoundedCornerShape(8.dp))
+            .pressableOn { onClick() }
             .padding(horizontal = 12.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -159,7 +160,7 @@ fun AutoIconBtn(
         Modifier
             .size(size)
             .clip(RoundedCornerShape(8.dp))
-            .clickable(enabled = enabled) { onClick() },
+            .pressableOn(enabled = enabled) { onClick() },
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, label, Modifier.size(size * 0.62f), tint = if (enabled) tint else Ink4.copy(alpha = 0.5f))
@@ -176,9 +177,9 @@ fun AutoMainBtn(
 ) {
     Box(
         modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(if (enabled) Accent else Accent.copy(alpha = 0.25f))
-            .clickable(enabled = enabled) { onClick() }
+            .pressableOn(enabled = enabled) { onClick() }
             .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -195,10 +196,10 @@ fun AutoGhostBtn(
 ) {
     Box(
         modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(Paper3)
-            .border(0.5.dp, Ink.copy(alpha = 0.16f), RoundedCornerShape(10.dp))
-            .clickable { onClick() }
+            .border(0.5.dp, Ink.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
+            .pressableOn { onClick() }
             .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -221,7 +222,7 @@ fun AutoEmpty(icon: ImageVector, title: String, hint: String) {
         verticalArrangement = Arrangement.Center,
     ) {
         Box(
-            Modifier.size(52.dp).clip(RoundedCornerShape(15.dp)).background(Paper2),
+            Modifier.size(52.dp).clip(RoundedCornerShape(16.dp)).background(Paper2),
             contentAlignment = Alignment.Center,
         ) {
             Icon(icon, null, Modifier.size(26.dp), tint = Ink4)

@@ -1,6 +1,7 @@
 package com.seltran.data
 
 import android.content.Context
+import android.net.ConnectivityManager
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Paths
@@ -204,11 +205,55 @@ object TtyBridge {
         }
     }
 
+    /**
+     * 读取宿主当前网络的真实 DNS。
+     *
+     * 终端里的 proot 与宿主共用网络栈（proot 不做网络隔离），唯一必须一致的是
+     * /etc/resolv.conf。旧版写死 `nameserver 8.8.8.8`，在国内运营商网络下普遍
+     * 不可达 —— 表现就是「终端没网络」：ping 通 IP 但 apk add / curl 全部解析失败。
+     * 这里按 Android 的 ConnectivityManager.LinkProperties 拿到系统正在用的 DNS，
+     * 保证 guest 的解析行为和宿主 App 完全一致；拿不到才退回公共 DNS。
+     */
+    private fun hostDns(): List<String> {
+        val out = ArrayList<String>(4)
+        runCatching {
+            val cm = ctx!!.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val link = cm?.activeNetwork?.let { cm.getLinkProperties(it) }
+            link?.dnsServers?.forEach { addr ->
+                val ip = addr.hostAddress ?: return@forEach
+                // IPv6 的 %scope（%wlan0 / %rmnet0）在 resolv.conf 里无效，去掉。
+                out += ip.substringBefore('%')
+            }
+        }
+        if (out.isEmpty()) out += listOf("223.5.5.5", "119.29.29.29", "8.8.8.8")
+        return out.distinct().take(3)
+    }
+
+    /**
+     * 把宿主 DNS 写进 guest 的 resolv.conf。
+     *
+     * 每次 ensure() 都重写一次而不只在解压时写：用户切 Wi-Fi/流量、或 DNS 变更后，
+     * 旧名字服务器可能失效。这个文件在 guest 的 /etc 下，可写，代价可忽略。
+     */
+    private fun refreshResolv() {
+        val guest = File(usrDir, "var/lib/proot-distro/installed-rootfs/alpine")
+        val etc = File(guest, "etc")
+        if (!etc.isDirectory) return
+        val body = buildString {
+            append("# Seltran: DNS synced from host network\n")
+            hostDns().forEach { append("nameserver ").append(it).append('\n') }
+            append("options timeout:2 attempts:2\n")
+        }
+        runCatching { File(etc, "resolv.conf").writeText(body) }
+    }
+
     /** common.sh —— 宿主侧 install_alpine 解压用（纯文件操作，不开 proot）。 */
     private fun writeCommonScript() {
         val tmpDir = File(filesDir, "tmp").absolutePath
         val b = binDir.absolutePath
         val guestPath = File(usrDir, "var/lib/proot-distro/installed-rootfs/alpine").absolutePath
+        // DNS 从宿主网络动态生成，不再写死 8.8.8.8（国内普遍不可达 → 终端表现为「没网络」）。
+        val dnsLines = hostDns().joinToString("\n") { "nameserver $it" }
         val script = """
 export TMPDIR=$tmpDir
 export BIN=$b
@@ -221,7 +266,7 @@ install_alpine(){
     ${'$'}BIN/busybox tar xf ${'$'}HOME/${'$'}GUEST -C ${'$'}GUEST_PATH/ >/dev/null 2>&1
     rm -f ${'$'}HOME/${'$'}GUEST
   fi
-  echo 'nameserver 8.8.8.8' > ${'$'}GUEST_PATH/etc/resolv.conf 2>/dev/null
+  printf '%s\n' '$dnsLines' > ${'$'}GUEST_PATH/etc/resolv.conf 2>/dev/null
   fetch_bash
   echo PREPARE_DONE
 }
@@ -419,6 +464,9 @@ fetch_bash(){
         // 🔴 rootfs 准备（最长 600s 阻塞）移出锁：旧实现持 lock 阻塞数分钟，
         //    restart/shutdown/其他 run 调用方全部被串行卡死。
         if (!prepareGuestRootfs()) return -10L
+        // DNS 每次启动都从宿主当前网络同步：切 Wi-Fi/流量后名字服务器会变，
+        // 只在首次解压写一次会让终端在换网后「看起来断网」。
+        refreshResolv()
         synchronized(lock) {
             // 并发竞态：锁外准备期间另一线程可能已建好会话
             if (pty != null && pty!!.isAlive()) return 1L

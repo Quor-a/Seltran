@@ -1,6 +1,9 @@
 package com.seltran.kaleido
 
+import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -60,8 +63,10 @@ import com.seltran.auto.ui.AutoIconBtn
 import com.seltran.auto.ui.AutoLabel
 import com.seltran.auto.ui.AutoMainBtn
 import com.seltran.auto.ui.AutoMeta
+import com.seltran.kaleidobox.android.KaleidoBoxBridge
 import com.seltran.kaleidobox.android.KaleidoBoxHost
 import com.seltran.kaleidobox.android.ui.KaleidoCompose
+import com.seltran.kaleidobox.core.model.KValue
 import com.seltran.kaleidobox.core.registry.PackageRecord
 import com.seltran.kaleidobox.samples.KaleidoCatalog
 import com.seltran.kaleidobox.core.ui.UiAction
@@ -83,6 +88,7 @@ import com.seltran.ui.theme.TintErr
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.Locale
 
 /**
@@ -122,6 +128,43 @@ fun KaleidoHomeScreen(onClose: () -> Unit) {
     }
 
     androidx.compose.runtime.LaunchedEffect(Unit) { refresh() }
+
+    // ── 本地导入安装 .zip 工具包 ──────────────────────────────────────
+    // 之前这一页只能装「内置目录」里的包：用户/AI 自己打出来的 .zip 没有入口，
+    // 工具虽然提供了 kaleidobox{action:"install_file"}，可用户根本不知道有这条路。
+    // SAF 选中后先拷到 App 私有 cache（内容 URI 不能长期持有），再走持久化安装器。
+    val zipImport = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            busy = true
+            note = "正在导入本地工具包…"
+            val msg = withContext(Dispatchers.IO) {
+                runCatching {
+                    val shown = context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                        val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (i >= 0 && c.moveToFirst()) c.getString(i) else null
+                    }?.substringAfterLast('/')?.ifBlank { null } ?: "imported.zip"
+                    val safe = if (shown.endsWith(".zip", true)) shown else "$shown.zip"
+                    val dir = File(context.cacheDir, "kaleidobox/imports").apply { mkdirs() }
+                    val dst = File(dir, "import_${System.currentTimeMillis()}_$safe")
+                    context.contentResolver.openInputStream(uri)?.use { ins ->
+                        dst.outputStream().use { out -> ins.copyTo(out) }
+                    } ?: error("无法读取所选文件")
+                    if (dst.length() == 0L) error("所选文件是空的")
+                    val out = KaleidoBoxBridge.installZip(context, dst)
+                    if (out is KValue.Obj && out.value["ok"]?.asBoolOr() == true) {
+                        "已导入安装：${out.value["id"]?.asString().orEmpty()}@${out.value["version"]?.asString().orEmpty()}"
+                    } else {
+                        "导入失败：${out.asString().take(180)}"
+                    }
+                }.getOrElse { "导入失败：${it.message ?: it.javaClass.simpleName}" }
+            }
+            note = msg
+            refresh()
+            busy = false
+        }
+    }
+
 
     // 全屏插件界面：压在本页之上（同一路由内切换，返回先回列表）
     val pkgNow = openPkg
@@ -203,7 +246,15 @@ fun KaleidoHomeScreen(onClose: () -> Unit) {
 
             // ── 已装工具包 ──
             item {
-                AutoLabel("已安装", Modifier.padding(start = 4.dp, top = 8.dp, bottom = 2.dp))
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 4.dp, end = 2.dp, top = 8.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AutoLabel("已安装", Modifier.weight(1f))
+                    AutoGhostBtn(if (busy) "导入中…" else "本地导入 .zip") {
+                        if (!busy) zipImport.launch("application/zip")
+                    }
+                }
             }
             if (installed.isEmpty()) {
                 item {

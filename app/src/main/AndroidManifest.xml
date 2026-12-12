@@ -552,6 +552,13 @@
             android:name=".data.ProactiveAlarmReceiver"
             android:exported="false" />
 
+        <!-- 官方插件宿主舞台：插件 APK 未由系统安装，自己的 Activity 起不来，
+             Seltran 用这个 Activity 承载插件交出来的 View。插件签名在安装前已验过。 -->
+        <activity
+            android:name=".ui.screens.OfficialPluginActivity"
+            android:exported="false"
+            android:theme="@style/Theme.Seltran" />
+
         <!-- 息屏/锁屏全屏提醒页：由通知的 fullScreenIntent 拉起，盖在锁屏之上并点亮屏幕。
              excludeFromRecents + taskAffinity="" —— 它不该出现在最近任务里，
              关掉就应该干干净净地消失，而不是留一张"提醒"卡在后台。 -->

@@ -1,5 +1,6 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.components.pressableOn
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -239,7 +240,7 @@ fun SeltranShellScreen(onBack: () -> Unit) {
                 "‹",
                 fontSize = 22.sp, color = ShTheme.Fg, fontFamily = Mono,
                 modifier = Modifier
-                    .clickable { onBack() }
+                    .pressableOn { onBack() }
                     .padding(horizontal = 10.dp, vertical = 4.dp)
                     .semantics { contentDescription = "返回" },
             )
@@ -358,7 +359,7 @@ fun SeltranShellScreen(onBack: () -> Unit) {
                     q,
                     fontSize = 11.sp, fontFamily = Mono, color = ShTheme.KeyFg,
                     modifier = Modifier
-                        .clickable(enabled = !busy) { run(q) }
+                        .pressableOn(enabled = !busy) { run(q) }
                         .padding(horizontal = 8.dp, vertical = 12.dp)
                         .semantics { contentDescription = "运行 $q" },
                 )
@@ -367,7 +368,7 @@ fun SeltranShellScreen(onBack: () -> Unit) {
                 "清空",
                 fontSize = 11.sp, fontFamily = FontCJK, color = ShTheme.Err,
                 modifier = Modifier
-                    .clickable { entries = emptyList() }
+                    .pressableOn { entries = emptyList() }
                     .padding(horizontal = 8.dp, vertical = 12.dp),
             )
         }
@@ -405,7 +406,7 @@ fun SeltranShellScreen(onBack: () -> Unit) {
                 fontSize = 12.sp, fontFamily = Mono, fontWeight = FontWeight.SemiBold,
                 color = if (busy) ShTheme.Dim else ShTheme.Fg,
                 modifier = Modifier
-                    .clickable(enabled = !busy && input.isNotBlank()) { run(input) }
+                    .pressableOn(enabled = !busy && input.isNotBlank()) { run(input) }
                     .padding(horizontal = 12.dp, vertical = 12.dp)
                     .semantics { contentDescription = "执行命令" },
             )
@@ -463,7 +464,7 @@ private fun PrivStrip(
                             fontFamily = Mono,
                             color = if (c.ready) ShTheme.Ok else ShTheme.Dim,
                             modifier = Modifier
-                                .clickable(enabled = !busy) { onShowChannels() }
+                                .pressableOn(enabled = !busy) { onShowChannels() }
                                 .padding(horizontal = 5.dp, vertical = 6.dp)
                                 .semantics { contentDescription = c.label + "：" + c.detail },
                         )
@@ -487,7 +488,7 @@ private fun PrivStrip(
                     fontSize = 10.5.sp, fontFamily = FontCJK, fontWeight = FontWeight.SemiBold,
                     color = ShTheme.Ok,
                     modifier = Modifier
-                        .clickable(enabled = !busy) { onRequestShizuku() }
+                        .pressableOn(enabled = !busy) { onRequestShizuku() }
                         .padding(horizontal = 6.dp, vertical = 6.dp)
                         .semantics { contentDescription = "发起 Shizuku 授权" },
                 )
@@ -501,7 +502,7 @@ private fun PrivStrip(
                 fontSize = 10.5.sp, fontFamily = FontCJK, fontWeight = FontWeight.SemiBold,
                 color = if (granting || !anyReady) ShTheme.Dim else ShTheme.KeyFg,
                 modifier = Modifier
-                    .clickable(enabled = !granting && !busy && anyReady) { onGrant() }
+                    .pressableOn(enabled = !granting && !busy && anyReady) { onGrant() }
                     .padding(horizontal = 6.dp, vertical = 6.dp)
                     .semantics { contentDescription = "补授宿主权限" },
             )
@@ -509,7 +510,7 @@ private fun PrivStrip(
                 "刷新",
                 fontSize = 10.5.sp, fontFamily = FontCJK, color = ShTheme.KeyFg,
                 modifier = Modifier
-                    .clickable(enabled = !busy) { onRefresh() }
+                    .pressableOn(enabled = !busy) { onRefresh() }
                     .padding(horizontal = 6.dp, vertical = 6.dp)
                     .semantics { contentDescription = "刷新通道状态" },
             )
@@ -517,7 +518,7 @@ private fun PrivStrip(
                 "priv",
                 fontSize = 10.5.sp, fontFamily = Mono, color = ShTheme.KeyFg,
                 modifier = Modifier
-                    .clickable(enabled = !busy) { onShowPriv() }
+                    .pressableOn(enabled = !busy) { onShowPriv() }
                     .padding(horizontal = 6.dp, vertical = 6.dp)
                     .semantics { contentDescription = "查看通道与权限" },
             )
@@ -525,7 +526,7 @@ private fun PrivStrip(
                 "自检",
                 fontSize = 10.5.sp, fontFamily = FontCJK, color = ShTheme.KeyFg,
                 modifier = Modifier
-                    .clickable(enabled = !busy) { onSelfCheck() }
+                    .pressableOn(enabled = !busy) { onSelfCheck() }
                     .padding(horizontal = 6.dp, vertical = 6.dp)
                     .semantics { contentDescription = "权限自检" },
             )

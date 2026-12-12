@@ -1,5 +1,6 @@
 package com.seltran.voicepet.ui
 
+import com.seltran.ui.components.pressableOn
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -392,7 +393,7 @@ fun VoiceTtsContent(onOpenProviderConfig: () -> Unit = {}) {
                         "简化朗读",
                         fontSize = 13.sp, color = Ink2,
                         modifier = Modifier
-                            .clickable {
+                            .pressableOn {
                                 speakStatus = "简化朗读中…"
                                 scope.launch {
                                     TtsHolder.prepare(ctx)
@@ -410,7 +411,7 @@ fun VoiceTtsContent(onOpenProviderConfig: () -> Unit = {}) {
                         "重置引擎",
                         fontSize = 13.sp, color = Err,
                         modifier = Modifier
-                            .clickable {
+                            .pressableOn {
                                 TtsHolder.reset()
                                 speakStatus = "引擎已重置，下次朗读会重新初始化"
                             }
@@ -422,7 +423,7 @@ fun VoiceTtsContent(onOpenProviderConfig: () -> Unit = {}) {
                             "去配服务商",
                             fontSize = 13.sp, color = Ink2,
                             modifier = Modifier
-                                .clickable { onOpenProviderConfig() }
+                                .pressableOn { onOpenProviderConfig() }
                                 .padding(vertical = 6.dp, horizontal = 4.dp),
                         )
                     }
@@ -448,7 +449,7 @@ fun VoiceTtsContent(onOpenProviderConfig: () -> Unit = {}) {
                         if (showLogs) "收起" else "展开",
                         fontSize = 12.sp, color = Ink4,
                         modifier = Modifier
-                            .clickable { showLogs = !showLogs }
+                            .pressableOn { showLogs = !showLogs }
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                     Spacer(Modifier.width(8.dp))
@@ -456,7 +457,7 @@ fun VoiceTtsContent(onOpenProviderConfig: () -> Unit = {}) {
                         "复制",
                         fontSize = 12.sp, color = Ink2,
                         modifier = Modifier
-                            .clickable {
+                            .pressableOn {
                                 val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                                     as android.content.ClipboardManager
                                 cm.setPrimaryClip(

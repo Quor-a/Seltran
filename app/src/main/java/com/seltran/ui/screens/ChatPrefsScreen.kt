@@ -8,6 +8,8 @@ package com.seltran.ui.screens
  * 与「模型配置」（上游 移植）分离，避免混排。
  */
 
+import com.seltran.ui.theme.FrostCard
+import com.seltran.ui.components.pressableOn
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.asImageBitmap
@@ -91,7 +93,7 @@ fun ChatPrefsScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                    .clickable { showUserProfile = true }.padding(12.dp)
+                    .pressableOn { showUserProfile = true }.padding(12.dp)
             ) {
                 val upBmp = remember(vm.userProfile.avatarUri) {
                     if (vm.userProfile.avatarUri.isBlank()) null
@@ -127,7 +129,7 @@ fun ChatPrefsScreen(
             // 保存（陶土色块）
             Box(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Accent)
-                    .clickable {
+                    .pressableOn {
                         onSave(config)
                         onBack()
                     }
@@ -142,9 +144,9 @@ fun ChatPrefsScreen(
             ChapterLabel("02", "测试连接")
             // 旧版这里是一个 0.4dp 描边的大按钮孤零零杵着（截图点名）：现在做成设置行形态，
             // 左侧标题、右侧「测试」标签，点整行即测；结果就地贴在下面。
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = Paper2,
+            FrostCard(
+                radius = 12.dp,
+                
                 modifier = Modifier.fillMaxWidth().then(
                     Modifier.pressable({
                         if (testing) return@pressable
@@ -173,7 +175,7 @@ fun ChatPrefsScreen(
                         color = if (testing) Ink4 else AccentInk,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier
-                            .background(if (testing) Paper3 else AccentSoft, RoundedCornerShape(7.dp))
+                            .background(if (testing) Paper3 else AccentSoft, RoundedCornerShape(8.dp))
                             .padding(horizontal = 9.dp, vertical = 4.dp),
                     )
                 }
@@ -197,13 +199,13 @@ fun ChatPrefsScreen(
                         }
                         context.startActivity(android.content.Intent.createChooser(intent, "导出备份"))
                     },
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(12.dp),
                     border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink2)
                 ) { Text("导出全部对话") }
                 OutlinedButton(
                     onClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(12.dp),
                     border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink2)
                 ) { Text("从文件恢复") }

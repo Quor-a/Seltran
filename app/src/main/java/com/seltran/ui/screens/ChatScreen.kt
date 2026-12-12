@@ -2,6 +2,11 @@
 
 package com.seltran.ui.screens
 
+import com.seltran.ui.theme.FrostCard
+import androidx.compose.ui.draw.drawBehind
+import com.seltran.ui.components.ComposerPill
+import com.seltran.ui.components.ComposerKey
+import com.seltran.ui.components.pressableOn
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -11,6 +16,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -28,7 +34,10 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AttachFile
@@ -38,6 +47,7 @@ import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Handyman
+import androidx.compose.material.icons.rounded.SubdirectoryArrowLeft
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.Language
@@ -52,6 +62,7 @@ import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Refresh
@@ -94,6 +105,7 @@ import com.seltran.ui.components.VisualPopupHost
 import com.seltran.ui.components.SeltranMark
 import com.seltran.ui.components.hapticTick
 import com.seltran.ui.components.pressable
+import com.seltran.ui.components.dropletPress
 import com.seltran.ui.theme.*
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -101,6 +113,7 @@ import java.util.Locale
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
@@ -118,6 +131,14 @@ import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.zIndex
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 
@@ -125,7 +146,7 @@ private val dayFmt = SimpleDateFormat("M月d日", Locale.getDefault())
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () -> Unit = {}, onOpenTerminal: () -> Unit = {}, onOpenSeltranShell: () -> Unit = {}, onOpenBrowser: () -> Unit = {}, onOpenSchedule: () -> Unit = {}, onOpenWorkflow: () -> Unit = {}, onOpenKaleido: () -> Unit = {}) {
+fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () -> Unit = {}, onOpenTerminal: () -> Unit = {}, onOpenSeltranShell: () -> Unit = {}, onOpenBrowser: () -> Unit = {}, onOpenSchedule: () -> Unit = {}, onOpenWorkflow: () -> Unit = {}, onOpenKaleido: () -> Unit = {}, onOpenOfficial: () -> Unit = {}) {
     // ══════════════════════════════════════════════════════════════════
     // 玻璃推门侧边栏（2026-12-06 用户裁定：一扇「能推的玻璃门」，不是点一下弹出来的抽屉）
     // 门轴进度 door ∈ [0f, 1f]，手指推多少门就走多少，松手吸附到最近一档：
@@ -167,6 +188,11 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
     // 设置要落到哪一层：null = 设置主页（侧栏齿轮进来走这条）；
     // "mcp" / "connectors" / "skills" / "plugins" / "adb" = 顶栏 ⋮ 直达那个子页。
     var settingsLayer by remember { mutableStateOf<String?>(null) }
+    // 🔴 ⋮ 菜单的展开状态提升到这里：从菜单直达的能力页关闭后要**把菜单重新摊开**，
+    //    用户视觉上就是「进去看一眼又回到刚才那个菜单」，而不是落回一片空对话页。
+    var moreMenuOpen by remember { mutableStateOf(false) }
+    // 脚本匣管理面板（v2.2 引擎一直是"只有 AI 能用、人看不见"，2026-12-12 补 UI）
+    var boxOpen by remember { mutableStateOf(false) }
     // 🔴 长文展开状态提升到 ChatScreen（Agora composer-expanded 范式）：
     //    展开时消息区 weight 收起、输入区吃满整块，按钮留在底部；ComposerBar 只管内容。
     var composerExpanded by remember { mutableStateOf(false) }
@@ -316,7 +342,7 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
             Box(
                 Modifier.width(doorWidth).fillMaxHeight()
                     .padding(start = 8.dp, top = 8.dp, bottom = 8.dp)
-                    .clip(RoundedCornerShape(20.dp))
+                    .clip(RoundedCornerShape(24.dp))
                     // 门板 = 一块磨砂玻璃面（不是"背景上贴的色板"）
                     .frost(GlassLevel.Standard, 0.dp)
                     .frostGrain(0.9f)
@@ -381,52 +407,49 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
         topBar = {
             TopAppBar(
                 title = {
-                    // 卡片被门挤窄时整块标题收掉：窄卡片里标题会把侧栏开关顶出去。
-                    if (!narrowCard) {
-                    Column(Modifier.widthIn(max = 200.dp)) {
-                        // 单行省略：会话标题可能很长（旧版多行标题把整个顶栏撑乱）
-                        Text(
-                            vm.current?.title?.takeIf { it.isNotBlank() && it != "null" } ?: "新对话",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
-                            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    // 🔴 2026-12-13（用户：「打开侧边栏按钮缺少物理反馈与动效交互，位置不正有点别扭」）
+                    //    开关不再挂在 navigationIcon 槽位里。那个槽位宽是**死的 48dp**：
+                    //    图标居中在槽内、标题从槽右侧开始 → 两者之间永久空出 ~26dp；
+                    //    而标题是两行，视觉上就是「一枚方形按钮孤零零飘在左边，标题缩在右边」。
+                    //    现在开关与标题同在一根 Row：40dp 圆盘 + 8dp + 标题两行，
+                    //    整块用 CenterVertically 对齐，间距只由那 8dp 决定。
+                    //    按压/开合的物理反馈与动效见 PanelToggleButton。
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        PanelToggleButton(
+                            open = doorProgress > 0.06f,
+                            onToggle = { toggleDrawer() },
                         )
-                        Text(
-                            vm.config.model.ifBlank { "未配置模型" },
-                            style = MaterialTheme.typography.labelSmall, fontSize = 10.sp,
-                            color = Ink4, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        )
-                    }
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = { hapticTick(context); toggleDrawer() }) {
-                        // 侧栏开关：**直接复制 那颗图标**，不再自绘。
-                        // 资源 res/drawable/ic_panel_left.xml 是字节级从 仓库拷来的
-                        //，
-                        // 几何原封不动：24 画布、外框 3…21 圆角 2、线宽 1.7、竖分割线 x=9、
-                        // 圆头圆角。尺寸 22dp 也。
-                        // 🔴 不用 Icons.Rounded.ViewSidebar：类名虽叫 view_sidebar，渲染出来是
-                        //    「左侧实心大块 + 右侧三个小方块」，形状完全不同（名字对 ≠ 形状对）。
-                        Icon(
-                            painter = painterResource(R.drawable.ic_panel_left),
-                            contentDescription = "对话列表",
-                            modifier = Modifier.size(22.dp),
-                            tint = Ink2,
-                        )
+                        // 卡片被门挤窄时整块标题收掉：窄卡片里标题会把侧栏开关顶出去。
+                        if (!narrowCard) {
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.widthIn(max = 200.dp)) {
+                                // 单行省略：会话标题可能很长（旧版多行标题把整个顶栏撑乱）
+                                Text(
+                                    vm.current?.title?.takeIf { it.isNotBlank() && it != "null" } ?: "新对话",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
+                                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    vm.config.model.ifBlank { "未配置模型" },
+                                    style = MaterialTheme.typography.labelSmall, fontSize = 10.sp,
+                                    color = Ink4, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 },
                 actions = {
                     // 🔴 顶栏 ⋮ 下拉菜单：**保留**（上一版误删，用户明确要求恢复）。
                     //    侧边栏只管对话列表，能力入口一律走这个菜单，两边不再重复。
-                    var menuOpen by remember { mutableStateOf(false) }
+                    val menuOpen = moreMenuOpen
                     Box {
-                        IconButton(onClick = { menuOpen = true }) {
+                        IconButton(onClick = { moreMenuOpen = true }) {
                             Icon(Icons.Rounded.MoreVert, "更多", tint = Ink2)
                         }
                         DropdownMenu(
                             expanded = menuOpen,
-                            onDismissRequest = { menuOpen = false },
+                            onDismissRequest = { moreMenuOpen = false },
                             // 🔴 横屏矮屏（~440dp）菜单 7 项从顶栏展开会超出屏幕、看不到后半段；
                             //    限高到可用高的 80% 并让内部滚动，MCP→SeltranShell 全部可达。
                             modifier = Modifier.heightIn(max = 380.dp),
@@ -438,7 +461,7 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
                             //    每一项都靠 settingsLayer 让设置页"直接开到那一层"，
                             //    返回仍然先回设置主页再退出，不会一按就被甩出整个设置。
                             val openLayer: (String) -> Unit = { l ->
-                                menuOpen = false
+                                moreMenuOpen = false
                                 openSettingsLayer(l)
                             }
                             // 🔴 图标按「这个东西实际是什么」选，不按形状凑：
@@ -468,6 +491,13 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
                                 leadingIcon = { MenuIcon(Icons.Rounded.Extension) },
                             )
                             DropdownMenuItem(
+                                // 脚本匣（SeltranBox）：AI 用 seltranbox 工具写的脚本、以及你自己
+                                // 导入/手写的 .sbox 都落在这里。之前引擎通了但**人看不到**任何东西。
+                                text = { Text("脚本匣", fontSize = 14.sp) },
+                                onClick = { moreMenuOpen = false; boxOpen = true },
+                                leadingIcon = { MenuIcon(Icons.Rounded.Code) },
+                            )
+                            DropdownMenuItem(
                                 text = { Text("ADB 调试", fontSize = 14.sp) },
                                 onClick = { openLayer("adb") },
                                 leadingIcon = { MenuIcon(Icons.Rounded.BugReport) },
@@ -480,34 +510,41 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
                             //    · 悬浮宠物设置 → 设置 → 悬浮宠物与语音（同一页，顶栏 ⋮ 不再重复开）。
                             DropdownMenuItem(
                                 text = { Text("终端", fontSize = 14.sp) },
-                                onClick = { menuOpen = false; onOpenTerminal() },
+                                onClick = { moreMenuOpen = false; onOpenTerminal() },
                                 leadingIcon = { MenuIcon(Icons.Rounded.Terminal) },
                             )
                             DropdownMenuItem(
                                 // 内置浏览器：与"终端里的 w3m/curl"完全无关，是真正的图形内核
                                 // 浏览器（系统 WebView），AI 也能通过 browser 工具驱动它。
                                 text = { Text("浏览器", fontSize = 14.sp) },
-                                onClick = { menuOpen = false; onOpenBrowser() },
+                                onClick = { moreMenuOpen = false; onOpenBrowser() },
                                 leadingIcon = { MenuIcon(Icons.Rounded.Language) },
                             )
                             DropdownMenuItem(
                                 // 定时任务：到点提醒 + 到点让 AI 干活（schedule_task 工具的界面入口）
                                 text = { Text("定时任务", fontSize = 14.sp) },
-                                onClick = { menuOpen = false; onOpenSchedule() },
+                                onClick = { moreMenuOpen = false; onOpenSchedule() },
                                 leadingIcon = { MenuIcon(Icons.Rounded.Alarm) },
                             )
                             DropdownMenuItem(
                                 // 工作流：多节点图（wf_create / wf_trigger 的界面入口）
                                 text = { Text("工作流", fontSize = 14.sp) },
-                                onClick = { menuOpen = false; onOpenWorkflow() },
+                                onClick = { moreMenuOpen = false; onOpenWorkflow() },
                                 leadingIcon = { MenuIcon(Icons.Rounded.Schema) },
                             )
                             DropdownMenuItem(
                                 // 工具箱：工具包运行器（KaleidoBox）。插件 = 一个 App，
                                 // 装进来的工具包既能在这一页打开用，也作为 AI 工具被直接调用。
                                 text = { Text("工具箱", fontSize = 14.sp) },
-                                onClick = { menuOpen = false; onOpenKaleido() },
+                                onClick = { moreMenuOpen = false; onOpenKaleido() },
                                 leadingIcon = { MenuIcon(Icons.Rounded.Widgets) },
+                            )
+                            DropdownMenuItem(
+                                // 官方插件桌面：只收 Seltran 同签名 APK，图标桌面式入口。
+                                // 与上面的「工具箱」是两套插件模式，互不替代。
+                                text = { Text("官方插件桌面", fontSize = 14.sp) },
+                                onClick = { moreMenuOpen = false; onOpenOfficial() },
+                                leadingIcon = { MenuIcon(Icons.Rounded.Apps) },
                             )
                             DropdownMenuItem(
                                 // 与「终端」并列但语义不同：终端是 Alpine 文件环境，
@@ -515,7 +552,7 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
                                 // 🔴 旧版这里是两个 emoji（⌨ / ⚙）：emoji 是彩色字形，
                                 //    在单色线性图标中间会显得"混进了两个贴纸"，也跟字号无关地飘。
                                 text = { Text("SeltranShell", fontSize = 14.sp) },
-                                onClick = { menuOpen = false; onOpenSeltranShell() },
+                                onClick = { moreMenuOpen = false; onOpenSeltranShell() },
                                 leadingIcon = { MenuIcon(Icons.Rounded.Memory) },
                             )
                         }
@@ -702,9 +739,19 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
             context = context,
             vm = vm,
             config = vm.config,
-            onClose = { showAppSettings = false },
+            onClose = {
+                showAppSettings = false
+                // 从 ⋮ 菜单进来的 → 回到对话页并把菜单重新摊开；从侧栏齿轮进来的 → 就停在对话页
+                if (settingsLayer != null) moreMenuOpen = true
+                settingsLayer = null
+            },
             startLayer = settingsLayer,
         )
+    }
+
+    // 脚本匣管理面板
+    if (boxOpen) {
+        SeltranBoxSheet(onClose = { boxOpen = false })
     }
 
     // 灵魂注入：底部弹层（选卡开新对话）+ 全屏编辑器
@@ -874,7 +921,7 @@ private fun ConversationDrawer(
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             if (activeSoulName != null) {
                 Spacer(Modifier.width(6.dp))
-                Surface(shape = RoundedCornerShape(20.dp), color = AccentSoft) {
+                Surface(shape = RoundedCornerShape(24.dp), color = AccentSoft) {
                     Text("灵魂 · $activeSoulName", fontSize = 10.sp, color = AccentInk,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.widthIn(max = 96.dp).padding(horizontal = 8.dp, vertical = 3.dp))
@@ -1339,10 +1386,16 @@ private fun ChatArea(vm: ChatViewModel, modifier: Modifier = Modifier, onEdit: (
                 },
                 shape = androidx.compose.foundation.shape.CircleShape,
                 color = Card, shadowElevation = 4.dp, border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 10.dp).size(38.dp)
+                // 右下角，不再压在最后一条消息文字上（旧版 BottomCenter 正好盖住正文）。
+                modifier = Modifier.align(Alignment.BottomEnd).padding(bottom = 10.dp, end = 10.dp).size(38.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Text("↓", color = AccentInk, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    androidx.compose.material3.Icon(
+                        Icons.Rounded.ArrowDownward,
+                        contentDescription = "回到最新消息",
+                        modifier = Modifier.size(20.dp),
+                        tint = AccentInk,
+                    )
                 }
             }
         }
@@ -1497,7 +1550,7 @@ private fun SuggestionCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(16.dp)
     val tint = suggestionTint(s.tag)
     Column(
         modifier
@@ -1583,6 +1636,8 @@ private fun ComposerBar(
     LaunchedEffect(prefill) {
         prefill?.let { text = it; vm.composerPrefill.value = null }
     }
+    // 运行中引导：AI 还在跑时发出的内容先挂在这儿，不直接进对话
+    val steer by vm.steerPending
     // 统一附件列表：图片/视频/文档/音频都走 Attachment，发送时一次性交给 VM。
     var pending by remember { mutableStateOf<List<com.seltran.data.Attachment>>(emptyList()) }
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -1641,6 +1696,24 @@ private fun ComposerBar(
     }
 
     fun doSend() {
+        // 🔴 AI 还在跑 → 这次"发送"不是新消息，而是挂一张引导卡到输入框上方。
+        //    再点卡片才插进本轮；不点则本轮结束后自动按普通消息发出。
+        // 🔴 判据是 streaming||busy，不是只看 streaming：收尾阶段 streaming 先翻 false，
+        //    但那几十毫秒里这一轮并没结束。只看 streaming 会让话在这一瞬间被直发出去 ——
+        //    用户 2026-12-13 报的正是这个：「我还没另点发送引导按钮他就自动发送了」。
+        if (vm.streaming || vm.busy) {
+            val qimgs = pending.filter { it.type == "image" && it.base64 != null }.map { it.base64!! }
+            val qbody = (text.trim() + "\n\n" + pending.filter { it.type != "image" }
+                .mapNotNull { it.text }.joinToString("\n\n")).trim()
+            if (vm.queueSteer(qbody.ifBlank { "请看附件" }, qimgs, pending)) {
+                text = ""; pending = emptyList()
+                return
+            }
+            // 🔴 绝不 fall-through 到下面的普通发送（上一版就是这么干的，等于替用户按了发送）。
+            //    话原样留在输入框里，只提示 —— 用户再点一次就是下一轮的新消息。
+            vm.showToast("这一轮刚落幕，稍等一拍再点发送")
+            return
+        }
         // 搜索来源选「内置浏览器」时，发送 = 把这句话当搜索词直接丢进内置浏览器。
         // 这条能力以前挂在输入栏那个额外的放大镜键上（和来源钮并排，看着就是重复图标，
         // 2026-12-08 用户裁定删掉），现在合并到发送键：来源决定去向，图标只留一个。
@@ -1676,6 +1749,32 @@ private fun ComposerBar(
             .then(if (longForm) Modifier.fillMaxHeight() else Modifier)
             .padding(horizontal = 14.dp, vertical = if (longForm) 8.dp else 3.dp)
     ) {
+            // ── 运行中的引导（待发卡）────────────────────────────────
+            // 不是消息气泡：用户还能改主意（立即插入 / 丢弃），AI 也没被打断。
+            val steerNow = steer
+            if (steerNow != null) {
+                // 🔴 2026-12-14 用户第二轮裁定（配图）：这张卡必须是「图标 + 内容」，
+                //    并且**挂在输入框外面、上方**，不是塞进输入框里。
+                //    右侧三个图标各管一件事：↵ 插入本轮 / ✎ 拿回输入框改 / 🗑 丢弃。
+                //    旧版整行都是字（圆点 +「引导待发」+ 截断内容 +「立即插入 ›」+「×」），
+                //    读起来像一条说明，不像能点的东西。
+                SteerPendingCard(
+                    draft = steerNow,
+                    onInject = { vm.injectSteerNow() },
+                    // ✎：把这段原样拿回输入框接着改（附件一起回），卡立刻收起
+                    onEdit = {
+                        text = steerNow.text
+                        // 附件一起回输入栏；已经在框里的排后面，不覆盖用户手上那份
+                        if (steerNow.attachments.isNotEmpty()) {
+                            pending = steerNow.attachments + pending
+                        }
+                        vm.discardSteer()
+                    },
+                    onDiscard = { vm.discardSteer() },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+            }
             // 🔴 长文编辑入口已从「输入框上方独占一行」移到**发送按钮上方**（2026-12-07
             //    用户裁定）：旧版这一行把输入框顶下去、上面还留一大片空白（截图红圈）。
             //    现在输入框上方只剩引用/工具 chips（有内容才出现），常态只保留输入框本体；
@@ -1692,7 +1791,7 @@ private fun ComposerBar(
                     quotes.forEach { q ->
                         Surface(
                             shape = RoundedCornerShape(8.dp), color = AccentSoft,
-                            modifier = Modifier.clickable { vm.removeQuote(q.id) },
+                            modifier = Modifier.pressableOn { vm.removeQuote(q.id) },
                         ) {
                             Row(Modifier.padding(horizontal = 7.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text(
@@ -1705,7 +1804,7 @@ private fun ComposerBar(
                         }
                     }
                     Text("清空", fontSize = 10.5.sp, color = Ink3,
-                        modifier = Modifier.clickable { vm.clearQuotes() })
+                        modifier = Modifier.pressableOn { vm.clearQuotes() })
                 }
             }
             // 已选定向工具胶囊（对标 LobeChat：选中工具显示在输入框上方，随请求生效）
@@ -1731,7 +1830,7 @@ private fun ComposerBar(
                     Text(if (n > 0) "本轮 $n 个工具" else "本轮 0 个工具", fontSize = 10.sp,
                         color = if (n > 0) Ink4 else Err)
                     Text("清除", fontSize = 11.sp, color = AccentInk,
-                        modifier = Modifier.clickable { vm.setEnabledTools(emptyList()) })
+                        modifier = Modifier.pressableOn { vm.setEnabledTools(emptyList()) })
                 }
             }
             // 🔴 未聚焦时**完全无描边**。
@@ -1843,16 +1942,12 @@ private fun ComposerBar(
                             ModelPickerBar(vm = vm, onClick = { showModelPicker = true }, context = context, compact = compact)
                             // ── 附件「+」：与其它控件同规格（旧版是深色实底，最扎眼的一处）──
                             Box {
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp), color = Paper3,
-                                    modifier = Modifier.size(30.dp)
-                                        .pressable({ showAttachMenu = true }, context),
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(Icons.Rounded.Add, "添加附件", tint = Ink2,
-                                            modifier = Modifier.size(17.dp))
-                                    }
-                                }
+                                // 与右侧所有键同一块玻璃（旧版这里是实心 Paper3 小方块）
+                                ComposerKey(
+                                    icon = Icons.Rounded.Add,
+                                    label = "添加附件",
+                                    onClick = { showAttachMenu = true },
+                                )
                                 androidx.compose.material3.DropdownMenu(
                                     expanded = showAttachMenu,
                                     onDismissRequest = { showAttachMenu = false },
@@ -1902,66 +1997,30 @@ private fun ComposerBar(
                                 { showContextSheet = true }, context, compact,
                             )
                             // ── 工作区 ──
-                            Surface(
-                                shape = RoundedCornerShape(10.dp), color = Paper3,
-                                modifier = Modifier.height(30.dp)
-                                    .pressable({ showWorkspace = true }, context),
-                            ) {
-                                Row(
-                                    // 工作区是「这两个」里的右边那个：内距收到 6dp，
-                                    // 和上下文图标共享同一条基线，不再各自 8dp 撑开。
-                                    Modifier.padding(horizontal = 6.dp).fillMaxHeight(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Icon(Icons.Rounded.Folder, null, Modifier.size(13.dp), tint = Ink3)
-                                    if (!compact) {
-                                        Spacer(Modifier.width(4.dp))
-                                        Text(
-                                            remember(wsTick) { com.seltran.data.WorkspaceManager.displayName(context) },
-                                            fontSize = 11.sp, color = Ink2, maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            // 48dp：够放「工作区」三字与常见文件夹名，不把整行顶宽
-                                            modifier = Modifier.widthIn(max = 48.dp),
-                                        )
-                                    }
-                                }
-                            }
+                            ComposerPill(
+                                icon = Icons.Rounded.Folder,
+                                label = if (compact) null
+                                else remember(wsTick) { com.seltran.data.WorkspaceManager.displayName(context) },
+                                textMaxWidth = 48.dp,
+                                onClick = { showWorkspace = true },
+                            )
                             // ── 搜索来源：查资料用什么（网页搜索 / 内置浏览器 / 不搜索）──
                             // 选「内置浏览器」时，搜索键直接把词送进内置浏览器（还能设为系统默认浏览器）；
                             // 选「网页搜索」时走 web_search 工具，回复末尾出可点的来源胶囊。
                             var showSearchSource by remember { mutableStateOf(false) }
                             Box {
                                 val srcOn = com.seltran.data.SearchSource.current != com.seltran.data.SearchSource.OFF
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (srcOn) AccentSoft else Paper3,
-                                    modifier = Modifier.height(30.dp)
-                                        .pressable({ showSearchSource = true }, context),
-                                ) {
-                                    Row(
-                                        Modifier.padding(horizontal = 8.dp).fillMaxHeight(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Icon(
-                                            when (com.seltran.data.SearchSource.current) {
-                                                com.seltran.data.SearchSource.BROWSER -> Icons.Rounded.Language
-                                                com.seltran.data.SearchSource.OFF -> Icons.Rounded.Stop
-                                                else -> Icons.Rounded.Search
-                                            },
-                                            "搜索来源", Modifier.size(13.dp),
-                                            tint = if (srcOn) Accent else Ink3,
-                                        )
-                                        if (!compact) {
-                                            Spacer(Modifier.width(4.dp))
-                                            Text(
-                                                com.seltran.data.SearchSource.shortLabel(),
-                                                fontSize = 11.sp, color = Ink2, maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.widthIn(max = 52.dp),
-                                            )
-                                        }
-                                    }
-                                }
+                                ComposerPill(
+                                    icon = when (com.seltran.data.SearchSource.current) {
+                                        com.seltran.data.SearchSource.BROWSER -> Icons.Rounded.Language
+                                        com.seltran.data.SearchSource.OFF -> Icons.Rounded.Stop
+                                        else -> Icons.Rounded.Search
+                                    },
+                                    label = if (compact) null else com.seltran.data.SearchSource.shortLabel(),
+                                    active = srcOn,
+                                    textMaxWidth = 52.dp,
+                                    onClick = { showSearchSource = true },
+                                )
                                 DropdownMenu(expanded = showSearchSource, onDismissRequest = { showSearchSource = false }) {
                                     listOf(
                                         Triple(com.seltran.data.SearchSource.WEB, "网页搜索", "web_search 工具 · 回复末尾出来源胶囊"),
@@ -1999,43 +2058,33 @@ private fun ComposerBar(
                             // 结果：输入栏只剩一个来源钮 + 发送键，不再有第二个放大镜。
                             // ── 工具选择器：勾选本对话暴露给 AI 的工具 ──
                             val toolsOn = vm.current?.enabledTools.orEmpty().isNotEmpty()
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (toolsOn) AccentSoft else Paper3,
-                                modifier = Modifier.size(30.dp)
-                                    .pressable({ showToolPicker = true }, context),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        Icons.Rounded.Handyman, "选择工具",
-                                        tint = if (toolsOn) Accent else Ink2,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
+                            ComposerKey(
+                                icon = Icons.Rounded.Handyman,
+                                label = "选择工具",
+                                active = toolsOn,
+                                onClick = { showToolPicker = true },
+                            )
                             // 发送键：宽屏在输入框右侧（垂直居中于整块内容）；
                             // 窄屏外层放不下，挪到底栏这一行行尾。
                             if (narrow) {
                                 // 窄卡片（侧栏推开）时右侧操作列不显示，长文/收起按钮补在底栏行
                                 // 同一槽位两态切换（展开态也得能收回来）。
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (longForm) AccentSoft else Paper3,
-                                    modifier = Modifier.size(30.dp).pressable({
-                                        hapticTick(context); onExpandedChange(!longForm)
-                                    }, context),
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            if (longForm) Icons.Rounded.UnfoldLess else Icons.Rounded.Edit,
-                                            if (longForm) "收起" else "长文",
-                                            Modifier.size(15.dp),
-                                            tint = if (longForm) AccentInk else Ink2,
-                                        )
-                                    }
-                                }
+                                ComposerKey(
+                                    icon = if (longForm) Icons.Rounded.UnfoldLess else Icons.Rounded.Edit,
+                                    label = if (longForm) "收起" else "长文",
+                                    active = longForm,
+                                    activeTint = AccentInk,
+                                    onClick = { onExpandedChange(!longForm) },
+                                )
                                 Spacer(Modifier.width(2.dp))
-                                SendButton(vm, text.isNotBlank() || pending.isNotEmpty(), { doSend() }, context, 34.dp)
+                                // 🔴 2026-12-13 用户看真机后裁定：「你另外加这个打断按钮干什么」。
+                                //    上一版在生成中把停止降级成一枚 26dp 小键排在发送键旁边 ——
+                                //    屏幕上出现两颗键（一颗方块、一颗纸飞机），用户认为那就是多余。
+                                //    现在**不存在**这颗键：生成中只要有草稿，这颗就是发送；
+                                //    要打断本轮 → 长按它（见 SendButton 的 onLongClick）。
+                                val draftNarrow = text.isNotBlank() || pending.isNotEmpty()
+                                SendButton(vm, draftNarrow, { doSend() }, context, 34.dp,
+                                    forceSend = (vm.streaming || vm.busy) && draftNarrow)
                             }
                         }
                     }
@@ -2057,7 +2106,7 @@ private fun ComposerBar(
                     // 🔴 只留图标（用户裁定 2026-12-07：删掉"长文/收起"文字）；展开态图标用
                     //    UnfoldLess（两箭头向内聚拢 = 收起语义），不是 ✕（✕ 像删除/关闭）。
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(12.dp),
                         color = if (longForm) AccentSoft else Paper3,
                         modifier = Modifier.size(30.dp).pressable({
                             hapticTick(context)
@@ -2073,8 +2122,16 @@ private fun ComposerBar(
                             )
                         }
                     }
+                    // 🔴 2026-12-13 用户裁定（两轮）：
+                    //    ① 「输入文字发送按钮重新出现发送按钮，不是另加引导发送按钮」——
+                    //       生成中只要有草稿，主键自己变回发送（按下去 = 挂成待发引导）。
+                    //    ② 「你另外加这个打断按钮干什么」——
+                    //       上一版把停止降级成一枚小键排在主键上方，用户看真机后否掉：
+                    //       屏幕上只该有一颗键。所以这颗小键**整颗删除**，打断收进主键长按。
+                    val draftWide = text.isNotBlank() || pending.isNotEmpty()
                     // ── 发送 / 停止：40dp（用户要「小一点点」，44→40 只缩 4dp）──
-                    SendButton(vm, text.isNotBlank() || pending.isNotEmpty(), { doSend() }, context, 40.dp)
+                    SendButton(vm, draftWide, { doSend() }, context, 40.dp,
+                        forceSend = (vm.streaming || vm.busy) && draftWide)
                 }
                 }
             }
@@ -2093,42 +2150,104 @@ private fun SendButton(
     doSend: () -> Unit,
     context: android.content.Context,
     size: androidx.compose.ui.unit.Dp,
+    // 🔴 2026-12-13 用户裁定（两轮叠加的最终形态）：
+    //    ① 「输入文字发送按钮重新出现，不是另加引导发送按钮」——生成中只要有草稿，主键仍是发送；
+    //    ② 「你另外加这个打断按钮干什么」——为承接 ① 而额外画的那枚停止小键被否掉，整颗删除。
+    //    于是这颗键回到**两态**：停止（生成中 · 手上没东西）、发送（空闲 / 生成中 · 有草稿）。
+    //    第二态里"打断本轮"的出口收进**长按**，屏幕上不再出现第二颗按钮。
+    forceSend: Boolean = false,
 ) {
-    if (vm.streaming) {
-        Surface(
-            shape = CircleShape, color = Paper3,
-            border = androidx.compose.foundation.BorderStroke(1.dp, Line),
-            modifier = Modifier.size(size).pressable({ vm.stop() }, context),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(Icons.Rounded.Stop, "停止", tint = Ink, modifier = Modifier.size(size * 0.45f))
-            }
+    val reduced = remember(context) { com.seltran.ui.theme.isReducedMotion(context) }
+    // 这一颗键现在**是不是停止键**：在生成，且没有要补的话。
+    val stopping = vm.streaming && !forceSend
+
+    // 状态光：可发送时外圈缓慢呼吸（2200ms 一来一回），停止态则是更快的红环脉冲。
+    // 旧版只有「灰底 → 墨底」一次颜色跳变，静止时整颗键是死的，用户看不出它活着。
+    val alive = (vm.streaming || canSend) && !reduced
+    val phase = if (alive) {
+        androidx.compose.animation.core.rememberInfiniteTransition(label = "sendHalo")
+            .animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                    animation = androidx.compose.animation.core.tween(
+                        durationMillis = if (stopping) 1100 else 2200,
+                        easing = androidx.compose.animation.core.FastOutSlowInEasing,
+                    ),
+                    repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+                ),
+                label = "haloPhase",
+            ).value
+    } else 0f
+
+    Box(Modifier.size(size + 8.dp), contentAlignment = Alignment.Center) {
+        // 外圈光环：从按钮边缘往外扩 4dp，透明度随呼吸走
+        if (phase > 0.01f) {
+            val haloDp = size + 4.dp + 2.dp * phase
+            Box(
+                Modifier
+                    .size(haloDp)
+                    .drawBehind {
+                        drawCircle(
+                            color = if (stopping) {
+                                Err.copy(alpha = 0.10f + 0.16f * phase)
+                            } else {
+                                Accent.copy(alpha = 0.08f + 0.13f * phase)
+                            },
+                            radius = haloDp.toPx() * 0.5f,
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                width = 1.4.dp.toPx(),
+                            ),
+                        )
+                    }
+            )
         }
-    } else {
-        val sendBg by androidx.compose.animation.animateColorAsState(
-            targetValue = if (canSend) Accent else Paper3,
-            animationSpec = androidx.compose.animation.core.tween(180),
-            label = "sendBg",
-        )
-        val sendFg by androidx.compose.animation.animateColorAsState(
-            targetValue = if (canSend) OnAccent else Ink4,
-            animationSpec = androidx.compose.animation.core.tween(180),
-            label = "sendFg",
-        )
-        Surface(
-            shape = CircleShape,
-            color = sendBg,
-            border = androidx.compose.foundation.BorderStroke(
-                1.dp, if (canSend) androidx.compose.ui.graphics.Color.Transparent else Line,
-            ),
-            modifier = Modifier.size(size).pressable({ doSend() }, context, enabled = canSend),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    Icons.AutoMirrored.Rounded.Send, "发送",
-                    tint = sendFg,
-                    modifier = Modifier.size(size * 0.48f),
-                )
+        if (stopping) {
+            Surface(
+                shape = CircleShape, color = Paper3,
+                border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+                modifier = Modifier.size(size).pressable({ vm.stop() }, context),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Stop, "停止", tint = Ink, modifier = Modifier.size(size * 0.45f))
+                }
+            }
+        } else {
+            val sendBg by androidx.compose.animation.animateColorAsState(
+                targetValue = if (canSend) Accent else Paper3,
+                animationSpec = androidx.compose.animation.core.tween(180),
+                label = "sendBg",
+            )
+            val sendFg by androidx.compose.animation.animateColorAsState(
+                targetValue = if (canSend) OnAccent else Ink4,
+                animationSpec = androidx.compose.animation.core.tween(180),
+                label = "sendFg",
+            )
+            Surface(
+                shape = CircleShape,
+                color = sendBg,
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp, if (canSend) androidx.compose.ui.graphics.Color.Transparent else Line,
+                ),
+                // 发送键用「水滴张力」按压：体积守恒拉长变扁 + 欠阻尼回弹，核心动作给手感。
+                // forceSend 时这颗键表面是发送、长按是打断 —— 两件事一个热区，视觉上仍只有一颗键。
+                modifier = Modifier.size(size).dropletPress(
+                    onClick = { doSend() },
+                    context = context,
+                    enabled = canSend,
+                    onLongClick = if (forceSend) {
+                        { vm.stop() }
+                    } else null,
+                ),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.Send, "发送",
+                        tint = sendFg,
+                        // 图标随容器一起呼吸：可发送时 1.00 ↔ 1.05，静止时锁死 1
+                        modifier = Modifier.size(size * 0.48f),
+                    )
+                }
             }
         }
     }
@@ -2146,7 +2265,12 @@ private fun SendButton(
  */
 @Composable
 private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
-    val all = remember { vm.allSources() }
+    // 🔴 来源列表必须能就地刷新：MCP 在选择器里点「连接」握手成功后，
+    //    旧的 remember 快照还是未连接 —— 用户会以为连接没生效，退出重进才看到。
+    var sourceTick by remember { mutableIntStateOf(0) }
+    val all by remember(sourceTick) { mutableStateOf(vm.allSources()) }
+    val appCtx = androidx.compose.ui.platform.LocalContext.current
+    val pickerScope = rememberCoroutineScope()
     var cat by remember { mutableStateOf<String?>(null) }        // null = 分类概览
     var q by remember { mutableStateOf("") }
     val selected = remember { mutableStateListOf<String>().apply { addAll(vm.current?.enabledTools.orEmpty()) } }
@@ -2165,6 +2289,7 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
         if (subPage == null) {
             skills = vm.allSkills()
             skillSel = vm.current?.selectedSkills.orEmpty().toSet()
+            sourceTick++   // 连接器商店里刚连上的服务，回到选择器立刻显示为可勾选
         }
     }
 
@@ -2331,7 +2456,33 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
                                                 }, scale = 0.94f))
                                         }
                                     }
-                                    items(list.size, key = { i -> list[i].id }) { i -> SourceRow(vm, list[i], selected) }
+                                    items(list.size, key = { i -> list[i].id }) { i ->
+                                        val src = list[i]
+                                        SourceRow(vm, src, selected) {
+                                            // 未连接的分源不是"死条目"：点它就地连接。
+                                            // 连接器 → 打开内置商店（OAuth / Token 流程都在里面）；
+                                            // MCP → 后台重新握手（补工具表），成功后本页立刻刷新。
+                                            if (src.id.startsWith("mcp_")) {
+                                                val sid = src.id.removePrefix("mcp_")
+                                                pickerScope.launch {
+                                                    val err = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                        val c = com.seltran.net.McpManager.loadAll(appCtx)
+                                                            .firstOrNull { it.id == sid }
+                                                        if (c == null) "该 MCP 服务器已不存在，点上方「＋ 添加 MCP 服务器」重建"
+                                                        else com.seltran.net.McpManager.refresh(appCtx, c)
+                                                    }
+                                                    if (err.isBlank()) {
+                                                        vm.showToast("「${src.name}」已连接，工具已下发")
+                                                    } else {
+                                                        vm.showToast("「${src.name}」连接失败：${err.take(60)}")
+                                                    }
+                                                    sourceTick++
+                                                }
+                                            } else {
+                                                subPage = "connectors"
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             item { Spacer(Modifier.height(10.dp)) }
@@ -2367,7 +2518,7 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
                 }
                 Button(
                     onClick = { vm.setEnabledTools(selected.toList()); onDismiss() },
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(12.dp),
                 ) { Text("完成", fontSize = 13.sp) }
             }
         }
@@ -2393,7 +2544,7 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
                 }) {
                 androidx.compose.material3.Surface(
                     Modifier.fillMaxWidth().fillMaxHeight(0.92f),
-                    shape = RoundedCornerShape(14.dp), color = Paper,
+                    shape = RoundedCornerShape(16.dp), color = Paper,
                 ) {
                     // 🔴 这里必须是技能市场（可下载），不是本地库管理页。
                     //    旧实现跳 SeltranSkillsScreen —— 那页只有导入/编辑，没有远端目录，
@@ -2409,7 +2560,7 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
                 }) {
                 androidx.compose.material3.Surface(
                     Modifier.fillMaxWidth().fillMaxHeight(0.92f),
-                    shape = RoundedCornerShape(14.dp), color = Paper,
+                    shape = RoundedCornerShape(16.dp), color = Paper,
                 ) {
                     com.seltran.ui.screens.ConnectorStoreScreen(
                         onClose = { subPage = null }, embedded = true,
@@ -2512,24 +2663,25 @@ private fun SourceRow(
     vm: ChatViewModel,
     s: com.seltran.net.ToolCatalog.SourceInfo,
     selected: MutableList<String>,
+    onConnect: () -> Unit,
 ) {
     val on = s.id in selected && s.ready
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = if (on) AccentSoft else Paper2,
         border = androidx.compose.foundation.BorderStroke(if (on) 1.5.dp else 1.dp, if (on) Accent else Line),
-        modifier = Modifier.fillMaxWidth().clickable {
+        modifier = Modifier.fillMaxWidth().pressableOn {
             when {
                 on -> { selected.remove(s.id); vm.setEnabledTools(selected.toList()) }
                 s.ready -> { selected.add(s.id); vm.setEnabledTools(selected.toList()) }
-                else -> vm.showToast("「" + s.name + "」还不可用：" + s.detail)
+                else -> onConnect()   // 不再只弹一句"不可用"就完了
             }
         },
     ) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.size(32.dp).background(
-                    if (on) AccentSoft else Paper2, RoundedCornerShape(9.dp)
+                    if (on) AccentSoft else Paper2, RoundedCornerShape(8.dp)
                 ),
                 contentAlignment = Alignment.Center,
             ) {
@@ -2546,10 +2698,18 @@ private fun SourceRow(
                     color = if (s.ready) Ink else Ink4, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    if (s.ready) s.count.toString() + " 个工具 · " + s.detail.take(44) else s.detail.take(64),
+                    if (s.ready) s.count.toString() + " 个工具 · " + s.detail.take(44)
+                    else s.detail.take(56) + "  ·  点这行去连接",
                     fontSize = 10.sp,
                     color = if (s.ready) Ink4 else Err.copy(alpha = 0.85f),
                     maxLines = 2, lineHeight = 13.sp,
+                )
+            }
+            if (!s.ready) {
+                Text(
+                    "连接 ›", fontSize = 11.sp, fontWeight = FontWeight.Medium,
+                    color = AccentInk,
+                    modifier = Modifier.pressableOn(onClick = onConnect, scale = 0.94f).padding(horizontal = 4.dp, vertical = 4.dp),
                 )
             }
             Box(
@@ -2566,7 +2726,7 @@ private fun SourceRow(
 @Composable
 private fun AttachmentChip(a: com.seltran.data.Attachment, onRemove: () -> Unit) {
     Box {
-        Surface(shape = RoundedCornerShape(10.dp), color = Paper3) {
+        FrostCard(radius = 12.dp, ) {
             when (a.type) {
                 "image" -> {
                     if (a.base64 != null) {
@@ -2588,7 +2748,7 @@ private fun AttachmentChip(a: com.seltran.data.Attachment, onRemove: () -> Unit)
             }
         }
         Surface(shape = androidx.compose.foundation.shape.CircleShape, color = Ink,
-            modifier = Modifier.align(Alignment.TopEnd).padding(3.dp).size(18.dp).clickable { onRemove() }
+            modifier = Modifier.align(Alignment.TopEnd).padding(3.dp).size(18.dp).pressableOn { onRemove() }
         ) { Text("×", color = Paper, fontSize = 11.sp, modifier = Modifier.padding(2.dp),
             textAlign = androidx.compose.ui.text.style.TextAlign.Center) }
     }
@@ -2619,20 +2779,19 @@ private fun WorkspaceSheet(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("工作区", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Ink)
                 Spacer(Modifier.weight(1f))
-                Text("完成", fontSize = 13.sp, color = AccentInk, modifier = Modifier.clickable { onDismiss() })
+                Text("完成", fontSize = 13.sp, color = AccentInk, modifier = Modifier.pressableOn { onDismiss() })
             }
             Text(
                 "AI 产出的文件（报告/笔记/代码/截图）都写进这里；workspace 工具的 list / read / write / mkdir / delete 也以此目录为根。",
                 fontSize = 12.sp, color = Ink3, lineHeight = 17.sp, modifier = Modifier.padding(top = 6.dp),
             )
             Spacer(Modifier.height(14.dp))
-            Surface(
-                Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = Paper2,
-                border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
-            ) {
+            FrostCard(
+                Modifier.fillMaxWidth(), radius = 12.dp, 
+                ) {
                 Row(Modifier.padding(15.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(
-                        Modifier.size(42.dp).background(AccentSoft, RoundedCornerShape(11.dp)),
+                        Modifier.size(42.dp).background(AccentSoft, RoundedCornerShape(12.dp)),
                         contentAlignment = Alignment.Center,
                     ) { Text("📁", fontSize = 18.sp) }
                     Spacer(Modifier.width(13.dp))
@@ -2678,3 +2837,770 @@ fun decodeBase64Bitmap(base64: String): android.graphics.Bitmap = runCatching {
     val bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
     android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
 }.getOrDefault(android.graphics.Bitmap.createBitmap(1, 1, android.graphics.Bitmap.Config.ARGB_8888))
+
+
+/**
+ * 顶栏侧栏开关（2026-12-13 按用户反馈重做）。
+ *
+ * ## 旧版为什么「缺少物理反馈与动效交互」
+ * 它是 M3 `IconButton`：48dp 槽位里塞一枚 22dp 图标。按下去只有一圈 ripple ——
+ * ripple 是"液面"语义，在这套磨砂玻璃里本来就是错的手感；更关键的是**图标本体纹丝不动**，
+ * 手指按住时没有任何"被压住"的回应，于是整颗按钮读起来是死的。
+ *
+ * ## 现在三件事各司其职（不叠加成"果冻"）
+ * ① 位移：按下 0.90 缩（70ms 落位），松手欠阻尼弹回一次过冲 → 固体被压/被放开的物理；
+ * ② 光：按下浮出一层极淡的衬托盘（Glass 系的 PressLayer / AccentSoft），松手 200ms 退掉。
+ *    门开着时留 45% 常亮 —— 用户一眼就知道"门是开的，点它能关"；
+ * ③ 图标：随门右移 1.6dp（门往右推，按钮跟着让一点）并换成 AccentInk。
+ *
+ * 触觉走统一三分法里的 `impact`（按下即震），与全 App 其它按钮同一条代码路径。
+ */
+@Composable
+private fun PanelToggleButton(open: Boolean, onToggle: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val reduced = remember(context) { isReducedMotion(context) }
+    val src = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+
+    // ── 液态形变：体积守恒 ────────────────────────────────────────
+    // 水不会被凭空变多：横向撑开 k，纵向必须 ÷√k，面积才基本不变。
+    // 松手用欠阻尼 spring 回到 1，会轻微过冲两下 —— 那是表面张力回弹，不是抖。
+    val stretchX by animateFloatAsState(
+        targetValue = if (pressed) 1.07f else 1f,
+        animationSpec = if (pressed) Motion.pressIn else Motion.respect(reduced, Motion.droplet),
+        label = "panelStretchX",
+    )
+    val stretchY = 1f / kotlin.math.sqrt(stretchX)
+    val iconScale by animateFloatAsState(
+        targetValue = if (pressed) 0.92f else 1f,
+        animationSpec = if (pressed) Motion.pressIn else Motion.respect(reduced, Motion.droplet),
+        label = "panelIconScale",
+    )
+
+    // ── 亮度：门开着时玻璃常亮 45%，按下压到满亮 ────────────────
+    val lit by animateFloatAsState(
+        targetValue = when {
+            pressed -> 1f
+            open -> 0.45f
+            else -> 0f
+        },
+        animationSpec = if (pressed) Motion.layerIn else Motion.layerOut,
+        label = "panelLit",
+    )
+
+    // ── 液滴涟漪：按下从圆心扩散一圈，alpha 随半径衰减 ──────────
+    val ripple = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(pressed) {
+        if (pressed) {
+            ripple.snapTo(0f)
+            ripple.animateTo(
+                1f,
+                androidx.compose.animation.core.tween(
+                    460, easing = androidx.compose.animation.core.LinearOutSlowInEasing,
+                ),
+            )
+        } else {
+            ripple.animateTo(0f, androidx.compose.animation.core.tween(180))
+        }
+    }
+
+    // ── 位移：门往右推，图标跟着让一点（欠阻尼落地，轻弹两下）──
+    val shift by animateDpAsState(
+        targetValue = when {
+            pressed -> 2.4.dp
+            open -> 1.6.dp
+            else -> 0.dp
+        },
+        animationSpec = if (reduced) androidx.compose.animation.core.snap()
+                        else spring(dampingRatio = 0.45f, stiffness = 480f),
+        label = "panelShift",
+    )
+    val tint by androidx.compose.animation.animateColorAsState(
+        targetValue = if (open || pressed) AccentInk else Ink2,
+        animationSpec = androidx.compose.animation.core.tween(160),
+        label = "panelTint",
+    )
+
+    // 玻璃层与图标**分开**：形变只作用在玻璃盘上，图标不跟着被压扁
+    // （否则按下时图标变成一条扁线，读起来像渲染错误）。
+    Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier
+                .size(40.dp)
+                .graphicsLayer {
+                    scaleX = stretchX
+                    scaleY = stretchY
+                }
+                .drawBehind {
+                    val r = size.minDimension * 0.5f
+                    val cx = size.width * 0.5f
+                    val cy = size.height * 0.5f
+                    val white = androidx.compose.ui.graphics.Color.White
+                    // 玻璃在光下的亮度：常态就已经是玻璃，不是"按了才浮出一块灰"
+                    val glass = 0.72f + 0.28f * lit
+                    // 强调色只在门开着/按下时往玻璃里渗一点，不超过 7%
+                    val ac = lit * 0.07f
+
+                    // ① 同色焦散接触影：玻璃坐在桌面上，底缘压出一道极柔的影
+                    //    不用 BlurMaskFilter（硬件画布上被忽略，退化成硬边），
+                    //    改画 4 圈逐层外扩、逐层变淡的圆。
+                    for (i in 4 downTo 1) {
+                        val out = 3.2.dp.toPx() * i / 4f
+                        drawCircle(
+                            color = androidx.compose.ui.graphics.Color(0xFF6B4F3C)
+                                .copy(alpha = 0.055f * glass * (1f - (i - 1) / 4f)),
+                            radius = r + out,
+                            center = androidx.compose.ui.geometry.Offset(cx, cy + 1.1.dp.toPx()),
+                        )
+                    }
+
+                    // ② 玻璃体：径向渐变。光从左上斜下来 —— 左上最亮、右下最薄
+                    drawCircle(
+                        brush = androidx.compose.ui.graphics.Brush.radialGradient(
+                            colors = listOf(
+                                white.copy(alpha = 0.66f * glass),
+                                white.copy(alpha = 0.30f * glass),
+                                androidx.compose.ui.graphics.Color(0xFFDCDEE2)
+                                    .copy(alpha = 0.26f * glass),
+                            ),
+                            center = androidx.compose.ui.geometry.Offset(
+                                size.width * 0.32f, size.height * 0.26f,
+                            ),
+                            radius = size.minDimension * 0.95f,
+                        ),
+                        radius = r,
+                        center = androidx.compose.ui.geometry.Offset(cx, cy),
+                    )
+
+                    // ②b 强调色渗入：门开着时玻璃带上这枚图标自己的颜色
+                    if (ac > 0.001f) {
+                        drawCircle(
+                            brush = androidx.compose.ui.graphics.Brush.radialGradient(
+                                colors = listOf(
+                                    Accent.copy(alpha = ac),
+                                    Accent.copy(alpha = ac * 0.35f),
+                                ),
+                                center = androidx.compose.ui.geometry.Offset(
+                                    size.width * 0.34f, size.height * 0.30f,
+                                ),
+                                radius = size.minDimension * 0.9f,
+                            ),
+                            radius = r,
+                            center = androidx.compose.ui.geometry.Offset(cx, cy),
+                        )
+                    }
+
+                    // ③ 内部折射带：顶部 45% 白色渐变（透镜上表面受光）＋ 底缘回折光。
+                    //    真玻璃厚度不均，少了这两条，灰度再准也只是一块圆片。
+                    drawCircle(
+                        brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.00f to white.copy(alpha = 0.34f * glass),
+                                0.45f to white.copy(alpha = 0.04f * glass),
+                                0.82f to androidx.compose.ui.graphics.Color.Transparent,
+                                1.00f to white.copy(alpha = 0.13f * glass),
+                            ),
+                            startY = cy - r,
+                            endY = cy + r,
+                        ),
+                        radius = r,
+                        center = androidx.compose.ui.geometry.Offset(cx, cy),
+                    )
+
+                    // ④ 镜面棱：内圈 0.9px，顶亮底暗（竖直线性渐变描边）。
+                    //    有亮线才读得出"这片玻璃有厚度"。
+                    drawCircle(
+                        brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                            colors = listOf(
+                                white.copy(alpha = 0.92f * glass),
+                                white.copy(alpha = 0.22f * glass),
+                                androidx.compose.ui.graphics.Color(0xFF9AA0A8)
+                                    .copy(alpha = 0.10f * glass),
+                            ),
+                            startY = cy - r,
+                            endY = cy + r,
+                        ),
+                        radius = r - 0.55.dp.toPx(),
+                        center = androidx.compose.ui.geometry.Offset(cx, cy),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(
+                            width = 0.9.dp.toPx(),
+                        ),
+                    )
+
+                    // ⑤ 液珠高光点：左上 10 点钟方向一枚小椭圆，三层递减 —— 是"点"不是"带"
+                    val hx = cx - r * 0.34f
+                    val hy = cy - r * 0.40f
+                    for (k in 3 downTo 1) {
+                        val kr = (1.6.dp.toPx() + 2.4.dp.toPx() * k / 3f)
+                        drawCircle(
+                            color = white.copy(alpha = 0.16f * glass / k.toFloat()),
+                            radius = kr,
+                            center = androidx.compose.ui.geometry.Offset(hx, hy),
+                        )
+                    }
+
+                    // ⑥ 外发丝描边：玻璃与背景的分界，必须细到像一道缝
+                    drawCircle(
+                        color = Line.copy(alpha = 0.42f + 0.28f * lit),
+                        radius = r - 0.2.dp.toPx(),
+                        center = androidx.compose.ui.geometry.Offset(cx, cy),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(
+                            width = 0.8.dp.toPx(),
+                        ),
+                    )
+
+                    // ⑦ 涟漪：按下从圆心炸开一圈，半径扩张、alpha 衰减
+                    if (ripple.value > 0.01f && ripple.value < 0.99f) {
+                        val t = ripple.value
+                        drawCircle(
+                            color = white.copy(alpha = 0.30f * (1f - t)),
+                            radius = r * (0.45f + 1.05f * t),
+                            center = androidx.compose.ui.geometry.Offset(cx, cy),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                width = (1.6f - 1.0f * t).dp.toPx(),
+                            ),
+                        )
+                    }
+
+                    // ⑧ 按压内阴影：底缘凹进去一点，读作"被指腹按下去了"
+                    if (lit > 0.55f) {
+                        drawArc(
+                            color = androidx.compose.ui.graphics.Color(0xFF6B4F3C)
+                                .copy(alpha = 0.10f * (lit - 0.55f) / 0.45f),
+                            startAngle = 40f,
+                            sweepAngle = 100f,
+                            useCenter = false,
+                            topLeft = androidx.compose.ui.geometry.Offset(
+                                cx - r + 0.5.dp.toPx(), cy - r + 0.5.dp.toPx(),
+                            ),
+                            size = androidx.compose.ui.geometry.Size(
+                                (r - 0.5.dp.toPx()) * 2f, (r - 0.5.dp.toPx()) * 2f,
+                            ),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                width = 2.2.dp.toPx(),
+                                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                            ),
+                        )
+                    }
+                }
+                .clip(CircleShape)
+                .clickable(interactionSource = src, indication = null) {
+                    Haptic.impact(context)
+                    onToggle()
+                },
+        )
+        // 侧栏图标：**字节级从仓库拷来的那份**（res/drawable/ic_panel_left.xml），
+        // 24 画布、外框 3…21 圆角 2、线宽 1.7、竖分割线 x=9，几何原封不动。
+        // 🔴 不用 Icons.Rounded.ViewSidebar：类名虽叫 view_sidebar，渲染出来是
+        //    「左侧实心大块 + 右侧三个小方块」——名字对 ≠ 形状对。
+        Icon(
+            painter = painterResource(R.drawable.ic_panel_left),
+            contentDescription = if (open) "收起对话列表" else "打开对话列表",
+            modifier = Modifier
+                .size(21.dp)
+                .graphicsLayer {
+                    translationX = shift.toPx()
+                    scaleX = iconScale
+                    scaleY = iconScale
+                },
+            tint = tint,
+        )
+    }
+}
+
+/**
+ * 输入框**外面、上方**的「待发引导」卡（2026-12-13 深夜第三版：液态玻璃 + 物理反馈）。
+ *
+ * ## 语义
+ * AI 还在跑时用户又打了一段话 → 不是新消息、也没打断它，先挂在这儿。
+ * 形态：`↳ 内容 ………… ↵ ✎ 🗑`
+ *   · ↵ 插入本轮（点卡片任意空白处也是同一动作，热区最大）
+ *   · ✎ 拿回输入框接着改（附件一起回去）
+ *   · 🗑 丢弃
+ * 都不点 → 本轮结束时按一条普通消息自动发出（逻辑在 ChatViewModel）。
+ * 🔴 它在 composer 的 Column 里、磨砂输入框那个 Box **之前**，所以永远在框外上方。
+ *
+ * ## 这一版改的是什么（为什么之前"没有玻璃感"）
+ * 真机截图（02:42）里这张卡是「白圆角矩形 + 一道深灰描边」。那不是玻璃，
+ * 那是在纸上画了一个框 —— 项目铁律：**整圈描边＝玻璃片的轮廓线，一眼两层**。
+ * 所以：
+ *  ① 删掉 0.5dp 深色描边。厚度改由「顶部刻痕 + 内圈镜面棱 + 底缘回折光」表达，
+ *     不用一根闭合线去勾边。
+ *  ② 玻璃体给三段**极窄**明度（受光面 / 本体 / 积光下沿，共差约 10 级）。
+ *     大跨度渐变会读成"一块受光的板"，窄跨度才读成"被磨亮的厚度"。
+ *  ③ 左端竖向折射高光：光打在胶囊的圆弧端头上 —— 圆度全靠这一道。
+ *  ④ 进场一道镜面高光自左掠过（Motion.specular），玻璃是"会反光的"，色块不会。
+ *
+ * ## 物理反馈（按下 / 松手是两个阶段，不叠成"果冻"）
+ *  · 按下 70ms 落位：整卡贴面下沉 0.4% + 4.5% 压暗 + 从**触点**起一圈涟漪
+ *    （460ms 扩散、alpha 随半径衰减、线宽收细）；
+ *  · 松手 Motion.droplet 欠阻尼回弹一次过冲 —— 玻璃被放开，不是被拨回去；
+ *  · 触觉 Haptic.impact，与全 App 其它按钮同一条代码路径。
+ */
+@Composable
+private fun SteerPendingCard(
+    draft: ChatViewModel.SteerDraft,
+    onInject: () -> Unit,
+    onEdit: () -> Unit,
+    onDiscard: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val reduced = remember(context) { isReducedMotion(context) }
+
+    // ── 进场：一面上浮落地（droplet），一面淡入，同时一道高光掠过 ──
+    val appear = remember { Animatable(0f) }
+    val rise = remember { Animatable(0f) }
+    val sheen = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        if (reduced) {
+            appear.snapTo(1f); rise.snapTo(1f); sheen.snapTo(1f)
+        } else {
+            rise.animateTo(1f, Motion.droplet)
+            appear.animateTo(1f, Motion.enter)
+            sheen.animateTo(1f, Motion.specular)
+        }
+    }
+
+    val src = remember { MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val dip by animateFloatAsState(
+        targetValue = if (pressed) 1f else 0f,
+        animationSpec = if (pressed) Motion.layerIn else Motion.layerOut,
+        label = "steerDip",
+    )
+
+    // 涟漪从**手指落下的地方**起波。恒久从圆心起波是装饰，从触点起波才是水。
+    val rippleAt = remember { mutableStateOf(Offset.Zero) }
+    LaunchedEffect(src) {
+        src.interactions.collect { ev ->
+            if (ev is PressInteraction.Press) {
+                val p = ev.pressPosition
+                if (p.x.isFinite() && p.y.isFinite()) rippleAt.value = p
+            }
+        }
+    }
+    val ripple = remember { Animatable(0f) }
+    LaunchedEffect(pressed) {
+        if (pressed) {
+            ripple.snapTo(0f)
+            ripple.animateTo(
+                1f,
+                androidx.compose.animation.core.tween(
+                    460, easing = androidx.compose.animation.core.LinearOutSlowInEasing,
+                ),
+            )
+        } else {
+            ripple.animateTo(0f, androidx.compose.animation.core.tween(180))
+        }
+    }
+
+    Box(
+        modifier
+            .graphicsLayer {
+                alpha = appear.value
+                translationY = (1f - rise.value) * 9.dp.toPx()
+                // 大面积不做体积守恒形变（那是小体量按钮的语言），只贴面下沉
+                val s = 1f - 0.008f * dip
+                scaleX = s
+                scaleY = s
+            }
+            .drawBehind {
+                drawSteerCardGlass(
+                    corner = Radius.row.toPx(),
+                    dip = dip,
+                    sheen = sheen.value,
+                    ripple = ripple.value,
+                    rippleAt = rippleAt.value,
+                )
+            }
+            .clip(RoundedCornerShape(Radius.row))
+            .clickable(interactionSource = src, indication = null) {
+                Haptic.impact(context)
+                onInject()
+            },
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 8.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // ↳ 挂起点：这枚小盘说明"这段挂在当前这一轮上，不是一条新消息"
+            Box(
+                Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(AccentSoft.copy(alpha = 0.55f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Rounded.SubdirectoryArrowLeft, null,
+                    Modifier.size(13.dp), tint = AccentInk,
+                )
+            }
+            Spacer(Modifier.width(9.dp))
+            Text(
+                draft.text.replace("\n", " ").trim(),
+                fontSize = 12.5.sp, lineHeight = 16.sp, color = Ink,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(6.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(1.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SteerAction(Icons.AutoMirrored.Rounded.KeyboardReturn, "插入本轮", primary = true, onClick = onInject)
+                SteerAction(Icons.Rounded.Edit, "拿回输入框改", onClick = onEdit)
+                SteerAction(Icons.Rounded.DeleteOutline, "丢弃这条引导", danger = true, onClick = onDiscard)
+            }
+        }
+    }
+}
+
+/**
+ * 引导卡的玻璃底（一趟画完，不建图层）。
+ *
+ * 顺序即物理：影 → 体 → 折射 → 棱 → 刻痕 → 涟漪。
+ * 刻意**不做**：整圈亮描边（那是玻璃片轮廓线，一眼两层）、大跨度竖向渐变
+ * （那是"一块受光的板"）、BlurMaskFilter 做柔和影（硬件画布上被静默忽略，退化成硬边）。
+ */
+private fun DrawScope.drawSteerCardGlass(
+    corner: Float,
+    dip: Float,
+    sheen: Float,
+    ripple: Float,
+    rippleAt: Offset,
+) {
+    val w = size.width
+    val h = size.height
+    val cr = CornerRadius(corner, corner)
+    val white = Color.White
+
+    // ① 接触影：只回答"它不是悬空的"这一件事，所以压到 2.2% 以下、4 圈逐层外扩。
+    //    玻璃一透，影也要跟着轻 —— 影比玻璃重就成了"一块压在纸上的塑料片"。
+    for (i in 4 downTo 1) {
+        val out = 4.6.dp.toPx() * i / 4f
+        drawRoundRect(
+            color = Color(0xFF8A6A54).copy(alpha = 0.017f * (1f - (i - 1) / 4f)),
+            topLeft = Offset(-out * 0.5f, out * 0.32f + 1.1.dp.toPx()),
+            size = Size(w + out, h + out * 0.8f),
+            cornerRadius = CornerRadius(corner + out * 0.6f),
+        )
+    }
+
+    // ② 玻璃体：**半透明**。
+    //    🔴 2026-12-13 用户判词：「没有液态玻璃感，那个长条再玻璃一点、再透明一点，超过一般的透明」。
+    //    旧版三段全不透明（#FCFDFE → #F4F5F7 → #E8EAEE），底下的消息被彻底盖死，
+    //    眼睛读到的是一片白色瓷板 —— 有亮有棱也没有玻璃，因为玻璃的定义是"能看见它后面"。
+    //    现在整块只给 30~50% 的白，底色与墨字都能透上来；厚度不靠填充色，交给棱与回折光。
+    drawRoundRect(
+        brush = Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.00f to white.copy(alpha = 0.50f),
+                0.44f to white.copy(alpha = 0.30f),
+                1.00f to Color(0xFFDDE2E8).copy(alpha = 0.40f),
+            ),
+        ),
+        size = Size(w, h),
+        cornerRadius = cr,
+    )
+    // ②d 斜射反光：一道从左上方进来、往右下散掉的对角光。
+    //    只有竖向渐变时怎么调都像纸 —— 玻璃的辨识度来自"光有方向"，对角渐变是最快的那条线索。
+    drawRoundRect(
+        brush = Brush.linearGradient(
+            colorStops = arrayOf(
+                0.00f to white.copy(alpha = 0.32f),
+                0.32f to white.copy(alpha = 0.05f),
+                0.68f to Color.Transparent,
+            ),
+            start = Offset(0f, 0f),
+            end = Offset(w * 0.72f, h * 1.6f),
+        ),
+        size = Size(w, h),
+        cornerRadius = cr,
+    )
+    // ②b 强调色渗入：挂起中的状态色，按下再加一点，不超过 5%
+    drawRoundRect(
+        color = Accent.copy(alpha = 0.014f + 0.032f * dip),
+        size = Size(w, h),
+        cornerRadius = cr,
+    )
+    // ②c 按压压暗：光被指腹挡住一点点。4.5% 就够，再多就成了灰色污渍。
+    //    这是"按下有回应"最直接的通道 —— 浅雾灰上 0.4% 的缩放几乎看不见。
+    if (dip > 0.001f) {
+        drawRoundRect(
+            color = PressLayer.copy(alpha = 0.045f * dip),
+            size = Size(w, h),
+            cornerRadius = cr,
+        )
+    }
+
+    // ③ 顶部折射带：上表面把光折进来一条窄带，0.44 之后全透明（中间不留白雾）
+    drawRoundRect(
+        brush = Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.00f to white.copy(alpha = 0.46f + 0.16f * dip),
+                0.44f to white.copy(alpha = 0.03f),
+                1.00f to Color.Transparent,
+            ),
+        ),
+        size = Size(w, h),
+        cornerRadius = cr,
+    )
+    // ③b 底缘回折光：下沿最厚，光折回来一线
+    drawRoundRect(
+        brush = Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.78f to Color.Transparent,
+                0.95f to white.copy(alpha = 0.26f),
+                1.00f to white.copy(alpha = 0.07f),
+            ),
+        ),
+        size = Size(w, h),
+        cornerRadius = cr,
+    )
+    // ③c 左端竖向折射高光：光打在胶囊的圆弧端头（圆度全靠这一道）
+    drawRoundRect(
+        brush = Brush.horizontalGradient(
+            colorStops = arrayOf(
+                0.00f to white.copy(alpha = 0.58f),
+                0.06f to white.copy(alpha = 0.08f),
+                0.19f to Color.Transparent,
+            ),
+        ),
+        size = Size(w, h),
+        cornerRadius = cr,
+    )
+    // ③d 下内壁阴影：玻璃是个壳，底缘内壁必然挡光 —— 一线极淡冷灰贴在最下沿。
+    //    有它，这块东西才对"有厚度、内部是空的"；没有，它只是一张画了白渐变的纸。
+    drawRoundRect(
+        brush = Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.86f to Color.Transparent,
+                1.00f to Color(0xFF6B7078).copy(alpha = 0.075f),
+            ),
+        ),
+        size = Size(w, h),
+        cornerRadius = cr,
+    )
+
+    // ④ 内圈镜面棱 0.9dp：顶亮底暗的竖渐变描边 —— 厚度读在这一根线上
+    //    玻璃体一透，这根棱必须更亮：它是"这块东西有边界且是硬的"唯一证据。
+    val inset = 0.55.dp.toPx()
+    drawRoundRect(
+        brush = Brush.verticalGradient(
+            colors = listOf(
+                white.copy(alpha = 0.98f),
+                white.copy(alpha = 0.18f),
+                Color(0xFF8C929B).copy(alpha = 0.22f),
+            ),
+            startY = 0f,
+            endY = h,
+        ),
+        topLeft = Offset(inset, inset),
+        size = Size(w - inset * 2f, h - inset * 2f),
+        cornerRadius = CornerRadius((corner - inset).coerceAtLeast(0f)),
+        style = Stroke(width = 0.9.dp.toPx()),
+    )
+
+    // ⑤ 顶部刻痕：只留中间一段，两端淡出，**不闭合**（闭合就是勾边）
+    drawLine(
+        brush = Brush.horizontalGradient(
+            colorStops = arrayOf(
+                0.00f to Color.Transparent,
+                0.13f to white.copy(alpha = 0.92f),
+                0.87f to white.copy(alpha = 0.92f),
+                1.00f to Color.Transparent,
+            ),
+        ),
+        start = Offset(corner * 0.8f, 1.05.dp.toPx()),
+        end = Offset(w - corner * 0.8f, 1.05.dp.toPx()),
+        strokeWidth = 0.8.dp.toPx(),
+        cap = StrokeCap.Round,
+    )
+
+    // ⑥ 进场掠过的高光带：一道很窄的亮带自左向右扫过一次
+    if (sheen > 0.001f && sheen < 0.999f) {
+        val bandX = -w * 0.35f + sheen * (w * 1.7f)
+        clipPath(Path().apply { addRoundRect(RoundRect(0f, 0f, w, h, cr)) }) {
+            drawRect(
+                brush = Brush.horizontalGradient(
+                    colorStops = arrayOf(
+                        0.00f to Color.Transparent,
+                        0.50f to white.copy(alpha = 0.40f * kotlin.math.sin(3.14159f * sheen)),
+                        1.00f to Color.Transparent,
+                    ),
+                    startX = bandX - w * 0.25f,
+                    endX = bandX + w * 0.25f,
+                ),
+                size = Size(w, h),
+            )
+        }
+    }
+
+    // ⑦ 涟漪：触点起波，扩到盖住整张卡（按胶囊形状裁掉溢出的部分）
+    if (ripple > 0.01f) {
+        clipPath(Path().apply { addRoundRect(RoundRect(0f, 0f, w, h, cr)) }) {
+            val far = kotlin.math.hypot(w.toDouble(), h.toDouble()).toFloat()
+            drawCircle(
+                color = white.copy(alpha = 0.40f * (1f - ripple)),
+                radius = h * 0.34f + far * ripple,
+                center = rippleAt,
+                style = Stroke(width = (1.5f - 0.9f * ripple).dp.toPx()),
+            )
+        }
+    }
+}
+
+/**
+ * 引导卡上的一枚图标动作。
+ *
+ * 三枚的物理量**不一样大**，这是刻意的：它们是三种语义，不是一个按钮的三个副本。
+ *  · primary（↵ 插入本轮）—— 强调色玻璃盘，体积守恒形变 1.14 / 轻撞击；
+ *  · 普通（✎ 拿回改）—— 无色玻璃盘，形变 1.07 / 选择级轻震；
+ *  · danger（🗑 丢弃）—— 按下图标转语义红，**重撞击**（删除类动作）。
+ * 三枚都在按下时从小液珠里荡出一圈涟漪；松手走 Motion.droplet 过冲一次。
+ */
+@Composable
+private fun SteerAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    primary: Boolean = false,
+    danger: Boolean = false,
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val reduced = remember(context) { isReducedMotion(context) }
+    val src = remember { MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+
+    // 体积守恒：横向撑开 k，纵向必须 ÷sqrt(k)，水不会被凭空变多
+    val stretch by animateFloatAsState(
+        targetValue = if (pressed) (if (primary) 1.14f else 1.07f) else 1f,
+        animationSpec = if (pressed) Motion.pressIn else Motion.respect(reduced, Motion.droplet),
+        label = "steerActionStretch",
+    )
+    val squash = 1f / kotlin.math.sqrt(stretch)
+    // 图标与玻璃盘分开：盘可以形变，图标不能被压成扁线
+    val iconScale by animateFloatAsState(
+        targetValue = if (pressed) 0.90f else 1f,
+        animationSpec = if (pressed) Motion.pressIn else Motion.respect(reduced, Motion.droplet),
+        label = "steerActionIcon",
+    )
+    val ripple = remember { Animatable(0f) }
+    LaunchedEffect(pressed) {
+        if (pressed) {
+            ripple.snapTo(0f)
+            ripple.animateTo(
+                1f,
+                androidx.compose.animation.core.tween(
+                    380, easing = androidx.compose.animation.core.LinearOutSlowInEasing,
+                ),
+            )
+        } else {
+            ripple.snapTo(0f)
+        }
+    }
+    val tint by androidx.compose.animation.animateColorAsState(
+        targetValue = when {
+            danger && pressed -> Err
+            primary -> AccentInk
+            else -> Ink3
+        },
+        animationSpec = androidx.compose.animation.core.tween(140),
+        label = "steerActionTint",
+    )
+    val d = if (primary) 30.dp else 27.dp
+
+    Box(
+        Modifier
+            .size(d)
+            .graphicsLayer {
+                scaleX = stretch
+                scaleY = squash
+            }
+            .drawBehind {
+                val r = size.minDimension * 0.5f
+                val c = Offset(size.width * 0.5f, size.height * 0.5f)
+                val white = Color.White
+                // 凸起的小液珠：径向上亮下暗 —— 主键带自己的色温，副键是无色玻璃
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = if (primary) {
+                            // 🔴 2026-12-13：主键盘原来是**不透明**三段，坐在半透明玻璃卡上
+                            //    像贴了一枚白圆贴纸。跟着卡一起半透 —— 它也得是一颗液珠。
+                            listOf(
+                                Color.White.copy(alpha = 0.90f),
+                                Color.White.copy(alpha = 0.44f),
+                                Color(0xFFD6DAE0).copy(alpha = 0.48f),
+                            )
+                        } else {
+                            listOf(
+                                white.copy(alpha = 0.58f),
+                                white.copy(alpha = 0.16f),
+                                Color(0xFFE2E4E8).copy(alpha = 0.30f),
+                            )
+                        },
+                        center = Offset(size.width * 0.34f, size.height * 0.28f),
+                        radius = r * 1.10f,
+                    ),
+                    radius = r,
+                    center = c,
+                )
+                // 镜面棱：顶亮底暗，厚度读在这一圈
+                drawCircle(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            white.copy(alpha = if (primary) 0.96f else 0.72f),
+                            white.copy(alpha = 0.10f),
+                            Color(0xFF9AA0A8).copy(alpha = 0.18f),
+                        ),
+                        startY = 0f,
+                        endY = size.height,
+                    ),
+                    radius = r - 0.5.dp.toPx(),
+                    center = c,
+                    style = Stroke(width = 0.8.dp.toPx()),
+                )
+                // 液珠高光点：左上 10 点钟方向，是"点"不是"带"
+                drawCircle(
+                    color = white.copy(alpha = if (primary) 0.62f else 0.40f),
+                    radius = r * 0.17f,
+                    center = Offset(size.width * 0.35f, size.height * 0.25f),
+                )
+                // 涟漪：从圆心荡出，扩到盘外一圈就被裁掉
+                if (ripple.value > 0.01f) {
+                    val t = ripple.value
+                    drawCircle(
+                        color = white.copy(alpha = 0.46f * (1f - t)),
+                        radius = r * (0.30f + 1.25f * t),
+                        center = c,
+                        style = Stroke(width = (1.3f - 0.8f * t).dp.toPx()),
+                    )
+                }
+            }
+            .clip(CircleShape)
+            .clickable(interactionSource = src, indication = null) {
+                when {
+                    danger -> Haptic.impactHeavy(context)
+                    primary -> Haptic.impact(context)
+                    else -> Haptic.selection(context)
+                }
+                onClick()
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            icon, label,
+            Modifier
+                .size(if (primary) 15.dp else 14.dp)
+                .graphicsLayer {
+                    scaleX = iconScale
+                    scaleY = iconScale
+                },
+            tint = tint,
+        )
+    }
+}

@@ -270,7 +270,53 @@ object McpManager {
             return "该服务未暴露任何工具（tools/list 为空）"
         }
         upsert(ctx, c0.copy(toolsJson = arr.toString(), lastError = ""))
+        rememberSession(c0.id, sid)
         return ""
+    }
+
+    /**
+     * 会话缓存：refresh 时握到的 Mcp-Session-Id 留着给后续 tools/call 用。
+     *
+     * 🔴 2026-12-12 修复「MCP 有时成功有时失败」：旧 execute 每次调用都重新 initialize，
+     * 而且**漏发 notifications/initialized** —— 无状态服务能容忍，严格按 MCP 规范实现的服务
+     * 会直接拒绝 tools/call（"not initialized" / 400 / 404）。现在：
+     *   · refresh 成功后记下 session，调用直接复用；
+     *   · 必须新建会话时 initialize 后补发 initialized 通知（和 refresh 同一套握手）；
+     *   · 会话失效只重试一次（重建会话再调），不让 AI 陷入无限重试。
+     */
+    @Volatile
+    private var sessions: Map<String, Pair<String, Long>> = emptyMap()
+
+    private fun rememberSession(id: String, sid: String?) {
+        if (sid.isNullOrBlank()) return
+        synchronized(this) { sessions = sessions + (id to (sid to System.currentTimeMillis())) }
+    }
+
+    private fun forgetSession(id: String) {
+        synchronized(this) { sessions = sessions - id }
+    }
+
+    private fun startSession(ctx: Context, c: Connector): Pair<String?, String> {
+        val r = runCatching {
+            post(ctx, c, JSONObject().apply {
+                put("jsonrpc", "2.0"); put("id", 1); put("method", "initialize")
+                put("params", JSONObject().apply {
+                    put("protocolVersion", PROTOCOL); put("capabilities", JSONObject())
+                    put("clientInfo", JSONObject().put("name", "seltran").put("version", "1.9"))
+                })
+            }, null)
+        }.getOrNull()
+            ?: return null to "初始化异常：无法连接该服务"
+        if (r.code == -1) return null to r.body
+        if (r.code !in 200..299) return null to "初始化失败 HTTP ${r.code}: ${r.body.take(120)}"
+        val sid = r.sessionId.ifBlank { null }
+        runCatching {
+            post(ctx, c, JSONObject().apply {
+                put("jsonrpc", "2.0"); put("method", "notifications/initialized")
+            }, sid)
+        }
+        // 无状态服务不返回 session id：initialize 已发过，tools/call 可以不带 session。
+        return sid to ""
     }
 
     private fun parseTools(c: Connector): List<Triple<String, String, String>> = runCatching {
@@ -351,21 +397,30 @@ object McpManager {
         val hit = resolveTool(ctx, toolName)
             ?: return "错误：未找到 MCP 工具 $toolName（可能在设置里被停用或工具表已变更，请刷新）"
         val (c, origName, _) = hit
-        val sid0 = runCatching {
-            val r = post(ctx, c, JSONObject().apply {
-                put("jsonrpc", "2.0"); put("id", 1); put("method", "initialize")
-                put("params", JSONObject().apply {
-                    put("protocolVersion", PROTOCOL); put("capabilities", JSONObject())
-                    put("clientInfo", JSONObject().put("name", "seltran").put("version", "1.9"))
-                })
-            }, null)
-            r.sessionId.takeIf { it.isNotBlank() }
-        }.getOrNull()
         val args = runCatching { JSONObject(argumentsJson.ifBlank { "{}" }) }.getOrElse { JSONObject() }
-        val r = rpc(ctx, c, "tools/call", JSONObject().apply {
-            put("name", origName); put("arguments", args)
-        }, sid0, 3)
-        val result = r.result ?: return "连接器调用失败：${r.error}"
+        val params = JSONObject().apply { put("name", origName); put("arguments", args) }
+
+        // 优先复用 refresh 时握到的会话；超过 10 分钟当作过期重建。
+        var sid: String? = sessions[c.id]?.let { (s, at) ->
+            if (System.currentTimeMillis() - at < 10 * 60_000) s else null
+        }
+        if (sid == null) {
+            val (s, err) = startSession(ctx, c)
+            if (err.isNotBlank()) return "连接器调用失败：$err（MCP 会话没建起来）"
+            sid = s
+            rememberSession(c.id, sid)
+        }
+        var r = rpc(ctx, c, "tools/call", params, sid, 3)
+        if (r.result == null) {
+            // 会话可能已过期/服务端重启：只重建一次再试，不重复打同一个坏请求。
+            forgetSession(c.id)
+            val (s2, err2) = startSession(ctx, c)
+            if (err2.isBlank()) {
+                rememberSession(c.id, s2)
+                r = rpc(ctx, c, "tools/call", params, s2, 4)
+            }
+        }
+        val result = r.result ?: return "连接器调用失败：${r.error}（已尝试重建会话一次，请到 MCP 服务页点刷新）"
         val content = result.optJSONArray("content")
         if (content != null && content.length() > 0) {
             val sb = StringBuilder()

@@ -2,6 +2,7 @@
 
 package com.seltran.browser
 
+import com.seltran.ui.components.pressableOn
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -184,6 +185,11 @@ fun BrowserScreen(onClose: () -> Unit) {
             "crawl" -> { devTab = "crawl"; BrowserHub.panelRequest = null }
             "console" -> { devTab = "console"; BrowserHub.panelRequest = null }
             "elements" -> { devTab = "elements"; BrowserHub.panelRequest = null }
+            // 开发者工具完整六栏：storage / info 之前漏接，AI 叫出来没反应。
+            "storage" -> { devTab = "storage"; BrowserHub.panelRequest = null }
+            "info" -> { devTab = "info"; BrowserHub.panelRequest = null }
+            // 未知请求也要清掉，否则 panelRequest 停在该值，下一次发相同 tab 不再触发本 effect。
+            else -> { BrowserHub.panelRequest?.let { devTab = it }; BrowserHub.panelRequest = null }
         }
     }
 
@@ -206,10 +212,10 @@ fun BrowserScreen(onClose: () -> Unit) {
             // 地址栏：聚焦时是输入框，失焦时是"网址"的胶囊；右侧带安全标识
             Box(
                 Modifier.weight(1f).height(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .frost(GlassLevel.Standard, 10.dp)
-                    .border(0.5.dp, if (editingUrl) Ink.copy(alpha = 0.22f) else Line, RoundedCornerShape(10.dp))
-                    .clickable { editingUrl = true; urlDraft = tab?.url.orEmpty() },
+                    .border(0.5.dp, if (editingUrl) Ink.copy(alpha = 0.22f) else Line, RoundedCornerShape(12.dp))
+                    .pressableOn { editingUrl = true; urlDraft = tab?.url.orEmpty() },
                 contentAlignment = Alignment.CenterStart,
             ) {
                 if (editingUrl) {
@@ -260,8 +266,8 @@ fun BrowserScreen(onClose: () -> Unit) {
             // 标签数：常驻，显示当前是第几个 / 共几个
             Row(
                 Modifier.height(34.dp).padding(horizontal = 6.dp)
-                    .clip(RoundedCornerShape(10.dp)).background(Paper3)
-                    .clickable { tabsOpen = true }.padding(horizontal = 7.dp),
+                    .clip(RoundedCornerShape(12.dp)).background(Paper3)
+                    .pressableOn { tabsOpen = true }.padding(horizontal = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(Icons.Rounded.Tab, null, Modifier.size(13.dp), tint = Ink2)
@@ -400,7 +406,7 @@ fun BrowserScreen(onClose: () -> Unit) {
             Row(
                 Modifier.height(28.dp).clip(RoundedCornerShape(8.dp))
                     .background(if (policy == BrowserCerts.TlsPolicy.TRUST_ALL) Paper3 else AccentSoft)
-                    .clickable { certPanel = true }.padding(horizontal = 8.dp),
+                    .pressableOn { certPanel = true }.padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
@@ -426,7 +432,7 @@ fun BrowserScreen(onClose: () -> Unit) {
                 Modifier.height(28.dp).padding(start = 6.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(if (BrowserDevTools.capturing) AccentSoft else Paper3)
-                    .clickable { devTab = "net" }.padding(horizontal = 8.dp),
+                    .pressableOn { devTab = "net" }.padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -464,9 +470,9 @@ fun BrowserScreen(onClose: () -> Unit) {
                         val active = t === BrowserHub.activeTab
                         Row(
                             Modifier.fillMaxWidth().padding(vertical = 3.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(if (active) AccentSoft else Color.Transparent)
-                                .clickable { BrowserHub.select(BrowserHub.tabs.indexOf(t)); tabsOpen = false }
+                                .pressableOn { BrowserHub.select(BrowserHub.tabs.indexOf(t)); tabsOpen = false }
                                 .padding(horizontal = 10.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -480,7 +486,7 @@ fun BrowserScreen(onClose: () -> Unit) {
                                 }
                             }
                             Icon(
-                                Icons.Rounded.Close, "关闭", Modifier.size(15.dp).clickable {
+                                Icons.Rounded.Close, "关闭", Modifier.size(15.dp).pressableOn {
                                     BrowserHub.closeTab(t); if (BrowserHub.tabs.isEmpty()) tabsOpen = false
                                 }, tint = Ink4,
                             )
@@ -521,9 +527,9 @@ private fun TlsWarningBar(
 ) {
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(Paper3)
-            .border(0.5.dp, Ink.copy(alpha = 0.10f), RoundedCornerShape(10.dp))
+            .border(0.5.dp, Ink.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
             .padding(horizontal = 10.dp, vertical = 8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -553,7 +559,7 @@ private fun SmallBtn(text: String, accent: Boolean, onClick: () -> Unit) {
         Modifier.height(26.dp).clip(RoundedCornerShape(8.dp))
             .background(if (accent) AccentSoft else Paper2)
             .border(0.5.dp, Line, RoundedCornerShape(8.dp))
-            .clickable { onClick() }.padding(horizontal = 9.dp),
+            .pressableOn { onClick() }.padding(horizontal = 9.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(text, fontSize = 10.5.sp, color = if (accent) AccentInk else Ink2, fontWeight = FontWeight.Medium)
@@ -638,7 +644,7 @@ private fun CertPanel(onDismiss: () -> Unit, scope: kotlinx.coroutines.Coroutine
                         Text(h, fontSize = 11.5.sp, color = Ink2, modifier = Modifier.weight(1f), maxLines = 1)
                         Icon(
                             Icons.Rounded.Close, "取消信任", Modifier.size(13.dp)
-                                .clickable { BrowserCerts.untrustHost(h) }, tint = Ink4,
+                                .pressableOn { BrowserCerts.untrustHost(h) }, tint = Ink4,
                         )
                     }
                 }
@@ -664,9 +670,9 @@ private fun CertPanel(onDismiss: () -> Unit, scope: kotlinx.coroutines.Coroutine
                     val active = c.id == BrowserCerts.activeCertId
                     Row(
                         Modifier.fillMaxWidth().padding(vertical = 3.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .background(if (active) AccentSoft else Paper3)
-                            .clickable { BrowserCerts.select(c.id); BrowserHub.tabs.forEach { it.engine?.applyNetSettings() } }
+                            .pressableOn { BrowserCerts.select(c.id); BrowserHub.tabs.forEach { it.engine?.applyNetSettings() } }
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -683,7 +689,7 @@ private fun CertPanel(onDismiss: () -> Unit, scope: kotlinx.coroutines.Coroutine
                         }
                         Icon(
                             Icons.Rounded.Close, "删除", Modifier.size(14.dp)
-                                .clickable { BrowserCerts.remove(c.id); notice = "已删除「${c.label}」" }, tint = Ink4,
+                                .pressableOn { BrowserCerts.remove(c.id); notice = "已删除「${c.label}」" }, tint = Ink4,
                         )
                     }
                 }
@@ -691,7 +697,7 @@ private fun CertPanel(onDismiss: () -> Unit, scope: kotlinx.coroutines.Coroutine
                     item {
                         Row(
                             Modifier.fillMaxWidth().padding(vertical = 3.dp)
-                                .clip(RoundedCornerShape(10.dp)).background(Paper3)
+                                .clip(RoundedCornerShape(12.dp)).background(Paper3)
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -701,7 +707,7 @@ private fun CertPanel(onDismiss: () -> Unit, scope: kotlinx.coroutines.Coroutine
                             }
                             Icon(
                                 Icons.Rounded.Close, "停用", Modifier.size(14.dp)
-                                    .clickable { BrowserCerts.selectSystem(null); notice = "已停用系统证书" }, tint = Ink4,
+                                    .pressableOn { BrowserCerts.selectSystem(null); notice = "已停用系统证书" }, tint = Ink4,
                             )
                         }
                     }
@@ -737,7 +743,7 @@ private fun CertPanel(onDismiss: () -> Unit, scope: kotlinx.coroutines.Coroutine
                     Text("$p12Name 需要口令才能读出私钥（没有口令就直接留空）。", fontSize = 11.sp, color = Ink3)
                     Spacer(Modifier.height(8.dp))
                     Box(
-                        Modifier.fillMaxWidth().height(34.dp).clip(RoundedCornerShape(9.dp))
+                        Modifier.fillMaxWidth().height(34.dp).clip(RoundedCornerShape(8.dp))
                             .background(Paper3).padding(horizontal = 10.dp),
                         contentAlignment = Alignment.CenterStart,
                     ) {
@@ -821,7 +827,7 @@ private fun NetPanel(onDismiss: () -> Unit) {
             if (BrowserNet.uaMode == BrowserNet.UaMode.CUSTOM) {
                 Spacer(Modifier.height(6.dp))
                 Box(
-                    Modifier.fillMaxWidth().heightIn(min = 34.dp).clip(RoundedCornerShape(9.dp))
+                    Modifier.fillMaxWidth().heightIn(min = 34.dp).clip(RoundedCornerShape(8.dp))
                         .background(Paper3).padding(horizontal = 10.dp, vertical = 8.dp),
                 ) {
                     BasicTextField(
@@ -889,7 +895,7 @@ private fun NetPanel(onDismiss: () -> Unit) {
                             )
                             Icon(
                                 Icons.Rounded.Close, "删除", Modifier.size(13.dp)
-                                    .clickable { BrowserNet.removeAuth(h.host) }, tint = Ink4,
+                                    .pressableOn { BrowserNet.removeAuth(h.host) }, tint = Ink4,
                             )
                         }
                     }
@@ -948,16 +954,16 @@ private fun SectionLabel(text: String, modifier: Modifier = Modifier) {
 @Composable
 private fun SegRow(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(9.dp)).background(Paper3)
+        Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(8.dp)).background(Paper3)
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         options.forEach { (wire, label) ->
             val on = wire == selected
             Box(
-                Modifier.weight(1f).height(28.dp).clip(RoundedCornerShape(7.dp))
+                Modifier.weight(1f).height(28.dp).clip(RoundedCornerShape(8.dp))
                     .background(if (on) Paper2 else Color.Transparent)
-                    .clickable { onSelect(wire) },
+                    .pressableOn { onSelect(wire) },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -973,8 +979,8 @@ private fun SegRow(options: List<Pair<String, String>>, selected: String, onSele
 @Composable
 private fun Pill(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
     Row(
-        Modifier.height(30.dp).clip(RoundedCornerShape(9.dp)).background(Paper3)
-            .clickable { onClick() }.padding(horizontal = 9.dp),
+        Modifier.height(30.dp).clip(RoundedCornerShape(8.dp)).background(Paper3)
+            .pressableOn { onClick() }.padding(horizontal = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, null, Modifier.size(13.dp), tint = Ink2)
@@ -991,8 +997,8 @@ private fun NavIcon(
     onClick: () -> Unit,
 ) {
     Box(
-        Modifier.size(34.dp).clip(RoundedCornerShape(9.dp))
-            .clickable(enabled = enabled) { onClick() },
+        Modifier.size(34.dp).clip(RoundedCornerShape(8.dp))
+            .pressableOn(enabled = enabled) { onClick() },
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, label, Modifier.size(16.dp), tint = if (enabled) Ink2 else Ink4.copy(alpha = 0.5f))
@@ -1009,8 +1015,8 @@ private fun EmptyBrowser(onNewTab: () -> Unit) {
         Text("没有打开的页面", fontSize = 13.sp, color = Ink3)
         Spacer(Modifier.height(10.dp))
         Row(
-            Modifier.height(32.dp).clip(RoundedCornerShape(9.dp)).background(Paper3)
-                .clickable { onNewTab() }.padding(horizontal = 12.dp),
+            Modifier.height(32.dp).clip(RoundedCornerShape(8.dp)).background(Paper3)
+                .pressableOn { onNewTab() }.padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(Icons.Rounded.Add, null, Modifier.size(13.dp), tint = Ink2)

@@ -5,6 +5,7 @@ package com.seltran.ui.screens
  * 头像选择复制进应用私有目录（与灵魂卡头像同管线）；保存全局生效。
  */
 
+import com.seltran.ui.components.pressableOn
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -71,7 +72,7 @@ fun UserProfileDialog(
         text = {
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
                 Box(
-                    Modifier.size(72.dp).background(AccentSoft, CircleShape).clickable { imagePicker.launch("image/*") },
+                    Modifier.size(72.dp).background(AccentSoft, CircleShape).pressableOn { imagePicker.launch("image/*") },
                     contentAlignment = Alignment.Center
                 ) {
                     val bmp = remember(avatarUri) {

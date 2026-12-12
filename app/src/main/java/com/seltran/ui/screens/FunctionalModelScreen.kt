@@ -1,5 +1,7 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.theme.FrostCard
+import com.seltran.ui.components.pressableOn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
@@ -95,12 +97,11 @@ fun FunctionalModelScreen(
     ) {
         // ── ① 顶部说明卡（对齐 上游：标题 + 说明 + 分割线 + 管理入口）──
         item {
-            Surface(
+            FrostCard(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
-                shape = RoundedCornerShape(12.dp),
-                color = Paper2,
-                border = BorderStroke(0.4.dp, Line),
-            ) {
+                radius = 12.dp,
+                
+                ) {
                 Column(Modifier.padding(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(7.dp).background(Accent, androidx.compose.foundation.shape.CircleShape))
@@ -115,7 +116,7 @@ fun FunctionalModelScreen(
                     )
                     HorizontalDivider(Modifier.padding(vertical = 10.dp), color = Line)
                     Row(
-                        Modifier.fillMaxWidth().clickable { onOpenModelConfig() },
+                        Modifier.fillMaxWidth().pressableOn { onOpenModelConfig() },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
@@ -172,7 +173,7 @@ fun FunctionalModelScreen(
             Spacer(Modifier.height(4.dp))
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(12.dp),
                 color = Card,
                 border = BorderStroke(0.4.dp, Line2),
                 onClick = {
@@ -249,12 +250,11 @@ private fun FunctionConfigCard(
     val generationType = type == SeltranFunctionType.IMAGE_GEN || type == SeltranFunctionType.VIDEO_GEN
     val needsOwnConfig = generationType && useGlobal
 
-    Surface(
+    FrostCard(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = Card,
-        border = BorderStroke(0.4.dp, Line),
-    ) {
+        radius = 12.dp,
+        
+        ) {
         Column(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp)) {
                 Text(type.label, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Ink)
@@ -264,7 +264,7 @@ private fun FunctionConfigCard(
 
                 // 当前配置行
                 Surface(
-                    modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
+                    modifier = Modifier.fillMaxWidth().pressableOn { expanded = !expanded },
                     shape = RoundedCornerShape(8.dp),
                     color = Paper2,
                 ) {
@@ -297,7 +297,7 @@ private fun FunctionConfigCard(
                         }
                         // 测试按钮（对齐 上游：真发一次请求，不是只看有没有填）
                         Surface(
-                            shape = RoundedCornerShape(6.dp),
+                            shape = RoundedCornerShape(8.dp),
                             color = Paper2,
                             border = BorderStroke(0.4.dp, Line2),
                             onClick = {

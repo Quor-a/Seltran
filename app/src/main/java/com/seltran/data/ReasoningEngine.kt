@@ -534,8 +534,16 @@ object ReasoningEngine {
      * 免得把限流 / 余额不足误判成不支持。
      */
     fun matchReject(errorText: String, spec: ReasoningSpec): Boolean {
-        if (spec.dialect == ReasoningDialect.NONE || spec.level == "auto") return false
         val t = errorText
+        // 🔴 2026-12-13 真机：`{"error":{"message":"Unsupported value: 'temperature' must be 1.",
+        //    "code":"unsupported_value","param":"temperature"}}` —— 端点把**采样参数**当硬约束
+        //    （subq-savant-1.4 这类只收 temperature=1 的网关）。这类拒绝与「思考方言」无关，
+        //    所以必须在 dialect/level 判据**之前**认下来，否则降级不触发、用户永远卡在 400。
+        //    降级后的效果：temperature / top_p / 思考参数全部不下发，端点用自己的默认值。
+        if (t.contains("temperature", true) || t.contains("top_p", true) ||
+            t.contains("top p", true) || t.contains("顶 p", true)
+        ) return true
+        if (spec.dialect == ReasoningDialect.NONE || spec.level == "auto") return false
         val fieldHit = when (spec.dialect) {
             ReasoningDialect.EFFORT -> t.contains("reasoning_effort", true)
             ReasoningDialect.ENABLE_THINKING ->

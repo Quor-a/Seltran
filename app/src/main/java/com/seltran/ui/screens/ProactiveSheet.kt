@@ -11,6 +11,8 @@ package com.seltran.ui.screens
  * 用户不用等 20 分钟才知道到底通没通。
  */
 
+import com.seltran.ui.theme.FrostCard
+import com.seltran.ui.components.pressableOn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -101,7 +103,7 @@ fun ProactiveSettingsSheet(onDismiss: () -> Unit) {
                         Box(
                             Modifier
                                 .background(AccentSoft, RoundedCornerShape(8.dp))
-                                .clickable {
+                                .pressableOn {
                                     scope.launch {
                                         runCatching {
                                             com.seltran.data.SoulRepository(ctx)
@@ -120,7 +122,7 @@ fun ProactiveSettingsSheet(onDismiss: () -> Unit) {
             }
             // ── 总开关 ──
             Row(
-                Modifier.fillMaxWidth().clickable { apply(cfg.copy(enabled = !cfg.enabled)) }
+                Modifier.fillMaxWidth().pressableOn { apply(cfg.copy(enabled = !cfg.enabled)) }
                     .padding(vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -182,7 +184,7 @@ fun ProactiveSettingsSheet(onDismiss: () -> Unit) {
             ProactiveDivider()
             // ── 事件触发（钩子触发一句话）──
             Row(
-                Modifier.fillMaxWidth().clickable { apply(cfg.copy(eventSpeak = !cfg.eventSpeak)) }
+                Modifier.fillMaxWidth().pressableOn { apply(cfg.copy(eventSpeak = !cfg.eventSpeak)) }
                     .padding(vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -198,7 +200,7 @@ fun ProactiveSettingsSheet(onDismiss: () -> Unit) {
                 GlassSwitch(checked = cfg.eventSpeak, onCheckedChange = { apply(cfg.copy(eventSpeak = it)) })
             }
             Row(
-                Modifier.fillMaxWidth().clickable { apply(cfg.copy(eventInQuiet = !cfg.eventInQuiet)) }
+                Modifier.fillMaxWidth().pressableOn { apply(cfg.copy(eventInQuiet = !cfg.eventInQuiet)) }
                     .padding(vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -222,7 +224,7 @@ fun ProactiveSettingsSheet(onDismiss: () -> Unit) {
             Row(
                 Modifier.fillMaxWidth()
                     .background(AccentSoft, RoundedCornerShape(12.dp))
-                    .clickable(enabled = !busy) {
+                    .pressableOn(enabled = !busy) {
                         busy = true
                         result = ""
                         scope.launch {
@@ -254,9 +256,9 @@ fun ProactiveSettingsSheet(onDismiss: () -> Unit) {
                 }
             }
             if (result.isNotBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Paper2,
+                FrostCard(
+                    radius = 12.dp,
+                    
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                 ) {
                     Text(
@@ -276,14 +278,14 @@ fun ProactiveSettingsSheet(onDismiss: () -> Unit) {
                 Text(
                     "刷新",
                     fontSize = 11.sp, color = AccentInk,
-                    modifier = Modifier.clickable { logLine = Proactive.recentLog() }
+                    modifier = Modifier.pressableOn { logLine = Proactive.recentLog() }
                         .padding(horizontal = 6.dp, vertical = 3.dp),
                 )
                 // 用户想立刻验证时不必等 12 分钟
                 Text(
                     "重置计时",
                     fontSize = 11.sp, color = Ink3,
-                    modifier = Modifier.clickable {
+                    modifier = Modifier.pressableOn {
                         Proactive.resetThrottle(ctx)
                         status = Proactive.statusText(ctx)
                         logLine = Proactive.recentLog()
@@ -298,9 +300,9 @@ fun ProactiveSettingsSheet(onDismiss: () -> Unit) {
                     modifier = Modifier.padding(top = 4.dp),
                 )
             } else {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = Paper2,
+                FrostCard(
+                    radius = 12.dp,
+                    
                     modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                 ) {
                     Column(Modifier.padding(10.dp)) {
@@ -335,8 +337,8 @@ private fun ChipRow(options: List<Pair<Int, String>>, selected: Int, onPick: (In
             val on = value == selected
             Box(
                 Modifier
-                    .background(if (on) Accent else Paper2, RoundedCornerShape(9.dp))
-                    .clickable { onPick(value) }
+                    .background(if (on) Accent else Paper2, RoundedCornerShape(8.dp))
+                    .pressableOn { onPick(value) }
                     .padding(horizontal = 12.dp, vertical = 7.dp),
             ) {
                 Text(
@@ -355,7 +357,7 @@ private fun ChipRow(options: List<Pair<Int, String>>, selected: Int, onPick: (In
 private fun HourStepper(label: String, hour: Int, onChange: (Int) -> Unit) {
     Row(
         Modifier
-            .background(Paper2, RoundedCornerShape(10.dp))
+            .background(Paper2, RoundedCornerShape(12.dp))
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -363,7 +365,7 @@ private fun HourStepper(label: String, hour: Int, onChange: (Int) -> Unit) {
         Spacer(Modifier.width(6.dp))
         Icon(
             Icons.Rounded.Remove, null,
-            Modifier.size(16.dp).clickable { onChange((hour + 23) % 24) },
+            Modifier.size(16.dp).pressableOn { onChange((hour + 23) % 24) },
             tint = Ink2,
         )
         Text(
@@ -373,7 +375,7 @@ private fun HourStepper(label: String, hour: Int, onChange: (Int) -> Unit) {
         )
         Icon(
             Icons.Rounded.Add, null,
-            Modifier.size(16.dp).clickable { onChange((hour + 1) % 24) },
+            Modifier.size(16.dp).pressableOn { onChange((hour + 1) % 24) },
             tint = Ink2,
         )
     }

@@ -1,5 +1,6 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.theme.FrostCard
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -172,8 +173,8 @@ fun SubAgentSheet(
 
                 // ── 任务目标（首轮固定可见，随时知道这个子 Agent 在干什么）──
                 if (task != null && task.goal.isNotBlank()) {
-                    Surface(
-                        color = Paper3, shape = RoundedCornerShape(10.dp),
+                    FrostCard(
+                         radius = 12.dp,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
                     ) {
                         Text(
@@ -247,7 +248,7 @@ fun SubAgentSheet(
                         },
                         enabled = !running,
                         maxLines = 4,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = Ink, unfocusedTextColor = Ink,

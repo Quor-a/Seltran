@@ -1,5 +1,6 @@
 package com.seltran.auto
 
+import com.seltran.ui.components.pressableOn
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
@@ -129,13 +130,13 @@ private fun ReminderScreen(badge: String, title: String, body: String, onDismiss
             Modifier
                 .widthIn(max = 420.dp)
                 .padding(24.dp)
-                .clip(RoundedCornerShape(20.dp))
+                .clip(RoundedCornerShape(24.dp))
                 .background(Paper3)
                 .padding(22.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    Modifier.size(28.dp).clip(RoundedCornerShape(9.dp)).background(AccentSoft),
+                    Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(AccentSoft),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.Rounded.Alarm, null, Modifier.size(16.dp), tint = Accent)
@@ -153,9 +154,9 @@ private fun ReminderScreen(badge: String, title: String, body: String, onDismiss
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Box(
                     Modifier
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(Accent)
-                        .clickable { onDismiss() }
+                        .pressableOn { onDismiss() }
                         .padding(horizontal = 18.dp, vertical = 9.dp),
                 ) {
                     Text("知道了", fontSize = 13.sp, color = Color.White, fontWeight = FontWeight.Medium)

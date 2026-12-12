@@ -1,5 +1,8 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.theme.FrostCard
+import com.seltran.ui.components.pressableOn
+import com.seltran.ui.components.pressable
 import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -108,11 +111,10 @@ private fun InstalledSkills(ctx: Context, onOpen: (SkillManager.Skill) -> Unit) 
             Text("还没有已安装的能力。去「市场」或「导入」添加一个。", fontSize = 13.sp, color = Ink4)
         }
         skills.forEach { s ->
-            Surface(
-                Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { onOpen(s) },
-                shape = RoundedCornerShape(12.dp), color = Paper2,
-                border = BorderStroke(0.4.dp, Line2),
-            ) {
+            FrostCard(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp).pressableOn { onOpen(s) },
+                radius = 12.dp, 
+                ) {
                 Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(7.dp).background(if (s.enabled) Ok else Ink4, CircleShape))
                     Spacer(Modifier.width(8.dp))
@@ -137,7 +139,7 @@ private fun SkillDetail(ctx: Context, skill: SkillManager.Skill, onBack: () -> U
     val s = remember(tick) { SkillManager.get(ctx, skill.id) ?: skill }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 10.dp)) {
-            Text("‹ 返回列表", fontSize = 13.sp, color = AccentInk, modifier = Modifier.clickable { onBack() })
+            Text("‹ 返回列表", fontSize = 13.sp, color = AccentInk, modifier = Modifier.pressableOn { onBack() })
             Spacer(Modifier.weight(1f))
             Text(if (s.enabled) "已启用" else "已停用", fontSize = 11.sp, color = if (s.enabled) Ok else Ink4)
         }
@@ -189,7 +191,7 @@ private fun MarketTab(ctx: Context, onAddSource: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Text("技能源（${sources.size}）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Ink, modifier = Modifier.weight(1f))
-            Text("＋ 自定义镜像", fontSize = 12.sp, color = AccentInk, modifier = Modifier.clickable { onAddSource() })
+            Text("＋ 自定义镜像", fontSize = 12.sp, color = AccentInk, modifier = Modifier.pressableOn { onAddSource() })
         }
         Spacer(Modifier.height(6.dp))
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -201,9 +203,9 @@ private fun MarketTab(ctx: Context, onAddSource: () -> Unit) {
             }
             sources.forEach { src ->
                 item(key = "src_${src.id}") {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp), color = Paper2,
-                        border = BorderStroke(0.4.dp, Line2), modifier = Modifier.fillMaxWidth(),
+                    FrostCard(
+                        radius = 12.dp, 
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
@@ -240,9 +242,9 @@ private fun MarketTab(ctx: Context, onAddSource: () -> Unit) {
             }
             entries.forEach { e ->
                 item(key = "entry_${e.sourceId}_${e.id}") {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp), color = Card,
-                        border = BorderStroke(0.4.dp, Line2), modifier = Modifier.fillMaxWidth(),
+                    FrostCard(
+                        radius = 12.dp, 
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
@@ -285,7 +287,7 @@ private fun AddSourceForm(ctx: Context, onDone: () -> Unit) {
     var url by remember { mutableStateOf("") }
     var err by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Text("‹ 返回", fontSize = 13.sp, color = AccentInk, modifier = Modifier.clickable { onDone() })
+        Text("‹ 返回", fontSize = 13.sp, color = AccentInk, modifier = Modifier.pressableOn { onDone() })
         Spacer(Modifier.height(10.dp))
         Text("添加自定义镜像", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Ink)
         Text(
@@ -366,10 +368,10 @@ private fun ImportCard(title: String, desc: String, onClick: () -> Unit) {
     Surface(
         shape = RoundedCornerShape(12.dp), color = Paper2,
         border = BorderStroke(0.4.dp, Line2),
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        modifier = Modifier.fillMaxWidth().pressable(onClick),
     ) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(38.dp).background(AccentSoft, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(38.dp).background(AccentSoft, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
                 Text("↓", fontSize = 18.sp, color = AccentInk)
             }
             Spacer(Modifier.width(12.dp))

@@ -104,7 +104,7 @@ fun DomainSettingsScreen(context: Context, onBack: () -> Unit) {
         // 现在做成主状态卡：左侧 40dp 状态徽章、右侧主行动；跑起来时直接显示可复制的端点地址。
         SettingsGroupTitle("服务状态")
         Surface(
-            shape = RoundedCornerShape(10.dp),
+            shape = RoundedCornerShape(12.dp),
             color = if (running) TintOk else Card,
             modifier = Modifier.fillMaxWidth(),
         ) {
@@ -268,7 +268,7 @@ fun DomainSettingsScreen(context: Context, onBack: () -> Unit) {
                         repeat(3) {
                             ShimmerBox(
                                 Modifier.fillMaxWidth().height(38.dp),
-                                shape = RoundedCornerShape(10.dp),
+                                shape = RoundedCornerShape(12.dp),
                             )
                         }
                     }
@@ -556,7 +556,7 @@ private fun DomainActionRow(
             Box(
                 Modifier.size(30.dp).background(
                     if (destructive) TintErr else Paper3,
-                    RoundedCornerShape(9.dp),
+                    RoundedCornerShape(8.dp),
                 ),
                 contentAlignment = Alignment.Center,
             ) {
@@ -585,7 +585,7 @@ private fun DomainActionRow(
                 modifier = Modifier
                     .background(
                         if (busy) Paper3 else if (destructive) TintErr else AccentSoft,
-                        RoundedCornerShape(7.dp),
+                        RoundedCornerShape(8.dp),
                     )
                     .padding(horizontal = 9.dp, vertical = 4.dp),
             )
@@ -604,7 +604,7 @@ private fun DomainResultBlock(text: String) {
     Column(
         Modifier.fillMaxWidth()
             .padding(start = 14.dp, end = 14.dp, bottom = 12.dp)
-            .background(Paper2, RoundedCornerShape(9.dp))
+            .background(Paper2, RoundedCornerShape(8.dp))
             .padding(horizontal = 10.dp, vertical = 8.dp),
     ) {
         text.lineSequence().filter { it.isNotBlank() }.forEach { line ->
@@ -702,7 +702,7 @@ private fun DnsRecordRow(
                 Text(
                     rec.type, fontSize = 10.sp, color = AccentInk, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
-                        .background(AccentSoft, RoundedCornerShape(5.dp))
+                        .background(AccentSoft, RoundedCornerShape(8.dp))
                         .padding(horizontal = 5.dp, vertical = 1.dp),
                 )
                 Spacer(Modifier.width(6.dp))
@@ -729,7 +729,7 @@ private fun DnsRecordRow(
         Text(
             "改", fontSize = 12.sp, color = AccentInk,
             modifier = Modifier
-                .background(AccentSoft, RoundedCornerShape(7.dp))
+                .background(AccentSoft, RoundedCornerShape(8.dp))
                 .padding(horizontal = 9.dp, vertical = 4.dp)
                 .then(Modifier.tapSurface(onEdit, scale = 0.92f, layer = 0.06f)),
         )
@@ -737,7 +737,7 @@ private fun DnsRecordRow(
         Text(
             "删", fontSize = 12.sp, color = Err,
             modifier = Modifier
-                .background(TintErr, RoundedCornerShape(7.dp))
+                .background(TintErr, RoundedCornerShape(8.dp))
                 .padding(horizontal = 9.dp, vertical = 4.dp)
                 .then(Modifier.tapSurface(onDelete, scale = 0.92f, layer = 0.06f)),
         )

@@ -290,7 +290,7 @@ private fun PptxDeck(file: File) {
                 Spacer(Modifier.height(12.dp))
                 Column(
                     Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                        .background(cs.surfaceVariant, RoundedCornerShape(14.dp)).padding(20.dp),
+                        .background(cs.surfaceVariant, RoundedCornerShape(16.dp)).padding(20.dp),
                 ) {
                     Text(slide.title.ifBlank { "(无标题)" }, color = cs.onSurface, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(14.dp))

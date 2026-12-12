@@ -9,6 +9,8 @@ package com.seltran.ui.components
  * 视觉为Seltran原创暖纸×墨×陶土橙。
  */
 
+import com.seltran.ui.components.pressableOn
+import com.seltran.ui.components.pressable
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -301,8 +303,8 @@ fun ActivityStreamView(
     var summaryOpen by remember(entries.size) { mutableStateOf(true) }
     Column(modifier.fillMaxWidth()) {
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))
-                .clickable { summaryOpen = !summaryOpen }.padding(vertical = 2.dp),
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                .pressableOn { summaryOpen = !summaryOpen }.padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -327,7 +329,7 @@ fun ActivityStreamView(
         }
         if (!summaryOpen && entries.size > 3) {
             Text("还有 ${entries.size - 3} 条…", fontSize = 11.sp, color = Ink3,
-                modifier = Modifier.clickable { summaryOpen = true }.padding(start = 24.dp, top = 2.dp))
+                modifier = Modifier.pressableOn { summaryOpen = true }.padding(start = 24.dp, top = 2.dp))
         }
     }
 }
@@ -338,8 +340,8 @@ private fun ActivityRow(e: ActivityEntry, onClick: () -> Unit) {
     // facts 在构建条目时已算好（带真实字节）；老记录/思考行没有就现算
     val facts = remember(e) { e.facts ?: extractToolFacts(e.toolName, e.args, e.result.orEmpty()) }
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))
-            .clickable(onClick = onClick).padding(vertical = 3.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+            .pressable(onClick).padding(vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(activityIcon(e.category), null, Modifier.size(15.dp), tint = tint)
@@ -401,7 +403,7 @@ internal fun shortDuration(ms: Long): String = when {
 /** 「界面」徽标：卡片 / 询问 / 图片 / 子任务 / 语音 / 浏览器 / 文档 / 截图。 */
 @Composable
 private fun UiKindBadge(kind: ToolUiKind) {
-    Surface(color = AccentSoft, shape = RoundedCornerShape(5.dp)) {
+    Surface(color = AccentSoft, shape = RoundedCornerShape(8.dp)) {
         Text(
             kind.label, fontSize = 9.sp, color = AccentInk,
             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
@@ -421,7 +423,7 @@ private fun SectionTitle(text: String) {
 @Composable
 private fun ParamTable(params: List<Pair<String, String>>) {
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
             .padding(horizontal = 11.dp, vertical = 7.dp)
     ) {
@@ -442,7 +444,7 @@ private fun ParamTable(params: List<Pair<String, String>>) {
 @Composable
 private fun MetricRow(metrics: List<Pair<String, String>>) {
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
             .padding(horizontal = 11.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -464,9 +466,9 @@ private fun FileRow(f: FileFact, onOpen: () -> Unit) {
     val icon = if (f.opKey == "delete") Icons.Rounded.DeleteOutline else fileKindIcon(f.kind)
     val route = routeOf(f.kind)
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp))
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
-            .clickable(enabled = resolved != null, onClick = onOpen)
+            .pressable(onOpen, enabled = resolved != null)
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -522,7 +524,7 @@ fun ActivityDetailSheet(
         Column(
             Modifier.fillMaxWidth().heightIn(max = 560.dp)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp).padding(bottom = 20.dp)
+                .padding(horizontal = 18.dp).padding(bottom = 20.dp)
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -564,7 +566,7 @@ fun ActivityDetailSheet(
 
             // 工具 + 模块 + 执行的功能 + 有界面就挂徽标
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Surface(color = Paper2, shape = RoundedCornerShape(6.dp)) {
+                Surface(color = Paper2, shape = RoundedCornerShape(8.dp)) {
                     Text(
                         entry.toolName.ifBlank { "工具" },
                         fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = Ink3,
@@ -601,7 +603,7 @@ fun ActivityDetailSheet(
             if (facts.hasUi) {
                 SectionTitle("界面")
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp))
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
                         .background(AccentSoft.copy(alpha = 0.45f))
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -688,7 +690,7 @@ fun ActivityDetailSheet(
 @Composable
 private fun CountBar(facts: ToolFacts) {
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp))
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
             .background(AccentSoft.copy(alpha = 0.55f))
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -710,7 +712,7 @@ private fun StatusRow(entry: ActivityEntry) {
             entry.result.isNullOrBlank() -> "执行中" to Ink3
             else -> "完成" to Ok
         }
-        Surface(color = Paper2, shape = RoundedCornerShape(6.dp)) {
+        Surface(color = Paper2, shape = RoundedCornerShape(8.dp)) {
             Text(label, fontSize = 10.sp, color = color, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
         }
         if (entry.durationMs > 0) {
@@ -736,7 +738,7 @@ private fun MonoBlock(text: String, maxHeight: Int, color: Color? = null) {
     val segments = rememberSafeTextSegments(text, fontSizeSp = 11f)
     Box(
         Modifier.fillMaxWidth().heightIn(max = maxHeight.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
             .verticalScroll(rememberScrollState())
             .horizontalScroll(rememberScrollState()),

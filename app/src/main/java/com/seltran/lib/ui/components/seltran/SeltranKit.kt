@@ -1,5 +1,7 @@
 package com.seltran.lib.ui.components.seltran
 
+import com.seltran.ui.components.pressableOn
+import com.seltran.ui.components.pressable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -281,7 +283,7 @@ fun SeltranIconButton(
             .clip(CircleShape)
             .background(scheme.surfaceVariant, CircleShape)
             .border(1.dp, scheme.outlineVariant, CircleShape)
-            .clickable(enabled = enabled, onClick = onClick),
+            .pressable(onClick, enabled = enabled),
         contentAlignment = Alignment.Center,
     ) {
         CompositionLocalProvider(LocalContentColor provides tint) { content() }
@@ -317,7 +319,7 @@ fun SeltranChip(
                 if (selected) scheme.primary else scheme.outlineVariant,
                 RoundedCornerShape(SeltranShapesDefault.small),
             )
-            .clickable { onClick() }
+            .pressableOn { onClick() }
             .padding(horizontal = 14.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -355,7 +357,7 @@ fun SeltranListItem(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier)
+            .then(if (onClick != null) Modifier.pressableOn { onClick() } else Modifier)
             .padding(horizontal = 16.dp, vertical = 12.dp)
             .heightIn(min = minHeight),
         verticalAlignment = Alignment.CenterVertically,

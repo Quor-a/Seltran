@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<title>Seltran UI Tokens · app-craft-pro audit mirror</title>
+<style>
+:root {
+  --font-sans: "Noto Sans SC", "Source Han Sans SC", sans-serif;
+  --sat: env(safe-area-inset-top, 14px);
+  --sab: env(safe-area-inset-bottom, 16px);
+  /* 四极柔光场：Glass.kt ambientLightField() 1:1 投影（暖杏/薄荷/陶土/淡薰衣草） */
+  --ambient-light-field:
+    radial-gradient(55% 55% at 16% 18%, rgba(217,160,95,0.24) 0%, transparent 62%),
+    radial-gradient(55% 55% at 86% 24%, rgba(127,201,172,0.13) 0%, transparent 62%),
+    radial-gradient(55% 55% at 48% 88%, rgba(201,132,85,0.22) 0%, transparent 62%),
+    radial-gradient(42% 42% at 90% 80%, rgba(167,155,199,0.11) 0%, transparent 58%),
+    #ECEDEF;
+  --ink-primary: #17191C;
+  --ink-secondary: #3C3F45;
+  --ink-muted: #6E737B;
+  --glass-neutral-bg: linear-gradient(154deg, #F2F3F5 0%, #ECEDEF 52%, #F2F3F5 100%);
+  --glass-rim: rgba(255,255,255,0.24);
+  --glass-bevel: inset 0 1.5px 0 rgba(255,255,255,0.62), inset 1.5px 0 0 rgba(255,255,255,0.38);
+  /* 同色焦散彩影：Glass.kt 0xFF8A6A54 */
+  --glass-caustic-clay: 0 20px 44px -14px rgba(138,106,84,0.18), 0 6px 16px rgba(42,46,51,0.07);
+  /* 同色系彩色焦散底影：拒绝纯灰阴影 */
+  --caustic-shadow: 0 18px 40px -12px rgba(217,164,139,0.22), 0 8px 20px -8px rgba(159,216,196,0.14);
+  --r-outer: 18px;
+  --pad-card: 8px;
+  --r-inner: calc(var(--r-outer) - var(--pad-card));
+  --surface-sheet: #F2F3F5;
+  --surface-input: #E4E6E9;
+  --border-subtle: rgba(23,25,28,0.10);
+}
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+html { height: 100%; font-family: var(--font-sans); -webkit-font-smoothing: antialiased; -webkit-text-size-adjust: 100%; }
+body { min-height: 100dvh; font-family: var(--font-sans); font-variant-numeric: tabular-nums; overscroll-behavior: none; color: var(--ink-primary); background: var(--ambient-light-field); }
+button, a, nav, header, [role="button"], [role="tab"] { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: manipulation; }
+.selectable-body { -webkit-user-select: text; user-select: text; }
+input, textarea, select { font-family: var(--font-sans); font-size: 16px; line-height: 1.5; color: var(--ink-primary); background: var(--surface-input); border: 1px solid var(--border-subtle); outline: none; }
+.scroll-contain { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.tap-target { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; justify-content: center; }
+.pressable { transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1), opacity 150ms ease; }
+.pressable:active { transform: scale(0.96); opacity: 0.88; }
+.prism-glass-card { border-radius: var(--r-outer); padding: var(--pad-card); background: var(--glass-neutral-bg); backdrop-filter: blur(20px) saturate(150%); -webkit-backdrop-filter: blur(20px) saturate(150%); border: 1.4px solid var(--glass-rim); box-shadow: var(--glass-bevel), var(--glass-caustic-clay); }
+.prism-glass-inner { border-radius: var(--r-inner); }
+@supports (corner-shape: squircle) { .prism-glass-card, .prism-glass-inner { corner-shape: squircle; } }
+.detail-morph-shell { transition: transform 210ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 210ms ease; }
+.source-row-ghost-out { opacity: 0 !important; transition: opacity 55ms linear !important; }
+.detail-inner-content { opacity: 0; transform: translateY(6px); transition: opacity 110ms ease-out 95ms, transform 140ms cubic-bezier(0.22, 1, 0.36, 1) 95ms; }
+.detail-morph-shell.is-open .detail-inner-content { opacity: 1; transform: translateY(0); }
+/* 规则 5 水滴张力：体积守恒 scaleX=1+k|v|, scaleY=1/sqrt(scaleX) */
+.water-droplet-thumb { transition: transform 210ms cubic-bezier(0.22,1,0.36,1); }
+/* 规则 6 FLIP 原位缩放：0.20s 零重影双向开合 */
+.flip-open-detail { transition: transform 200ms cubic-bezier(0.22,1,0.36,1); }
+/* 规则 10 棱镜聚光开屏：0.8s 仪式感，绝不转圈发呆 */
+.prism-launch-splash { animation: prism-in 820ms cubic-bezier(0.22,1,0.36,1) forwards; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 120ms !important; scroll-behavior: auto !important; }
+}
+[data-theme="dark"] { --ambient-light-field: radial-gradient(56% 62% at 20% 22%, rgba(14,165,233,0.10) 0%, transparent 64%), #0A0D12; --ink-primary: #F8FAFC; --surface-sheet: #10141D; }
+</style>
+</head>
+<body>
+<div class="scroll-contain">
+  <button class="tap-target pressable prism-glass-card">会话</button>
+  <div class="prism-glass-card"><div class="prism-glass-inner"><span>请求失败</span></div></div>
+  <input aria-label="写下你想说的话" placeholder="写下你想说的话…" />
+</div>
+<script>
+// Compose motionDuration(ctx, ms) 投影：读 animator_duration_scale 防晕
+function motionDuration(ms) {
+  const scale = 1;
+  return scale <= 0.01 ? 1 : Math.max(1, Math.round(ms * Math.min(1, Math.max(0.1, scale))));
+}
+</script>
+</body>
+</html>

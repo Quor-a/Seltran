@@ -25,6 +25,9 @@ package com.seltran.ui.screens
  *    什么都不做的假按钮；分组概念完全没有，全是平铺的列表，所以看着乱。
  */
 
+import com.seltran.ui.components.composerLens
+import com.seltran.ui.components.ComposerKey
+import com.seltran.ui.components.pressableOn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -80,15 +83,13 @@ fun ModelPickerBar(
     modifier: Modifier = Modifier,
     compact: Boolean = false,
 ) {
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = Paper3,
-        modifier = modifier.size(30.dp).pressable(onClick, context),
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(Icons.Rounded.Tune, "选择模型", Modifier.size(16.dp), tint = Ink2)
-        }
-    }
+    // 走统一的玻璃镜头键：和右侧 +/工具/工作区 同一块玻璃、同一套弹性
+    com.seltran.ui.components.ComposerKey(
+        icon = Icons.Rounded.Tune,
+        label = "选择模型",
+        modifier = modifier,
+        onClick = onClick,
+    )
 }
 
 /**
@@ -203,7 +204,7 @@ fun ModelPickerSheet(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(AccentSoft)
-                    .clickable(enabled = !fetching) { pull() }
+                    .pressableOn(enabled = !fetching) { pull() }
                     .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -294,7 +295,7 @@ fun ModelPickerSheet(
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
                     .border(1.dp, Line, RoundedCornerShape(12.dp))
-                    .clickable { onOpenModelConfig() }
+                    .pressableOn { onOpenModelConfig() }
                     .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -315,8 +316,8 @@ fun ModelPickerSheet(
 
 @Composable
 private fun SheetHeader(title: String, subtitle: String) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp)) {
-        Text(title, fontSize = 17.sp, color = Ink, fontWeight = FontWeight.SemiBold)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp)) {
+        Text(title, fontSize = 18.sp, color = Ink, fontWeight = FontWeight.SemiBold)
         Text(subtitle, fontSize = 12.sp, color = Ink4, modifier = Modifier.padding(top = 2.dp))
     }
 }
@@ -327,15 +328,17 @@ private fun ModelRow(m: PickerModel, selected: Boolean, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (selected) AccentSoft else Paper3)
-            .border(1.dp, if (selected) Accent else Line, RoundedCornerShape(14.dp))
+            // 🔴 旧版这里是「实心 Paper3 + 1dp 灰描边」—— 一块贴纸。
+            //    换成同一块玻璃（透光底 + 受光棱），选中时换墨青软底。
+            .composerLens(active = selected, shape = RoundedCornerShape(16.dp))
             .pressable(onClick, scale = 0.985f)
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(Paper2),
+            Modifier.size(36.dp)
+                .composerLens(shape = RoundedCornerShape(12.dp))
+                .background(Paper2.copy(alpha = 0.55f), RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center,
         ) {
             Text(m.mark, fontSize = 15.sp, color = Ink2, fontWeight = FontWeight.SemiBold)

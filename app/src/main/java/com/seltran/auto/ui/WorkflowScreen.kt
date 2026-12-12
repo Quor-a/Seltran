@@ -1,5 +1,6 @@
 package com.seltran.auto.ui
 
+import com.seltran.ui.components.pressableOn
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -294,16 +295,16 @@ private fun ToggleDotSmall(checked: Boolean, onChange: (Boolean) -> Unit) {
     Box(
         Modifier
             .size(width = 38.dp, height = 22.dp)
-            .clip(RoundedCornerShape(11.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(if (checked) com.seltran.ui.theme.Accent else Paper2)
-            .clickable { onChange(!checked) }
+            .pressableOn { onChange(!checked) }
             .padding(2.dp),
     ) {
         Box(
             Modifier
                 .size(18.dp)
                 .align(if (checked) Alignment.CenterEnd else Alignment.CenterStart)
-                .clip(RoundedCornerShape(9.dp))
+                .clip(RoundedCornerShape(8.dp))
                 .background(if (checked) Color.White else Ink4),
         )
     }
@@ -544,7 +545,7 @@ private fun WorkflowEditor(
                             Modifier
                                 .fillMaxWidth()
                                 .padding(top = 6.dp)
-                                .clip(RoundedCornerShape(9.dp))
+                                .clip(RoundedCornerShape(8.dp))
                                 .background(Paper2)
                                 .padding(start = 10.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -647,7 +648,7 @@ private fun ImportDialog(onDismiss: () -> Unit, onImport: (String) -> Pair<Int, 
                     Modifier
                         .fillMaxWidth()
                         .heightIn(min = 240.dp, max = 420.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(Paper2)
                         .padding(11.dp),
                 ) {
@@ -691,7 +692,7 @@ private fun LogDialog(wf: Workflow, onDismiss: () -> Unit) {
                 Modifier
                     .fillMaxSize()
                     .padding(14.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(Paper3)
                     .padding(12.dp),
             ) {
@@ -749,7 +750,7 @@ private fun ExportDialog(onDismiss: () -> Unit) {
                 Modifier
                     .fillMaxSize()
                     .padding(14.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(Paper3)
                     .padding(12.dp),
             ) {

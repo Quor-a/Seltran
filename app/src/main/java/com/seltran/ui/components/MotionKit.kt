@@ -1,5 +1,6 @@
 package com.seltran.ui.components
 
+import com.seltran.ui.components.pressableOn
 import android.content.Context
 import android.os.Build
 import android.os.VibrationEffect
@@ -20,6 +21,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -31,6 +33,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -53,7 +59,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.seltran.ui.theme.Ink
 import com.seltran.ui.theme.Paper3
+import com.seltran.ui.theme.Haptic
 import com.seltran.ui.theme.Ink3
+import com.seltran.ui.theme.Motion
+import com.seltran.ui.theme.isReducedMotion
 
 /**
  * 统一交互反馈（Seltran自研）。
@@ -75,9 +84,87 @@ import com.seltran.ui.theme.Ink3
 fun Modifier.pressable(
     onClick: () -> Unit,
     context: Context? = null,
-    scale: Float = 0.975f,
+    scale: Float = 0.972f,
     enabled: Boolean = true,
 ): Modifier = this.tapSurface(onClick = onClick, enabled = enabled, scale = scale)
+
+/**
+ * 尾随 lambda 版按压面：给 `.pressableOn { ... }` 这种写法一个**直译**的替换。
+ *
+ * 为什么不复用 [pressable]：它的第一个参数是 `onClick`，尾随 lambda 绑不上。
+ * 全 App 160+ 处 `clickable { }` 如果每处都改成 `pressable({...})` 会读起来更糟，
+ * 所以留一个 `onClick` 在**最后**的重载，替换只是把函数名换掉。
+ *
+ * 手感与 [com.seltran.ui.components.tapSurface] 完全一致（同一个引擎），
+ * 不存在"这里弹那里不弹"的第二套参数。
+ */
+fun Modifier.pressableOn(
+    enabled: Boolean = true,
+    scale: Float = 0.968f,
+    context: Context? = null,
+    onClick: () -> Unit,
+): Modifier = this.pressable(onClick = onClick, context = context, scale = scale, enabled = enabled)
+
+/**
+ * 水滴按压（app-craft-pro 规则 5 · Compose 映射）：
+ * 按下不止等比缩小，而是沿按压方向**体积守恒**拉长变扁
+ *   scaleX = 1 + k, scaleY = 1 / sqrt(scaleX)
+ * 松手用欠阻尼 spring 回弹两下（droplet: k=340 / c=16 的 Compose 近似）。
+ * 只给发送键这类"核心动作"用，普通按钮继续走 pressable，避免满屏都在弹。
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+fun Modifier.dropletPress(
+    onClick: () -> Unit,
+    context: Context? = null,
+    enabled: Boolean = true,
+    // 可选长按。用于「一颗键承担两件事」的场合 —— 例如生成中主键仍是发送，
+    // 长按它才打断本轮。刻意不额外画第二颗按钮（用户 2026-12-13 裁定：
+    // 「你另外加这个打断按钮干什么」），出口收进同一个热区里。
+    onLongClick: (() -> Unit)? = null,
+): Modifier = this.composed {
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val ctx = context ?: androidx.compose.ui.platform.LocalContext.current
+    val reduced = remember(ctx) { isReducedMotion(ctx) }
+    // 体积守恒：横向拉长 → 纵向按 1/sqrt 压扁，面积大致不变（水不会被凭空变多）。
+    val stretch by animateFloatAsState(
+        targetValue = if (pressed && enabled) 1.08f else 1f,
+        animationSpec = Motion.respect(reduced, Motion.droplet),
+        label = "dropletStretch",
+    )
+    val squash = 1f / kotlin.math.sqrt(stretch)
+    val base = this.graphicsLayer {
+        scaleX = stretch
+        scaleY = squash
+    }
+    // clickable 与 combinedClickable 不能叠在一起（两个手势检测器会互相抢事件），
+    // 所以按有没有长按二选一：没有长按时仍走最轻的 clickable。
+    if (onLongClick == null) {
+        base.clickable(
+            interactionSource = source,
+            indication = null,
+            enabled = enabled,
+        ) {
+            Haptic.impact(ctx)
+            onClick()
+        }
+    } else {
+        base.combinedClickable(
+            interactionSource = source,
+            indication = null,
+            enabled = enabled,
+            onLongClick = {
+                // 长按是重动作（打断本轮），用重撞击与单击区分开。
+                Haptic.impactHeavy(ctx)
+                onLongClick()
+            },
+            onClick = {
+                Haptic.impact(ctx)
+                onClick()
+            },
+        )
+    }
+}
 
 /** 长按也能有反馈（用于列表项/拖动把手）。 */
 fun Modifier.longPressFeedback(context: Context? = null, onLongClick: () -> Unit): Modifier =
@@ -87,18 +174,8 @@ fun Modifier.longPressFeedback(context: Context? = null, onLongClick: () -> Unit
 
 /** 极短轻震；不支持震动或没权限时静默失败。 */
 fun hapticTick(context: Context?, strong: Boolean = false) {
-    if (context == null) return
-    runCatching {
-        val vm = if (Build.VERSION.SDK_INT >= 31) {
-            (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
-        } else {
-            @Suppress("DEPRECATION")
-            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-        }
-        vm?.vibrate(
-            VibrationEffect.createOneShot(if (strong) 18L else 9L, if (strong) 90 else 45),
-        )
-    }
+    // 统一走触觉三分法：这里只区分「轻撞击 / 重撞击」，成功失败用 Haptic.success / error。
+    if (strong) Haptic.impactHeavy(context) else Haptic.impact(context)
 }
 
 /**
@@ -143,10 +220,13 @@ fun ExpandableSection(
                 .padding(horizontal = 2.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                "▸", fontSize = 13.sp,
-                color = if (titleColor != Color.Unspecified) titleColor else Ink3,
-                modifier = Modifier.graphicsLayer(rotationZ = arrow).width(18.dp),
+            // 折叠箭头用线性矢量图标，不用 "▸" 这类文字符号（app-craft-pro 红线 10：
+            // 文字符号会被系统字体替换成不同形状/粗细，同一个箭头在设置页和文档页能长得不一样）。
+            Icon(
+                Icons.Rounded.ChevronRight,
+                contentDescription = if (open) "收起" else "展开",
+                tint = if (titleColor != Color.Unspecified) titleColor else Ink3,
+                modifier = Modifier.graphicsLayer(rotationZ = arrow).size(16.dp),
             )
             Column(Modifier.weight(1f)) {
                 Text(

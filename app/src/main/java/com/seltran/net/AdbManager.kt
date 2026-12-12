@@ -42,6 +42,8 @@ object AdbManager {
         val port: Int,
         val lastError: String?,
         val bootstrapped: Boolean = false,
+        /** 固化后的固定明文端口（0 = 没做端口固化）。 */
+        val tcpipPort: Int = 0,
     )
 
     @Volatile private var client: AdbClient? = null
@@ -57,6 +59,7 @@ object AdbManager {
             //    800ms 的回环 connect 足以造成卡顿。只读缓存时间戳，真正的存活判定由
             //    PrivilegedShell.statuses() 在 IO 线程里做。
             bootstrapped = AdbBootstrap.startedAt(ctx) > 0,
+            tcpipPort = AdbBootstrap.tcpipPort(ctx),
         )
     }
 
@@ -106,9 +109,23 @@ object AdbManager {
      *   那条路由 [AdbRemote] 单独负责，不能混在这条自连链路里。
      */
     suspend fun autoConnect(ctx: Context, preferHost: String? = null): String = withContext(Dispatchers.IO) {
+        // ⓪ 先试**已固化的固定端口**（明文）：这是断过网、关过无线调试、甚至隔了一天回来
+        //    之后最可能还活着的一条。它不需要无线调试开着、不需要 mDNS、不需要重新配对。
+        val tcp = AdbBootstrap.tcpipPort(ctx)
+        if (tcp > 0) {
+            val m = connect(ctx, "127.0.0.1", tcp, tls = false)
+            if (!m.startsWith("连接失败")) {
+                val boot = AdbBootstrap.ensureStarted(ctx)
+                return@withContext m + "（走已固化的固定端口 $tcp）" + if (boot.isBlank())
+                    "\n常驻特权已就绪（uid 2000）——关 Wi-Fi / 断 adb 都还有权限。" else "\n（权限固化未成功：$boot）"
+            }
+        }
+
         val ports = runCatching { AdbDiscovery.connectCandidates(ctx) }.getOrDefault(emptyList())
         if (ports.isEmpty()) {
             saveErr(ctx, "没扫到无线调试连接端口")
+            if (tcp > 0) return@withContext "固定端口 $tcp 也连不上，且没有扫到无线调试端口。\n" +
+                "→ 在电脑上跑一次 adb tcpip 5555，或重新打开「无线调试」后点「扫描并连接」。"
             return@withContext "但没扫到「连接」端口。确认三件事：\n" +
                 "① 开发者选项里的「无线调试」总开关是**开着**的（不是只点开了配对弹窗）；\n" +
                 "② 手机连着 Wi-Fi（mDNS 广播需要网络栈，回环连接本身不需要）；\n" +
@@ -135,15 +152,21 @@ object AdbManager {
         "自动连接失败（候选端口 ${ports.joinToString(",")}）：\n" + tried.joinToString("\n")
     }
 
-    /** 连接 adb 端口（TLS + 客户端证书），成功后自动固化权限。 */
-    suspend fun connect(ctx: Context, host: String, port: Int): String = withContext(Dispatchers.IO) {
+    /**
+     * 连接 adb 端口。
+     *
+     * @param tls true = 无线调试的 TLS 端口（需要客户端证书）；
+     *            false = 固化后的经典明文端口（[AdbBootstrap.TCPIP_PORT]），走 AUTH 签名，
+     *                    用的是**同一把**已被配对的 key，所以不需要再配一次对。
+     */
+    suspend fun connect(ctx: Context, host: String, port: Int, tls: Boolean = true): String = withContext(Dispatchers.IO) {
         runCatching {
             client?.close(); client = null
             val key: PrivateKey = AdbKeys.privateKey(ctx)
             val c = AdbClient()
-            // 🔴 关键：无线调试连接端口必须 TLS + 客户端证书，缺一不可
-            c.tls = true
-            c.setClientCert(key, AdbKeys.certPem(ctx))
+            // 🔴 无线调试连接端口必须 TLS + 客户端证书，缺一不可；固定端口则是明文
+            c.tls = tls
+            if (tls) c.setClientCert(key, AdbKeys.certPem(ctx))
             c.connect(host, port, key)
             client = c
             ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit()
@@ -154,6 +177,53 @@ object AdbManager {
             "连接失败：${it.message}（端口可能已变——重开无线调试后重新扫描）"
         }
     }
+
+    /**
+     * 把 adbd 切到**固定明文端口**（等价桌面 `adb tcpip 5555`）。
+     *
+     * 这是「跨重启/跨断网还能连回来」的唯一办法：无线调试的 connect 端口是随机的，
+     * 一关一开就换，App 记的旧端口全部作废。切到固定端口后，`127.0.0.1:5555`
+     * 用**同一把已配对写入 adb_keys 的 key** 就能直连，不用重新配对、也不用抄端口。
+     *
+     * 🔴 必须用**独立连接**做：adbd 收到 tcpip 会 setprop 并重启监听，
+     *    正在用的那条连接会被对端直接掐断。拿主连接去发，等于把当前权限一起送掉。
+     * 🔴 副作用要说清楚：切过去之后「无线调试」那个随机 TLS 端口就没了，
+     *    再用官方无线调试连电脑需要重新开关一次无线调试。所以这是**进阶选项 + 急救手段**，
+     *    不放进默认自动流程。
+     */
+    suspend fun establishTcpip(ctx: Context, port: Int = AdbBootstrap.TCPIP_PORT): String =
+        withContext(Dispatchers.IO) {
+            val st = state(ctx)
+            if (st.port <= 0) return@withContext "端口固化失败：还没有连上过无线调试（先配对 + 连接）"
+            runCatching {
+                val key = AdbKeys.privateKey(ctx)
+                val c = AdbClient()
+                c.tls = true
+                c.setClientCert(key, AdbKeys.certPem(ctx))
+                c.connect("127.0.0.1", st.port, key)
+                val reply = runCatching { c.tcpip(port) }.getOrDefault("")
+                runCatching { c.close() }
+                // 给 adbd 一点重启监听的时间，再验证固定端口是否真的通了
+                kotlinx.coroutines.delay(900)
+                val verified = runCatching {
+                    val v = AdbClient()
+                    v.tls = false
+                    v.connect("127.0.0.1", port, key)
+                    val out = v.shell("echo __CY_TCPIP_OK__")
+                    v.close()
+                    out.contains("__CY_TCPIP_OK__")
+                }.getOrDefault(false)
+                if (verified) {
+                    AdbBootstrap.markTcpip(ctx, port)
+                    "已固化到固定端口 $port（明文 + 已授权 key）——以后断线会先试这条，" +
+                        "不用再开关无线调试、也不用重抄端口。"
+                } else {
+                    "adbd 已接受切换指令${if (reply.isNotBlank()) "（${reply.trim().take(60)}）" else ""}，" +
+                        "但 $port 还没验证通（有些 ROM 会关掉无线调试时把 adb 端口一起重置）。" +
+                        "当前已固化的权限不受影响。"
+                }
+            }.getOrElse { "端口固化未成功：${it.message}（不影响已固化的权限）" }
+        }
 
     /**
      * 执行 shell 命令。
@@ -167,7 +237,18 @@ object AdbManager {
         val st = state(ctx)
         if (!st.paired) return@withContext "ERR: 未配对/连接（设置 › ADB 调试 › 无线调试）"
         runCatching { client?.shell(cmd) }.getOrNull()?.let { return@withContext it }
-        // 断线重连一次
+        // ② 固化端口（明文 5555）：starter 挂了但之前切过端口，这条路通常还在
+        if (st.tcpipPort > 0) {
+            runCatching {
+                val key = AdbKeys.privateKey(ctx)
+                val v = AdbClient()
+                v.tls = false
+                v.connect("127.0.0.1", st.tcpipPort, key)
+                client?.close(); client = v
+                return@withContext v.shell(cmd)
+            }
+        }
+        // ③ 断线重连一次
         val host = st.host
         if (host.isNullOrBlank() || st.port <= 0)
             return@withContext "ERR: 已配对但未连接——在「ADB 调试」里点「扫描并连接」"

@@ -89,13 +89,13 @@ fun LaunchVeil(onDone: () -> Unit) {
     // 字距：10sp → 3.5sp，只在入场时跑一次
     val tracking by animateFloatAsState(
         targetValue = if (entered) 3.5f else 10f,
-        animationSpec = tween(720, easing = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f)),
+        animationSpec = tween(460, easing = androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f)),
         label = "veilTracking",
     )
     // 退场
     val out by animateFloatAsState(
         targetValue = if (closing) 1f else 0f,
-        animationSpec = tween(380, easing = androidx.compose.animation.core.LinearOutSlowInEasing),
+        animationSpec = tween(220, easing = androidx.compose.animation.core.LinearOutSlowInEasing),
         label = "veilOut",
     )
 
@@ -104,15 +104,15 @@ fun LaunchVeil(onDone: () -> Unit) {
         closing = true
     }
 
-    // 自动结束（不阻塞真机冷启：这里只是"至少看一眼"的时间，不是 loading 门闸）
+    // app-craft-pro 规则10：棱镜开屏驻留+消散严格 <1s（620+220+180），绝不转圈发呆。
     LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(1600)
+        kotlinx.coroutines.delay(620)
         dismiss()
     }
     // 退场动画结束后才真正移除，否则会"啪"地消失
     LaunchedEffect(closing) {
         if (closing) {
-            kotlinx.coroutines.delay(400)
+            kotlinx.coroutines.delay(180)
             onDone()
         }
     }

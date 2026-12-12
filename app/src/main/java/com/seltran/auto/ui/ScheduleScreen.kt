@@ -1,5 +1,6 @@
 package com.seltran.auto.ui
 
+import com.seltran.ui.components.pressableOn
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import androidx.activity.compose.BackHandler
@@ -283,16 +284,16 @@ private fun ToggleDot(checked: Boolean, onChange: (Boolean) -> Unit) {
     Box(
         Modifier
             .size(width = 38.dp, height = 22.dp)
-            .clip(RoundedCornerShape(11.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(if (checked) com.seltran.ui.theme.Accent else Paper2)
-            .clickable { onChange(!checked) }
+            .pressableOn { onChange(!checked) }
             .padding(2.dp),
     ) {
         Box(
             Modifier
                 .size(18.dp)
                 .align(if (checked) Alignment.CenterEnd else Alignment.CenterStart)
-                .clip(RoundedCornerShape(9.dp))
+                .clip(RoundedCornerShape(8.dp))
                 .background(if (checked) androidx.compose.ui.graphics.Color.White else Ink4),
         )
     }
@@ -686,7 +687,7 @@ private fun TaskEditor(
                                 Modifier
                                     .padding(top = 6.dp)
                                     .heightIn(max = 200.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(Paper2)
                                     .padding(4.dp),
                             ) {
@@ -698,14 +699,14 @@ private fun TaskEditor(
                                                 .fillMaxWidth()
                                                 .clip(RoundedCornerShape(8.dp))
                                                 .background(if (sel) Paper3 else androidx.compose.ui.graphics.Color.Transparent)
-                                                .clickable { selectedConvId = c.id.toString() }
+                                                .pressableOn { selectedConvId = c.id.toString() }
                                                 .padding(10.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Box(
                                                 Modifier
                                                     .size(14.dp)
-                                                    .clip(RoundedCornerShape(7.dp))
+                                                    .clip(RoundedCornerShape(8.dp))
                                                     .background(if (sel) com.seltran.ui.theme.Accent else Paper3)
                                                     .padding(3.dp),
                                             ) {

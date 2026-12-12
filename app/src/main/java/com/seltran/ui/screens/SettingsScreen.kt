@@ -2,6 +2,8 @@
 
 package com.seltran.ui.screens
 
+import com.seltran.ui.components.pressableOn
+import com.seltran.ui.components.pressable
 import com.seltran.net.ShizukuBridge
 
 /*
@@ -324,7 +326,7 @@ fun SettingsScreen(
             //    现在 update() 已即改即存，这里只需收尾确认 + 返回。
             Box(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Accent)
-                    .clickable {
+                    .pressableOn {
                         vm.saveSeltranConfig(cfg)
                         onBack()
                     }
@@ -626,7 +628,7 @@ fun SystemCapabilitySection(context: android.content.Context) {
                         cap, fontSize = 11.sp,
                         color = if (rootAvail) AccentInk else Ink4,
                         modifier = Modifier
-                            .background(if (rootAvail) AccentSoft else Paper3, RoundedCornerShape(7.dp))
+                            .background(if (rootAvail) AccentSoft else Paper3, RoundedCornerShape(8.dp))
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
@@ -1008,7 +1010,7 @@ private fun UnderlineField(
             )
             if (isSecret) {
                 Spacer(Modifier.width(8.dp))
-                Box(Modifier.clickable(onClick = onToggleSecret)) {
+                Box(Modifier.pressable(onToggleSecret)) {
                     Icon(
                         if (showSecret) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
                         "切换可见", Modifier.size(18.dp), tint = Ink4,
@@ -1068,7 +1070,7 @@ private fun StepperField(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier.size(30.dp).clip(CircleShape).border(0.4.dp, Line, CircleShape)
-                    .clickable { if (value > 0) onValueChange(value - 1) },
+                    .pressableOn { if (value > 0) onValueChange(value - 1) },
                 contentAlignment = Alignment.Center,
             ) { Text("−", fontSize = 18.sp, color = cs.onSurface) }
             Spacer(Modifier.width(12.dp))
@@ -1076,7 +1078,7 @@ private fun StepperField(
                 fontWeight = FontWeight.SemiBold, modifier = Modifier.widthIn(min = 20.dp), textAlign = TextAlign.Center)
             Spacer(Modifier.width(12.dp))
             Box(
-                Modifier.size(30.dp).clip(CircleShape).background(Accent).clickable { onValueChange(value + 1) },
+                Modifier.size(30.dp).clip(CircleShape).background(Accent).pressableOn { onValueChange(value + 1) },
                 contentAlignment = Alignment.Center,
             ) { Text("+", fontSize = 18.sp, color = OnAccent, fontWeight = FontWeight.SemiBold) }
         }
@@ -1246,7 +1248,7 @@ private fun ApiProviderDialogWithCustom(
                             }
                             items(filteredCustom) { cp ->
                                 Surface(Modifier.fillMaxWidth().padding(vertical = 4.dp)
-                                    .clickable { onCustomSelected(cp) }, shape = RoundedCornerShape(8.dp),
+                                    .pressableOn { onCustomSelected(cp) }, shape = RoundedCornerShape(8.dp),
                                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)) {
                                     Row(Modifier.padding(vertical = 12.dp, horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                                         ProviderAvatar(cp.name.firstOrNull()?.uppercase() ?: "?", 32.dp)
@@ -1271,7 +1273,7 @@ private fun ApiProviderDialogWithCustom(
                         items(filtered) { pt ->
                             Row(
                                 Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                                    .clickable { onProviderSelected(pt) }
+                                    .pressableOn { onProviderSelected(pt) }
                                     .padding(vertical = 12.dp, horizontal = 16.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {

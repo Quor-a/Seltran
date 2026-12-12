@@ -142,7 +142,7 @@ fun PetMenuContent(
                                 Modifier
                                     .weight(1f)
                                     .height(34.dp)
-                                    .clip(RoundedCornerShape(9.dp))
+                                    .clip(RoundedCornerShape(8.dp))
                                     .background(Paper2)
                                     .pressable({ onInteraction(item) }, scale = 0.95f),
                                 contentAlignment = Alignment.Center,

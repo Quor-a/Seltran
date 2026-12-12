@@ -9,6 +9,7 @@ package com.seltran.ui.screens
  * 视觉为Seltran原创暖纸×墨×陶土橙。
  */
 
+import com.seltran.ui.components.pressableOn
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -145,7 +146,7 @@ fun MemoryDialog(
                         Card(
                             shape = RoundedCornerShape(12.dp),
                             colors = CardDefaults.cardColors(containerColor = Paper3),
-                            modifier = Modifier.fillMaxWidth().clickable { editing = e },
+                            modifier = Modifier.fillMaxWidth().pressableOn { editing = e },
                         ) {
                             Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
@@ -437,7 +438,7 @@ private fun TagEditDialog(
 ) {
     val base = initial ?: SoulTag("")
     Dialog(onDismissRequest = onDismiss) {
-        Surface(shape = RoundedCornerShape(20.dp), color = Color.Transparent) {
+        Surface(shape = RoundedCornerShape(24.dp), color = Color.Transparent) {
             Box(Modifier.background(Paper).frostGrain(1f)) {
                 Column(
                     Modifier.widthIn(max = 420.dp).heightIn(max = 560.dp)
@@ -480,7 +481,7 @@ private fun SoulTagField(
                 focusedContainerColor = Paper3,
                 unfocusedContainerColor = Paper3,
             ),
-            shape = RoundedCornerShape(10.dp),
+            shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth(),
         )
     }

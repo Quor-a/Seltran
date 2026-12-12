@@ -22,3 +22,7 @@ userspace-build/
 seltranbox/.seltranbox/
 __pycache__/
 *.pyc
+
+# 本地工作记忆 / 工具二进制（不入库）
+.workbuddy/
+tools/vmfb/vmfb-arm64

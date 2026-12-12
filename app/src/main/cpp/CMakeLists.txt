@@ -23,3 +23,4 @@ add_library(seltran_pty SHARED
         shellserver/seltran_pty.c
         shellserver/seltran_pty_jni.c)
 target_link_libraries(seltran_pty log)
+

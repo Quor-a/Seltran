@@ -1,5 +1,7 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.components.pressableOn
+import com.seltran.ui.components.pressable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -146,7 +148,7 @@ fun TerminalScreen(onBack: () -> Unit) {
                 "‹", color = TermTheme.FgDim, fontSize = 20.sp, fontFamily = Mono,
                 modifier = Modifier
                     .size(48.dp)
-                    .clickable { onBack() }
+                    .pressableOn { onBack() }
                     .wrapContentHeight(Alignment.CenterVertically)
                     .semantics { contentDescription = "返回上一页" }
             )
@@ -210,7 +212,7 @@ fun TerminalScreen(onBack: () -> Unit) {
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 10.dp)
                         .background(TermTheme.Prompt)
-                        .clickable { follow = true }
+                        .pressableOn { follow = true }
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                         .semantics { contentDescription = "滚动到最新输出" }
                 )
@@ -309,7 +311,7 @@ fun TerminalScreen(onBack: () -> Unit) {
                 "⏎", color = TermTheme.KeyFg, fontSize = 18.sp, fontFamily = Mono,
                 modifier = Modifier
                     .size(48.dp)
-                    .clickable { send(input); input = "" }
+                    .pressableOn { send(input); input = "" }
                     .wrapContentHeight(Alignment.CenterVertically)
                     .semantics { contentDescription = "执行命令" }
             )
@@ -346,7 +348,7 @@ private fun RowScope.TermKey(label: String, fg: Color, onClick: () -> Unit) {
         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         modifier = Modifier
             .size(width = 52.dp, height = 48.dp)
-            .clickable(onClick = onClick)
+            .pressable(onClick)
             .wrapContentHeight(Alignment.CenterVertically)
             .semantics { contentDescription = "快捷键 $label" }
     )

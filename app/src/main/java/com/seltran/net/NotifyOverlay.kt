@@ -162,6 +162,78 @@ object NotifyOverlay {
     }
 
     // ── 视图：纯原生 View，不依赖 Compose/生命周期，避免后台弹窗踩 LifecycleOwner ──
+    // app-craft-pro V3.0：灰白蓝按钮卡片 → 一块有光可折的磨砂玻璃。
+    // 系统悬浮窗不能靠 Compose 的 AppBackdrop，所以这里用自定义 Drawable 把
+    // 四极柔光 / 同色焦散底影 / 顶左镜面亮棱 / 发丝描边全部画进卡片自己。
+
+    private class GlassCardDrawable(private val d: Float) : android.graphics.drawable.Drawable() {
+        private val shadow = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(30, 34, 40, 48)
+            maskFilter = android.graphics.BlurMaskFilter(11 * d, android.graphics.BlurMaskFilter.Blur.NORMAL)
+        }
+        private val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#F3F4F6")
+        }
+        private val line = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+            color = android.graphics.Color.parseColor("#D5D9DF")
+            strokeWidth = 0.9f * d
+        }
+        private val specular = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+            color = android.graphics.Color.argb(190, 255, 255, 255)
+            strokeWidth = 1.5f * d
+        }
+        private val poles = listOf(
+            Triple(0.16f, 0.10f, android.graphics.Color.parseColor("#D9A05F")),
+            Triple(0.86f, 0.16f, android.graphics.Color.parseColor("#7FC9AC")),
+            Triple(0.40f, 0.92f, android.graphics.Color.parseColor("#C98455")),
+            Triple(0.90f, 0.82f, android.graphics.Color.parseColor("#A79BC7")),
+        )
+
+        override fun draw(canvas: android.graphics.Canvas) {
+            val b = bounds
+            val r = 24 * d
+            val box = android.graphics.RectF(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat())
+            // ① 同色焦散底影：不用死灰 shadow，阴影核里透一点冷色
+            canvas.drawRoundRect(
+                android.graphics.RectF(b.left + 2 * d, b.top + 5 * d, b.right + 2 * d, b.bottom + 9 * d),
+                r, r, shadow,
+            )
+            canvas.drawRoundRect(box, r, r, fill)
+            // ② 四极柔光场：玻璃必须有光可折，alpha 全部压到 0.05 以下
+            val w = b.width().coerceAtLeast(1).toFloat()
+            val h = b.height().coerceAtLeast(1).toFloat()
+            poles.forEachIndexed { i, pole ->
+                val tint = pole.third
+                val rad = maxOf(w, h) * (if (i == 3) 0.34f else 0.44f)
+                val lg = android.graphics.RadialGradient(
+                    b.left + w * pole.first, b.top + h * pole.second, rad,
+                    intArrayOf(
+                        android.graphics.Color.argb(
+                            12,
+                            android.graphics.Color.red(tint),
+                            android.graphics.Color.green(tint),
+                            android.graphics.Color.blue(tint),
+                        ),
+                        android.graphics.Color.TRANSPARENT,
+                    ),
+                    floatArrayOf(0f, 1f), android.graphics.Shader.TileMode.CLAMP,
+                )
+                canvas.drawRect(box, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { shader = lg })
+            }
+            // ③ 顶左 1.5px 镜面亮棱 + 发丝描边
+            canvas.drawArc(
+                android.graphics.RectF(b.left.toFloat(), b.top.toFloat(), b.left + 2 * r, b.top + 2 * r),
+                196f, 74f, false, specular,
+            )
+            canvas.drawRoundRect(box, r, r, line)
+        }
+
+        override fun setAlpha(alpha: Int) { fill.alpha = alpha }
+        override fun setColorFilter(cf: android.graphics.ColorFilter?) { fill.colorFilter = cf }
+        override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
+    }
 
     private fun buildCard(
         ctx: Context,
@@ -174,46 +246,59 @@ object NotifyOverlay {
         fun dp(v: Int) = (v * d).toInt()
 
         val shell = FrameLayout(ctx).apply {
-            setPadding(dp(14), dp(14), dp(14), dp(14))
+            setPadding(dp(12), dp(12), dp(12), dp(12))
             // 点空白处不关：提醒是给用户看的，误触一下就没了等于没提醒。
         }
 
+        // 外 24 → 内容内边距 18 → 内按钮 12：同心圆角，不内外同值
         val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#FFFFFF"))
-                cornerRadius = 18 * d
-                setStroke(dp(1), Color.parseColor("#E3E6EB"))
-            }
-            elevation = 14 * d
-            setPadding(dp(18), dp(15), dp(18), dp(10))
+            background = GlassCardDrawable(d)
+            setPadding(dp(18), dp(15), dp(18), dp(14))
         }
 
         val badge = TextView(ctx).apply {
-            text = "Seltran · 系统提醒"
-            setTextColor(Color.parseColor("#7A8493"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            letterSpacing = 0.06f
+            text = "SETRAN  ·  系统提醒"
+            setTextColor(android.graphics.Color.parseColor("#6E7682"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            letterSpacing = 0.10f
         }
         card.addView(badge)
 
         val tv = TextView(ctx).apply {
             text = title
-            setTextColor(Color.parseColor("#14171A"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            setTextColor(android.graphics.Color.parseColor("#17191C"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
-            setPadding(0, dp(8), 0, 0)
+            setPadding(0, dp(7), 0, 0)
         }
         card.addView(tv)
+
+        // 规则 8：完成态不划横线，给一枚"完成于 HH:MM"时间戳胶囊
+        if (!title.contains("失败")) {
+            val stamp = TextView(ctx).apply {
+                text = "完成于 " + java.text.SimpleDateFormat("HH:mm", java.util.Locale.CHINESE).format(java.util.Date())
+                setTextColor(android.graphics.Color.parseColor("#5E6873"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+                background = GradientDrawable().apply {
+                    setColor(android.graphics.Color.parseColor("#E6E9ED"))
+                    cornerRadius = 8 * d
+                }
+                setPadding(dp(9), dp(3), dp(9), dp(3))
+            }
+            card.addView(stamp, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(6) })
+        }
 
         if (body.isNotBlank()) {
             val bv = TextView(ctx).apply {
                 text = body
-                setTextColor(Color.parseColor("#4B5563"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                setPadding(0, dp(6), 0, 0)
-                setLineSpacing(3 * d, 1f)
-                maxLines = 8
+                setTextColor(android.graphics.Color.parseColor("#4B5563"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setPadding(0, dp(8), 0, 0)
+                setLineSpacing(3 * d, 1.08f)
+                maxLines = 6
                 ellipsize = android.text.TextUtils.TruncateAt.END
             }
             card.addView(bv)
@@ -222,22 +307,21 @@ object NotifyOverlay {
         val row = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
-            setPadding(0, dp(12), 0, 0)
+            setPadding(0, dp(14), 0, 0)
         }
-        // 「打开对话」：AI 回复完成通知专用。弹窗本身只是一张摘要卡片，
-        // 用户看到后要能一键回到那个会话看完整回复，否则「接进对话框」就只接了一半。
+        // 「打开对话」：次级玻璃按钮，不再用蓝底白字那种网页套壳味
         if (openChat) {
             val go = TextView(ctx).apply {
                 text = "打开对话"
-                setTextColor(Color.parseColor("#2C6BED"))
+                setTextColor(android.graphics.Color.parseColor("#24272C"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
                 background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#EEF3FF"))
-                    cornerRadius = 10 * d
-                    setStroke(dp(1), Color.parseColor("#C9D9FF"))
+                    setColor(android.graphics.Color.parseColor("#F7F8FA"))
+                    cornerRadius = 12 * d
+                    setStroke(dp(1), android.graphics.Color.parseColor("#CCD2D9"))
                 }
-                setPadding(dp(16), dp(8), dp(16), dp(8))
+                setPadding(dp(16), dp(9), dp(16), dp(9))
                 setOnClickListener {
                     runCatching {
                         ctx.startActivity(
@@ -254,16 +338,17 @@ object NotifyOverlay {
             row.addView(go)
             (go.layoutParams as LinearLayout.LayoutParams).rightMargin = dp(8)
         }
+        // 主按钮：Seltran 的 Accent 本来就是墨色白字，不再塞一个 #2C6BED
         val btn = TextView(ctx).apply {
             text = "知道了"
-            setTextColor(Color.parseColor("#FFFFFF"))
+            setTextColor(android.graphics.Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#2C6BED"))
-                cornerRadius = 10 * d
+                setColor(android.graphics.Color.parseColor("#17191C"))
+                cornerRadius = 12 * d
             }
-            setPadding(dp(18), dp(8), dp(18), dp(8))
+            setPadding(dp(18), dp(9), dp(18), dp(9))
             setOnClickListener { close() }
         }
         row.addView(btn)
@@ -276,6 +361,17 @@ object NotifyOverlay {
                 FrameLayout.LayoutParams.WRAP_CONTENT,
             ),
         )
+        // 规则 10：0.20s 原位浮现，不是"啪"地糊上来；减动效直接跳过
+        if (openChat && !com.seltran.ui.theme.isReducedMotion(ctx)) {
+            shell.alpha = 0f
+            shell.translationY = 10 * d
+            shell.animate()
+                .alpha(1f).translationY(0f)
+                .setDuration(200L)
+                .setInterpolator(android.view.animation.DecelerateInterpolator())
+                .start()
+            runCatching { com.seltran.ui.theme.Haptic.success(ctx) }
+        }
         return shell
     }
 

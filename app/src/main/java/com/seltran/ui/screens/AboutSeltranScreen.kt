@@ -1,5 +1,6 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.theme.FrostCard
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -80,7 +81,7 @@ fun AboutSeltranContent(
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
 
         // ═══ 品牌卡：图标 + 名称 + 版本，一屏之内必须看到 ═══
-        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = Card) {
+        FrostCard(Modifier.fillMaxWidth(), radius = 16.dp, ) {
             Column(
                 Modifier.fillMaxWidth().padding(vertical = 22.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -191,7 +192,7 @@ fun TermsContent() {
 
         // 摘要：三条必须被看见的
         Spacer(Modifier.height(12.dp))
-        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), color = AccentSoft) {
+        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = AccentSoft) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)) {
                 Text("三句话版本", fontSize = 11.sp, color = AccentInk, fontWeight = FontWeight.Medium)
                 Spacer(Modifier.height(6.dp))
@@ -319,7 +320,7 @@ fun PrivacyContent() {
         )
 
         Spacer(Modifier.height(12.dp))
-        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), color = AccentSoft) {
+        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = AccentSoft) {
             Text(
                 "一句话：我们没有服务器。你的对话只会发给你自己填的那个模型服务商；" +
                     "其余数据都在这台设备上，卸载即消失。",

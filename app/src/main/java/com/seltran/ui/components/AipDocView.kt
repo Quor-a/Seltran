@@ -1,5 +1,6 @@
 package com.seltran.ui.components
 
+import com.seltran.ui.components.pressableOn
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -23,14 +24,20 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -47,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.seltran.data.AipDoc
+import com.seltran.data.toMarkdown
 import com.seltran.data.VisualFences
 import com.seltran.ui.theme.Accent
 import com.seltran.ui.theme.AccentInk
@@ -63,6 +71,8 @@ import com.seltran.ui.theme.Paper2
 import com.seltran.ui.theme.Paper3
 import com.seltran.ui.theme.Warn
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.seltran.core.SeltranUa
 
@@ -90,9 +100,9 @@ fun AipDocView(
     Column(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(Paper3)
-            .border(0.5.dp, Line, RoundedCornerShape(14.dp)),
+            .border(0.5.dp, Line, RoundedCornerShape(16.dp)),
     ) {
         // 纸头
         Row(
@@ -114,11 +124,12 @@ fun AipDocView(
                     )
                 }
             }
+            DocActions(doc)
             if (onExpand != null) {
                 Text(
                     "全屏",
                     fontSize = 11.sp, color = Ink3,
-                    modifier = Modifier.clickable { onExpand() }.padding(horizontal = 4.dp, vertical = 2.dp),
+                    modifier = Modifier.pressableOn { onExpand() }.padding(horizontal = 4.dp, vertical = 2.dp),
                 )
             }
         }
@@ -132,6 +143,85 @@ fun AipDocView(
         ) {
             doc.blocks.forEachIndexed { i, b ->
                 BlockView(b, accent, isLast = i == doc.blocks.lastIndex)
+            }
+        }
+    }
+}
+
+/**
+ * AIP 文档的"拿走"通道：复制正文 / 复制原始 JSON / 存成 md / 存成 Word。
+ *
+ * 之前这份文档只能看：渲染层画得再好，用户想把内容发人、存档都没有按钮 ——
+ * 只能对着屏幕手抄，或者去长按 selection 一段段复制。现在导出的是
+ * [AipDoc.Doc.toMarkdown] 生成的**纯正文**（表格/代码/时间线都在），
+ * 存文件复用 DocumentTools 的下载目录通道，跟 AI 生成文档落同一个地方。
+ */
+@Composable
+private fun DocActions(doc: AipDoc.Doc) {
+    val ctx = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    var menu by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf("") }
+    LaunchedEffect(notice) {
+        if (notice.isNotBlank()) { delay(1800); notice = "" }
+    }
+    fun copy(text: String) {
+        clipboard.setText(AnnotatedString(text))
+        notice = "已复制"
+    }
+    fun save(format: String) {
+        menu = false
+        scope.launch(Dispatchers.IO) {
+            val res = runCatching {
+                com.seltran.net.DocumentTools.execute(
+                    ctx, com.seltran.net.DocumentTools.WRITE,
+                    org.json.JSONObject().apply {
+                        put("filename", doc.title.ifBlank { "AIP文档" }
+                            .replace(Regex("[/:*?\"<>|]"), "_").take(50))
+                        put("format", format)
+                        put("content", doc.toMarkdown())
+                    }.toString(),
+                )
+            }.getOrNull()
+            withContext(Dispatchers.Main) {
+                notice = if (res?.result?.contains("已生成") == true) "已存入 Download" else "保存失败"
+            }
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (notice.isNotBlank()) {
+            Text(notice, fontSize = 10.sp, color = Ink3,
+                modifier = Modifier.padding(horizontal = 4.dp))
+        }
+        Text(
+            "复制",
+            fontSize = 11.sp, color = Ink3,
+            modifier = Modifier.pressableOn { copy(doc.toMarkdown()) }.padding(horizontal = 4.dp, vertical = 2.dp),
+        )
+        Box {
+            Text(
+                "存文档 ▾",
+                fontSize = 11.sp, color = Ink3,
+                modifier = Modifier.pressableOn { menu = true }.padding(horizontal = 4.dp, vertical = 2.dp),
+            )
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(
+                    text = { Text("复制正文（Markdown）", fontSize = 13.sp) },
+                    onClick = { menu = false; copy(doc.toMarkdown()) },
+                )
+                DropdownMenuItem(
+                    text = { Text("复制原始 AIP JSON", fontSize = 13.sp) },
+                    onClick = { menu = false; copy(doc.raw) },
+                )
+                DropdownMenuItem(
+                    text = { Text("保存为 Markdown (.md)", fontSize = 13.sp) },
+                    onClick = { save("md") },
+                )
+                DropdownMenuItem(
+                    text = { Text("保存为 Word (.docx)", fontSize = 13.sp) },
+                    onClick = { save("docx") },
+                )
             }
         }
     }
@@ -167,10 +257,12 @@ fun AipDocDialog(doc: AipDoc.Doc, onClose: () -> Unit) {
                     val sub = listOf(doc.subtitle, doc.author).filter { it.isNotBlank() }.joinToString(" · ")
                     if (sub.isNotBlank()) Text(sub, fontSize = 11.sp, color = Ink4)
                 }
+                DocActions(doc)
+                Spacer(Modifier.width(6.dp))
                 Box(
-                    Modifier.clip(RoundedCornerShape(9.dp)).background(Paper3)
-                        .border(0.5.dp, Line, RoundedCornerShape(9.dp))
-                        .clickable { onClose() }.padding(horizontal = 12.dp, vertical = 6.dp),
+                    Modifier.clip(RoundedCornerShape(8.dp)).background(Paper3)
+                        .border(0.5.dp, Line, RoundedCornerShape(8.dp))
+                        .pressableOn { onClose() }.padding(horizontal = 12.dp, vertical = 6.dp),
                 ) { Text("关闭", fontSize = 12.sp, color = Ink2) }
             }
             Box(Modifier.fillMaxWidth().padding(horizontal = 18.dp).height(1.6.dp).background(accent.copy(alpha = 0.5f)))
@@ -235,7 +327,7 @@ private fun BlockView(b: AipDoc.Block, accent: Color, isLast: Boolean) {
             val cols = maxOf(b.headers.size, b.rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
             Column(
                 Modifier.fillMaxWidth().padding(bottom = 10.dp)
-                    .clip(RoundedCornerShape(9.dp)).border(0.5.dp, Line, RoundedCornerShape(9.dp)),
+                    .clip(RoundedCornerShape(8.dp)).border(0.5.dp, Line, RoundedCornerShape(8.dp)),
             ) {
                 if (b.headers.isNotEmpty()) {
                     Row(Modifier.fillMaxWidth().background(Paper2)) {
@@ -268,7 +360,7 @@ private fun BlockView(b: AipDoc.Block, accent: Color, isLast: Boolean) {
         is AipDoc.Block.Code -> {
             Column(
                 Modifier.fillMaxWidth().padding(bottom = 10.dp)
-                    .clip(RoundedCornerShape(10.dp)).background(CodeBg),
+                    .clip(RoundedCornerShape(12.dp)).background(CodeBg),
             ) {
                 b.lang.takeIf { it.isNotBlank() }?.let {
                     Text(
@@ -305,7 +397,7 @@ private fun BlockView(b: AipDoc.Block, accent: Color, isLast: Boolean) {
             }
             Row(
                 Modifier.fillMaxWidth().padding(bottom = 10.dp)
-                    .clip(RoundedCornerShape(9.dp)).background(Paper2),
+                    .clip(RoundedCornerShape(8.dp)).background(Paper2),
             ) {
                 Box(Modifier.width(3.dp).heightIn(min = 20.dp).background(toneColor))
                 Column(Modifier.padding(horizontal = 11.dp, vertical = 9.dp)) {
@@ -338,7 +430,7 @@ private fun BlockView(b: AipDoc.Block, accent: Color, isLast: Boolean) {
                 b.items.forEachIndexed { idx, s ->
                     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
                         Box(
-                            Modifier.size(18.dp).clip(RoundedCornerShape(9.dp))
+                            Modifier.size(18.dp).clip(RoundedCornerShape(8.dp))
                                 .background(if (idx == 0) accent else Paper2),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -543,11 +635,11 @@ private fun AipImage(ref: String) {
     when {
         b != null -> Image(
             b.asImageBitmap(), "文档图片",
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)), contentScale = ContentScale.FillWidth,
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)), contentScale = ContentScale.FillWidth,
         )
         failed -> Text("图片无法加载：${ref.take(60)}", fontSize = 10.5.sp, color = Ink4)
         else -> Box(
-            Modifier.fillMaxWidth().height(110.dp).background(Paper2, RoundedCornerShape(10.dp)),
+            Modifier.fillMaxWidth().height(110.dp).background(Paper2, RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center,
         ) { Text("图片加载中…", fontSize = 10.5.sp, color = Ink4) }
     }

@@ -1,5 +1,6 @@
 package com.seltran.ui.components
 
+import com.seltran.ui.components.pressableOn
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.ui.draw.clip
@@ -35,10 +36,8 @@ fun A2uiSurface(surface: A2uiParser.Surface, onAction: (label: String, action: o
     // 面板外壳（v1.9.43）：用户截图里两个 a2ui 面板位置是**一大片空白**，
     // 无法判断「面板渲染了但内容是空的」还是「根本没渲染」。
     // 加一层带边框的容器 + 面板标识，任何情况下都能看见"这里有一个界面面板"。
-    androidx.compose.material3.Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = Paper2.copy(alpha = 0.6f),
-        border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
+    com.seltran.ui.theme.FrostCard(
+        radius = 12.dp,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(12.dp)) {
@@ -150,7 +149,7 @@ private fun CheckBoxOf(c: org.json.JSONObject, dm: org.json.JSONObject) {
     val label = c.optString("label")
     val path = c.optJSONObject("value")?.optString("@path") ?: ""
     var checked by remember(path) { mutableStateOf(if (path.isNotBlank()) dm.optAsBool(path) else c.optBoolean("value", false)) }
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { checked = !checked; if (path.isNotBlank()) dm.putAtPath(path, checked) }) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.pressableOn { checked = !checked; if (path.isNotBlank()) dm.putAtPath(path, checked) }) {
         androidx.compose.material3.Checkbox(checked = checked, onCheckedChange = { checked = it; if (path.isNotBlank()) dm.putAtPath(path, it) })
         Text(label, fontSize = 14.sp, color = Ink)
     }
@@ -166,7 +165,7 @@ private fun SwitchOf(c: org.json.JSONObject, dm: org.json.JSONObject) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth()
-            .clickable { on = !on; if (path.isNotBlank()) dm.putAtPath(path, on) }
+            .pressableOn { on = !on; if (path.isNotBlank()) dm.putAtPath(path, on) }
             .padding(vertical = 2.dp),
     ) {
         Text(label, fontSize = 14.sp, color = Ink, modifier = Modifier.weight(1f))
@@ -259,7 +258,7 @@ private fun TabsOf(s: A2uiParser.Surface, c: org.json.JSONObject, dm: org.json.J
                     fontSize = 13.sp,
                     color = if (i == sel) AccentInk else Ink3,
                     fontWeight = if (i == sel) FontWeight.SemiBold else FontWeight.Normal,
-                    modifier = Modifier.clickable { sel = i }.background(if (i == sel) AccentSoft else Color(0xFFF2F3F5), RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.pressableOn { sel = i }.background(if (i == sel) AccentSoft else Color(0xFFF2F3F5), RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 6.dp),
                 )
             }
         }
@@ -297,7 +296,7 @@ private fun SelectOf(c: org.json.JSONObject, dm: org.json.JSONObject) {
                 Text(
                     o, fontSize = 12.sp,
                     color = if (i == sel) AccentInk else Ink2,
-                    modifier = Modifier.clickable { sel = i }.background(if (i == sel) AccentSoft else Color(0xFFF2F3F5), RoundedCornerShape(7.dp)).padding(horizontal = 10.dp, vertical = 5.dp),
+                    modifier = Modifier.pressableOn { sel = i }.background(if (i == sel) AccentSoft else Color(0xFFF2F3F5), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 5.dp),
                 )
             }
         }
@@ -366,10 +365,8 @@ private fun InlineOf(s: A2uiParser.Surface, c: org.json.JSONObject, dm: org.json
 
 @Composable
 private fun CardOf(s: A2uiParser.Surface, c: org.json.JSONObject, dm: org.json.JSONObject, onAction: (String, org.json.JSONObject) -> Unit) {
-    androidx.compose.material3.Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = Paper2,
-        border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
+    com.seltran.ui.theme.FrostCard(
+        radius = 12.dp,
         modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -415,9 +412,9 @@ private fun ButtonOf(c: org.json.JSONObject, dm: org.json.JSONObject, onAction: 
     val label = A2uiParser.resolve(c.opt("label") ?: c.opt("text"), dm).ifBlank { "操作" }
     val action = c.optJSONObject("action") ?: org.json.JSONObject()
     androidx.compose.material3.Surface(
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(12.dp),
         color = AccentInk,
-        modifier = Modifier.padding(vertical = 4.dp).clickable { onAction(label, action) },
+        modifier = Modifier.padding(vertical = 4.dp).pressableOn { onAction(label, action) },
     ) {
         Text(label, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Paper,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp))

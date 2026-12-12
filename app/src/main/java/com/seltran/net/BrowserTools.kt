@@ -29,9 +29,10 @@ object BrowserTools {
     private val OPS = listOf(
         "open", "click", "type", "press", "scroll", "wait", "read",
         "links", "forms", "info", "js", "ready", "back", "forward", "reload", "stop",
-        "tab", "cert", "tls", "cookie", "cache", "ua", "auth", "download", "net",
-        // 抓包 / 控制台 / 抓取 / 表格 / 开发者工具
+        "tab",         "cert", "tls", "cookie", "cache", "ua", "auth", "download", "net",
+        // 抓包 / 控制台 / 抓取 / 表格 / 开发者工具 / 浏览器专有截图
         "capture", "console", "crawl", "table", "devtools", "find",
+        "screenshot", "elements", "storage",
     )
 
     fun owns(name: String): Boolean = name in OWNED
@@ -91,8 +92,18 @@ object BrowserTools {
                         "fields 可写成 \"title=h3\" 或 [{name:\"link\",selector:\"a\",attr:\"href\"}]；" +
                         "attr 为空取文字，href/src 自动转绝对地址。它会真的翻页（点 next），pages/limit 有硬上限。" +
                         "\n· table{selector,limit}：把 <table> 读成行列 JSON（价格表/赛程/对账单）。" +
-                        "\n· devtools{tab}：把开发者工具面板叫到前台（net/console/elements/storage/crawl/info），" +
-                        "用户能亲眼看抓到的请求。" +
+                        "\n· devtools{tab,show}：**开发者模式取数据**。tab=net|console|elements|storage|crawl|info，" +
+                        "调它就直接把该栏的数据回给你（请求列表 / 日志与异常 / 上次拾取的元素 / Cookie 与本地存储 / 页面信息）。" +
+                        "**默认不动用户屏幕**；只有 show:true 才额外把面板显示给用户看 —— " +
+                        "「看一眼”“排查一下”不要传 show，否则会把用户正在看的界面整屏顶掉。" +
+                        "开发者模式**不等于**打开面板：拿数据靠这个动作和 capture/console/elements/storage，" +
+                        "不要只调 devtools 就去回答用户。" +
+                        "\n· screenshot：浏览器专有截图——只截当前网页视口，**不是手机主屏**（主屏用 screenshot 工具）。" +
+                        "需要看「这个页面长什么样」时用它，图片会作为附图回传。" +
+                        "\n· elements{do:\"pick\"?}：开发者工具元素栏。带 do:pick 开启拾取（用户点页面元素），" +
+                        "不带则读上次拾取的选择器/标签/属性/样式/HTML。" +
+                        "\n· storage{do?}：开发者工具存储栏。默认读当前页 Cookie + localStorage + sessionStorage，" +
+                        "do:\"clear\" 清本地存储。" +
                         "\n\n【规则】" +
                         "\n1. open / click / 回车之后工具会**自己等新页面就绪**，但慢站仍可再 wait{selector}。" +
                         "若 open 回「跳转没有发生」或超时，说明还停在上一页 —— **别接着 read**（读到的会是旧内容），" +
@@ -128,7 +139,11 @@ object BrowserTools {
                                     putJsonObject("dy") { put("type", "integer"); put("description", "scroll 纵向像素，默认 600") }
                                     putJsonObject("ms") { put("type", "integer"); put("description", "wait 固定等待毫秒") }
                                     putJsonObject("timeout_ms") { put("type", "integer"); put("description", "open/wait/ua 的超时毫秒") }
-                                    putJsonObject("tab") { put("type", "string"); put("description", "new/close/next/prev/list") }
+                                    putJsonObject("tab") { put("type", "string"); put("description", "new/close/next/prev/list；devtools 用：net/console/elements/storage/crawl/info") }
+                                    putJsonObject("show") {
+                                        put("type", "boolean")
+                                        put("description", "devtools 用：是否把面板显示给用户。默认 false（只取数据，不抢屏幕）")
+                                    }
                                     putJsonObject("do") {
                                         put("type", "string")
                                         put("description", "cert/tls/cookie/cache/auth 的子动作，例如 list/import/select/policy/trust/clear/set")

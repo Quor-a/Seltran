@@ -1,5 +1,6 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.theme.FrostCard
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -453,7 +454,7 @@ fun LicensesContent(context: Context) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 8.dp)) {
 
         // ═══ ① 本应用授权：一句义务 + 唯一的批量动作 ═══
-        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = Card) {
+        FrostCard(Modifier.fillMaxWidth(), radius = 12.dp, ) {
             Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp)) {
                 Text(
                     "本应用授权", fontSize = 10.sp, color = Ink4, letterSpacing = 0.6.sp,
@@ -716,7 +717,7 @@ private fun LicPill(text: String) {
         text, fontSize = 10.sp, color = AccentInk, lineHeight = 14.sp,
         modifier = Modifier
             .widthIn(max = 232.dp)
-            .background(AccentSoft, RoundedCornerShape(6.dp))
+            .background(AccentSoft, RoundedCornerShape(8.dp))
             .padding(horizontal = 7.dp, vertical = 2.dp),
     )
 }
@@ -731,9 +732,9 @@ private fun LicPill(text: String) {
 private fun LicenseDetailDialog(d: LibLic, clipboard: ClipboardManager?, onClose: () -> Unit) {
     androidx.compose.ui.window.Dialog(onDismissRequest = onClose) {
         com.seltran.ui.theme.DialogWindowTheme()
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = Paper3,
+        FrostCard(
+            radius = 16.dp,
+            
             modifier = Modifier.frostGrain(1f),
         ) {
             Column(Modifier.fillMaxWidth().padding(20.dp)) {
@@ -762,7 +763,7 @@ private fun LicenseDetailDialog(d: LibLic, clipboard: ClipboardManager?, onClose
 
                 Spacer(Modifier.height(14.dp))
                 Column(
-                    Modifier.fillMaxWidth().background(Paper2, RoundedCornerShape(9.dp))
+                    Modifier.fillMaxWidth().background(Paper2, RoundedCornerShape(8.dp))
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                 ) {
                     Text("许可证要求", fontSize = 10.sp, color = Ink4, letterSpacing = 0.4.sp)

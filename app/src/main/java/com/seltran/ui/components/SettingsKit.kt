@@ -6,7 +6,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -22,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.seltran.ui.theme.*
 import com.seltran.ui.components.pressable
+import com.seltran.ui.components.dropletPress
 
 /**
  * 设置板块的统一视觉组件（Seltran自研）。
@@ -80,7 +84,7 @@ fun SettingNavRow(
     onClick: () -> Unit,
 ) {
     Row(
-        Modifier.fillMaxWidth().pressable(onClick).padding(horizontal = 14.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().dropletPress(onClick).padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -97,7 +101,10 @@ fun SettingNavRow(
             Text(value, fontSize = 12.sp, color = Ink3, maxLines = 1)
             Spacer(Modifier.width(4.dp))
         }
-        Text("›", fontSize = 17.sp, color = Ink4)
+        Icon(
+            Icons.Rounded.ChevronRight, null,
+            Modifier.size(16.dp), tint = Ink4,
+        )
     }
 }
 
@@ -112,7 +119,7 @@ fun SettingSwitchRow(
 ) {
     Row(
         Modifier.fillMaxWidth()
-            .then(if (enabled) Modifier.pressable({ onCheckedChange(!checked) }, scale = 0.985f) else Modifier)
+            .then(if (enabled) Modifier.dropletPress({ onCheckedChange(!checked) }) else Modifier)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -139,7 +146,7 @@ fun SettingActionRow(
     onClick: () -> Unit,
 ) {
     Column(
-        Modifier.fillMaxWidth().pressable(onClick).padding(horizontal = 14.dp, vertical = 13.dp),
+        Modifier.fillMaxWidth().dropletPress(onClick).padding(horizontal = 14.dp, vertical = 13.dp),
     ) {
         Text(title, fontSize = 15.sp, color = if (destructive) Err else Ink)
         if (!subtitle.isNullOrBlank()) {
@@ -183,7 +190,7 @@ fun SettingsHint(text: String) {
 fun SettingsPrimaryButton(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(
         modifier.fillMaxWidth().height(40.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(Accent)
             .tapSurface(onClick, scale = 0.966f, layer = 0f),
         contentAlignment = Alignment.Center,
@@ -197,8 +204,8 @@ fun SettingsPrimaryButton(text: String, modifier: Modifier = Modifier, onClick: 
 fun SettingsSecondaryButton(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(
         modifier.fillMaxWidth().height(40.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .border(0.8.dp, Line, RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
+            .border(0.8.dp, Line, RoundedCornerShape(12.dp))
             .tapSurface(onClick, scale = 0.966f, layer = 0f),
         contentAlignment = Alignment.Center,
     ) {

@@ -5,9 +5,11 @@ import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -31,18 +33,36 @@ import java.nio.charset.StandardCharsets;
  * CLASSPATH=&lt;APK 路径&gt; /system/bin/app_process /system/bin \
  *     --nice-name=seltran_sh com.seltran.shell.ShellServer &lt;port&gt; &lt;token&gt;
  * </pre>
- * 由 {@code net.AdbBootstrap} 通过已建立的 adb 通道（无线 / USB）下发。
+ * 由 {@code net.AdbBootstrap} 通过已建立的 adb 通道（无线 / USB）下发，
+ * 并且必须套 {@code setsid}（见 {@code AdbBootstrap.launchCmd}：不脱离会话，
+ * 关无线调试时 adbd 清会话会把它一起带走 —— 这就是「几分钟就没了」的根因之一）。
  *
  * <h3>协议</h3>
  * 只听 127.0.0.1，握手先发 token（一行），之后每条命令：
  * 请求 = [4 字节大端长度][UTF-8 命令]，响应 = [4 字节大端长度][UTF-8 输出]。
  * 输出含 stdout+stderr 与一行退出码，调用方据此判断成败。
+ *
+ * <h3>2026-12-12 加固（对齐 Shizuku ServiceStarter 的存活策略）</h3>
+ * <ul>
+ *   <li><b>accept 异常不再退出进程</b>：旧版 {@code catch (Throwable) { print; }} 在 main 里，
+ *       只要 accept 抛一次（信号中断 / fd 耗尽 / OOM 建线程失败），main 返回 → 进程死 →
+ *       固化永久失效，而且 App 侧只有下次调用才发现。现在只 sleep 200ms 继续。</li>
+ *   <li><b>SO_REUSEADDR + 绑定重试</b>：旧版 {@code new ServerSocket(port)} 没开 REUSEADDR，
+ *       上一个实例的 TIME_WAIT 会让重启直接 {@code Address already in use} → FATAL → 死。</li>
+ *   <li><b>单实例判定</b>：启动前先握手自己一次，已经有人在服务就直接退出，
+ *       避免 keeper 和手动重启互相抢端口（旧版两个实例必定一个 FATAL）。</li>
+ *   <li><b>尽力调低 oom_score_adj</b>：uid 2000 没有 CAP_SYS_RESOURCE，写 -1000 会被拒，
+ *       静默忽略；能写进去的设备就少被 lmkd 收一次。</li>
+ * </ul>
  */
 public final class ShellServer {
 
     private static final String TAG = "SeltranShell";
     /** 单条命令输出上限，防止 `cat /dev/urandom` 类命令把 App 内存打爆。 */
     private static final int MAX_OUTPUT = 512 * 1024;
+
+    /** pid 文件：守护进程（ShellKeeper）与「复制诊断」都读它，判断主服务是不是同一代实例。 */
+    public static final String PID_FILE = "/data/local/tmp/seltran_starter.pid";
 
     public static void main(String[] args) {
         int port = 38271;
@@ -56,19 +76,91 @@ public final class ShellServer {
             System.err.println("ERR missing token");
             return;
         }
-        try {
-            // 只绑回环：其它设备/SELinux 别的域都连不到，避免变成后门
-            ServerSocket server = new ServerSocket(port, 8, InetAddress.getByName("127.0.0.1"));
-            System.out.println("READY " + port);
-            System.out.flush();
-            while (true) {
+
+        // ① 单实例：端口上已经有人在用同一 token 正常握手，就认它，别再起一个抢端口
+        if (alreadyServing(port, token)) {
+            System.err.println("ALREADY " + port);
+            return;
+        }
+
+        // ② 尽力让自己更不容易被回收。没权限就静默失败（uid 2000 通常写不进负值）
+        try (FileOutputStream f = new FileOutputStream("/proc/self/oom_score_adj")) {
+            f.write("-1000\n".getBytes(StandardCharsets.UTF_8));
+        } catch (Throwable ignored) {
+            // 试一次 0：正值一定能写，至少别被算成"最该杀的后台"
+            try (FileOutputStream f = new FileOutputStream("/proc/self/oom_score_adj")) {
+                f.write("0\n".getBytes(StandardCharsets.UTF_8));
+            } catch (Throwable ignored2) {
+            }
+        }
+
+        // ③ pid 落盘（纯诊断用，失败不影响服务）
+        try (FileOutputStream f = new FileOutputStream(PID_FILE)) {
+            f.write(String.valueOf(android.os.Process.myPid()).getBytes(StandardCharsets.UTF_8));
+        } catch (Throwable ignored) {
+        }
+
+        // ④ 绑定：必须 REUSEADDR + 重试。inline 的 TIME_WAIT 是重启失败的头号原因
+        ServerSocket server = null;
+        for (int i = 0; i < 20 && server == null; i++) {
+            try {
+                ServerSocket s = new ServerSocket();
+                s.setReuseAddress(true);
+                s.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 16);
+                server = s;
+            } catch (Throwable e) {
+                System.err.println("BIND-RETRY " + i + " " + e);
+                try {
+                    Thread.sleep(300);
+                } catch (InterruptedException ignored) {
+                }
+            }
+        }
+        if (server == null) {
+            System.err.println("FATAL bind failed");
+            return;
+        }
+
+        System.out.println("READY " + port);
+        System.out.flush();
+
+        // ⑤ accept 循环：任何异常都只记录并继续，绝不让 main 返回（返回 = 进程退出 = 固化失效）
+        while (true) {
+            try {
                 Socket s = server.accept();
                 Thread t = new Thread(new Conn(s, token), TAG + "-" + port);
                 t.setDaemon(true);
                 t.start();
+            } catch (Throwable e) {
+                System.err.println("ACCEPT-ERR " + e);
+                try {
+                    Thread.sleep(200);
+                } catch (InterruptedException ignored) {
+                }
             }
-        } catch (Throwable e) {
-            System.err.println("FATAL " + e);
+        }
+    }
+
+    /** 端口上是否已有一个**能正常握手**的同 token 实例。连不上/握手不对都算没有。 */
+    private static boolean alreadyServing(int port, String token) {
+        Socket s = null;
+        try {
+            s = new Socket();
+            s.connect(new InetSocketAddress("127.0.0.1", port), 500);
+            DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream()));
+            DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream()));
+            out.writeUTF(token);
+            out.flush();
+            return "OK".equals(in.readUTF());
+        } catch (Throwable ignored) {
+            return false;
+        } finally {
+            if (s != null) {
+                try {
+                    s.close();
+                } catch (IOException ignored) {
+                }
+            }
         }
     }
 

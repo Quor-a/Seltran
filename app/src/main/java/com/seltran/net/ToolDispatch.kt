@@ -68,8 +68,24 @@ object ToolDispatch {
             // 文档生成：写真正的文档文件，作为附件回到对话
             DocumentTools.owns(name) -> DocumentTools.execute(ctx, name, args)
 
-            // 内置浏览器：单工具 browser(actions=[…])，整批动作一次执行完再回结果
-            BrowserTools.owns(name) -> ToolOutcome(BrowserTools.execute(name, args))
+            // 内置浏览器：单工具 browser(actions=[…])，整批动作一次执行完再回结果。
+            // 浏览器专有截图（screenshot op）会把 PNG base64 放进返回 JSON 的 screenshot
+            // 字段 —— 这里把它抽出来走图片通道（与截图工具同一条），并从文本里摘掉，
+            // 免得几十万字符的 base64 灌进模型上下文。
+            BrowserTools.owns(name) -> run {
+                val raw = BrowserTools.execute(name, args)
+                var image: String? = null
+                val resultText = runCatching {
+                    val o = org.json.JSONObject(raw)
+                    val b64 = o.optString("screenshot")
+                    if (b64.isNotBlank()) {
+                        image = b64
+                        o.remove("screenshot")
+                        o.toString()
+                    } else raw
+                }.getOrDefault(raw)
+                ToolOutcome(resultText, imageBase64 = image)
+            }
 
             // 自动化：定时任务（schedule_task / task_scheduler …）+ 工作流（wf_* / workflow_run）
             AutomationTools.owns(name) -> AutomationTools.execute(ctx, name, args)

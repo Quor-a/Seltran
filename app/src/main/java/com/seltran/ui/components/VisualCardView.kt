@@ -1,5 +1,6 @@
 package com.seltran.ui.components
 
+import com.seltran.ui.components.pressableOn
 import android.graphics.Color as AColor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -92,7 +93,7 @@ fun VisualCardView(
                     Text(
                         "全屏",
                         fontSize = 10.5.sp, color = Ink3,
-                        modifier = Modifier.clickable { onExpand() }.padding(horizontal = 4.dp, vertical = 2.dp),
+                        modifier = Modifier.pressableOn { onExpand() }.padding(horizontal = 4.dp, vertical = 2.dp),
                     )
                 }
             }

@@ -1,5 +1,6 @@
 package com.seltran.voicepet.ui
 
+import com.seltran.ui.components.pressable
 import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -378,7 +379,7 @@ fun VoiceSettingsContent(
                             palette.forEach { name ->
                                 Box(
                                     Modifier
-                                        .clip(RoundedCornerShape(6.dp))
+                                        .clip(RoundedCornerShape(8.dp))
                                         .background(Paper2)
                                         .padding(horizontal = 9.dp, vertical = 4.dp)
                                 ) {
@@ -451,7 +452,7 @@ private fun SettingText(text: String, tone: Color = Ink3) {
 private fun InfoBox(text: String, tone: Color = AccentInk) {
     Box(
         Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(AccentSoft)
             .padding(12.dp),
     ) {
@@ -464,7 +465,7 @@ private fun InfoBox(text: String, tone: Color = AccentInk) {
 private fun RadioRow(selected: Boolean, title: String, note: String, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth()
-            .clickable(onClick = onClick)
+            .pressable(onClick)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

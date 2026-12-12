@@ -1,5 +1,7 @@
 package com.seltran.ui.components
 
+import com.seltran.ui.components.pressableOn
+import com.seltran.ui.components.pressable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -115,9 +117,9 @@ fun VisualPopupHost(
         ) {
             Column(
                 widthMod
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(Paper3)
-                    .border(0.5.dp, Line, RoundedCornerShape(18.dp)),
+                    .border(0.5.dp, Line, RoundedCornerShape(16.dp)),
             ) {
                 // 顶栏
                 Row(
@@ -149,7 +151,7 @@ fun VisualPopupHost(
                         Text("${left}s", fontSize = 11.sp, color = Ink4, modifier = Modifier.padding(end = 4.dp))
                     }
                     if (popup.dismissible) {
-                        Box(Modifier.clickable { onDismiss() }.padding(horizontal = 6.dp, vertical = 2.dp)) {
+                        Box(Modifier.pressableOn { onDismiss() }.padding(horizontal = 6.dp, vertical = 2.dp)) {
                             Text("关闭", fontSize = 11.sp, color = Ink4)
                         }
                     }
@@ -163,7 +165,7 @@ fun VisualPopupHost(
                     ) {
                         popup.tags.forEach { t ->
                             Box(
-                                Modifier.clip(RoundedCornerShape(7.dp))
+                                Modifier.clip(RoundedCornerShape(8.dp))
                                     .background(Ink.copy(alpha = 0.05f))
                                     .padding(horizontal = 7.dp, vertical = 3.dp),
                             ) { Text(t, fontSize = 10.5.sp, color = Ink3, maxLines = 1) }
@@ -274,13 +276,13 @@ private fun PopupButtonBox(
     }
     Box(
         modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .then(
                 if (solid) Modifier.background(bg)
                 else Modifier.background(Paper3)
-                    .border(0.5.dp, Ink.copy(alpha = 0.16f), RoundedCornerShape(10.dp)),
+                    .border(0.5.dp, Ink.copy(alpha = 0.16f), RoundedCornerShape(12.dp)),
             )
-            .clickable(onClick = onClick)
+            .pressable(onClick)
             .padding(horizontal = 16.dp, vertical = 11.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -309,9 +311,9 @@ private fun PopupInputField(
         Box(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(9.dp))
+                .clip(RoundedCornerShape(8.dp))
                 .background(Paper2)
-                .border(0.5.dp, Ink.copy(alpha = 0.10f), RoundedCornerShape(9.dp))
+                .border(0.5.dp, Ink.copy(alpha = 0.10f), RoundedCornerShape(8.dp))
                 .padding(horizontal = 10.dp, vertical = 9.dp),
         ) {
             if (value.isEmpty() && field.placeholder.isNotBlank()) {
@@ -377,12 +379,12 @@ private fun PopupImage(url: String) {
         b != null -> androidx.compose.foundation.Image(
             bitmap = b.asImageBitmap(),
             contentDescription = null,
-            modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp).clip(RoundedCornerShape(10.dp)),
+            modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp).clip(RoundedCornerShape(12.dp)),
             contentScale = androidx.compose.ui.layout.ContentScale.Crop,
         )
         failed -> Text("图片无法加载", fontSize = 11.sp, color = Ink4, modifier = Modifier.padding(vertical = 6.dp))
         else -> Box(
-            Modifier.fillMaxWidth().height(120.dp).background(Paper2, RoundedCornerShape(10.dp)),
+            Modifier.fillMaxWidth().height(120.dp).background(Paper2, RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center,
         ) { Text("图片加载中…", fontSize = 11.sp, color = Ink4) }
     }
@@ -408,7 +410,7 @@ fun VisualEntryCard(
             .clip(RoundedCornerShape(12.dp))
             .background(Paper3)
             .border(0.5.dp, Line, RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .pressable(onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -521,9 +523,9 @@ fun VisualAskHost(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(Paper3)
-                    .border(0.5.dp, Line, RoundedCornerShape(18.dp)),
+                    .border(0.5.dp, Line, RoundedCornerShape(16.dp)),
             ) {
                 Row(
                     Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 14.dp, bottom = 8.dp),
@@ -541,7 +543,7 @@ fun VisualAskHost(
                         modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     if (ask.dismissible) {
-                        Box(Modifier.clickable { onSkip() }.padding(horizontal = 6.dp, vertical = 2.dp)) {
+                        Box(Modifier.pressableOn { onSkip() }.padding(horizontal = 6.dp, vertical = 2.dp)) {
                             Text("跳过", fontSize = 11.sp, color = Ink4)
                         }
                     }
@@ -562,13 +564,13 @@ fun VisualAskHost(
                             Modifier
                                 .fillMaxWidth()
                                 .padding(bottom = 6.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(12.dp))
                                 .then(
                                     if (i == 0) Modifier.background(Accent)
                                     else Modifier.background(Paper2)
-                                        .border(0.5.dp, Ink.copy(alpha = 0.12f), RoundedCornerShape(10.dp))
+                                        .border(0.5.dp, Ink.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
                                 )
-                                .clickable { onAnswer(opt) }
+                                .pressableOn { onAnswer(opt) }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                         ) {
                             Text(
@@ -587,9 +589,9 @@ fun VisualAskHost(
                         Box(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(9.dp))
+                                .clip(RoundedCornerShape(8.dp))
                                 .background(Paper2)
-                                .border(0.5.dp, Ink.copy(alpha = 0.10f), RoundedCornerShape(9.dp))
+                                .border(0.5.dp, Ink.copy(alpha = 0.10f), RoundedCornerShape(8.dp))
                                 .padding(horizontal = 10.dp, vertical = 9.dp),
                         ) {
                             if (custom.isEmpty()) {
@@ -610,9 +612,9 @@ fun VisualAskHost(
                         ) {
                             Box(
                                 Modifier
-                                    .clip(RoundedCornerShape(9.dp))
+                                    .clip(RoundedCornerShape(8.dp))
                                     .background(if (custom.isBlank()) Paper2 else Accent)
-                                    .clickable(enabled = custom.isNotBlank()) { onAnswer(custom.trim()) }
+                                    .pressableOn(enabled = custom.isNotBlank()) { onAnswer(custom.trim()) }
                                     .padding(horizontal = 14.dp, vertical = 8.dp),
                             ) {
                                 Text(

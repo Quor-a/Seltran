@@ -269,6 +269,60 @@ public class AdbClient {
         return sb.toString();
     }
 
+    /**
+     * 打开一个**普通 adb 服务**（`tcpip:5555` / `root:` / `reboot:` 这类），读完回话即返回。
+     *
+     * 与 [shell] 的区别：这些服务不是交互式流，adbd 收完命令就 CLSE，
+     * 而且它们**会让 adbd 自己重启监听**——所以调用方必须用一条**独立连接**来做，
+     * 不能拿正在跑命令的那条连接去发（发完这条连接就废了）。
+     */
+    public String service(String name) throws Exception {
+        writePacket("OPEN", 1, 0, name.getBytes(StandardCharsets.UTF_8));
+        long localId = 0;
+        StringBuilder sb = new StringBuilder();
+        boolean ok = false;
+        int guard = 0;
+        while (guard++ < 400) {
+            Packet p = readPacket();
+            if ("OKAY".equals(p.command)) {
+                ok = true;
+                if (localId == 0) localId = p.arg1;
+            } else if ("WRTE".equals(p.command)) {
+                if (p.data != null) sb.append(new String(p.data, StandardCharsets.UTF_8));
+                writePacket("OKAY", p.arg1, p.arg0, null);
+            } else if ("CLSE".equals(p.command)) {
+                break;
+            } else if ("FAIL".equals(p.command)) {
+                throw new IllegalStateException("服务 " + name + " 被拒：" +
+                        (p.data == null ? "" : new String(p.data, StandardCharsets.UTF_8)));
+            }
+        }
+        if (!ok && sb.length() == 0) throw new IllegalStateException("服务 " + name + " 未被接受");
+        return sb.toString();
+    }
+
+    /**
+     * 把 adbd 切到固定的经典 TCP 端口（等价于桌面 `adb tcpip <port>`）。
+     *
+     * <h3>为什么这一步是「固化」的一半</h3>
+     * 无线调试的 connect 端口**每次开关都会变**（随机的 3xxxx 端口），端口一变 App 就再也连不上——
+     * 哪怕 shell 权限其实一直还在。表现出来的就是「固化的权限几分钟就没了」。
+     * 切到固定端口后，`127.0.0.1:<port>` 用的是**同一把已被授权的 key**
+     * （配对时 adbd 已把它写进 /data/misc/adb/adb_keys），于是断线重连既不需要重新配对，
+     * 也不需要用户去抄那个每次都变的端口。
+     *
+     * 实现就是 ADB 协议里的一个服务名：`tcpip:<port>`。adbd 收到后自己
+     * `setprop service.adb.tcp.port` 并重启监听——**这个属性 shell uid 反而写不了**，
+     * 所以必须由 adbd 代劳，不能直接 setprop。
+     *
+     * ⚠️ 调用后 adbd 会重启监听，**本连接随即作废**（对端主动断开）。
+     *    所以一定要用独立连接做，且这里的异常要当作"预期内"吞掉。
+     */
+    public String tcpip(int port) throws Exception {
+        if (port <= 0 || port > 65535) throw new IllegalArgumentException("非法端口 " + port);
+        return service("tcpip:" + port);
+    }
+
     public void close() {
         try { if (socket != null) socket.close(); } catch (Exception ignored) {}
         socket = null;

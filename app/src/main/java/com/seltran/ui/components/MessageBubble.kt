@@ -15,6 +15,8 @@ package com.seltran.ui.components
  * 视觉仍为Seltran原创暖纸×墨×陶土橙。
  */
 
+import com.seltran.ui.components.pressableOn
+import com.seltran.ui.components.pressable
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -61,6 +63,36 @@ import androidx.compose.foundation.layout.widthIn
 import com.seltran.core.SeltranUa
 
 private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+
+/**
+ * 错误信息拆成「一句话摘要 + 可折叠详情」。
+ *
+ * 过去把端点返回的整段 JSON 原文用红色铺满对话页（截图里那一大坨红字），
+ * 既读不出发生了什么，也把界面搞得像报错日志。这里只做文本整理，不改语义：
+ *  · HTTP 码、错误类型、参数名抽出来做摘要；
+ *  · 原文完整保留在详情里，可复制、可重试，用户想深挖照样有。
+ */
+private data class ErrorView(val title: String, val hint: String, val detail: String)
+
+private fun describeRequestError(raw: String): ErrorView {
+    val code = Regex("""HTTP\s+(\d{3})""").find(raw)?.groupValues?.get(1)
+    val param = Regex(""""param"\s*:\s*"([^"]+)"""").find(raw)?.groupValues?.get(1)
+    val msg = Regex(""""message"\s*:\s*"([^"]+)"""").find(raw)?.groupValues?.get(1)
+    val title = when (code) {
+        "400" -> "端点拒绝了这次请求"
+        "401", "403" -> "鉴权没通过"
+        "404" -> "找不到请求的地址或模型"
+        "429" -> "请求太频繁，稍等再试"
+        "500", "502", "503", "504" -> "服务端暂时不可用"
+        else -> if (raw.contains("失败", true)) "请求没成功" else "请求失败"
+    }
+    val hint = buildList {
+        if (param != null) add("参数 $param")
+        if (!msg.isNullOrBlank()) add(msg.take(72))
+        if (isEmpty()) add("点开详情看原始返回")
+    }.joinToString(" · ")
+    return ErrorView(title, hint, raw)
+}
 
 /** 用户正文暖褐色（与 上游 删除气泡壳后的文字区分一致）。 */
 /** 用户消息文字：磨砂黑底上必须是浅色（原来是米色底上的深棕，换肤后它会彻底消失）。 */
@@ -294,12 +326,12 @@ fun MessageBubble(
                                 runCatching { com.seltran.data.WorkspaceManager.resolveAny(ctx, f.path) }.getOrNull()
                             }
                             androidx.compose.material3.Surface(
-                                shape = RoundedCornerShape(11.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 color = Color(0xFFF2F3F5),
                                 border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
                                 modifier = Modifier.padding(end = 6.dp)
-                                    .clickable(enabled = resolved != null) {
-                                        val file = resolved ?: return@clickable
+                                    .pressableOn(enabled = resolved != null) {
+                                        val file = resolved ?: return@pressableOn
                                         // 唯一分派点：图片/视频/网页/文档进应用内，压缩包交外部
                                         if (routeOf(f.kind) == FileRoute.EXTERNAL) externalFile = file
                                         else artifactOpen = attachmentOf(file, f.kind)
@@ -391,13 +423,10 @@ fun MessageBubble(
             // ── 正文（气泡壳已删除，直接渲染，满宽）──
             Box(Modifier.padding(top = 10.dp)) {
                 if (message.isError) {
-                    Column(Modifier.fillMaxWidth()) {
-                        Text(message.content, style = MaterialTheme.typography.bodySmall, color = Err, lineHeight = 20.sp)
-                        Spacer(Modifier.height(4.dp))
-                        TextButton(onClick = onRetry, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp), modifier = Modifier.height(28.dp)) {
-                            Text("重试", fontSize = 11.sp, color = AccentInk)
-                        }
-                    }
+                    RequestErrorCard(
+                        raw = message.content,
+                        onRetry = onRetry,
+                    )
                 } else if (isUser) {
                     // 用户消息给一块玻璃：整页助手内容满宽无底时，没有这块的话
                     // 屏幕就是一整片深色文字，视觉上"一片黑"、也读不出谁在说话。
@@ -525,10 +554,10 @@ fun MessageBubble(
                                                 Text(
                                                     "关闭", fontSize = 12.sp, color = Ink2,
                                                     modifier = Modifier
-                                                        .clip(RoundedCornerShape(9.dp))
+                                                        .clip(RoundedCornerShape(8.dp))
                                                         .background(Paper3)
-                                                        .border(0.5.dp, Line, RoundedCornerShape(9.dp))
-                                                        .clickable { expand = false }
+                                                        .border(0.5.dp, Line, RoundedCornerShape(8.dp))
+                                                        .pressableOn { expand = false }
                                                         .padding(horizontal = 12.dp, vertical = 6.dp),
                                                 )
                                             }
@@ -661,7 +690,7 @@ fun MessageBubble(
                                         shape = RoundedCornerShape(12.dp),
                                         color = Color(0xFFF2F3F5),
                                         border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
-                                        modifier = Modifier.padding(end = 6.dp).clickable {
+                                        modifier = Modifier.padding(end = 6.dp).pressableOn {
                                             // 搜索来源决定落点：内置浏览器 / 系统浏览器
                                             if (com.seltran.data.SearchSource.current == com.seltran.data.SearchSource.BROWSER) {
                                                 com.seltran.browser.BrowserHub.openUrl(url)
@@ -693,31 +722,41 @@ fun MessageBubble(
             }
 
             // ── 操作按钮行（2026-12-07 用户裁定：每条消息都有，不再只显示最后一条）──
+            // 🔴 2026-12-13 用户裁定两件事（配图两张）：
+            //   ①「这个不居中」—— 旧版 `fillMaxWidth + start = avatarIndent` 让内容从
+            //      头像缩进处起排，右边留白、整行偏左；改成**整行居中**（Box 居中 + 行内
+            //      spacedBy 均分），弹幕式的一串动作才像是"这条消息自己的工具条"。
+            //   ②「我发送的内容删除朗读」—— 朗读只对 AI 的回复有意义，
+            //      给自己刚发出去的那句话加"朗读"是没用的动作，用户消息里去掉。
             if (showActions && !message.streaming) {
                 Spacer(Modifier.height(6.dp))
-                Row(
-                    Modifier.fillMaxWidth().padding(start = avatarIndent)
-                        .horizontalScroll(rememberScrollState()),   // 按钮多了横向可滑，不挤压/不裁掉
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    BubbleActionButton("复制", Ink3) { clipboard.setText(AnnotatedString(displayContent)); onCopy() }
-                    // 🔴 引用：操作栏直接可见（之前只藏在名字行长按菜单里，用户根本找不到）。
-                    //    点一下加入/移出引用，可连续点多条；输入框上方显示引用 chips。
-                    if (displayContent.isNotBlank()) {
-                        BubbleActionButton("引用", AccentInk, onQuote)
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Row(
+                        // 横向可滑保留：窄屏/长文案时不出屏、不被裁（scroll 容器宽度会被
+                        // 钳到视口宽，所以内容比屏窄时居中、比屏宽时可滑，两种都成立）。
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        BubbleActionButton("复制", Ink3) { clipboard.setText(AnnotatedString(displayContent)); onCopy() }
+                        // 🔴 引用：操作栏直接可见（之前只藏在名字行长按菜单里，用户根本找不到）。
+                        //    点一下加入/移出引用，可连续点多条；输入框上方显示引用 chips。
+                        if (displayContent.isNotBlank()) {
+                            BubbleActionButton("引用", AccentInk, onQuote)
+                        }
+                        // 朗读：接 TTS 通道（与 speak 工具、语音宠物同一条 TtsHolder 队列）。
+                        // 🔴 只给 AI 的消息 —— 用户自己发的话不需要被读出来。
+                        if (!isUser && displayContent.isNotBlank()) {
+                            BubbleActionButton("朗读", AccentInk) { onSpeak(displayContent) }
+                        }
+                        if (!isUser) BubbleActionButton("重新生成", AccentInk, onRegenerate)
+                        if (isUser) {
+                            BubbleActionButton("编辑", Ink3, onEdit)
+                            // 撤回：连同后面 AI 已输出的回复一起撤，正文填回输入框
+                            BubbleActionButton("撤回", Ink3, onRecall)
+                        }
+                        BubbleActionButton("删除", Ink3, onDelete)
                     }
-                    // 朗读：接 TTS 通道（与 speak 工具、语音宠物同一条 TtsHolder 队列）
-                    if (displayContent.isNotBlank()) {
-                        BubbleActionButton("朗读", AccentInk) { onSpeak(displayContent) }
-                    }
-                    if (!isUser) BubbleActionButton("重新生成", AccentInk, onRegenerate)
-                    if (isUser) {
-                        BubbleActionButton("编辑", Ink3, onEdit)
-                        // 撤回：连同后面 AI 已输出的回复一起撤，正文填回输入框
-                        BubbleActionButton("撤回", Ink3, onRecall)
-                    }
-                    BubbleActionButton("删除", Ink3, onDelete)
                 }
             }
         }
@@ -785,9 +824,9 @@ private fun TinyChip(
     Box(
         modifier = Modifier
             .height(20.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(containerColor)
-            .clickable(onClick = onClick)
+            .pressable(onClick)
             .padding(horizontal = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -811,8 +850,8 @@ private fun ThinkFoldRow(durationMs: Long, reasoningTokens: Int = 0, onClick: ()
     }
     Row(
         Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(6.dp))
-            .clickable(onClick = onClick)
+            .clip(RoundedCornerShape(8.dp))
+            .pressable(onClick)
             .padding(vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -859,9 +898,9 @@ private fun ThinkInlineContent(text: String) {
     )
     Column(
         Modifier.fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(Paper2)
-            .border(0.4.dp, Line.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
+            .border(0.4.dp, Line.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
             .padding(10.dp, 8.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -916,7 +955,8 @@ private fun BubbleActionButton(label: String, tint: Color, onClick: () -> Unit) 
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
         modifier = Modifier.height(28.dp),
     ) {
-        Text(label, fontSize = 11.sp, color = tint)
+        // maxLines = 1：居中的这条工具条不允许某个按钮被挤成两行（行高会跳）
+        Text(label, fontSize = 11.sp, color = tint, maxLines = 1)
     }
 }
 
@@ -925,10 +965,10 @@ private fun BubbleActionButton(label: String, tint: Color, onClick: () -> Unit) 
 @Composable
 private fun AiAvatar(name: String, avatarUri: String, onClick: () -> Unit) {
     Box(
-        Modifier.size(28.dp).background(AccentSoft, RoundedCornerShape(9.dp))
-            .border(0.4.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.045f), RoundedCornerShape(9.dp))
+        Modifier.size(28.dp).background(AccentSoft, RoundedCornerShape(8.dp))
+            .border(0.4.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.045f), RoundedCornerShape(8.dp))
             // 点 AI 头像 = 编辑当前灵魂角色资料
-            .clickable(onClick = onClick),
+            .pressable(onClick),
         contentAlignment = Alignment.Center
     ) {
         AvatarImageOrChar(avatarUri, name.ifBlank { "Seltran" })
@@ -938,10 +978,10 @@ private fun AiAvatar(name: String, avatarUri: String, onClick: () -> Unit) {
 @Composable
 private fun UserAvatar(name: String, avatarUri: String, onClick: () -> Unit) {
     Box(
-        Modifier.size(28.dp).background(Paper3, RoundedCornerShape(9.dp))
-            .border(0.4.dp, Line2, RoundedCornerShape(9.dp))
+        Modifier.size(28.dp).background(Paper3, RoundedCornerShape(8.dp))
+            .border(0.4.dp, Line2, RoundedCornerShape(8.dp))
             // 点自己的头像 = 编辑用户资料
-            .clickable(onClick = onClick),
+            .pressable(onClick),
         contentAlignment = Alignment.Center
     ) {
         AvatarImageOrChar(avatarUri, name.ifBlank { "你" })
@@ -965,13 +1005,13 @@ private fun AvatarImageOrChar(avatarUri: String, fallback: String) {
         avatarUri == "builtin" -> Image(
             painter = androidx.compose.ui.res.painterResource(com.seltran.R.drawable.ic_soul_default),
             contentDescription = fallback,
-            modifier = Modifier.size(28.dp).clip(RoundedCornerShape(9.dp)),
+            modifier = Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)),
             contentScale = androidx.compose.ui.layout.ContentScale.Crop,
         )
         bmp != null -> Image(
             bitmap = bmp.asImageBitmap(),
             contentDescription = fallback,
-            modifier = Modifier.size(28.dp).clip(RoundedCornerShape(9.dp)),
+            modifier = Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)),
             contentScale = androidx.compose.ui.layout.ContentScale.Crop,
         )
         else -> Text(fallback.take(1), fontSize = 11.sp, color = Ink2)
@@ -990,7 +1030,7 @@ private fun ImageThumb(base64: String) {
         Image(
             bitmap = bmp.asImageBitmap(),
             contentDescription = "附图",
-            modifier = Modifier.size(110.dp).background(Paper3, RoundedCornerShape(10.dp)),
+            modifier = Modifier.size(110.dp).background(Paper3, RoundedCornerShape(12.dp)),
             contentScale = androidx.compose.ui.layout.ContentScale.Crop
         )
     }
@@ -1024,7 +1064,7 @@ private fun AttachmentBubble(a: com.seltran.data.Attachment) {
     when (a.type) {
         "image" -> {
             if (a.base64 != null) {
-                Box(Modifier.clickable { open() }) { ImageThumb(a.base64!!) }
+                Box(Modifier.pressableOn { open() }) { ImageThumb(a.base64!!) }
             } else if (hasUri) {
                 // 无 coil 依赖：用 ContentResolver 解码本地 URI 显示缩略图
                 val bmp = runCatching {
@@ -1038,16 +1078,16 @@ private fun AttachmentBubble(a: com.seltran.data.Attachment) {
                         contentDescription = a.name,
                         modifier = Modifier
                             .sizeIn(maxWidth = 200.dp, maxHeight = 200.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { open() },
+                            .clip(RoundedCornerShape(12.dp))
+                            .pressableOn { open() },
                         contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                     )
                 }
             }
         }
         "video" -> {
-            Surface(shape = RoundedCornerShape(10.dp), color = Color(0xFFF2F3F5),
-                modifier = Modifier.clickable { open() }) {
+            Surface(shape = RoundedCornerShape(12.dp), color = Color(0xFFF2F3F5),
+                modifier = Modifier.pressableOn { open() }) {
                 Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("▶", fontSize = 20.sp, color = Ink2)
                     Spacer(Modifier.width(8.dp))
@@ -1061,8 +1101,8 @@ private fun AttachmentBubble(a: com.seltran.data.Attachment) {
         "html" -> {
             // AI 生成的网页：点开是**渲染后的页面**（HtmlPageView），不是源码。
             // 卡片上必须写「网页」，否则用户会以为是文档、点开看到排版才反应过来。
-            Surface(shape = RoundedCornerShape(10.dp), color = Color(0xFFF2F3F5),
-                modifier = Modifier.clickable { open() }) {
+            Surface(shape = RoundedCornerShape(12.dp), color = Color(0xFFF2F3F5),
+                modifier = Modifier.pressableOn { open() }) {
                 Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.Language, null, Modifier.size(16.dp), tint = AccentInk)
                     Spacer(Modifier.width(8.dp))
@@ -1077,8 +1117,8 @@ private fun AttachmentBubble(a: com.seltran.data.Attachment) {
             }
         }
         else -> {
-            Surface(shape = RoundedCornerShape(10.dp), color = Color(0xFFF2F3F5),
-                modifier = Modifier.clickable { open() }) {
+            Surface(shape = RoundedCornerShape(12.dp), color = Color(0xFFF2F3F5),
+                modifier = Modifier.pressableOn { open() }) {
                 Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(if (a.type == "audio") "♪" else "📄", fontSize = 18.sp)
                     Spacer(Modifier.width(8.dp))
@@ -1168,7 +1208,7 @@ private fun UiCardView(
                     if (card.body.isNotBlank()) {
                         if (card.kind == com.seltran.data.UiCardParser.Kind.CODE) {
                             Box(
-                                Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp))
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
                                     .background(Paper2).padding(10.dp),
                             ) {
                                 Text(
@@ -1197,7 +1237,7 @@ private fun UiCardView(
                                     Row(Modifier.padding(vertical = 3.dp)) {
                                         Box(
                                             Modifier.size(20.dp)
-                                                .background(accent.copy(alpha = 0.12f), RoundedCornerShape(10.dp)),
+                                                .background(accent.copy(alpha = 0.12f), RoundedCornerShape(12.dp)),
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Text(
@@ -1307,10 +1347,10 @@ private fun UiCardView(
                         ) {
                             card.actions.forEach { a ->
                                 Surface(
-                                    shape = RoundedCornerShape(9.dp),
+                                    shape = RoundedCornerShape(8.dp),
                                     color = accent.copy(alpha = 0.13f),
                                     border = androidx.compose.foundation.BorderStroke(0.4.dp, accent.copy(alpha = 0.35f)),
-                                    modifier = Modifier.clickable { onAction("【界面操作】$a") },
+                                    modifier = Modifier.pressableOn { onAction("【界面操作】$a") },
                                 ) {
                                     Text(
                                         a, fontSize = 12.sp, color = accent, fontWeight = FontWeight.Medium,
@@ -1359,11 +1399,11 @@ private fun UiCardView(
                         card.buttons.forEachIndexed { i, b ->
                             val primary = i == 0
                             Surface(
-                                shape = RoundedCornerShape(9.dp),
+                                shape = RoundedCornerShape(8.dp),
                                 color = if (primary) accent else Paper3,
                                 border = if (primary) null
                                 else androidx.compose.foundation.BorderStroke(0.5.dp, Line),
-                                modifier = Modifier.clickable { onAction(b.action.ifBlank { b.label }) },
+                                modifier = Modifier.pressableOn { onAction(b.action.ifBlank { b.label }) },
                             ) {
                                 Text(
                                     b.label, fontSize = 12.sp,
@@ -1381,8 +1421,8 @@ private fun UiCardView(
                 com.seltran.data.UiCardParser.Kind.TABLE -> {
                     val cols = maxOf(card.headers.size, card.tableRows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
                     Column(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp))
-                            .border(0.5.dp, Line, RoundedCornerShape(9.dp)),
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                            .border(0.5.dp, Line, RoundedCornerShape(8.dp)),
                     ) {
                         if (card.headers.isNotEmpty()) {
                             Row(Modifier.fillMaxWidth().background(Paper2)) {
@@ -1619,7 +1659,7 @@ private fun UiCardView(
                     ) {
                         card.sections.forEach { col ->
                             Column(
-                                Modifier.width(148.dp).clip(RoundedCornerShape(10.dp))
+                                Modifier.width(148.dp).clip(RoundedCornerShape(12.dp))
                                     .background(Paper3).padding(9.dp),
                             ) {
                                 Text(
@@ -1633,7 +1673,7 @@ private fun UiCardView(
                                 } else col.items.forEach { it0 ->
                                     Box(
                                         Modifier.fillMaxWidth().padding(bottom = 5.dp)
-                                            .clip(RoundedCornerShape(7.dp))
+                                            .clip(RoundedCornerShape(8.dp))
                                             .background(Paper2).padding(horizontal = 8.dp, vertical = 6.dp),
                                     ) {
                                         Text(it0.title, fontSize = 11.5.sp, color = Ink, lineHeight = 16.sp)
@@ -1651,8 +1691,8 @@ private fun UiCardView(
                     // 离线不带二维码编码器：这里是「内容本体 + 明确说明」，
                     // 至少不是一张写着「图组没有地址」的空卡。
                     Box(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                            .border(0.5.dp, Line, RoundedCornerShape(10.dp))
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                            .border(0.5.dp, Line, RoundedCornerShape(12.dp))
                             .background(Paper3).padding(12.dp),
                     ) {
                         Text(
@@ -1701,8 +1741,8 @@ private fun UiCardView(
                                 .getOrNull() ?: Paper2
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Box(
-                                    Modifier.size(40.dp).clip(RoundedCornerShape(9.dp)).background(c)
-                                        .border(0.5.dp, Line, RoundedCornerShape(9.dp)),
+                                    Modifier.size(40.dp).clip(RoundedCornerShape(8.dp)).background(c)
+                                        .border(0.5.dp, Line, RoundedCornerShape(8.dp)),
                                 )
                                 Spacer(Modifier.height(3.dp))
                                 if (nm.isNotBlank()) Text(nm, fontSize = 9.5.sp, color = Ink2, maxLines = 1,
@@ -1850,7 +1890,7 @@ private fun UiCardView(
                         val frac = listOf(1f, 0.72f, 0.88f, 0.6f)[i % 4]
                         Box(
                             Modifier.fillMaxWidth(frac).height(11.dp).padding(vertical = 2.dp)
-                                .background(Paper3, RoundedCornerShape(6.dp)),
+                                .background(Paper3, RoundedCornerShape(8.dp)),
                         )
                         Spacer(Modifier.height(6.dp))
                     }
@@ -1878,7 +1918,7 @@ private fun UiCardView(
                         if (card.headers.isNotEmpty() && card.tableRows.isNotEmpty()) {
                             val cols = card.tableRows.maxOfOrNull { it.size } ?: 0
                             Column(Modifier.fillMaxWidth()) {
-                                Row(Modifier.fillMaxWidth().background(Paper2, RoundedCornerShape(6.dp))) {
+                                Row(Modifier.fillMaxWidth().background(Paper2, RoundedCornerShape(8.dp))) {
                                     card.headers.take(maxOf(cols, 1)).forEach { h ->
                                         Text(
                                             h, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = Ink2,
@@ -1977,13 +2017,13 @@ private fun UiCardView(
                                     val primary = i == 0
                                     Box(
                                         Modifier.padding(end = 6.dp)
-                                            .clip(RoundedCornerShape(9.dp))
+                                            .clip(RoundedCornerShape(8.dp))
                                             .then(
                                                 if (primary) Modifier.background(Accent)
                                                 else Modifier.background(Paper3)
-                                                    .border(0.5.dp, Line, RoundedCornerShape(9.dp)),
+                                                    .border(0.5.dp, Line, RoundedCornerShape(8.dp)),
                                             )
-                                            .clickable { onAction(b.action.ifBlank { b.label }) }
+                                            .pressableOn { onAction(b.action.ifBlank { b.label }) }
                                             .padding(horizontal = 11.dp, vertical = 7.dp),
                                     ) {
                                         Text(
@@ -2051,7 +2091,7 @@ private fun UiChipsRow(
                 border = androidx.compose.foundation.BorderStroke(
                     0.5.dp, if (on) accent.copy(alpha = 0.45f) else Line,
                 ),
-                modifier = if (onPick != null) Modifier.clickable { onPick(o) } else Modifier,
+                modifier = if (onPick != null) Modifier.pressableOn { onPick(o) } else Modifier,
             ) {
                 Text(
                     o, fontSize = 12.sp, color = if (on) accent else Ink2,
@@ -2108,7 +2148,7 @@ private fun UiSectionsBlock(card: com.seltran.data.UiCardParser.Card, accent: Co
             var open by remember(card.raw) { mutableStateOf(0) }
             secs.forEachIndexed { i, s ->
                 Row(
-                    Modifier.fillMaxWidth().clickable { open = if (open == i) -1 else i }
+                    Modifier.fillMaxWidth().pressableOn { open = if (open == i) -1 else i }
                         .padding(vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -2187,7 +2227,7 @@ private fun UiWidgetBlock(
                 Box(
                     Modifier.width(42.dp).height(24.dp).clip(RoundedCornerShape(12.dp))
                         .background(if (on) accent else Paper2)
-                        .clickable {
+                        .pressableOn {
                             on = !on
                             if (card.widgetValue.isNotBlank()) {
                                 onAction("【界面操作】$label = " + if (on) "开" else "关")
@@ -2223,7 +2263,7 @@ private fun UiWidgetBlock(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         "−", fontSize = 15.sp, color = Ink2, modifier = Modifier
-                            .clickable { v = (v - card.widgetStep).coerceAtLeast(card.widgetMin) }
+                            .pressableOn { v = (v - card.widgetStep).coerceAtLeast(card.widgetMin) }
                             .padding(horizontal = 8.dp, vertical = 2.dp),
                     )
                     Box(Modifier.weight(1f).height(7.dp).background(Paper3, RoundedCornerShape(4.dp))) {
@@ -2234,7 +2274,7 @@ private fun UiWidgetBlock(
                     }
                     Text(
                         "＋", fontSize = 15.sp, color = Ink2, modifier = Modifier
-                            .clickable {
+                            .pressableOn {
                                 v = (v + card.widgetStep).coerceAtMost(card.widgetMax)
                             }
                             .padding(horizontal = 8.dp, vertical = 2.dp),
@@ -2255,7 +2295,7 @@ private fun UiWidgetBlock(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         Modifier.size(26.dp).clip(RoundedCornerShape(8.dp)).background(Paper2)
-                            .clickable { v = (v - card.widgetStep).coerceAtLeast(card.widgetMin) },
+                            .pressableOn { v = (v - card.widgetStep).coerceAtLeast(card.widgetMin) },
                         contentAlignment = Alignment.Center,
                     ) { Text("−", fontSize = 14.sp, color = Ink2) }
                     Text(
@@ -2266,7 +2306,7 @@ private fun UiWidgetBlock(
                     )
                     Box(
                         Modifier.size(26.dp).clip(RoundedCornerShape(8.dp)).background(Paper2)
-                            .clickable { v = (v + card.widgetStep).coerceAtMost(card.widgetMax) },
+                            .pressableOn { v = (v + card.widgetStep).coerceAtMost(card.widgetMax) },
                         contentAlignment = Alignment.Center,
                     ) { Text("＋", fontSize = 14.sp, color = Ink2) }
                 }
@@ -2286,7 +2326,7 @@ private fun UiWidgetBlock(
                         Text(
                             if (i <= v) "★" else "☆", fontSize = 20.sp,
                             color = if (i <= v) accent else Ink4,
-                            modifier = Modifier.clickable { v = i }.padding(end = 2.dp),
+                            modifier = Modifier.pressableOn { v = i }.padding(end = 2.dp),
                         )
                     }
                     Spacer(Modifier.width(6.dp))
@@ -2339,8 +2379,8 @@ private fun UiWidgetBlock(
 
         "search" -> {
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).background(Paper3)
-                    .border(0.5.dp, Line, RoundedCornerShape(9.dp))
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Paper3)
+                    .border(0.5.dp, Line, RoundedCornerShape(8.dp))
                     .padding(horizontal = 10.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -2405,15 +2445,15 @@ private fun UiWidgetBlock(
                 titles.forEachIndexed { i, t ->
                     val done = flags.getOrNull(i) == true
                     Row(
-                        Modifier.fillMaxWidth().clickable {
+                        Modifier.fillMaxWidth().pressableOn {
                             flags = flags.toMutableList().also { it[i] = !done }
                         }.padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(
-                            Modifier.size(17.dp).clip(RoundedCornerShape(5.dp))
+                            Modifier.size(17.dp).clip(RoundedCornerShape(8.dp))
                                 .background(if (done) accent else Paper3)
-                                .border(0.5.dp, if (done) accent else Line, RoundedCornerShape(5.dp)),
+                                .border(0.5.dp, if (done) accent else Line, RoundedCornerShape(8.dp)),
                             contentAlignment = Alignment.Center,
                         ) {
                             if (done) Text("✓", fontSize = 10.sp, color = Color.White)
@@ -2481,11 +2521,11 @@ private fun UiCardThumb(url: String, label: String = "") {
     when {
         b != null -> Image(
             b.asImageBitmap(), "图组图片",
-            Modifier.size(112.dp).clip(RoundedCornerShape(10.dp)),
+            Modifier.size(112.dp).clip(RoundedCornerShape(12.dp)),
             contentScale = androidx.compose.ui.layout.ContentScale.Crop,
         )
         failed -> Box(
-            Modifier.size(112.dp).background(Paper3, RoundedCornerShape(10.dp)).padding(6.dp),
+            Modifier.size(112.dp).background(Paper3, RoundedCornerShape(12.dp)).padding(6.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -2496,7 +2536,7 @@ private fun UiCardThumb(url: String, label: String = "") {
             )
         }
         else -> Box(
-            Modifier.size(112.dp).background(Paper3, RoundedCornerShape(10.dp)),
+            Modifier.size(112.dp).background(Paper3, RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center,
         ) { Text("加载中…", fontSize = 10.sp, color = Ink4) }
     }
@@ -2526,11 +2566,11 @@ private fun StoppedNotice(hasBody: Boolean, modifier: Modifier = Modifier) {
         modifier.fillMaxWidth()
             .widthIn(max = 560.dp)
             .height(IntrinsicSize.Min)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(Paper2)
             // Line2 在本主题里是全透明（留给需要"只占位不出线"的地方），
             // 这里要的是一条真能看见的发丝线 → 用 Line（8% 黑）。
-            .border(0.4.dp, Line, RoundedCornerShape(10.dp)),
+            .border(0.4.dp, Line, RoundedCornerShape(12.dp)),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.width(2.5.dp).fillMaxHeight().background(Accent.copy(alpha = 0.45f)))
@@ -2549,6 +2589,63 @@ private fun StoppedNotice(hasBody: Boolean, modifier: Modifier = Modifier) {
                 if (hasBody) "内容可能不完整" else "没有产出内容，可重新生成",
                 fontSize = 11.sp, color = Ink4, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
+        }
+    }
+}
+
+/**
+ * 请求失败卡：一句话摘要 + 折叠详情 + 重试。
+ * 视觉沿用暖纸×墨×陶土橙，只有左侧一道细棱用 Err 点一下，不再满屏红字。
+ */
+@Composable
+private fun RequestErrorCard(raw: String, onRetry: () -> Unit) {
+    val ev = remember(raw) { describeRequestError(raw) }
+    var expanded by remember { mutableStateOf(false) }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .frost(GlassLevel.Standard, 8.dp)
+            .padding(start = 10.dp, end = 12.dp, top = 9.dp, bottom = 7.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.width(2.5.dp).height(16.dp).background(Err))
+            Spacer(Modifier.width(8.dp))
+            Text(ev.title, fontSize = 12.5.sp, color = Err, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.weight(1f))
+            Text(
+                if (expanded) "收起" else "详情",
+                fontSize = 11.sp, color = Ink4,
+                modifier = Modifier.pressableOn { expanded = !expanded }.padding(vertical = 2.dp),
+            )
+        }
+        Spacer(Modifier.height(5.dp))
+        Text(ev.hint, fontSize = 11.5.sp, color = Ink3, lineHeight = 18.sp)
+        if (expanded) {
+            Spacer(Modifier.height(7.dp))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 220.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                    .verticalScroll(rememberScrollState())
+                    .padding(8.dp),
+            ) {
+                SelectionContainer {
+                    Text(ev.detail, fontSize = 10.5.sp, color = Ink4, fontFamily = FontFamily.Monospace)
+                }
+            }
+        }
+        Spacer(Modifier.height(2.dp))
+        TextButton(
+            onClick = onRetry,
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+            modifier = Modifier.height(26.dp),
+        ) {
+            Icon(Icons.Rounded.Refresh, null, Modifier.size(12.dp), tint = AccentInk)
+            Spacer(Modifier.width(5.dp))
+            Text("重试", fontSize = 11.sp, color = AccentInk)
         }
     }
 }

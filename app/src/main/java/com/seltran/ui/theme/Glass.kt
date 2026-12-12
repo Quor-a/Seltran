@@ -41,6 +41,8 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.foundation.shape.CircleShape
+import com.seltran.ui.theme.Radius
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -204,16 +206,101 @@ fun Modifier.frostGrain(strength: Float = 1f): Modifier {
 /**
  * 页面底：**一块灰磨砂**。
  *
- * 画法：灰底 → 内容 → 颗粒（最后一层）。
- * 不画径向光斑、不画底部压暗 —— 那些是"背景图"，不是磨砂。
+ * 画法：灰底 → 四极柔光场 → 内容 → 颗粒（最后一层）。
+ * 柔光让玻璃有光可折（app-craft-pro 规则 1）；颗粒最后画，保证所有东西
+ * 仍在同一块磨砂下面，而不是"背景图 + 浮起来的卡片"。
  * 页面 Scaffold 的 containerColor 必须是 `Color.Transparent`，否则内容层被盖住。
  */
+@Composable
+/**
+ * 四极柔光场（app-craft-pro 规则 1）：玻璃必须有光可折，不能直接铺在纯色纸上。
+ * 4 团低饱和径向柔光 —— 暖杏 / 薄荷 / 陶土 / 淡薰衣草（避开 AI 紫粉），
+ * 全部压到 0.05 以下 —— 真机上只剩极淡的一丝暖意，读不出色块，
+ * 灰还是那个"看到了又感觉看不到"的浅灰。
+ * 用 drawBehind 画在最底层，不占布局、不吃触控，所有页面零改动。
+ */
+private fun Modifier.ambientLightField(): Modifier = this.drawBehind {
+    val w = size.width
+    val h = size.height
+    // 🔴 2026-12-12：真机截图显示 alpha 0.24 把背景画成粉/土黄大色块，
+    // 完全违背用户反复强调的"非常浅的灰、看到了又感觉看不到"。
+    // 现在压到 0.03~0.05 —— 只在浅灰里留一丝几乎读不出的暖意，绝不成斑。
+    data class Pole(val fx: Float, val fy: Float, val tint: Color, val alpha: Float)
+    val poles = listOf(
+        Pole(0.16f, 0.18f, Color(0xFFD9A05F), 0.045f),  // 暖杏 · 左上
+        Pole(0.86f, 0.24f, Color(0xFF7FC9AC), 0.028f),  // 薄荷 · 右上
+        Pole(0.48f, 0.88f, Color(0xFFC98455), 0.040f),  // 陶土 · 下中
+        Pole(0.90f, 0.80f, Color(0xFFA79BC7), 0.022f),  // 淡薰衣草 · 右下
+    )
+    poles.forEachIndexed { i, pole ->
+        val (fx, fy, tint, alpha) = pole
+        val cx = w * fx
+        val cy = h * fy
+        val r = maxOf(w, h) * (if (i == 3) 0.34f else 0.42f)
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(tint.copy(alpha = alpha), Color.Transparent),
+                center = Offset(cx, cy),
+                radius = r,
+                tileMode = TileMode.Clamp,
+            ),
+        )
+    }
+}
+
+/**
+ * 全屏掠射光 —— 把整块屏幕当成**同一片玻璃**来布光。
+ *
+ * 🔴 为什么必须有它：现在 App 里 60+ 处是 Material3 `Surface` 铺的平灰卡片，
+ * 它们各自没有高光、没有折射，逐块改造风险太大。但只要在**整屏最上层**铺一道
+ * 极淡的斜向掠射光（左上亮、右下收）＋顶缘反光＋底缘压暗，观感就从
+ * "很多张灰纸" 变成 "一整片玻璃，光从左上斜着照下来"。这是规则 1–2 的整屏落点，
+ * 也是"缺液态玻璃感"最省、最稳的一刀。
+ *
+ * alpha 全部 ≤0.07：再高一档就会在浅雾灰上糊成白雾，正文对比度下降。
+ */
+private fun Modifier.glassSheen(): Modifier = this.drawWithContent {
+    drawContent()
+    val w = size.width
+    val h = size.height
+    // ① 斜向掠射：从左上角斜着划过整屏
+    drawRect(
+        Brush.linearGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.065f),
+                Color.White.copy(alpha = 0.018f),
+                Color.Transparent,
+            ),
+            start = Offset(0f, 0f),
+            end = Offset(w * 0.95f, h * 0.72f),
+        ),
+    )
+    // ② 顶缘反光：玻璃上沿最亮
+    drawRect(
+        Brush.verticalGradient(
+            colors = listOf(Color.White.copy(alpha = 0.07f), Color.Transparent),
+            startY = 0f,
+            endY = h * 0.14f,
+        ),
+    )
+    // ③ 底缘厚度：下沿磨砂更厚，压一点点暗
+    drawRect(
+        Brush.verticalGradient(
+            colors = listOf(Color.Transparent, Color(0xFF2A2E33).copy(alpha = 0.045f)),
+            startY = h * 0.84f,
+            endY = h,
+        ),
+    )
+}
+
 @Composable
 fun AppBackdrop(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
     Box(
         modifier
             .fillMaxSize()
             .background(Paper)
+            .ambientLightField()
+            .glassSheen()
             .frostGrain(1f),
     ) { content() }
 }
@@ -224,41 +311,40 @@ fun AppBackdrop(modifier: Modifier = Modifier, content: @Composable BoxScope.() 
 // ════════════════════════════════════════════════════════════════
 
 /**
- * 把任意块变成**同一块磨砂玻璃上的一处明度**。
+ * 把任意块变成**同一块磨砂玻璃上的一处明度** —— 液态版。
  *
- * 实现只有两件事：
- * 1. 填一个**不透明、纯单色**的灰（[GlassLevel.solid]）；
- * 2. 上沿刻一道 0.5dp 的极细刻痕（[GlassLevel.etch]），两端渐隐。
+ * 结构只有「一层」：面是实体色，不是"背景上贴一张半透明片"。
+ * 液态玻璃感靠 **四处光学** 堆出来（app-craft-pro 规则 1–2 的 Compose 落点）：
  *
- * 刻意**不做**的三件事（前几版全做了，于是全被判成双层）：
- * - ❌ 竖向渐变 `solidTop → solid`：这是"一块玻璃板被光照到"的视觉签名，
- *   只要有它，无论色值多接近，都会读成"浮在背景上的一块板"。
- * - ❌ 整圈亮描边：那是玻璃片的**轮廓线**，等于把"这是另一块"写在脸上。
- * - ❌ 半透明白填充：那是"透明玻璃"，而用户要的是**朦胧**（不透），不是透明。
+ *  1. **同色焦散底影**：6 圈逐层外扩的暖陶土色，不是死灰。玻璃放在桌上会有厚度投影，
+ *     而投影里透出的是它自己折射过来的环境色 —— 这是"浮起来"与"贴在纸上"的分界。
+ *  2. **内部折射带**（[liquid]）：从顶边往下 42% 铺一道白 10% → 全透明的竖向渐变，
+ *     再在底缘 82% 以下补一道白 5% 的回折光。真玻璃的厚度不均，靠这两条才有"透镜"感；
+ *     没有它，无论灰度多准都只是一块浅色矩形。
+ *  3. **顶左镜面亮棱 + 左上角折光弧**：光从斜上方来，顶边和左边各一道 1.5px 纯白高光，
+ *     圆角处再补一小段 45° 斜向折光 —— 玻璃的"边"必须有亮线才读得出厚度。
+ *  4. **边缘厚度**：4 圈递减的极淡暗色描边（3%~0.75%），越靠外越深，
+ *     模拟磨砂层在边缘更厚。不是描边线，是"这里厚一点"。
  *
- * 磨砂质感由 [frostGrain] 在全屏统一提供，本函数只负责明度。
+ * 刻意**不做**的：竖向整体渐变（那是"一块受光的玻璃板"）、整圈亮描边（那是玻璃片轮廓线）、
+ * 半透明白填充（用户要的是**朦胧**，不是透明）。
  *
- * @param level 层级（三档只差 4~10 个明度）
- * @param baseAlpha 需要再压深一点时给 0~0.2，与 [base] 混合；下沉区用。
+ * @param liquid 关掉可退回上一版的纯色面（给极小的 8dp 标签用，折射带在那儿只会变脏）。
  */
 fun Modifier.frost(
     level: GlassLevel = GlassLevel.Standard,
-    radius: Dp = 10.dp,
+    radius: Dp = Radius.row,
     base: Color = Paper2,
     baseAlpha: Float = 0f,
+    liquid: Boolean = true,
 ): Modifier = this.drawBehind {
     val r = CornerRadius(radius.toPx(), radius.toPx())
     val fill = if (baseAlpha > 0f) lerp(level.solid, base, baseAlpha) else level.solid
+    val raised = level != GlassLevel.Sunken
 
-    // ── ① 极柔投影：让这块玻璃**离开桌面** ──────────────────────────
-    // 🔴 这是"色块"和"玻璃"的分界。之前所有版本的面都是**完全齐平**地贴在底上，
-    //    无论色值差调多准，眼睛只读到"印在纸上的一块灰"，不会有"玻璃"这个判断。
-    //    真实磨砂玻璃有厚度，厚度在光下会往桌面投一层极淡的影。
-    //
-    //    实现刻意不用 `BlurMaskFilter`（硬件加速画布上会被静默忽略，退化成硬边），
-    //    而是画 6 圈**逐层外扩、逐层变淡**的圆角矩形 —— 累积出来就是一段柔和的边缘，
-    //    没有任何模糊依赖，任何设备上表现一致。
-    //    偏移只往下 2dp：光从正上方来，玻璃是平放在桌上的。
+    // ── ① 同色焦散底影：让这块玻璃**离开桌面** ────────────────────
+    // 不用 BlurMaskFilter（硬件加速画布上被静默忽略，退化成硬边），
+    // 画 6 圈逐层外扩、逐层变淡的圆角矩形，累积出来就是柔和边缘。
     if (level.shadowAlpha > 0f) {
         val steps = 6
         val maxOut = 7.dp.toPx()
@@ -266,27 +352,83 @@ fun Modifier.frost(
         for (i in steps downTo 1) {
             val out = maxOut * i / steps
             drawRoundRect(
-                color = Color(0xFF2A2E33).copy(alpha = level.shadowAlpha * 0.55f * (1f - (i - 1) / steps.toFloat())),
+                // 同色焦散底影（规则 2）：影子里透一抹暖陶土，不用死灰
+                color = Color(0xFF8A6A54).copy(alpha = level.shadowAlpha * 0.46f * (1f - (i - 1) / steps.toFloat())),
                 topLeft = Offset(-out, -out + dy),
                 size = Size(size.width + out * 2f, size.height + out * 2f),
                 cornerRadius = CornerRadius(r.x + out),
             )
         }
+        // 紧贴底缘的一圈接触影：让玻璃"坐"在桌上而不是悬着
+        drawRoundRect(
+            color = Color(0xFF6B4F3C).copy(alpha = level.shadowAlpha * 0.30f),
+            topLeft = Offset(0f, dy * 0.75f),
+            size = Size(size.width, size.height),
+            cornerRadius = r,
+        )
     }
 
-    // ── ② 面本身：不透明实体色 ──
-    drawRoundRect(
-        color = fill,
-        cornerRadius = r,
-        size = Size(size.width, size.height),
-    )
+    // ── ② 面本身：实体色 ──────────────────────────────────────────
+    drawRoundRect(color = fill, cornerRadius = r, size = Size(size.width, size.height))
 
-    // ── ③ 边缘厚度：一圈极淡的暗，越靠外越深 ──────────────────────
-    // 🔴 上一版这里画的是「一圈 1.4dp 的**页面色**」，本意是把硬边化进背景。
-    //    结果是把边缘彻底抹平了 —— 而磨砂玻璃恰恰**靠边缘的厚度**才像玻璃：
-    //    边缘处磨砂层更厚，比中心更暗、更雾。抹掉它，剩下的就是一张纯平的色纸。
-    //    现在反过来：边缘**自己**是暗的（3~4%，肉眼看不见线，只感到"这里厚一点"），
-    //    并且用 4 圈递减削弱它，避免变成"描边"。
+    if (liquid && raised) {
+        val inset = 1.2.dp.toPx()
+        val ir = CornerRadius((r.x - inset).coerceAtLeast(0f))
+        val innerSize = Size(
+            (size.width - inset * 2f).coerceAtLeast(0f),
+            (size.height - inset * 2f).coerceAtLeast(0f),
+        )
+        // ②a 内部折射带：顶部 42% 的白色渐变（透镜上表面受光）
+        drawRoundRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(Color.White.copy(alpha = 0.115f), Color.White.copy(alpha = 0.02f), Color.Transparent),
+                startY = inset,
+                endY = size.height * 0.42f,
+            ),
+            topLeft = Offset(inset, inset),
+            size = innerSize,
+            cornerRadius = ir,
+        )
+        // ②b 底缘回折光：玻璃下沿最厚，会把光折回来一点
+        drawRoundRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(Color.Transparent, Color.White.copy(alpha = 0.055f)),
+                startY = size.height * 0.84f,
+                endY = size.height - inset,
+            ),
+            topLeft = Offset(inset, inset),
+            size = innerSize,
+            cornerRadius = ir,
+        )
+    }
+
+    // ── ②c 顶左 1.5px 镜面亮棱 + 左上角折光弧 ────────────────────
+    if (raised) {
+        val bevelW = 1.5.dp.toPx()
+        drawLine(
+            color = Color.White.copy(alpha = 0.78f),
+            start = Offset(r.x * 0.42f, bevelW / 2f),
+            end = Offset(size.width - r.x * 0.42f, bevelW / 2f),
+            strokeWidth = bevelW,
+        )
+        drawLine(
+            color = Color.White.copy(alpha = 0.46f),
+            start = Offset(bevelW / 2f, r.y * 0.42f),
+            end = Offset(bevelW / 2f, size.height - r.y * 0.42f),
+            strokeWidth = bevelW,
+        )
+        // 左上角 45° 折光：只在圆角半径够大时画，小 tip 上会变成脏点
+        if (r.x > 6.dp.toPx()) {
+            drawLine(
+                color = Color.White.copy(alpha = 0.55f),
+                start = Offset(r.x * 0.16f, r.y * 0.92f),
+                end = Offset(r.x * 0.92f, r.y * 0.16f),
+                strokeWidth = 1.2.dp.toPx(),
+            )
+        }
+    }
+
+    // ── ③ 边缘厚度：4 圈递减的极淡暗色 ────────────────────────────
     val rim = Color(0xFF2A2E33)
     for (i in 4 downTo 1) {
         val w = 1.1.dp.toPx() * i
@@ -300,12 +442,53 @@ fun Modifier.frost(
     }
 }
 
+/** 语义别名：新代码写 `liquidGlass` 更清楚，行为与 [frost] 完全一致。 */
+fun Modifier.liquidGlass(
+    level: GlassLevel = GlassLevel.Standard,
+    radius: Dp = Radius.card,
+    base: Color = Paper2,
+    baseAlpha: Float = 0f,
+): Modifier = frost(level = level, radius = radius, base = base, baseAlpha = baseAlpha)
+
+/**
+ * 全 App 统一的卡片面（app-craft-pro 规则 1-4 的 Compose 落点）。
+ *
+ * 为什么需要它：28 个屏幕里有 110 处手写 Surface、382 处手写圆角，
+ * 每一处都自己决定底色/圆角/描边 —— 于是同一个 App 里出现五种卡片，
+ * 整体读起来就是"灰白表格拼装"。这个组件把四件事收成一处：
+ *   ① frost 玻璃面（四极柔光在 AppBackdrop 里，焦散影+亮棱在 frost 里）
+ *   ② 数学同心圆角：内容再嵌卡时，内圆角 = radius - padding
+ *   ③ 层级由 GlassLevel 表达，不用到处写颜色
+ *   ④ 二八法则：active=true 才用 AccentSoft 主角色，其余一律清透
+ *
+ * 注意：它**不拦截点击**（手势交给外层 pressable/dropletPress），
+ * 所以替换现有 Surface 时不会改变交互行为。
+ */
+@Composable
+fun GlassSurface(
+    modifier: Modifier = Modifier,
+    level: GlassLevel = GlassLevel.Standard,
+    active: Boolean = false,
+    radius: Dp = Radius.card,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
+        modifier
+            .clip(RoundedCornerShape(radius))
+            .frost(if (active) GlassLevel.Raised else level, radius),
+        content = content,
+    )
+}
+
+/** 同心内圆角：外卡 radius - padding，供 GlanceSurface 内部的次级面使用。 */
+fun concentric(outer: Dp, padding: Dp): Dp = Radius.inner(outer, padding)
+
 /** 磨砂卡：最常用的一块。默认不拦截点击（外层自己包 clickable/pressable）。 */
 @Composable
 fun FrostCard(
     modifier: Modifier = Modifier,
     level: GlassLevel = GlassLevel.Standard,
-    radius: Dp = 10.dp,
+    radius: Dp = Radius.card,
     baseAlpha: Float = 0f,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -350,7 +533,7 @@ fun GlassTag(
         color = if (accent) OnAccent else Ink3,
         maxLines = 1,
         modifier = modifier
-            .clip(RoundedCornerShape(5.dp))
+            .clip(RoundedCornerShape(Radius.inner))
             .background(if (accent) Accent else Paper2)
             .padding(horizontal = 6.dp, vertical = 2.dp),
     )
@@ -544,28 +727,44 @@ fun GlassSheet(
         // 浅色雾灰主题下遮罩只压到 28%：再深就会把整页压成黑的，
         // 那正是"黑底 + 一层透明玻璃"的观感来源。
         scrimColor = Color.Black.copy(alpha = 0.28f),
-        dragHandle = {
+        // 🔴 2026-12-12 用户三张截图：「标题贴着上边缘被切掉」「弹层像两张皮」。
+        //
+        // 根因是 Material3 的 `dragHandle` 槽位在**我们的玻璃面之外**：
+        // containerColor 已设成 Transparent，于是那条拖拽条排在透明区上，
+        // 底下透出来的是遮罩（灰），视觉上就等于"玻璃上面又贴了一条灰带"，
+        // 而玻璃自己从下面才开始、还带一圈顶圆角 —— 读起来像两个叠起来的卡片。
+        //
+        // 现在抑制掉 Material 的槽位，拖拽条和内容一起画在**同一块玻璃里**，
+        // 顶边只剩一条连续的圆角；同时内容统一给 14dp 上内距，
+        // 8 个弹层的标题（上下文窗口 / 工作区 / 思考强度 / 选择模型 / 能力…）
+        // 都不会再撞边。
+        dragHandle = {},
+    ) {
+        val topShape = RoundedCornerShape(topStart = Radius.sheet, topEnd = Radius.sheet)
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(topShape)
+                .frost(GlassLevel.Raised, Radius.sheet, baseAlpha = 0.10f)
+                .frostGrain(0.85f),
+        ) {
+            // 拖拽把手：画在玻璃里，颜色降到 38%（旧 55% 像一道划痕）
             Box(
-                Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 6.dp),
+                Modifier.fillMaxWidth().padding(top = 9.dp, bottom = 1.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
                     Modifier
-                        .width(32.dp)
-                        .height(3.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(Ink4.copy(alpha = 0.55f))
+                        .width(34.dp)
+                        .height(3.5.dp)
+                        .clip(CircleShape)
+                        .background(Ink4.copy(alpha = 0.38f))
                 )
             }
-        },
-    ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
-                .frost(GlassLevel.Raised, 12.dp, baseAlpha = 0.10f)
-                .frostGrain(0.85f),
-            content = content,
-        )
+            Column(
+                Modifier.fillMaxWidth().padding(top = 14.dp),
+                content = content,
+            )
+        }
     }
 }

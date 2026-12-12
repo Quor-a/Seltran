@@ -1,5 +1,6 @@
 package com.seltran.ui.components
 
+import com.seltran.ui.components.pressableOn
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.background
@@ -666,26 +667,26 @@ private fun CodeBlock(lang: String, code: String) {
                 Text(
                     if (mermaidAsCode) "图表" else "源码",
                     fontSize = 11.sp, color = Ok,
-                    modifier = Modifier.chip().clickable { mermaidAsCode = !mermaidAsCode }
+                    modifier = Modifier.chip().pressableOn { mermaidAsCode = !mermaidAsCode }
                 )
             }
             if (isHtml || isCss) {
                 Text(
                     if (inlinePreview) "源码" else "预览",
                     fontSize = 11.sp, color = Ok,
-                    modifier = Modifier.chip().clickable { inlinePreview = !inlinePreview }
+                    modifier = Modifier.chip().pressableOn { inlinePreview = !inlinePreview }
                 )
                 Text(
                     "全屏",
                     fontSize = 11.sp, color = Ok,
-                    modifier = Modifier.chip().clickable { fullscreen = true }
+                    modifier = Modifier.chip().pressableOn { fullscreen = true }
                 )
             }
             if (isJs || isSql) {
                 Text(
                     if (runState != null && runState?.running == true) "运行中…" else "▶ 运行",
                     fontSize = 11.sp, color = Ok,
-                    modifier = Modifier.chip().clickable {
+                    modifier = Modifier.chip().pressableOn {
                         runState = RunResult("运行中…", false, running = true)
                         if (isSql) runSql(code) { runState = it } else runJs(code, lang) { runState = it }
                     }
@@ -695,7 +696,7 @@ private fun CodeBlock(lang: String, code: String) {
                 if (copied) "已复制" else "复制",
                 fontSize = 11.sp,
                 color = if (copied) Ok else Ink3,
-                modifier = Modifier.chip().clickable {
+                modifier = Modifier.chip().pressableOn {
                     clipboard.setText(AnnotatedString(code))
                     copied = true
                     scope.launch {
@@ -774,7 +775,7 @@ private fun CodeBlock(lang: String, code: String) {
                 )
             }
             if (isLong) {
-                Box(Modifier.fillMaxWidth().background(CodeHead, RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)).clickable { expanded = !expanded }.padding(vertical = 7.dp),
+                Box(Modifier.fillMaxWidth().background(CodeHead, RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)).pressableOn { expanded = !expanded }.padding(vertical = 7.dp),
                     contentAlignment = Alignment.Center) {
                     Text(if (expanded) "收起 ▲" else "展开全部 ▼", fontSize = 11.sp, color = Ink3)
                 }
@@ -814,7 +815,7 @@ private fun CodeBlock(lang: String, code: String) {
                         Text(
                             "关闭 ✕",
                             fontSize = 12.sp, color = Ink2,
-                            modifier = Modifier.chip().clickable { fullscreen = false }
+                            modifier = Modifier.chip().pressableOn { fullscreen = false }
                         )
                     }
                     Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(12.dp))) {
@@ -1021,7 +1022,7 @@ private fun runSql(code: String, onDone: (RunResult) -> Unit) {
 }
 
 private fun Modifier.chip() = this.then(
-    Modifier.background(Color(0xFFF2F3F5), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 3.dp)
+    Modifier.background(Color(0xFFF2F3F5), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 3.dp)
 )
 
 @Composable
@@ -1124,7 +1125,7 @@ private fun MermaidView(code: String, modifier: Modifier = Modifier) {
             Spacer(Modifier.height(4.dp))
             Text(
                 "重试", fontSize = 12.sp, color = Ok,
-                modifier = Modifier.clickable { failed.value = false; reload.value++ },
+                modifier = Modifier.pressableOn { failed.value = false; reload.value++ },
             )
         }
         Text(code, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = CodeFg, modifier = Modifier.padding(8.dp))

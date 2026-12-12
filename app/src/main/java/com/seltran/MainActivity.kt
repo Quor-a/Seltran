@@ -27,7 +27,7 @@ import com.seltran.ui.screens.TerminalScreen
 import com.seltran.ui.theme.SeltranTheme
 
 /** 界面栈节点：根页 chat 永远在栈底，其余逐层压入/弹出。 */
-private enum class Route { CHAT, SETTINGS, PREFS, TERMINAL, SHELL, BROWSER, SCHEDULE, WORKFLOW, KALEIDO }
+private enum class Route { CHAT, SETTINGS, PREFS, TERMINAL, SHELL, BROWSER, SCHEDULE, WORKFLOW, KALEIDO, OFFICIAL_DESKTOP }
 
 class MainActivity : ComponentActivity() {
 
@@ -332,16 +332,16 @@ class MainActivity : ComponentActivity() {
                             // 浏览器页只做淡入淡出：它里面的 WebView 由常驻的悬浮层承载，
                             // 整页左右推会让那块画布和外壳错位，看起来像"页面在飘"。
                             if (initialState == Route.BROWSER || targetState == Route.BROWSER) {
-                                fadeIn(tween(200, easing = ease)) togetherWith fadeOut(tween(160))
+                                fadeIn(tween(com.seltran.ui.theme.motionDuration(appContext, 200), easing = ease)) togetherWith fadeOut(tween(com.seltran.ui.theme.motionDuration(appContext, 160)))
                             } else if (forward) {
-                                (slideInHorizontally(tween(280, easing = ease)) { it / 9 } +
-                                    fadeIn(tween(240, easing = ease))) togetherWith
-                                    (slideOutHorizontally(tween(200)) { -it / 28 } +
-                                        fadeOut(tween(160)))
+                                (slideInHorizontally(tween(com.seltran.ui.theme.motionDuration(appContext, 280), easing = ease)) { it / 9 } +
+                                    fadeIn(tween(com.seltran.ui.theme.motionDuration(appContext, 240), easing = ease))) togetherWith
+                                    (slideOutHorizontally(tween(com.seltran.ui.theme.motionDuration(appContext, 200))) { -it / 28 } +
+                                        fadeOut(tween(com.seltran.ui.theme.motionDuration(appContext, 160))))
                             } else {
-                                (slideInHorizontally(tween(280, easing = ease)) { -it / 28 } +
-                                    fadeIn(tween(240, easing = ease))) togetherWith
-                                    (slideOutHorizontally(tween(240, easing = ease)) { it / 9 } +
+                                (slideInHorizontally(tween(com.seltran.ui.theme.motionDuration(appContext, 280), easing = ease)) { -it / 28 } +
+                                    fadeIn(tween(com.seltran.ui.theme.motionDuration(appContext, 240), easing = ease))) togetherWith
+                                    (slideOutHorizontally(tween(com.seltran.ui.theme.motionDuration(appContext, 240), easing = ease)) { it / 9 } +
                                         fadeOut(tween(180)))
                             }
                         },
@@ -359,6 +359,10 @@ class MainActivity : ComponentActivity() {
                             Route.WORKFLOW -> com.seltran.auto.ui.WorkflowScreen(onClose = { pop() })
                             // 工具箱：工具包运行器（插件 = 一个 App，AI 也能直接调它们的单元）
                             Route.KALEIDO -> com.seltran.kaleido.KaleidoHomeScreen(onClose = { pop() })
+                            // 官方插件桌面：同签名 APK 装进 Seltran 私有目录，宿主 Activity 承载插件界面
+                            Route.OFFICIAL_DESKTOP ->
+                                com.seltran.ui.screens.OfficialPluginDesktop(onClose = { pop() })
+                            // 虚拟机：gVisor（runsc）用户态内核，引擎随 APK 以 .so 形态分发
                             Route.PREFS -> ChatPrefsScreen(
                                 config = vm.config,
                                 vm = vm,
@@ -380,6 +384,7 @@ class MainActivity : ComponentActivity() {
                                 onOpenSchedule = { push(Route.SCHEDULE) },
                                 onOpenWorkflow = { push(Route.WORKFLOW) },
                                 onOpenKaleido = { push(Route.KALEIDO) },
+                                onOpenOfficial = { push(Route.OFFICIAL_DESKTOP) },
                             )
                         }
                     }

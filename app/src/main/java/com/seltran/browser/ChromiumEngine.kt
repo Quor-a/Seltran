@@ -646,6 +646,45 @@ class ChromiumEngine(private val context: Context) : BrowserEngine {
         return JsKit.parseSnapshot(raw, url, title)
     }
 
+    /**
+     * 浏览器专有截图：直接用 WebView.draw() 把当前视口画进 Bitmap。
+     *
+     * 为什么不用 PixelCopy：悬浮球/小窗态下浏览器可能被收成一颗球、或被 Dialog 盖住，
+     * PixelCopy 抓的是屏幕合成结果，会拍到球或别的窗口。WebView.draw() 抓的是这个
+     * WebView 自己的内容，与它当前显示形态、是否被遮挡无关 —— 这正是自动化需要的
+     * 「网页长什么样」。必须在主线程画（View.draw 非线程安全）。
+     */
+    override suspend fun screenshot(): ByteArray? = withContext(Dispatchers.Main) {
+        val wv = webView
+        if (wv == null) {
+            lastError = "浏览器视图未创建"
+            return@withContext null
+        }
+        val w = wv.width
+        val h = wv.height
+        if (w <= 0 || h <= 0) {
+            // 球态下 WebView 可能被挪到 0 尺寸；此时按视口规格兜底测量一次。
+            val uspec = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            wv.measure(uspec, uspec)
+        }
+        val bw = if (w > 0) w else 480
+        val bh = if (h > 0) h else 854
+        runCatching {
+            val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bmp)
+            // 背景先铺白：透明区在 PNG 里看不出网页真实底色。
+            canvas.drawColor(android.graphics.Color.WHITE)
+            wv.draw(canvas)
+            val out = java.io.ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+            bmp.recycle()
+            out.toByteArray()
+        }.getOrElse {
+            lastError = "截图失败：${it::class.simpleName} ${it.message}"
+            null
+        }
+    }
+
     override fun destroy() {
         hideVideoFullscreen()
         val wv = webView ?: return

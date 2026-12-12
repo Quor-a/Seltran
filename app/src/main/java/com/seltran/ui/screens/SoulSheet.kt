@@ -11,6 +11,8 @@ package com.seltran.ui.screens
  * 视觉为Seltran原创暖纸×墨×陶土橙。
  */
 
+import com.seltran.ui.components.pressableOn
+import com.seltran.ui.components.pressable
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -151,8 +153,8 @@ fun SoulInjectionSheet(
             val proactiveStatus = remember { com.seltran.data.Proactive.statusText(proactiveCtx) }
             Row(
                 Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable { onProactiveSettings() }
+                    .clip(RoundedCornerShape(12.dp))
+                    .pressableOn { onProactiveSettings() }
                     .padding(top = 4.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -196,8 +198,8 @@ fun SoulInjectionSheet(
             Text(
                 "不使用灵魂（无系统提示词）",
                 fontSize = 13.sp, color = Ink3, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                    .clickable { onPick(null) }.padding(vertical = 14.dp),
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                    .pressableOn { onPick(null) }.padding(vertical = 14.dp),
             )
         }
     }
@@ -218,7 +220,7 @@ private fun SoulSmallCard(
         shape = RoundedCornerShape(12.dp),
         color = if (isActive) AccentSoft else Card,
         border = androidx.compose.foundation.BorderStroke(0.4.dp, if (isActive) Accent.copy(alpha = 0.45f) else Line),
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        modifier = Modifier.fillMaxWidth().pressable(onClick),
     ) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -495,7 +497,7 @@ fun SoulEditDialog(
                             )
                             OutlinedButton(
                                 onClick = { imagePicker.launch("image/*") },
-                                shape = RoundedCornerShape(10.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink2),
                                 modifier = Modifier.padding(top = 4.dp),
@@ -525,7 +527,7 @@ fun SoulEditDialog(
                         OutlinedButton(
                             onClick = { onDistill(name.trim(), description.trim(), selectedTags) },
                             enabled = !distillBusy && (name.isNotBlank() || description.isNotBlank() || selectedTags.isNotEmpty()),
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(12.dp),
                             border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = AccentInk),
                         ) {
@@ -693,7 +695,7 @@ fun SoulEditDialog(
                             // 文件名 = Seltran + 灵魂名称（用户裁定），后缀保留 .zip 供系统识别
                             onClick = { exportLauncher.launch("Seltran+${name.ifBlank { "灵魂" }}.bot.zip") },
                             enabled = !isNew && memRepo != null,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(12.dp),
                             border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink2),
                         ) {
@@ -704,7 +706,7 @@ fun SoulEditDialog(
                         OutlinedButton(
                             onClick = { importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed")) },
                             enabled = memRepo != null,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(12.dp),
                             border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink2),
                         ) {
@@ -757,7 +759,7 @@ fun SoulEditDialog(
                     Spacer(Modifier.height(6.dp))
                     Box(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Accent)
-                            .clickable {
+                            .pressableOn {
                                 val now = System.currentTimeMillis()
                                 val soulId = initial?.id ?: java.util.UUID.randomUUID().toString()
                                 // 🔴 必须用 copy 而不是新建 SoulCard：
@@ -913,7 +915,7 @@ private fun SoulSlidingParam(
                     fontWeight = FontWeight.Medium,
                     modifier = if (enabled) {
                         Modifier
-                            .background(AccentSoft, RoundedCornerShape(5.dp))
+                            .background(AccentSoft, RoundedCornerShape(8.dp))
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     } else Modifier,
                 )

@@ -351,3 +351,67 @@ object AipDoc {
         return if (lastEnd > 0) lastEnd + 1 to "]}" else null
     }
 }
+
+/**
+ * 文档正文 → Markdown（给用户复制 / 存成文件）。
+ *
+ * AIP 是排版协议（JSON），用户要的却是"把这份文档拿走"：复制到微信/邮件、
+ * 存成 md 或 Word。渲染层只负责画，不负责导出；这里给一份**纯文本正文**，
+ * 不带 JSON 花括号，也不丢表格/代码/时间线的内容。
+ */
+fun AipDoc.Doc.toMarkdown(): String = buildString {
+    if (title.isNotBlank()) append("# ").append(title).append("\n\n")
+    val sub = listOf(subtitle, author).filter { it.isNotBlank() }.joinToString(" · ")
+    if (sub.isNotBlank()) append(sub).append("\n\n")
+    blocks.forEach { b ->
+        when (b) {
+            is AipDoc.Block.Heading -> append("\n").append("#".repeat(b.level.coerceIn(1, 6)))
+                .append(' ').append(b.text).append("\n")
+            is AipDoc.Block.Section -> append("\n## ").append(b.title).append("\n")
+            is AipDoc.Block.Paragraph -> append('\n').append(b.text).append("\n")
+            is AipDoc.Block.ListB -> {
+                append('\n')
+                b.items.forEachIndexed { i, s ->
+                    append(if (b.ordered) "${i + 1}. " else "- ").append(s).append('\n')
+                }
+            }
+            is AipDoc.Block.Table -> {
+                append('\n').append("| ").append(b.headers.joinToString(" | ")).append(" |\n")
+                append("| ").append(b.headers.joinToString(" | ") { "---" }).append(" |\n")
+                b.rows.forEach { row ->
+                    append("| ").append(row.joinToString(" | ") { it.replace("|", "\\|") }).append(" |\n")
+                }
+            }
+            is AipDoc.Block.Code -> append("\n```").append(b.lang).append('\n').append(b.code).append("\n```\n")
+            is AipDoc.Block.Quote -> append("\n> ").append(b.text)
+                .append(if (b.cite.isNotBlank()) "\n> — ${b.cite}" else "").append('\n')
+            is AipDoc.Block.Callout -> append("\n**[").append(b.tone).append("] ").append(b.title).append("** ")
+                .append(b.text).append('\n')
+            is AipDoc.Block.Divider -> append("\n---\n")
+            is AipDoc.Block.Image -> append("\n![").append(b.caption).append("](").append(b.ref).append(")\n")
+            is AipDoc.Block.Chart -> {
+                append("\n**").append(b.title.ifBlank { "图表" }).append("**\n\n| ")
+                    .append(b.labels.joinToString(" | ")).append(" |\n| ")
+                    .append(b.labels.joinToString(" | ") { "---" }).append(" |\n")
+                b.series.forEach { se ->
+                    append("| ").append(se.name).append(" | ").append(se.values.joinToString(" | ")).append(" |\n")
+                }
+            }
+            is AipDoc.Block.Steps -> {
+                append('\n')
+                b.items.forEachIndexed { i, s -> append("${i + 1}. ").append(s).append('\n') }
+            }
+            is AipDoc.Block.Timeline -> {
+                append('\n')
+                b.items.forEach { item ->
+                    append("- **").append(item.time).append("** ").append(item.title)
+                    append(if (item.text.isNotBlank()) "：${item.text}" else "").append('\n')
+                }
+            }
+            is AipDoc.Block.Html -> append('\n').append(b.html).append('\n')
+            is AipDoc.Block.Fallback -> append('\n').append(b.text.ifBlank { b.type }).append('\n')
+        }
+        append('\n')
+    }
+}
+

@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
@@ -16,8 +17,11 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 private val Context.subAgentStore by preferencesDataStore(name = "seltran_subagents")
+private val Context.subAgentSoulStore by preferencesDataStore(name = "seltran_subagent_soul")
 private val subJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 private val SUB_KEY = stringPreferencesKey("sub_agents")
+private val SUB_SOUL_PROMPT = stringPreferencesKey("soul_prompt")
+private val SUB_SOUL_NAME = stringPreferencesKey("soul_name")
 
 /**
  * 子 Agent 任务（2026-12-07）。
@@ -81,6 +85,61 @@ object SubAgentStore {
  * 主 AI 按停止、切会话、甚至杀掉主对话的流，子 Agent 都继续跑 ——
  * 「AI 结束任务了子 Agent 交付给他仍然可以继续」。
  */
+
+/**
+ * 子代理**专属**灵魂注入（2026-12-12 用户裁定）。
+ *
+ * 绝不复用主对话的灵魂卡：用户改了主人格，正在跑/以后派的子代理身份不应该跟着变。
+ * 这里是用户显式"复制一份"后落盘的快照；不点复制就一直是那份旧文本。
+ * 子代理执行循环在后台线程，读用 runBlocking（DataStore 读的是本地文件，毫秒级）。
+ */
+object SubAgentSoulStore {
+    @Volatile
+    private var cachedPrompt: String? = null
+    @Volatile
+    private var cachedName: String = ""
+
+    fun name(): String = cachedName
+
+    /** 后台线程调用：返回独立副本；没设过返回空串。 */
+    fun prompt(ctx: Context): String {
+        cachedPrompt?.let { return it }
+        return runBlocking {
+            runCatching { ctx.subAgentSoulStore.data.first() }
+                .getOrNull()
+                ?.let { p ->
+                    cachedName = p[SUB_SOUL_NAME].orEmpty()
+                    p[SUB_SOUL_PROMPT].orEmpty()
+                }
+                ?.also { cachedPrompt = it }
+                ?: ""
+        }
+    }
+
+    suspend fun save(ctx: Context, name: String, prompt: String) {
+        ctx.subAgentSoulStore.edit { p ->
+            p[SUB_SOUL_NAME] = name
+            p[SUB_SOUL_PROMPT] = prompt
+        }
+        cachedName = name
+        cachedPrompt = prompt
+    }
+
+    suspend fun clear(ctx: Context) {
+        ctx.subAgentSoulStore.edit { p ->
+            p.remove(SUB_SOUL_NAME); p.remove(SUB_SOUL_PROMPT)
+        }
+        cachedName = ""
+        cachedPrompt = ""
+    }
+
+    /** 设置页刚保存完也要立刻让运行时读到新值。 */
+    fun prime(name: String, prompt: String) {
+        cachedName = name
+        cachedPrompt = prompt
+    }
+}
+
 object SubAgentManager {
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -198,6 +257,15 @@ object SubAgentManager {
         runLoop(ctx, task, config)
     }
 
+    /** 从管理面板彻底删除一个子代理任务（连带它的完整对话）。 */
+    fun delete(ctx: Context, taskId: Long) {
+        stop(taskId)
+        synchronized(jobs) { jobs.remove(taskId) }
+        tasks = tasks.filterNot { it.id == taskId }
+        notifyChanged()
+        save(ctx)
+    }
+
     /** 对话框 / 卡片上的停止。 */
     fun stop(taskId: Long) {
         val task = find(taskId) ?: return
@@ -250,23 +318,37 @@ object SubAgentManager {
     // ────────────────────────────── 执行循环 ──────────────────────────────
 
     /** 子 Agent 的系统提示词：完整能力 + 交付纪律。 */
-    private fun systemPrompt(task: SubAgentTask): String = buildString {
-        appendLine("你是 Seltran 的子 Agent，正在独立执行一个从主对话派发的任务。")
+    private fun systemPrompt(ctx: Context, task: SubAgentTask): String = buildString {
+        // 🔴 独立灵魂注入：优先于下面的通用子代理身份。用户从主对话复制过来的快照
+        // 不会因为主对话换了人格而跟着变 —— 这正是"子代理的不是共用主模型的"含义。
+        val soul = SubAgentSoulStore.prompt(ctx)
+        if (soul.isNotBlank()) {
+            appendLine("【子代理专属身份（最高优先级，照此成为这个角色；与主对话当前人格无关）】")
+            appendLine(soul.trim())
+            appendLine("【你的工作方式仍然是独立的子代理：按下面的执行要求完成任务并把交付写回主对话。】")
+            appendLine()
+        } else {
+            appendLine("你是 Seltran 的子 Agent，正在独立执行一个从主对话派发的任务。")
+        }
         appendLine("任务标题：${task.title}")
         appendLine("任务目标：")
         appendLine(task.goal)
         appendLine()
         appendLine("执行要求：")
         appendLine("- 你拥有与主对话完全相同的全部工具（联网搜索、手机操控、Linux 环境、文档生成、图像与视频等），按需调用。")
+        // 浏览器只有 browser 一个工具：开发者模式（抓包/控制台/元素/存储）也在它的 actions 里，
+        // 浏览器截图是 browser{op:"screenshot"}。不写这句，子 Agent 会去别的通道瞎找。
+        appendLine("- 浏览器相关（打开页面、点击输入、抓包、控制台、元素、存储、网页截图）全部在 browser 工具的 actions 里；" +
+            "开发者模式用 capture / console / elements / storage / devtools 这些 op 直接取数据，不要只调 devtools 就说已打开。")
         appendLine("- 自主推进任务；关键信息缺失或需要用户拍板时用 ask_user 提问，不要瞎猜。")
         appendLine("- 任务完成时输出最终交付结果：结论、产物（文件路径/代码/文本内容）、关键数据。交付内容要完整、可独立阅读。")
         appendLine("- 交付后用户可能继续追问或派新活：你持续负责本任务的上下文，在本对话里继续。")
     }
 
     /** 消息 → 模型轮次（与 ChatViewModel.historyUpTo 的回放协议一致：tool_calls + reasoning 原样回放）。 */
-    private fun buildTurns(task: SubAgentTask): List<com.seltran.net.OpenAiClient.ChatTurn> {
+    private fun buildTurns(ctx: Context, task: SubAgentTask): List<com.seltran.net.OpenAiClient.ChatTurn> {
         val turns = mutableListOf<com.seltran.net.OpenAiClient.ChatTurn>()
-        turns.add(com.seltran.net.OpenAiClient.ChatTurn("system", systemPrompt(task)))
+        turns.add(com.seltran.net.OpenAiClient.ChatTurn("system", systemPrompt(ctx, task)))
         for (m in task.messages) {
             if (m.isError) continue
             if (m.toolCalls.isNotEmpty()) {
@@ -301,9 +383,16 @@ object SubAgentManager {
             task.messages.add(ai)
             notifyChanged()
             try {
-                var turns = buildTurns(task)
+                var turns = buildTurns(ctx, task)
                 var iter = 0
                 val fullBuf = StringBuilder()
+                // 🔴 2026-12-13：子 Agent 原来**没有** 400 自愈 —— 主对话那边有，
+                //    子 Agent 端点一报「temperature must be 1」就直接 failed。
+                //    现在与主对话同口径：认出来就去掉全部采样/思考参数重发一次（只一次）。
+                val reasoningSpec = com.seltran.data.ReasoningEngine.resolve(cfg)
+                var reasoningSuppressed = false
+                var failCode = 0
+                var failMsg = ""
                 // 子 Agent 不再嵌套派子 Agent（防递归）：白名单 = 全部基础工具 − delegate_task
                 val allowed = com.seltran.net.ToolCatalog.allowedNames(ctx, emptyList())
                     .minus("delegate_task")
@@ -323,7 +412,8 @@ object SubAgentManager {
                     client.stream(
                         cfg, turns, ctx,
                         enabledTools = allowed,
-                        reasoning = com.seltran.data.ReasoningEngine.resolve(cfg),
+                        reasoning = reasoningSpec,
+                        suppressReasoning = reasoningSuppressed,
                     ).collect { ev ->
                         if (task.stopRequested) return@collect
                         when (ev) {
@@ -351,6 +441,8 @@ object SubAgentManager {
                             }
                             is com.seltran.net.OpenAiClient.StreamEvent.Failure -> {
                                 ai.isError = true
+                                failCode = ev.code
+                                failMsg = ev.message
                                 ai.content = if (ai.content.isBlank()) "请求失败：${ev.message}" else ai.content
                             }
                             else -> {}
@@ -361,6 +453,27 @@ object SubAgentManager {
                         ai.streaming = false
                         task.status = "stopped"
                         break
+                    }
+                    // ── 采样 / 思考参数被端点硬拒 → 去掉全部参数重发一次 ───────────
+                    // 只要错误文本点名 temperature / top_p（`Unsupported value: 'temperature'
+                    // must be 1.`）或思考字段，就认定「参数问题」而不是「任务本身失败」。
+                    // 重发一次后该端点被记成不可调（NONE），下次启动不再白试。
+                    if (ai.isError && failCode == 400 && !reasoningSuppressed &&
+                        com.seltran.data.ReasoningEngine.matchReject(failMsg, reasoningSpec)
+                    ) {
+                        reasoningSuppressed = true
+                        failCode = 0
+                        failMsg = ""
+                        com.seltran.data.ReasoningProbeStore.put(
+                            ctx, cfg.url, cfg.model,
+                            com.seltran.data.ReasoningDialect.NONE,
+                        )
+                        ai.isError = false
+                        ai.content = fullBuf.toString()
+                        ai.thinking = ""
+                        ai.thinkingMs = 0
+                        notifyChanged()
+                        continue
                     }
                     if (pending.isEmpty() || iter >= 32) {
                         ai.content = (fullBuf.toString() + contentBuf)
@@ -430,6 +543,12 @@ object SubAgentManager {
             } finally {
                 ai.streaming = false
                 task.updated = System.currentTimeMillis()
+                // 🔴 2026-12-13 用户裁定「子 Agent 结束任务不要回收对话」。
+                //    这里是任务结束的**唯一收口** —— 只做三件事：翻掉流式标记、
+                //    更新时间、落盘。绝不删除任务、绝不裁剪 messages、绝不关闭对话框。
+                //    对话是用户的资产：结束后还能读完整过程（思考 / 工具活动 / 附件），
+                //    还能在同一份 messages 上继续追问（sendUser 追加，不新建任务）。
+                //    唯一的回收路径是管理面板里那次显式「删除」（delete）。
                 notifyChanged()
                 save(ctx)
             }

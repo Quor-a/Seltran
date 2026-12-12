@@ -254,7 +254,7 @@ object PhoneTools {
                 "self_connect 自动扫描并连本机无线调试（免手抄端口，连上自动固化权限）；" +
                 "bootstrap 把当前 adb/root 权限固化成常驻进程（之后关 Wi-Fi、关无线调试都还有权限，直到重启）；" +
                 "status 看所有通道；shell 在**本机**以 shell uid 执行命令（需任一通道）；" +
-                "devices 列出 USB 设备与已知远程设备；usb_connect 连 USB 设备（需 id）；usb_shell 在 USB 连接的**那台设备**上执行（需 cmd）——这是「控制被连接设备」；" +
+                "devices 列出 USB 设备（含不是 adb 的设备和自检结论）与已知远程设备；usb_connect 连 USB 设备（id 可送，只有一台时自动选；未授权会弹系统授权框）；usb_shell 在 USB 连接的**那台设备**上执行（需 cmd，未连会自动连一台已授权设备）——这是「控制被连接设备」；" +
                 "remote_pair 与局域网另一台设备的无线调试配对（需 host/pair_port/code）；remote_connect 连它的连接端口（需 host/port）；remote_shell 在它上面执行（需 cmd，target 可选）；remote_list 已连远程设备；remote_close 断开。",
             listOf(
                 "status", "self_connect", "bootstrap", "shell", "devices",
@@ -1039,13 +1039,60 @@ private fun adbShell(action: String, args: JsonObject): ToolOutcome {
                 }
                 "devices" -> {
                     val usb = com.seltran.net.UsbAdbManager.devices(ctx)
+                    val targets = com.seltran.net.UsbAdbManager.scan(ctx)
+                    val diag = com.seltran.net.UsbAdbManager.diagnose(ctx)
                     val known = com.seltran.net.AdbRemote.knownTargets(ctx)
-                    "USB 设备：" + (if (usb.isEmpty()) "未发现（对方需打开 USB 调试，且数据线支持传输）" else "\n" + usb.joinToString("\n")) +
+                    val usbBlock = buildString {
+                        append("USB 直连（本机作主机控制外设）：")
+                        append(
+                            when {
+                                usb.isNotEmpty() -> "\n" + usb.joinToString("\n")
+                                targets.isNotEmpty() -> "\n枚举到 ${targets.size} 台 USB 设备，但没有 adb 接口（对方未开 USB 调试 / 仅充电模式）"
+                                else -> "\n未枚举到任何 USB 设备"
+                            },
+                        )
+                        if (usb.isEmpty()) {
+                            append("\n自检：USB Host 支持=").append(diag.hostSupported)
+                            append("，框架枚举=").append(diag.deviceCount).append("台")
+                            append("，内核枚举=").append(diag.kernelDevices.size).append("台")
+                            diag.tips.forEach { append("\n· ").append(it) }
+                            append("\n（注意方向：这条链路是本机控制别人；手机插电脑、由电脑 adb 控制本机是反方向，不会出现在这里）")
+                        }
+                    }
+                    usbBlock +
                         "\n已连远程设备：" + com.seltran.net.AdbRemote.connectedTargets().joinToString(", ").ifBlank { "无" } +
                         "\n连过的远程设备：" + known.joinToString(", ") { "${it.label}(${it.host}:${it.port})" }.ifBlank { "无" }
                 }
-                "usb_connect" -> com.seltran.net.UsbAdbManager.connect(ctx, num("id"))
-                "usb_shell" -> com.seltran.net.UsbAdbManager.shell(arg("cmd") ?: "")
+                "usb_connect" -> {
+                    // id 可选：只有一台时直接选它（AI 常常拿不到 id，旧实现直接报「未找到」）
+                    val want = num("id")
+                    val targets = com.seltran.net.UsbAdbManager.scan(ctx)
+                    val pick = targets.find { it.deviceId == want }
+                        ?: targets.filter { it.match != com.seltran.net.UsbAdbManager.Match.NONE }.singleOrNull()
+                        ?: targets.firstOrNull { it.match != com.seltran.net.UsbAdbManager.Match.NONE }
+                        ?: return@runBlocking "USB：未枚举到 adb 设备。" +
+                            com.seltran.net.UsbAdbManager.diagnose(ctx).tips.joinToString("") { "\n· " + it }
+                    if (!pick.hasPermission) {
+                        com.seltran.net.UsbAdbManager.requestPermission(ctx, pick.deviceId)
+                        "已为 " + pick.label + " 发起 USB 授权：请在系统弹窗点「允许」，授权后会自动连接；也可在「设置 › ADB 调试 › USB 直连」里点设备行。"
+                    } else {
+                        com.seltran.net.UsbAdbManager.connect(ctx, pick.deviceId)
+                    }
+                }
+                "usb_shell" -> {
+                    if (!com.seltran.net.UsbAdbManager.connected) {
+                        // 没连就先自动连一台，省掉「先 connect 再 shell」的两步
+                        val auto = com.seltran.net.UsbAdbManager.scan(ctx)
+                            .filter { it.match != com.seltran.net.UsbAdbManager.Match.NONE && it.hasPermission }
+                            .singleOrNull()
+                        if (auto == null) {
+                            return@runBlocking "USB ADB 未连接：先用 adb_shell action=usb_connect（或在设置里点设备行）。"
+                        }
+                        val r = com.seltran.net.UsbAdbManager.connect(ctx, auto.deviceId)
+                        if (!com.seltran.net.UsbAdbManager.connected) return@runBlocking r
+                    }
+                    com.seltran.net.UsbAdbManager.shell(arg("cmd") ?: "")
+                }
                 "remote_pair" -> {
                     val host = arg("host") ?: return@runBlocking "remote_pair 需要 host"
                     val pp = num("pair_port")

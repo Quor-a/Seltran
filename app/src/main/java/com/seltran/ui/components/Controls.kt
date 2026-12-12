@@ -1,5 +1,6 @@
 package com.seltran.ui.components
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -32,6 +33,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
@@ -40,6 +47,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.seltran.ui.theme.Accent
+import com.seltran.ui.theme.AccentSoft
 import com.seltran.ui.theme.DisabledAlpha
 import com.seltran.ui.theme.Ink
 import com.seltran.ui.theme.Ink3
@@ -47,7 +55,10 @@ import com.seltran.ui.theme.Motion
 import com.seltran.ui.theme.OnAccent
 import com.seltran.ui.theme.Paper2
 import com.seltran.ui.theme.Paper3
+import com.seltran.ui.theme.Haptic
 import com.seltran.ui.theme.PressLayer
+import com.seltran.ui.theme.Radius
+import com.seltran.ui.theme.isReducedMotion
 
 /**
  * 交互构件（Seltran自研）。
@@ -61,32 +72,42 @@ import com.seltran.ui.theme.PressLayer
 // ════════════════════════════════════════════════════════════════
 
 /**
- * 按压面：**按下立刻缩一点 + 面变暗一点**，松手弹回，带极短震动。
+ * 按压面：**按下立刻缩一点 + 面变暗一点 + 一道镜面高光掠过**，松手弹性回位，带极短震动。
  *
  * 为什么不用 Material ripple：
  * - ripple 是液体语义（水面涟漪扩散），磨砂玻璃是固体，扩散圆看起来像"里面漏水"；
  * - ripple 在半透明面上会糊成一坨灰边，浅灰底上尤其脏；
  * - ripple 只有按下才出现，长按拖动时会一直扩散，无法收回。
  *
- * 为什么缩放下限是 0.978 而不是 0.94：
- * 0.94 用在 40dp 图标上正合适，但同一条参数被套到**整行设置项**上时，
- * 整行会明显"缩一下"，看起来像行在被挤压，而不是被按下。
- * 所以：大面只靠变暗 + 极小位移，小图标才允许更大缩放（由调用方传 scale）。
+ * 三件事（2026-12-12 按 app-craft-pro 规则 2/5 重做）：
+ * 1. **按下 70ms 到位**（[Motion.pressIn]）——超过 70ms 用户会觉得"点空了"；
+ * 2. **松手欠阻尼回弹**（[Motion.pressOut] 阻尼 0.36）——回来时多冲 1.8% 再静止，
+ *    这是"固体被放开"的物理；上一版阻尼 0.72 等于被硬按回去，用户说"没有弹性"；
+ * 3. **镜面扫光**：按下瞬间一条 42% 宽的白色斜光带从左侧掠过整块玻璃
+ *    （420ms 一次，alpha 0.13）。真玻璃被手指压住时，受光面确实会亮一下；
+ *    没有它，再准的灰色也只是一块灰纸。
+ *
+ * @param radius 这块面的圆角，只用于把扫光裁进圆角矩形；不传就按行圆角 12dp。
+ * @param sweep  是否要扫光。大面积容器（整屏、长列表）传 false，避免整屏闪一下。
  */
 fun Modifier.tapSurface(
     onClick: () -> Unit,
     enabled: Boolean = true,
-    scale: Float = 0.978f,
+    scale: Float = 0.972f,
     layer: Float = 0.045f,
     haptic: Boolean = true,
+    radius: Dp = Radius.row,
+    sweep: Boolean = true,
 ): Modifier = composed {
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val active = pressed && enabled
+    val ctx = LocalContext.current
+    val reduced = remember(ctx) { isReducedMotion(ctx) }
 
     val s by animateFloatAsState(
         targetValue = if (active) scale else 1f,
-        animationSpec = if (active) Motion.pressIn else Motion.pressOut,
+        animationSpec = if (active) Motion.pressIn else Motion.respect(reduced, Motion.pressOut),
         label = "tapScale",
     )
     // 变暗量按 layer 归一：传入 0.045 时对应 PressLayer 的 4.5% 黑。
@@ -95,12 +116,41 @@ fun Modifier.tapSurface(
         animationSpec = if (active) Motion.layerIn else Motion.layerOut,
         label = "tapLayer",
     )
-    val ctx = LocalContext.current
+
+    // 镜面扫光：按下时从 0 走到 1（一次），松手不再倒着走回去。
+    val sweepAt = remember { Animatable(0f) }
+    LaunchedEffect(active) {
+        if (active && sweep && !reduced) {
+            sweepAt.snapTo(0f)
+            sweepAt.animateTo(1f, Motion.specular)
+        }
+    }
 
     this
         .graphicsLayer { scaleX = s; scaleY = s }
         .drawWithContent {
             drawContent()
+            if (sweep && !reduced) {
+                val sp = sweepAt.value
+                if (sp > 0f && sp < 1f) {
+                    val rr = RoundRect(0f, 0f, size.width, size.height, CornerRadius(radius.toPx()))
+                    clipPath(path = Path().apply { addRoundRect(rr) }) {
+                        val band = size.width * 0.42f
+                        val cx = -band + (size.width + band * 2f) * sp
+                        drawRect(
+                            brush = Brush.linearGradient(
+                                colors = listOf(
+                                    Color.Transparent,
+                                    Color.White.copy(alpha = 0.13f),
+                                    Color.Transparent,
+                                ),
+                                start = Offset(cx - band, -size.height * 0.25f),
+                                end = Offset(cx + band, size.height * 1.25f),
+                            ),
+                        )
+                    }
+                }
+            }
             if (shade > 0.001f) {
                 // 只叠一层薄黑：光被按下去的手挡住了一点，不是"上了一个灰罩"。
                 drawRect(PressLayer.copy(alpha = PressLayer.alpha * shade))
@@ -111,7 +161,7 @@ fun Modifier.tapSurface(
             indication = null,
             enabled = enabled,
         ) {
-            if (haptic) hapticTick(ctx)
+            if (haptic) Haptic.impact(ctx)
             onClick()
         }
 }
@@ -176,7 +226,7 @@ fun GlassSwitch(
                 indication = null,
                 enabled = enabled,
             ) {
-                hapticTick(ctx)
+                Haptic.selection(ctx)
                 onCheckedChange(!checked)
             },
     ) {
@@ -212,9 +262,12 @@ fun GlassSegTabs(
     onChange: (Int) -> Unit,
 ) {
     if (labels.isEmpty()) return
+    val ctx = LocalContext.current
     val n = labels.size
-    val radius = 11.dp
-    val pad = 3.dp
+    // 同心圆角：外 12 - pad 4 = 内 8（规则 3）。上一版是 11/3/8，11 不在取值域里，
+    // 与旁边的 9/10/12 并排就会看出"角不一样"。
+    val radius = Radius.row
+    val pad = 4.dp
 
     BoxWithConstraints(
         modifier
@@ -225,20 +278,33 @@ fun GlassSegTabs(
             .padding(pad),
     ) {
         val itemW: Dp = maxWidth / n
+        // 规则 5「撞边弹性回弹」：指示块落到目标位后欠阻尼轻弹一下，而不是一条直线贴住。
         val x by animateDpAsState(
             targetValue = itemW * index.coerceIn(0, n - 1),
-            animationSpec = tweenSwap(),
+            animationSpec = spring(dampingRatio = 0.45f, stiffness = 480f),
             label = "segX",
         )
-        // 选中块（在下层）
+        // 选中块（在下层）：app-craft-pro 规则 3 同心圆角（外 11 - pad 3 = 内 8 ✓）。
+        // 底色从 Paper3 换成 AccentSoft —— 两者在浅雾灰上明度差太小，选中几乎看不出；
+        // 再在底部压一道 2dp 墨条，一眼可见当前在哪一档。
         Box(
             Modifier
                 .offset(x = x)
                 .width(itemW)
                 .fillMaxHeight()
-                .clip(RoundedCornerShape(8.dp))
-                .background(Paper3),
-        )
+                .clip(RoundedCornerShape(Radius.inner(radius, pad)))
+                .background(AccentSoft),
+        ) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 10.dp)
+                    .width(itemW - 20.dp)
+                    .height(2.dp)
+                    .clip(RoundedCornerShape(1.dp))
+                    .background(Accent),
+            )
+        }
         // 文字层
         Row(Modifier.fillMaxSize()) {
             labels.forEachIndexed { i, label ->
@@ -250,7 +316,10 @@ fun GlassSegTabs(
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                        ) { onChange(i) },
+                        ) {
+                            if (i != index) Haptic.selection(ctx)
+                            onChange(i)
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(

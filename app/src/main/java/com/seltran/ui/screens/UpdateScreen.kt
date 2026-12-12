@@ -1,5 +1,7 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.theme.FrostCard
+import com.seltran.ui.components.pressableOn
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -106,7 +108,7 @@ fun UpdateContent() {
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 2.dp),
     ) {
         // ── 当前版本 ──
-        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = Card) {
+        FrostCard(Modifier.fillMaxWidth(), radius = 16.dp, ) {
             Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("当前版本", fontSize = 12.sp, color = Ink3)
@@ -167,7 +169,7 @@ fun UpdateContent() {
             is UpdateChecker.Result.Available -> {
                 val rel = r.release
                 Spacer(Modifier.height(16.dp))
-                Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = Card) {
+                FrostCard(Modifier.fillMaxWidth(), radius = 16.dp, ) {
                     Column(Modifier.fillMaxWidth().padding(16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
@@ -188,9 +190,9 @@ fun UpdateContent() {
                             Spacer(Modifier.height(12.dp))
                             Text("更新说明", fontSize = 11.sp, color = Ink4)
                             Spacer(Modifier.height(5.dp))
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = Paper2,
+                            FrostCard(
+                                radius = 12.dp,
+                                
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 // 更新说明可能很长（Release body 是完整 md），限高内部滚动，
@@ -295,7 +297,7 @@ private fun HintCard(title: String, body: String, accent: Boolean) {
     Spacer(Modifier.height(16.dp))
     Surface(
         Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         color = if (accent) AccentSoft else Card,
     ) {
         Column(Modifier.fillMaxWidth().padding(16.dp)) {
@@ -322,9 +324,9 @@ private fun PillButton(
                     primary -> AccentSoft
                     else -> Paper2
                 },
-                RoundedCornerShape(10.dp),
+                RoundedCornerShape(12.dp),
             )
-            .then(if (enabled) Modifier.clickable { onClick() } else Modifier)
+            .then(if (enabled) Modifier.pressableOn { onClick() } else Modifier)
             .padding(horizontal = 14.dp, vertical = 9.dp),
     ) {
         Text(

@@ -1,5 +1,6 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.components.composerLens
 import android.content.Context
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.background
@@ -67,9 +68,9 @@ fun ContextWindowSheet(vm: ChatViewModel, context: Context, onDismiss: () -> Uni
 
     GlassSheet(onDismissRequest = onDismiss) {
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp).padding(bottom = 24.dp),
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp).padding(bottom = 24.dp),
         ) {
-            Text("上下文窗口", fontSize = 21.sp, fontWeight = FontWeight.Medium, color = Ink)
+            Text("上下文窗口", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = Ink)
             Spacer(Modifier.height(18.dp))
             Row(verticalAlignment = Alignment.Bottom) {
                 Text("${data.percent}% 已用", fontSize = 14.sp, color = Ink2)
@@ -78,7 +79,7 @@ fun ContextWindowSheet(vm: ChatViewModel, context: Context, onDismiss: () -> Uni
             }
             Spacer(Modifier.height(10.dp))
             // 分段条：各段按比例无缝拼在一起，末端圆角
-            Row(Modifier.fillMaxWidth().height(12.dp).background(Paper3, RoundedCornerShape(50.dp))) {
+            Row(Modifier.fillMaxWidth().height(12.dp).background(Paper3, RoundedCornerShape(999.dp))) {
                 data.segments.forEach { seg ->
                     if (seg.value > 0) {
                         Box(
@@ -232,10 +233,11 @@ fun ThinkingChip(
         ).value
     } else 1f
 
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = if (thinkingNow || active) AccentSoft else Paper3,
-        modifier = Modifier.height(30.dp).pressable(onClick, context),
+    Box(
+        modifier = Modifier
+            .height(30.dp)
+            .composerLens(active = thinkingNow || active, shape = RoundedCornerShape(12.dp))
+            .pressable(onClick, context),
     ) {
         Row(
             Modifier.padding(horizontal = 8.dp).fillMaxHeight(),
@@ -289,10 +291,11 @@ fun ContextMeterChip(percent: Int, onClick: () -> Unit, context: Context, compac
         p >= 60 -> AccentInk
         else -> Ink2
     }
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = if (p >= 85) AccentSoft else Paper3,
-        modifier = Modifier.height(30.dp).pressable(onClick, context),
+    Box(
+        modifier = Modifier
+            .height(30.dp)
+            .composerLens(active = p >= 85, shape = RoundedCornerShape(12.dp))
+            .pressable(onClick, context),
     ) {
         Row(
             Modifier.padding(horizontal = 6.dp).fillMaxHeight(),
@@ -326,10 +329,11 @@ fun ContextMeterChip(percent: Int, onClick: () -> Unit, context: Context) {
         p >= 60 -> AccentInk
         else -> Ink2
     }
-    Surface(
-        shape = RoundedCornerShape(10.dp), color = Paper3,
-        border = androidx.compose.foundation.BorderStroke(0.4.dp, Line),
-        modifier = Modifier.height(30.dp).pressable(onClick, context),
+    Box(
+        modifier = Modifier
+            .height(30.dp)
+            .composerLens(shape = RoundedCornerShape(12.dp))
+            .pressable(onClick, context),
     ) {
         Row(
             Modifier.padding(horizontal = 8.dp).fillMaxHeight(),

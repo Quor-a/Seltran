@@ -2,6 +2,7 @@
 
 package com.seltran.browser
 
+import com.seltran.ui.components.pressableOn
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
@@ -136,7 +137,7 @@ fun BrowserDevPanel(initialTab: String = "net", onDismiss: () -> Unit) {
                     Box(
                         Modifier.height(28.dp).clip(RoundedCornerShape(8.dp))
                             .background(if (on) AccentSoft else Paper3)
-                            .clickable { tab = key }.padding(horizontal = 11.dp),
+                            .pressableOn { tab = key }.padding(horizontal = 11.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(label, fontSize = 11.5.sp, color = if (on) AccentInk else Ink3,
@@ -222,7 +223,7 @@ private fun NetRow(r: BrowserDevTools.NetRecord, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(vertical = 2.dp)
             .clip(RoundedCornerShape(8.dp)).background(Paper3)
-            .clickable { onClick() }.padding(horizontal = 9.dp, vertical = 7.dp),
+            .pressableOn { onClick() }.padding(horizontal = 9.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -257,9 +258,8 @@ private fun NetDetail(
     context: Context,
 ) {
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
-        androidx.compose.material3.Surface(
-            color = Paper2,
-            shape = RoundedCornerShape(16.dp),
+        com.seltran.ui.theme.FrostCard(
+            radius = 16.dp,
             modifier = Modifier.fillMaxWidth().fillMaxHeight(0.88f),
         ) {
         Column(
@@ -751,7 +751,7 @@ private fun DevChip(text: String, active: Boolean, onClick: () -> Unit) {
         Modifier.height(27.dp).clip(RoundedCornerShape(8.dp))
             .background(if (active) AccentSoft else Paper3)
             .border(0.5.dp, Line, RoundedCornerShape(8.dp))
-            .clickable { onClick() }.padding(horizontal = 9.dp),
+            .pressableOn { onClick() }.padding(horizontal = 9.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(text, fontSize = 10.5.sp, color = if (active) AccentInk else Ink2,
@@ -761,7 +761,7 @@ private fun DevChip(text: String, active: Boolean, onClick: () -> Unit) {
 
 @Composable
 private fun RoundIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
-    Box(Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).clickable { onClick() },
+    Box(Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).pressableOn { onClick() },
         contentAlignment = Alignment.Center) {
         Icon(icon, label, Modifier.size(15.dp), tint = Ink3)
     }

@@ -66,11 +66,23 @@ val Ink4 = Color(0xFF9BA1A9)         // 极弱 / 占位
     //    净观感仍是用户认可的那个灰，但面上多了 ±8 级的起伏 —— 那才是"雾"。
     //    不改这条，颗粒就只能是一层脏灰。
 val Paper = Color(0xFFECEDEF)        // 玻璃本体（全屏唯一的"面"）
-val Paper2 = Color(0xFFE4E6E9)       // 下沉：输入槽、代码块、分段槽
-val Paper3 = Color(0xFFF2F3F5)       // 提亮：列表项、可点区域、卡片
 
-/** 面：与 [Paper3] 同值 —— 实体色，不是白 alpha。 */
-val Card = Color(0xFFF2F3F5)
+/**
+ * 🔴 2026-12-12：`Paper2 / Paper3 / Card` 从**纯不透明**改成 **85~88% 半透明**。
+ *
+ * 为什么：不透明的浅灰卡片，无论圆角多准、阴影多柔，眼睛读到的都是"印在纸上的一块色"。
+ * 真玻璃是**隔着它看背景**的 —— 只要给 12~15% 的透光，卡片就会吸到底层四极柔光场里
+ * 那几团极淡的暖杏 / 薄荷，每块面出现一点点不同的偏色（而不是整屏一个灰值），
+ * 这才有"液体玻璃"的层次。用户说的「缺液态玻璃感」主要就是这一条。
+ *
+ * 为什么只给 12~15%：再多（30% 以上）文字对比度就开始掉，且背景内容会透出来干扰阅读；
+ * 底本身已经是浅雾灰（#ECEDEF），透 12% 的观感变化极小、但"有色温"的变化很明确。
+ */
+val Paper2 = Color(0xDCE1E3E6)       // 下沉：输入槽、代码块、分段槽
+val Paper3 = Color(0xE2F3F4F6)       // 提亮：列表项、可点区域、卡片
+
+/** 面：与 [Paper3] 同值 —— 同一块玻璃上磨亮 4 个明度的地方。 */
+val Card = Color(0xE2F3F4F6)
 /** 刻线：深墨 8%。 */
 val Line = Color(0x14000000)
 /**
@@ -176,11 +188,27 @@ private val DarkColors = LightColors
 /** 圆角收敛：玻璃要"薄"就不要大圆角药丸 —— 卡片 8 / 弹层 10。 */
 private val AppShapes = Shapes(
     extraSmall = RoundedCornerShape(4.dp),
-    small = RoundedCornerShape(6.dp),
+    small = RoundedCornerShape(8.dp),
     medium = RoundedCornerShape(8.dp),
-    large = RoundedCornerShape(10.dp),
+    large = RoundedCornerShape(12.dp),
     extraLarge = RoundedCornerShape(12.dp),
 )
+
+/**
+ * app-craft-pro A16 · 防晕降级（Compose 映射）：
+ * 读系统「动画时长缩放」（开发者选项 / 无障碍里的减弱动画），
+ * 用户设为 0 或极小时把转场压到 1ms，杜绝晕眩；正常设备原样返回。
+ */
+fun motionDuration(ctx: android.content.Context, ms: Int): Int {
+    val scale = runCatching {
+        android.provider.Settings.Global.getFloat(
+            ctx.contentResolver,
+            "animator_duration_scale",
+            1f,
+        )
+    }.getOrDefault(1f)
+    return if (scale <= 0.01f) 1 else (ms * scale.coerceIn(0.1f, 1f)).toInt().coerceAtLeast(1)
+}
 
 @Composable
 fun SeltranTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
@@ -195,7 +223,7 @@ fun SeltranTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composabl
 /** CJK 字体：改用系统字体链（移除内置 8.3MB Noto Sans SC 以瘦身 APK）。
  *  豆腐块真根因是 kotlin daemon 的 ASCII 编码问题（gradle.properties 已修），
  *  系统字体链中文字形在正常设备上可靠。保留别名让引用点零改动。 */
-val FontCJK = FontFamily.Default
+val FontCJK = FontFamily.Default  // 系统字体链；思源仅在 assets 存在时由后续版本挂接
 
 /**
  * 字阶：单色界面里字号与字重是唯一的层级手段，所以把标题字重压到 Medium、

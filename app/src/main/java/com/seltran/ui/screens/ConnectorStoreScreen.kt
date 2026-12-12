@@ -1,5 +1,6 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.theme.FrostCard
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -117,9 +118,9 @@ fun ConnectorStoreScreen(
             Row(
                 Modifier
                     .padding(horizontal = if (embedded) 0.dp else 16.dp, vertical = 8.dp)
-                    .clip(RoundedCornerShape(28.dp))
+                    .clip(RoundedCornerShape(24.dp))
                     .background(Card)
-                    .border(0.4.dp, Line, RoundedCornerShape(28.dp))
+                    .border(0.4.dp, Line, RoundedCornerShape(24.dp))
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -489,7 +490,7 @@ fun ConnectorStoreScreen(
                     Column {
                         Text("在打开的浏览器页面里输入这串验证码：", fontSize = 12.sp, color = Ink2)
                         Spacer(Modifier.height(12.dp))
-                        Surface(color = Paper3, shape = RoundedCornerShape(10.dp)) {
+                        FrostCard( radius = 12.dp) {
                             Text(
                                 auth.userCode,
                                 fontSize = 28.sp,
@@ -571,8 +572,8 @@ private fun ConnectorIcon(id: String, name: String) {
         value = withContext(Dispatchers.IO) { ConnectorIconCache.get(ctx, id) }
     }
     Box(
-        Modifier.size(40.dp).background(Card, RoundedCornerShape(10.dp))
-            .border(0.4.dp, Line2, RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp)),
+        Modifier.size(40.dp).background(Card, RoundedCornerShape(12.dp))
+            .border(0.4.dp, Line2, RoundedCornerShape(12.dp)).clip(RoundedCornerShape(12.dp)),
         contentAlignment = Alignment.Center,
     ) {
         if (bmp != null) Image(bmp!!.asImageBitmap(), name, Modifier.fillMaxSize())
@@ -591,7 +592,7 @@ private fun ConnectorRow(
     /** 非空时额外显示「Token」小按钮（OAuth 走不通的人走令牌直连）。 */
     onConnectWithKey: (() -> Unit)? = null,
 ) {
-    Surface(shape = RoundedCornerShape(12.dp), color = Card, modifier = Modifier.fillMaxWidth()) {
+    FrostCard(radius = 12.dp,  modifier = Modifier.fillMaxWidth()) {
         Row(
             Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,

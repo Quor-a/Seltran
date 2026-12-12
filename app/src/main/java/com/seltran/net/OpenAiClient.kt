@@ -99,27 +99,86 @@ class OpenAiClient {
         val reasoning: String = "",
     )
 
+    /**
+     * 对外唯一的对话入口：**流式优先，流式成轮失败则自动改走非流式**（2026-12-13 双兼容）。
+     *
+     * 为什么要这一层：
+     *   · 有些网关/自建端点根本不实现 SSE（`Accept: text/event-stream` 直接 400 或空 body）；
+     *   · 有些中转会在中途掐断连接；
+     *   · 有些只在非流式下给完整 `message`（含 tool_calls）。
+     * 这些情况下"流式失败"不等于"这一轮失败"——同一次请求体换成 `stream:false`
+     * 往往就能拿到完整回答。所以：**整轮没有任何产出**才回落（有产出再重放会出现重复文本），
+     * 认证/权限失败（401/403）不回落（非流式必然同样失败），
+     * 参数被点名拒收（temperature / thinking / reasoning）也不回落 ——
+     * 那是上层的「去参数重试」该处理的，回落只会白跑一趟。
+     */
     fun stream(
         config: ModelConfig,
         history: List<ChatTurn>,
         context: android.content.Context? = null,
-        /**
-         * 工具白名单（**工具全名**，不是来源 id）。
-         *
-         * null / 空 = 全量下发；非空 = 只下发其中列出的工具。
-         * 来源 id（"builtin"/"phone"/"mcp_xxx"/"conn_xxx"）→ 工具全名的翻译由
-         * [com.seltran.net.ToolCatalog.allowedNames] 唯一负责，本类不再做归类猜测。
-         */
         enabledTools: Set<String>? = null,
-        /**
-         * 思考规格（v1.9.51）。
-         *
-         * null = 本类自己按 [com.seltran.data.ReasoningEngine.resolve] 推断；
-         * 非 null = 用调用方解析好的（它可能带入了实测确认过的方言）。
-         */
         reasoning: com.seltran.data.ReasoningSpec? = null,
-        /** 强制「不干预思考」—— 用于 400 自愈后的降级重试。 */
         suppressReasoning: Boolean = false,
+    ): Flow<StreamEvent> = kotlinx.coroutines.flow.channelFlow {
+        var any = false
+        var done = false
+        var code = 0
+        var msg = ""
+        streamRaw(config, history, context, enabledTools, reasoning, suppressReasoning, true)
+            .collect { ev ->
+                when (ev) {
+                    is StreamEvent.Delta -> { any = true; send(ev) }
+                    is StreamEvent.ThinkingDelta -> { any = true; send(ev) }
+                    is StreamEvent.ToolCallDelta -> { any = true; send(ev) }
+                    is StreamEvent.Usage -> send(ev)
+                    is StreamEvent.Done -> { done = true; send(ev) }
+                    is StreamEvent.Failure -> { code = ev.code; msg = ev.message }
+                }
+            }
+        if (done) return@channelFlow
+        val paramRejected = code == 400 && (
+            msg.contains("temperature", true) ||
+                msg.contains("thinking", true) ||
+                msg.contains("reasoning", true) ||
+                msg.contains("top_p", true)
+            )
+        val canFallback = !any && msg.isNotBlank() &&
+            code != 401 && code != 403 && !paramRejected
+        if (!canFallback) {
+            if (msg.isNotBlank()) send(StreamEvent.Failure(msg, code))
+            return@channelFlow
+        }
+        // ── 非流式重放：同一份请求体，只把 stream 置 false ──
+        var ok2 = false
+        var code2 = 0
+        var msg2 = ""
+        streamRaw(config, history, context, enabledTools, reasoning, suppressReasoning, false)
+            .collect { ev ->
+                when (ev) {
+                    is StreamEvent.Delta, is StreamEvent.ThinkingDelta,
+                    is StreamEvent.ToolCallDelta, is StreamEvent.Usage -> send(ev)
+                    is StreamEvent.Done -> { ok2 = true; send(ev) }
+                    is StreamEvent.Failure -> { code2 = ev.code; msg2 = ev.message }
+                }
+            }
+        if (!ok2) send(StreamEvent.Failure(msg2.ifBlank { msg }, if (code2 != 0) code2 else code))
+    }.flowOn(Dispatchers.IO)
+
+    /**
+     * 单次请求实现。[useStream] = 是否走 SSE。
+     *
+     * `false` 时是**同一套事件协议**的普通 POST：把整包 `choices[0].message`
+     * 拆成 Delta / ThinkingDelta / ToolCallDelta / Usage / Done ——
+     * 上层（主对话、子 Agent、工作流 AI 节点）完全不需要知道走的是哪一条。
+     */
+    private fun streamRaw(
+        config: ModelConfig,
+        history: List<ChatTurn>,
+        context: android.content.Context? = null,
+        enabledTools: Set<String>? = null,
+        reasoning: com.seltran.data.ReasoningSpec? = null,
+        suppressReasoning: Boolean = false,
+        useStream: Boolean = true,
     ): Flow<StreamEvent> = callbackFlow {
         val selected = enabledTools?.takeIf { it.isNotEmpty() }
         val spec = reasoning ?: com.seltran.data.ReasoningEngine.resolve(config)
@@ -139,13 +198,25 @@ class OpenAiClient {
         //    而思考模式下 temperature/top_p 被端点固定 1.0/0.95 不可自定义，
         //    发自定义温度就是「空回复/截断/参数报错」的直接来源。
         val mimoThinkingOn = isMimo && (suppressReasoning || spec.level != "off")
+        // 🔴 2026-12-12：用户选「不可调 / 不下发」时，UI 明确承诺"不下发任何思考参数"，
+        //    旧代码只看 isMimo —— subq-savant-1.4 这类端点仍被塞 temperature=0.7，
+        //    而它要求 temperature 必须为 1 → HTTP 400 unsupported_value。
+        //    NONE 方言按语义一个采样字段都不发，交给端点用默认值（要求=1 的端点默认就是 1）。
+        //    其它方言（EFFORT / THINKING_OBJECT / CUSTOM …）行为完全不变。
+        val noParamsAtAll = spec.dialect == com.seltran.data.ReasoningDialect.NONE
+        // 🔴 2026-12-13 用户真机报 400：「Unsupported value: 'temperature' must be 1.」
+        //    （子 Agent 端点 subq-savant-1.4）。上一版 noParamsAtAll 只在方言 NONE 时成立，
+        //    而 400 自愈（suppressReasoning=true）只跳过思考参数、**temperature 照发** →
+        //    降级重试仍被同一句话拒掉，等于自愈失效。要求 temperature=1 的端点
+        //    默认值就是 1，所以我们不发它才是正解：suppressReasoning 也一并闭嘴。
+        val emitSampling = !mimoThinkingOn && !noParamsAtAll && !suppressReasoning
         // 🔴 丢字修复见下方 onEvent：trySend 改 trySendBlocking（默认 channel 容量 64，
         //    消费慢时 trySend 静默失败 → 长回复掉 token）
         val bodyJson = buildJsonObject {
             put("model", requestModel)
-            put("stream", true)
+            put("stream", useStream)
             // temperature/topP：MiMo 思考态下端点固定 1.0/0.95，自定义值会被拒或致空回复 → 整体不发
-            if (!mimoThinkingOn) {
+            if (emitSampling) {
                 // 🔴 Float→Double 直转会带出浮点尾数（0.7 → 0.699999988079071），
                 //    严格上游会当「非法参数」拒收；统一四舍五入到 2 位小数再发。
                 put("temperature", kotlin.math.round(config.temperature.toDouble() * 100.0) / 100.0)
@@ -212,6 +283,96 @@ class OpenAiClient {
             .apply { if (isMimo) header("api-key", config.key) }
             .post(body)
             .build()
+
+        if (!useStream) {
+            // ── 非流式分支：一次普通 POST，把整包 message 拆成同一套事件 ───────────
+            // 这不是"第二种模式"，而是同一轮对话的兜底通道：端点不认 SSE / 网关掐流 /
+            // 流式恒 400 时，用户仍然拿到完整回复，而不是一条「流式失败」。
+            runCatching {
+                client.newCall(request).execute().use { resp ->
+                    val text = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        val snippet = text.replace(Regex("\\s+"), " ").trim().take(300)
+                        context?.let { ctx ->
+                            com.seltran.data.LlmDiagnostics.logFailure(
+                                ctx = ctx, url = endpoint, model = config.model,
+                                headerNames = request.headers.names().joinToString(","),
+                                code = resp.code,
+                                body = snippet.ifBlank { "HTTP ${resp.code}" },
+                                reqBody = bodyJson,
+                            )
+                        }
+                        trySendBlocking(
+                            StreamEvent.Failure(
+                                "请求失败（HTTP ${resp.code}）" +
+                                    if (snippet.isBlank()) "" else "：$snippet",
+                                resp.code,
+                            )
+                        )
+                        return@use
+                    }
+                    val obj = json.parseToJsonElement(text) as? kotlinx.serialization.json.JsonObject
+                    val message = (obj?.get("choices") as? kotlinx.serialization.json.JsonArray)
+                        ?.firstOrNull()
+                        ?.let { it as? kotlinx.serialization.json.JsonObject }
+                        ?.get("message") as? kotlinx.serialization.json.JsonObject
+                    if (message == null) {
+                        trySendBlocking(
+                            StreamEvent.Failure(
+                                "模型返回了无法解析的响应：${text.replace(Regex("\\s+"), " ").take(200)}", 0,
+                            )
+                        )
+                        return@use
+                    }
+                    // 思考（四种字段名，与非流式前 complete() 同一套规则）
+                    val think = message["reasoning_content"].textOrNull()
+                        ?: message["reasoning"].textOrNull()
+                        ?: message["thinking"].textOrNull()
+                        ?: (message["reasoning_details"] as? kotlinx.serialization.json.JsonArray)
+                            ?.mapNotNull { el ->
+                                val o = el as? kotlinx.serialization.json.JsonObject ?: return@mapNotNull null
+                                o["text"].textOrNull() ?: o["summary"].textOrNull()
+                            }?.joinToString("")?.takeIf { it.isNotEmpty() }
+                    if (!think.isNullOrEmpty()) trySendBlocking(StreamEvent.ThinkingDelta(think))
+                    val content = message["content"].textOrNull()
+                    if (!content.isNullOrEmpty()) trySendBlocking(StreamEvent.Delta(content))
+                    // 工具调用：非流式一次性给全，index 用数组下标（上层按 index 聚合，
+                    // 每个 index 只会收到一帧，等价于"流式一帧就完整"的极端情形）
+                    (message["tool_calls"] as? kotlinx.serialization.json.JsonArray)
+                        ?.forEachIndexed { i, el ->
+                            val tc = el as? kotlinx.serialization.json.JsonObject
+                                ?: return@forEachIndexed
+                            val fn = tc["function"] as? kotlinx.serialization.json.JsonObject
+                            trySendBlocking(
+                                StreamEvent.ToolCallDelta(
+                                    index = i,
+                                    id = tc["id"].textOrNull() ?: "call_ns_$i",
+                                    name = fn?.get("name").textOrNull(),
+                                    argsFragment = fn?.get("arguments").textOrNull() ?: "",
+                                )
+                            )
+                        }
+                    (obj["usage"] as? kotlinx.serialization.json.JsonObject)?.let { u ->
+                        fun num(o: kotlinx.serialization.json.JsonObject, k: String): Int =
+                            (o[k] as? kotlinx.serialization.json.JsonPrimitive)
+                                ?.content?.toIntOrNull() ?: 0
+                        val rt = (u["completion_tokens_details"]
+                            as? kotlinx.serialization.json.JsonObject)
+                            ?.let { num(it, "reasoning_tokens") } ?: 0
+                        val tt = num(u, "total_tokens")
+                        if (rt > 0 || tt > 0) trySendBlocking(StreamEvent.Usage(rt, tt))
+                    }
+                    trySendBlocking(StreamEvent.Done)
+                }
+            }.onFailure { t ->
+                trySendBlocking(
+                    StreamEvent.Failure(t.message ?: t.javaClass.simpleName, 0)
+                )
+            }
+            close()
+            awaitClose { }
+            return@callbackFlow
+        }
 
         var es: EventSource? = null
         es = EventSources.createFactory(client).newEventSource(request, object : EventSourceListener() {

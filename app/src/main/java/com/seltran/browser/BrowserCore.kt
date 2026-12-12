@@ -71,6 +71,15 @@ interface BrowserEngine {
     /** 读取页面快照（标题/网址/正文/链接/表单控件）。 */
     suspend fun snapshot(maxChars: Int = 4000): PageSnapshot
 
+    /**
+     * 浏览器专有截图：只截当前 WebView 的内容，不是手机主屏。
+     *
+     * 返回 PNG 字节；失败返回 null 并把原因写进 [lastError]。截的是**整页可视区域**
+     * （WebView 当前视口），与 MediaTools 的主屏截图、virtual_screen 的虚拟屏截图
+     * 是三条互不干扰的通道 —— 自动化里要「看这个网页长什么样」必须走这里。
+     */
+    suspend fun screenshot(): ByteArray?
+
     /** 应用 UA / 安全策略等改动（证书切换、TLS 策略变更后调用）。 */
     fun applyNetSettings()
 

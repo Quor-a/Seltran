@@ -401,7 +401,7 @@ fun NodeEditorDialog(
                         Modifier
                             .fillMaxWidth()
                             .heightIn(min = 80.dp, max = 240.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .background(Paper3)
                             .padding(10.dp),
                     ) {

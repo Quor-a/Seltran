@@ -1,5 +1,8 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.theme.FrostCard
+import com.seltran.ui.components.pressableOn
+import com.seltran.ui.components.pressable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -71,12 +74,15 @@ fun AppSettingsSheet(
     //    从菜单进来的用户不会一按返回就被甩出整个设置。
     startLayer: String? = null,
 ) {
-    // 返回栈：main → 各子页（← 逐层返回；系统返回键/返回手势同样逐层返回）
+    // 🔴 2026-12-12 用户裁定：「从 ⋮ 菜单进来的那几页，返回要回到下拉菜单，不是回到设置主页」。
+    //    旧版无条件在栈底压一层 "main"，于是从菜单直达 ADB 调试 / Skills / 连接器 / MCP / 插件后，
+    //    按一次返回落到设置主页 —— 而用户根本没去过设置主页，感觉像"被传送到别处"。
+    //    现在：菜单直达 → 栈里只有目标页，返回直接关掉设置、回到对话页并把 ⋮ 菜单重新展开；
+    //    从侧栏齿轮进来 → 仍然压 "main"，逐层返回的旧行为不变。
+    val fromMenu = startLayer != null && startLayer != "main"
     val stack = remember {
         mutableStateListOf<String>().apply {
-            add("main")
-            val s = startLayer
-            if (s != null && s != "main") add(s)
+            if (fromMenu) add(startLayer!!) else add("main")
         }
     }
     val layer = stack.lastOrNull() ?: "main"
@@ -99,6 +105,8 @@ fun AppSettingsSheet(
         "skills" -> "Skills"
         "domain" -> "域名与远程连接"
         "adb" -> "ADB 调试"
+        "tools" -> "工具调用"
+        "subagents" -> "子代理管理"
         "vscreen" -> "后台虚拟屏"
         "plugins" -> "插件"
         "voicepet" -> "悬浮宠物与语音"
@@ -153,8 +161,10 @@ fun AppSettingsSheet(
                             // 换成统一的按压面（变暗 + 微内收），36dp 已满足触控（外层还有 8dp 间距）。
                             Box(
                                 Modifier.size(36.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .tapSurface({ goBackOnce() }, scale = 0.92f),
+                                    .clip(RoundedCornerShape(12.dp))
+                                    // 栈里只有一层（= 从 ⋮ 菜单直达）时，← 等同于「回对话页」，
+                                    // 否则按钮是死的：点下去既退不了层也关不掉。
+                                    .tapSurface({ if (!goBackOnce()) onClose() }, scale = 0.92f),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", Modifier.size(20.dp), tint = Ink2)
@@ -190,6 +200,12 @@ fun AppSettingsSheet(
                         //    不留一个只有一行的空组。
                         SettingsGroupTitle("控制与调试")
                         SettingsCard {
+                            // 工具调用管理：AI 到底能调什么、每个工具干什么，全在这里列出来。
+                            // 分组用能力中文名（浏览器 / 终端 / 手机数据…），点进去才看工具名与简介。
+                            SettingNavRow("工具调用", "查看 AI 能调用的全部工具、用途与参数") { stack.add("tools") }
+                            SettingDivider()
+                            SettingNavRow("子代理管理", "后台任务、独立灵魂注入副本") { stack.add("subagents") }
+                            SettingDivider()
                             SettingNavRow("悬浮宠物与语音", "悬浮宠物、语音识别、朗读与形象") { stack.add("voicepet") }
                             SettingDivider()
                             SettingNavRow("主动能力", "事件钩子、后台长任务（短信 / 通知 / 位置 / 电量 / 网络 / 应用）") { stack.add("hooks") }
@@ -227,6 +243,12 @@ fun AppSettingsSheet(
                     "skills" -> SkillsContent(context, innerBack)
                     "domain" -> DomainSettingsScreen(context, onBack = { goBackOnce() })
                     "adb" -> AdbContent(context)
+                    "tools" -> ToolCatalogContent(innerBack)
+                    "subagents" -> SubAgentAdminContent(
+                        vm = vm,
+                        onOpenTask = { id -> vm.openSubAgentId = id },
+                        onClose = onClose,
+                    )
                     "vscreen" -> VirtualScreenSection()
                     "voicepet" -> com.seltran.voicepet.ui.VoicePetSettingsContent(
                         context = context,
@@ -325,14 +347,14 @@ private fun ConnectorContent(context: android.content.Context, onClose: () -> Un
                 }
                 val st = saved[p.id]
                 val ready = com.seltran.net.ConnectorManager.isReady(p, st)
-                Surface(
-                    Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { openId = p.id },
-                    shape = RoundedCornerShape(10.dp),
-                    color = Paper2,
+                FrostCard(
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp).pressableOn { openId = p.id },
+                    radius = 12.dp,
+                    
                 ) {
                     Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(
-                            Modifier.size(38.dp).background(if (ready) AccentSoft else Paper2, RoundedCornerShape(10.dp)),
+                            Modifier.size(38.dp).background(if (ready) AccentSoft else Paper2, RoundedCornerShape(12.dp)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(p.name.firstOrNull()?.uppercase() ?: "?", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = if (ready) AccentInk else Ink3)
@@ -352,7 +374,7 @@ private fun ConnectorContent(context: android.content.Context, onClose: () -> Un
                             )
                         }
                         if (com.seltran.net.ConnectorManager.isCustom(context, p.id)) {
-                            Text("删除", fontSize = 12.sp, color = Err, modifier = Modifier.clickable {
+                            Text("删除", fontSize = 12.sp, color = Err, modifier = Modifier.pressableOn {
                                 com.seltran.net.ConnectorManager.removeCustom(context, p.id); tick++
                             })
                             Spacer(Modifier.width(10.dp))
@@ -367,7 +389,7 @@ private fun ConnectorContent(context: android.content.Context, onClose: () -> Un
             var addErr by remember { mutableStateOf("") }
             if (showAdd) {
                 var draft by remember { mutableStateOf("") }
-                Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), color = Paper2, ) {
+                FrostCard(Modifier.fillMaxWidth(), radius = 12.dp,  ) {
                     Column(Modifier.padding(14.dp)) {
                         Text("添加连接器 · 粘贴 JSON 清单", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Ink)
                         Text("schema：id/name/category/desc/auth/credentials/tools（参考内置清单格式）", fontSize = 11.sp, color = Ink4, modifier = Modifier.padding(top = 2.dp))
@@ -379,7 +401,7 @@ private fun ConnectorContent(context: android.content.Context, onClose: () -> Un
                         )
                         if (addErr.isNotBlank()) Text(addErr, fontSize = 12.sp, color = Err, modifier = Modifier.padding(top = 6.dp))
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                            Text("取消", fontSize = 13.sp, color = Ink3, modifier = Modifier.clickable { showAdd = false; addErr = "" }.padding(8.dp))
+                            Text("取消", fontSize = 13.sp, color = Ink3, modifier = Modifier.pressableOn { showAdd = false; addErr = "" }.padding(8.dp))
                             Spacer(Modifier.width(8.dp))
                             TextButton(onClick = {
                                 val err = com.seltran.net.ConnectorManager.addCustom(context, draft)
@@ -389,12 +411,12 @@ private fun ConnectorContent(context: android.content.Context, onClose: () -> Un
                     }
                 }
             } else {
-                Surface(
-                    Modifier.fillMaxWidth().clickable { showAdd = true },
-                    shape = RoundedCornerShape(10.dp), color = Paper2,
+                FrostCard(
+                    Modifier.fillMaxWidth().pressableOn { showAdd = true },
+                    radius = 12.dp, 
                 ) {
                     Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(38.dp).background(AccentSoft, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(38.dp).background(AccentSoft, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
                             Text("＋", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = AccentInk)
                         }
                         Spacer(Modifier.width(12.dp))
@@ -444,12 +466,12 @@ private fun ConnectorDetail(context: android.content.Context, p: com.seltran.net
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Row(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
-            Text("‹ 返回目录", fontSize = 13.sp, color = AccentInk, modifier = Modifier.clickable { onBack() })
+            Text("‹ 返回目录", fontSize = 13.sp, color = AccentInk, modifier = Modifier.pressableOn { onBack() })
         }
         // 头卡：身份 + 状态
-        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), color = Paper2, ) {
+        FrostCard(Modifier.fillMaxWidth(), radius = 12.dp,  ) {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(46.dp).background(if (ready) AccentSoft else Paper2, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(46.dp).background(if (ready) AccentSoft else Paper2, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
                     Text(p.name.firstOrNull()?.uppercase() ?: "?", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = if (ready) AccentInk else Ink3)
                 }
                 Spacer(Modifier.width(14.dp))
@@ -474,7 +496,7 @@ private fun ConnectorDetail(context: android.content.Context, p: com.seltran.net
             if (flowStatus == "denied") Text("已取消授权", fontSize = 12.sp, color = Ink3, modifier = Modifier.padding(top = 6.dp))
             var manual by remember(p.id) { mutableStateOf(false) }
             Text("手动填 Token（备用）", fontSize = 12.sp, color = AccentInk,
-                modifier = Modifier.padding(top = 8.dp).clickable { manual = !manual })
+                modifier = Modifier.padding(top = 8.dp).pressableOn { manual = !manual })
             if (manual) KeyForm(context, p, cur, onSaved = { tick++ })
         } else {
             KeyForm(context, p, cur, onSaved = { tick++ })
@@ -615,15 +637,15 @@ private fun McpContent(context: android.content.Context) {
         connectors.forEach { c ->
             val toolCount = runCatching { org.json.JSONArray(c.toolsJson).length() }.getOrDefault(0)
             var expanded by remember(c.id) { mutableStateOf(false) }
-            Surface(
+            FrostCard(
                 Modifier.fillMaxWidth().padding(vertical = 5.dp),
-                shape = RoundedCornerShape(10.dp),
-                color = Paper2,
+                radius = 12.dp,
+                
             ) {
                 Column(Modifier.padding(14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { if (toolCount > 0) expanded = !expanded }) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().pressableOn { if (toolCount > 0) expanded = !expanded }) {
                         Box(
-                            Modifier.size(40.dp).background(if (toolCount > 0 && c.enabled) AccentSoft else Paper2, RoundedCornerShape(10.dp)),
+                            Modifier.size(40.dp).background(if (toolCount > 0 && c.enabled) AccentSoft else Paper2, RoundedCornerShape(12.dp)),
                             contentAlignment = Alignment.Center,
                         ) {
                             val av = remember(c.avatarPath) {
@@ -809,6 +831,9 @@ private fun WirelessAdbSection(context: android.content.Context) {
     // 常驻特权（starter）状态：真正的「关网也有权限」就是它
     var bootAlive by remember { mutableStateOf(false) }
     var bootDesc by remember { mutableStateOf("检测中…") }
+    // 守护进程自报：在线多久 + 把主服务拉回过几次。
+    // 没有这一行，用户问「为什么又没了」时只能靠猜——restarts 增长就说明服务死过并被救回来了。
+    var keeperLine by remember { mutableStateOf("") }
     // 远程设备（控制别人）
     var remoteHost by remember { mutableStateOf("") }
     var remotePort by remember { mutableStateOf("") }
@@ -840,10 +865,25 @@ private fun WirelessAdbSection(context: android.content.Context) {
     }
 
     suspend fun refreshBoot() {
-        bootAlive = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            runCatching { com.seltran.net.AdbBootstrap.alive() }.getOrDefault(false)
+        val (alive, desc, keeper) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val a = runCatching { com.seltran.net.AdbBootstrap.alive() }.getOrDefault(false)
+            val d = com.seltran.net.AdbBootstrap.describe(context)
+            // 只在主服务在线时才去 cat 状态文件（它走的就是主服务通道，离线时必定超时）
+            val k = if (a) runCatching {
+                val raw = com.seltran.net.AdbBootstrap.keeperStatus()
+                val m = HashMap<String, String>()
+                raw.lineSequence().filter { it.contains('=') }.forEach {
+                    m[it.substringBefore('=').trim()] = it.substringAfter('=').trim()
+                }
+                if (m["restarts"] == null) "" else
+                    "守护进程：在线 " + ((m["keeper_uptime_s"]?.toLongOrNull() ?: 0L) / 60) +
+                        " 分钟 · 已把主服务拉回 " + m["restarts"] + " 次"
+            }.getOrDefault("") else ""
+            Triple(a, d, k)
         }
-        bootDesc = com.seltran.net.AdbBootstrap.describe(context)
+        bootAlive = alive
+        bootDesc = desc
+        keeperLine = keeper
     }
     androidx.compose.runtime.LaunchedEffect(tick) { refreshBoot() }
 
@@ -868,7 +908,7 @@ private fun WirelessAdbSection(context: android.content.Context) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
 
         // ═══ 状态总览：一屏先看清三件事，不再靠大段文字解释 ═══
-        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), color = Card) {
+        FrostCard(Modifier.fillMaxWidth(), radius = 12.dp, ) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 12.dp)) {
                 AdbStat("常驻特权", if (bootAlive) "已生效" else "未启动", bootAlive, Modifier.weight(1f))
                 AdbStat("配对服务", svcLabel, svcAlive || pairSvc == "succeed", Modifier.weight(1f))
@@ -890,23 +930,31 @@ private fun WirelessAdbSection(context: android.content.Context) {
                 onClick = {
                     busy = true
                     scope.launch {
+                        // 自检：一次问清「权限没了」还是「服务死了」。
+                        // 输出里有 sh= / keeper= 两个 pid、ps 实际进程、守护重启次数、uid。
                         msg = runCatching {
                             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                val raw = com.seltran.net.AdbBootstrap.execSafe("id -u; getprop ro.build.version.release")
-                                val out = com.seltran.net.AdbBootstrap.stripExit(raw)
-                                if (out.isBlank()) com.seltran.net.AdbBootstrap.describe(context)
-                                else "常驻特权可用 · uid / 版本 = " + out.lines().filter { it.isNotBlank() }.joinToString(" / ")
+                                com.seltran.net.AdbBootstrap.diagnose()
                             }
-                        }.getOrElse { "测试失败：${it.message ?: it.javaClass.simpleName}" }
+                        }.getOrElse { "自检失败：${it.message ?: it.javaClass.simpleName}" }
                         busy = false; tick++
                     }
                 },
-                enabled = !busy, shape = RoundedCornerShape(10.dp),
+                enabled = !busy, shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.weight(1f),
-            ) { Text("测试命令", fontSize = 12.sp, color = Ink2) }
+            ) { Text("自检", fontSize = 12.sp, color = Ink2) }
         }
         if (bootDesc.isNotBlank()) {
             Text(bootDesc, fontSize = 10.sp, color = Ink4, modifier = Modifier.padding(top = 6.dp, start = 2.dp))
+        }
+        if (keeperLine.isNotBlank()) {
+            Text(keeperLine, fontSize = 10.sp, color = Ink4, modifier = Modifier.padding(top = 3.dp, start = 2.dp))
+        }
+        if (st.tcpipPort > 0) {
+            Text(
+                "固定端口已固化：" + st.tcpipPort + "（断线会先试这条，不用重开关无线调试）",
+                fontSize = 10.sp, color = Ok, modifier = Modifier.padding(top = 3.dp, start = 2.dp),
+            )
         }
 
         // ═══ 三步流程：每行一个动作，不再有说明段落 ═══
@@ -942,15 +990,32 @@ private fun WirelessAdbSection(context: android.content.Context) {
                 modifier = Modifier.padding(top = 6.dp, start = 2.dp))
         }
         Row(horizontalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.padding(top = 8.dp, start = 2.dp)) {
-            if (svcAlive) Text("停止搜索", fontSize = 11.sp, color = Ink3, modifier = Modifier.clickable {
+            if (svcAlive) Text("停止搜索", fontSize = 11.sp, color = Ink3, modifier = Modifier.pressableOn {
                 com.seltran.service.AdbPairingService.stop(context); msg = "已停止搜索"
             })
-            if (pairSvc == "failed") Text("重试", fontSize = 11.sp, color = AccentInk, modifier = Modifier.clickable {
+            if (pairSvc == "failed") Text("重试", fontSize = 11.sp, color = AccentInk, modifier = Modifier.pressableOn {
                 com.seltran.service.AdbPairingService.start(context); msg = "重新搜索…"
             })
-            if (bootAlive) Text("断开常驻", fontSize = 11.sp, color = Ink4, modifier = Modifier.clickable {
+            if (bootAlive) Text("断开常驻", fontSize = 11.sp, color = Ink4, modifier = Modifier.pressableOn {
                 com.seltran.net.AdbBootstrap.clear(context); tick++
             })
+            // 端口固化：把 adbd 切到固定 5555，让「重连」不再依赖那个每次开关都会变的随机端口。
+            // 副作用写在 msg 里——切过去之后官方无线调试的随机 TLS 端口就没了，用它连电脑要重开一次。
+            if (st.paired) Text(
+                if (st.tcpipPort > 0) "端口已固化" else "端口固化",
+                fontSize = 11.sp,
+                color = if (st.tcpipPort > 0) Ok else AccentInk,
+                modifier = Modifier.pressableOn {
+                    if (busy) return@pressableOn
+                    busy = true
+                    scope.launch {
+                        msg = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            com.seltran.net.AdbManager.establishTcpip(context)
+                        }
+                        busy = false; tick++
+                    }
+                },
+            )
         }
 
         // ═══ 手动参数：默认折叠，首屏不再被输入框淹没 ═══
@@ -1054,9 +1119,12 @@ private fun WirelessAdbSection(context: android.content.Context) {
         }
         if (msg.isNotBlank()) {
             Spacer(Modifier.height(8.dp))
-            Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), color = Paper2) {
-                Text(msg, fontSize = 11.sp, color = Ink2, lineHeight = 16.sp,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp))
+            FrostCard(Modifier.fillMaxWidth(), radius = 12.dp, ) {
+                // 诊断文本必须能复制：用户要把它整段贴出来，不能只能靠看
+                androidx.compose.foundation.text.selection.SelectionContainer {
+                    Text(msg, fontSize = 11.sp, color = Ink2, lineHeight = 16.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp))
+                }
             }
         }
         Spacer(Modifier.height(24.dp))
@@ -1089,8 +1157,8 @@ private fun VirtualScreenSection() {
         Text("后台虚拟屏", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = Ink)
         Spacer(Modifier.height(12.dp))
 
-        Surface(
-            shape = RoundedCornerShape(10.dp), color = Paper2,
+        FrostCard(
+            radius = 12.dp, 
         ) {
             Column(Modifier.padding(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1113,7 +1181,7 @@ private fun VirtualScreenSection() {
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Surface(
-                        shape = RoundedCornerShape(10.dp), color = Accent,
+                        shape = RoundedCornerShape(12.dp), color = Accent,
                         onClick = {
                             if (busy) return@Surface
                             busy = true
@@ -1140,7 +1208,7 @@ private fun VirtualScreenSection() {
                     }
                     if (displayId != null) {
                         Surface(
-                            shape = RoundedCornerShape(10.dp), color = Paper2,
+                            shape = RoundedCornerShape(12.dp), color = Paper2,
                             onClick = {
                                 com.seltran.shower.ShowerScreen.destroy(context)
                                 msg = "已销毁"
@@ -1154,7 +1222,7 @@ private fun VirtualScreenSection() {
                             )
                         }
                         Surface(
-                            shape = RoundedCornerShape(10.dp), color = Paper2,
+                            shape = RoundedCornerShape(12.dp), color = Paper2,
                             onClick = { showPicker = true },
                         ) {
                             Text(
@@ -1195,8 +1263,8 @@ private fun VirtualScreenSection() {
                 if (preview != null) {
                     Spacer(Modifier.height(8.dp))
                     val bmp = preview!!
-                    Surface(
-                        shape = RoundedCornerShape(10.dp), color = Paper2,
+                    FrostCard(
+                        radius = 12.dp, 
                     ) {
                         androidx.compose.foundation.Image(
                             bitmap = remember(bmp) { bmp.asImageBitmap() },
@@ -1238,7 +1306,7 @@ private fun VirtualScreenSection() {
                         val (label, pkg) = apps[idx]
                         Column(
                             Modifier.fillMaxWidth()
-                                .clickable {
+                                .pressableOn {
                                     showPicker = false
                                     scope.launch {
                                         msg = if (com.seltran.shower.ShowerScreen.launch(context, pkg))
@@ -1294,76 +1362,145 @@ private fun VirtualScreenSection() {
 @Composable
 private fun UsbAdbSection(context: android.content.Context) {
     val scope = rememberCoroutineScope()
+    val io = kotlinx.coroutines.Dispatchers.IO
     var busy by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf("") }
-    var devs by remember { mutableStateOf(listOf<String>()) }
+    var targets by remember { mutableStateOf(listOf<com.seltran.net.UsbAdbManager.Target>()) }
+    var diag by remember { mutableStateOf<com.seltran.net.UsbAdbManager.Diagnosis?>(null) }
     var cmd by remember { mutableStateOf("getprop ro.product.model; dumpsys battery | head -3") }
     var out by remember { mutableStateOf("") }
-    var tick by remember { mutableStateOf(0) }
+    // connected 是普通 @Volatile 字段（不在 Compose 快照里），必须落成 State 才会触发重组
+    var isConn by remember { mutableStateOf(false) }
+    var connLabel by remember { mutableStateOf("") }
 
-    suspend fun scan() {
-        devs = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            com.seltran.net.UsbAdbManager.devices(context)
-        }
+    suspend fun refresh() {
+        val t = kotlinx.coroutines.withContext(io) { com.seltran.net.UsbAdbManager.scan(context) }
+        val d = kotlinx.coroutines.withContext(io) { com.seltran.net.UsbAdbManager.diagnose(context) }
+        targets = t
+        diag = d
+        isConn = com.seltran.net.UsbAdbManager.connected
+        connLabel = com.seltran.net.UsbAdbManager.targetLabel
+        if (com.seltran.net.UsbAdbManager.lastMessage.isNotBlank()) msg = com.seltran.net.UsbAdbManager.lastMessage
     }
-    androidx.compose.runtime.LaunchedEffect(tick) { scan() }
+
+    // 进页面先扫一次 + 注册 USB 插拔/授权广播（注册后由事件流驱动重扫，不用手动点）
+    LaunchedEffect(Unit) {
+        com.seltran.net.UsbAdbManager.ensureReceiver(context)
+        refresh()
+    }
+    LaunchedEffect(Unit) {
+        com.seltran.net.UsbAdbManager.events.collect { refresh() }
+    }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Text(
-            "用数据线（OTG）把本机连到**另一台**开了「USB 调试」的设备：手机、平板、电视盒子、车机、模拟器都行。" +
-                "同一套 ADB 协议，能力与电脑上的 adb 一样 —— 可以在这台设备上执行 shell、启应用、查电量 / 型号 / 存储。",
+            "本机当 USB 主机（Host），用数据线（OTG / C2C）连**另一台**开了「USB 调试」的设备：" +
+                "手机、平板、电视盒子、车机都行。同一套 ADB 协议，能力与电脑上的 adb 一样。",
             fontSize = 12.sp, color = Ink3, lineHeight = 17.sp,
         )
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(enabled = !busy, onClick = { busy = true; scope.launch { scan(); busy = false } }) {
-                Text("重新扫描", color = AccentInk)
-            }
-            TextButton(enabled = !busy, onClick = {
-                busy = true
-                scope.launch {
-                    devs.forEach { d -> Regex("id=(\\d+)").find(d)?.groupValues?.get(1)?.toIntOrNull()?.let {
-                        com.seltran.net.UsbAdbManager.requestPermission(context, it)
-                    } }
-                    busy = false
-                    msg = "已为所有 adb 设备发起 USB 授权请求：在系统弹窗点「允许」后，再点设备连接。"
+        Text(
+            "注意方向：这条链路是「本机控制别人」。把手机插到电脑上、由电脑 adb 控制本机，是反方向，这里看不到设备属正常。",
+            fontSize = 11.sp, color = Ink4, lineHeight = 16.sp, modifier = Modifier.padding(top = 6.dp),
+        )
+        Spacer(Modifier.height(10.dp))
+
+        // ── 系统级自检 ──
+        val d = diag
+        if (d != null) {
+            FrostCard(Modifier.fillMaxWidth(), radius = 12.dp, ) {
+                Column(Modifier.padding(12.dp)) {
+                    Text(
+                        "自检 · USB Host ${if (d.hostSupported) "支持" else "不支持"} · " +
+                            "框架枚举 ${d.deviceCount} 台 · adb 设备 ${d.adbCount} 台 · 内核枚举 ${d.kernelDevices.size} 台",
+                        fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Ink,
+                    )
+                    if (d.tips.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        d.tips.forEach { tip ->
+                            Text("· $tip", fontSize = 11.sp, color = Ink3, lineHeight = 16.sp,
+                                modifier = Modifier.padding(bottom = 3.dp))
+                        }
+                    }
                 }
-            }) { Text("申请 USB 权限", color = AccentInk) }
+            }
+            Spacer(Modifier.height(8.dp))
         }
 
-        if (devs.isEmpty()) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(enabled = !busy, onClick = {
+                busy = true
+                scope.launch { refresh(); busy = false }
+            }) { Text("重新扫描", color = AccentInk) }
+            TextButton(enabled = !busy, onClick = {
+                scope.launch {
+                    com.seltran.net.UsbAdbManager.requestPermission(context, targets.firstOrNull { it.match != com.seltran.net.UsbAdbManager.Match.NONE }?.deviceId ?: -1)
+                    msg = "已发起 USB 授权：在系统弹窗点「允许」，授权后会自动连接。"
+                }
+            }) { Text("授权并连接", color = AccentInk) }
+            TextButton(enabled = !busy, onClick = {
+                val text = buildString {
+                    appendLine("Seltran USB 直连自检")
+                    diag?.let { x ->
+                        appendLine("hostSupported=${x.hostSupported} framework=${x.deviceCount} adb=${x.adbCount} kernel=${x.kernelDevices.size}")
+                        x.tips.forEach { appendLine("tip: $it") }
+                    }
+                    targets.forEach {
+                        appendLine("dev id=${it.deviceId} ${it.vendorId}:${it.productId} ${it.label} match=${it.match} perm=${it.hasPermission} cfg=${it.configIndex} if=${it.interfaceSummary}")
+                    }
+                    appendLine("--- usb_adb.log ---")
+                    appendLine(com.seltran.net.UsbAdbManager.logTail(80))
+                }
+                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("seltran-usb-diag", text))
+                msg = "诊断信息已复制，可直接粘贴反馈。"
+            }) { Text("复制诊断", color = Ink4) }
+        }
+
+        if (targets.isEmpty()) {
             Text(
-                "未发现 adb 设备。检查：① 对方设备已打开「开发者选项 › USB 调试」；" +
-                    "② 数据线支持数据传输（很多充电线只有电源线）；③ 本机 OTG 已开启；④ 电脑上的 adb server 正占着该设备时会互斥。",
+                "没有枚举到任何 USB 设备。" +
+                    "按上面自检的提示逐条排除：换能传数据的线 → 确认本机是主机角色（C2C 线换方向插）→ 对方开 USB 调试。",
                 fontSize = 11.sp, color = Ink4, lineHeight = 16.sp,
             )
         }
-        devs.forEach { d ->
-            val id = Regex("id=(\\d+)").find(d)?.groupValues?.get(1)?.toIntOrNull() ?: -1
-            SettingsRow(d, "点这里连接这台设备（对方会弹「允许 USB 调试」，点允许）") {
-                if (id < 0) { msg = "设备 id 解析失败：$d"; return@SettingsRow }
+
+        // ── 设备列表（不隐藏非 adb 设备，方便判断卡在哪一环） ──
+        targets.forEach { t ->
+            val isAdb = t.match != com.seltran.net.UsbAdbManager.Match.NONE
+            val title = t.label + when {
+                !isAdb -> " · 非 adb"
+                !t.hasPermission -> " · 待授权"
+                isConn && com.seltran.net.UsbAdbManager.connectedDeviceId == t.deviceId -> " · 已连接"
+                else -> " · 可连接"
+            }
+            val hint = if (isAdb) t.note else t.note + "（接口：" + t.interfaceSummary + "）"
+            SettingsRow(title, hint) {
+                if (!isAdb) {
+                    msg = t.note
+                    return@SettingsRow
+                }
+                if (!t.hasPermission) {
+                    com.seltran.net.UsbAdbManager.requestPermission(context, t.deviceId)
+                    msg = "已发起授权：在系统弹窗点「允许」，授权后会自动连接。"
+                    return@SettingsRow
+                }
                 busy = true
                 scope.launch {
-                    msg = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        val r = com.seltran.net.UsbAdbManager.connect(context, id)
-                        // 首次没权限时，connect 会发起系统授权，这里顺手再连一次给用户省一步
-                        if (r.contains("已弹出系统授权框")) {
-                            kotlinx.coroutines.delay(1200)
-                            com.seltran.net.UsbAdbManager.connect(context, id)
-                        } else r
-                    }
+                    msg = kotlinx.coroutines.withContext(io) { com.seltran.net.UsbAdbManager.connect(context, t.deviceId) }
                     busy = false
+                    isConn = com.seltran.net.UsbAdbManager.connected
+                    connLabel = com.seltran.net.UsbAdbManager.targetLabel
                 }
             }
         }
 
-        if (com.seltran.net.UsbAdbManager.connected) {
+        // ── 已连接：控制台 ──
+        if (isConn) {
             Spacer(Modifier.height(10.dp))
-            Surface(
-                Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), color = AccentSoft,
-            ) {
+            Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = AccentSoft) {
                 Column(Modifier.padding(12.dp)) {
-                    Text("● 正在控制：" + com.seltran.net.UsbAdbManager.targetLabel, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Ink)
+                    Text("● 正在控制：" + connLabel,
+                        fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Ink)
                     Text("下面所有命令都在这台被连接的设备上执行，不是本机", fontSize = 11.sp, color = Ink3)
                 }
             }
@@ -1373,27 +1510,27 @@ private fun UsbAdbSection(context: android.content.Context) {
                 TextButton(enabled = !busy, onClick = {
                     busy = true
                     scope.launch {
-                        out = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            com.seltran.net.UsbAdbManager.shell(cmd)
-                        }
+                        out = kotlinx.coroutines.withContext(io) { com.seltran.net.UsbAdbManager.shell(cmd) }
                         busy = false
                     }
                 }) { Text("执行", color = AccentInk) }
                 TextButton(enabled = !busy, onClick = {
                     busy = true
                     scope.launch {
-                        out = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            com.seltran.net.UsbAdbManager.shell("dumpsys battery | grep -E 'level|status'; getprop ro.product.model; getprop ro.build.version.release")
+                        out = kotlinx.coroutines.withContext(io) {
+                            com.seltran.net.UsbAdbManager.shell(
+                                "getprop ro.product.model; getprop ro.build.version.release; dumpsys battery | grep -E 'level|status'",
+                            )
                         }
                         busy = false
                     }
                 }) { Text("查电量/型号/系统", color = AccentInk) }
-                TextButton(onClick = { com.seltran.net.UsbAdbManager.close(); out = ""; msg = "已断开" }) {
-                    Text("断开", color = Ink4)
-                }
+                TextButton(onClick = {
+                    com.seltran.net.UsbAdbManager.close(); out = ""; msg = "已断开"; isConn = false
+                }) { Text("断开", color = Ink4) }
             }
             if (out.isNotBlank()) {
-                Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(10.dp), color = Paper3) {
+                FrostCard(Modifier.fillMaxWidth(), radius = 12.dp, ) {
                     Text(out, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, fontSize = 11.sp,
                         color = Ink2, lineHeight = 16.sp,
                         modifier = Modifier.padding(10.dp).heightIn(max = 240.dp).verticalScroll(rememberScrollState()))
@@ -1401,7 +1538,9 @@ private fun UsbAdbSection(context: android.content.Context) {
             }
         }
 
-        if (msg.isNotBlank()) Text(msg, fontSize = 12.sp, color = Ink2, lineHeight = 17.sp, modifier = Modifier.padding(top = 8.dp))
+        if (msg.isNotBlank()) {
+            Text(msg, fontSize = 12.sp, color = Ink2, lineHeight = 17.sp, modifier = Modifier.padding(top = 8.dp))
+        }
         Spacer(Modifier.height(12.dp))
         HorizontalDivider(color = Line2)
         Text(
@@ -1451,8 +1590,8 @@ private fun PluginsContent(context: android.content.Context) {
         // ── 概览 ──
         val active = plugins.count { it.enabled }
         val toolTotal = plugins.filter { it.enabled }.sumOf { it.toolCount }
-        Surface(
-            shape = RoundedCornerShape(10.dp), color = Paper3,
+        FrostCard(
+            radius = 12.dp, 
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 12.dp)) {
@@ -1465,7 +1604,7 @@ private fun PluginsContent(context: android.content.Context) {
                     Text(
                         "$active 启用", fontSize = 10.sp, color = Ink3,
                         modifier = Modifier
-                            .background(Card, RoundedCornerShape(5.dp))
+                            .background(Card, RoundedCornerShape(8.dp))
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                     Spacer(Modifier.width(4.dp))
@@ -1473,7 +1612,7 @@ private fun PluginsContent(context: android.content.Context) {
                         "$toolTotal 个工具给 AI", fontSize = 10.sp,
                         color = if (toolTotal > 0) AccentInk else Ink4,
                         modifier = Modifier
-                            .background(if (toolTotal > 0) AccentSoft else Card, RoundedCornerShape(5.dp))
+                            .background(if (toolTotal > 0) AccentSoft else Card, RoundedCornerShape(8.dp))
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
@@ -1489,8 +1628,8 @@ private fun PluginsContent(context: android.content.Context) {
         // ── 安装 ──
         Spacer(Modifier.height(10.dp))
         Box(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Accent)
-                .clickable { installLauncher.launch("application/vnd.android.package-archive") }
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Accent)
+                .pressableOn { installLauncher.launch("application/vnd.android.package-archive") }
                 .padding(vertical = 12.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -1570,7 +1709,7 @@ private fun PluginsContent(context: android.content.Context) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 14.dp)
-                            .background(Paper3, RoundedCornerShape(9.dp))
+                            .background(Paper3, RoundedCornerShape(8.dp))
                             .padding(10.dp),
                     )
                     Spacer(Modifier.height(8.dp))
@@ -1584,7 +1723,7 @@ private fun PluginsContent(context: android.content.Context) {
                                     ),
                                 )
                             },
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink2),
                         ) {
                             Icon(Icons.Rounded.ContentCopy, null, Modifier.size(14.dp))
@@ -1611,13 +1750,13 @@ private fun PluginRow(
 ) {
     Column(Modifier.fillMaxWidth()) {
         Row(
-            Modifier.fillMaxWidth().clickable(onClick = onToggleExpand)
+            Modifier.fillMaxWidth().pressable(onToggleExpand)
                 .padding(horizontal = 14.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
                 Modifier.size(34.dp).background(
-                    if (p.enabled) AccentSoft else Paper3, RoundedCornerShape(10.dp),
+                    if (p.enabled) AccentSoft else Paper3, RoundedCornerShape(12.dp),
                 ),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1664,7 +1803,7 @@ private fun PluginRow(
             Column(
                 Modifier.fillMaxWidth()
                     .padding(start = 14.dp, end = 14.dp, bottom = 10.dp)
-                    .background(Paper3, RoundedCornerShape(9.dp))
+                    .background(Paper3, RoundedCornerShape(8.dp))
                     .padding(10.dp),
             ) {
                 Text(p.pkg, fontSize = 10.sp, color = Ink4, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
@@ -1716,7 +1855,7 @@ private fun PluginMiniBtn(text: String, destructive: Boolean = false, onClick: (
                 if (destructive) TintErr else AccentSoft,
                 RoundedCornerShape(8.dp),
             )
-            .clickable(onClick = onClick)
+            .pressable(onClick)
             .padding(horizontal = 10.dp, vertical = 5.dp),
     )
 }
@@ -1738,7 +1877,7 @@ private fun AdbStat(label: String, value: String, ok: Boolean, modifier: Modifie
 /** ADB 三步流程行：序号 + 标题 + 右侧动作。 */
 @androidx.compose.runtime.Composable
 private fun AdbStep(no: String, title: String, action: String, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick)
+    Row(Modifier.fillMaxWidth().pressable(onClick)
         .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Text(no, fontSize = 11.sp, color = AccentInk,
@@ -1746,7 +1885,7 @@ private fun AdbStep(no: String, title: String, action: String, onClick: () -> Un
         Spacer(Modifier.width(12.dp))
         Text(title, fontSize = 13.sp, color = Ink, modifier = Modifier.weight(1f))
         Text(action, fontSize = 11.sp, color = AccentInk,
-            modifier = Modifier.background(AccentSoft, RoundedCornerShape(6.dp))
+            modifier = Modifier.background(AccentSoft, RoundedCornerShape(8.dp))
                 .padding(horizontal = 8.dp, vertical = 3.dp))
     }
 }

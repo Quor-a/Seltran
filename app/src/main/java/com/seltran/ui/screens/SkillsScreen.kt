@@ -1,5 +1,6 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.components.pressableOn
 import android.content.Context
 import android.net.Uri
 import android.widget.Toast
@@ -339,7 +340,7 @@ fun SeltranSkillsScreen(context: Context) {
                         items(skills) { s ->
                             Row(
                                 Modifier.fillMaxWidth()
-                                    .clickable { selected = if (s.id in selected) selected - s.id else selected + s.id }
+                                    .pressableOn { selected = if (s.id in selected) selected - s.id else selected + s.id }
                                     .padding(vertical = 10.dp, horizontal = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {

@@ -159,6 +159,20 @@ class ChatViewModel(
     /** 再抽一批（UI 上的「换一批」）。 */
     fun rerollWelcome() { welcomePicks = com.seltran.data.pickSuggestions() }
     var streaming by mutableStateOf(false)
+
+    /**
+     * 本轮是否**仍然活着**（从 send 起跑，到 finally 完全收尾为止）。
+     *
+     * 🔴 2026-12-13 用户报的 bug：「根本没有挂起，我还没另点发送引导按钮他就自动发送了，
+     *    不是任务结束自动发送那种，是还没结束任务他就自动发送了」。
+     *    根因就是这里：[streaming] 在收尾阶段（正文定格 → 故障转移 → 引导收口 → 弹通知）
+     *    会先翻成 false，而这段窗口有几十毫秒到几秒。用户在这窗口里点发送，
+     *    `queueSteer` 拿到 false → 被当成"本轮已结束" → 话被当普通消息直发出去。
+     *    现在 [busy] 覆盖整个生命周期，只要 busy 就一律挂起，绝不自动落成新消息。
+     */
+    @Volatile
+    var busy: Boolean = false
+        private set
     /**
      * 正在流式生成的消息 id + 实时正文。
      *
@@ -789,6 +803,80 @@ class ChatViewModel(
         _toast.value = "已撤回，内容已填回输入框"
     }
 
+    /* ---------- 运行中引导（steer） ---------- */
+
+    /**
+     * AI 还在跑时用户补的一条引导。
+     *
+     * 与"直接发一条新消息"的区别（用户裁定）：
+     *  · 发送动作**不立刻进对话** —— 先挂在输入框上方成为一张可点卡片；
+     *  · 再点一次卡片 → 立刻插进**当前这一轮**的上下文，AI 下一步就能照做；
+     *  · 不点 → 本轮自然结束时自动按一条普通消息发出去（新的一轮）。
+     *
+     * 这样长任务不用等它跑完才能纠正方向，也不用担心补的话被吞掉。
+     */
+    data class SteerDraft(
+        val text: String,
+        val images: List<String> = emptyList(),
+        val attachments: List<com.seltran.data.Attachment> = emptyList(),
+    )
+
+    private val steerLock = Any()
+    private val _steerPending = mutableStateOf<SteerDraft?>(null)
+    /** 输入框上方那张"待发引导"卡的数据源。 */
+    val steerPending: androidx.compose.runtime.State<SteerDraft?> get() = _steerPending
+    @Volatile private var steerInject: SteerDraft? = null
+
+    /** 生成中接收一条引导；返回 false 表示本轮已经彻底结束，调用方应走普通 send。 */
+    fun queueSteer(text: String, images: List<String>, attachments: List<com.seltran.data.Attachment>): Boolean {
+        // 🔴 判据从 streaming 换成 streaming||busy：收尾窗口里 streaming 已经是 false，
+        //    但这一轮并没有真的结束 —— 此时挂起才是用户要的，不能顺势直发。
+        if (!streaming && !busy) return false
+        if (text.isBlank() && images.isEmpty()) return false
+        synchronized(steerLock) {
+            // 后写的覆盖先写的：输入框里只有一份草稿，多次点发送不该堆一叠卡。
+            _steerPending.value = SteerDraft(text.trim(), images, attachments)
+            steerInject = null
+        }
+        _toast.value = "引导已挂起 · 点上方卡片插入本轮，不点则本轮结束后再发"
+        return true
+    }
+
+    /** 再点一次卡片：把引导塞进当前轮的下一步模型请求。 */
+    fun injectSteerNow() {
+        // busy 与 streaming 一起判断：收尾窗口里 streaming 已 false，但这一轮还在收尾，
+        // 此时也该塞回本轮，而不是当场发成一条新消息。
+        val alive = streaming || busy
+        val d = synchronized(steerLock) {
+            val v = _steerPending.value ?: return
+            _steerPending.value = null
+            if (alive) steerInject = v
+            v
+        }
+        if (alive) {
+            _toast.value = "引导已插入本轮：${d.text.take(18)}"
+        } else {
+            // 用户已经按停止 / AI 已结束：这张卡就按普通消息立刻发出去。
+            send(d.text, d.images, d.attachments)
+        }
+    }
+
+    fun discardSteer() {
+        synchronized(steerLock) { _steerPending.value = null }
+    }
+
+    private fun takeSteerPending(): SteerDraft? = synchronized(steerLock) {
+        val v = _steerPending.value
+        _steerPending.value = null
+        v
+    }
+
+    private fun takeSteerInject(): SteerDraft? = synchronized(steerLock) {
+        val v = steerInject
+        steerInject = null
+        v
+    }
+
     /* ---------- 发送 ---------- */
     fun send(
         text: String,
@@ -866,6 +954,9 @@ class ChatViewModel(
         streaming = false
         runCatching { streamJob?.cancel() }
         streamJob = null
+        // 用户主动按下停止 = 本轮到此为止。生命周期标记同时落下，否则之后每一句都要
+        // 先被当成"挂起"（用户会以为停止之后话发不出去了）。收尾仍交给 finally。
+        busy = false
         // 打上「本轮被用户中止」的标记；正文保持原样（可能是空的，也可能是写了一半）。
         // 🔴 不再往 content 里塞 `（已停止生成）`：那句文案会被复制、导出、回灌给模型，
         //    本来就不该出现在正文里。UI 侧给 stopped 渲染专门的「已停止」组件。
@@ -1024,6 +1115,28 @@ class ChatViewModel(
                 )
                 else -> append("查资料/新闻/事实核实用 web_search（回复末尾自动生成可点击来源胶囊）；")
             }
+            // ── 内置浏览器（browser）─────────────────────────────────────────
+            // 🔴 2026-12-12 用户反馈「AI 操作浏览器的开发者模式还是不调用工具，它去唤起 UI」。
+            //    根因在提示词：这里原本只有上面那句「查资料用 browser 打开网页」，
+            //    整段能力基线**一个字都没提** capture / console / devtools / elements /
+            //    storage / screenshot。模型不知道开发者模式也在 browser 里，于是要么
+            //    只调 devtools（旧实现只把面板叫到前台、不回数据），要么干脆不调工具、
+            //    改用别的通道瞎点界面。这段必须把真实 op 摆出来。
+            //    同时钉死一条：浏览器新增能力一律进 browser 的 actions，**不另开工具**。
+            append("【内置浏览器】浏览器的一切操作都走**唯一**工具 browser{actions:[…]}，一次调用里按顺序排好全部步骤；")
+            append("浏览器的新能力（抓包、控制台、元素、存储、开发者模式、浏览器截图）全部是它 actions 里的 op，")
+            append("不要另开工具、也不要用 virtual_screen / phone_screen 去点浏览器自己的按钮 —— 那会把一句话的事做成瞎点。")
+            append("· 页面：open{url}（网址/裸域名/搜索词）· click{selector|text} · type{selector,value,enter} · press · scroll · wait · read{selector,chars,mode} · links · forms · find{text} · js{script} · ready · back/forward/reload/stop · tab{new|close|next|prev|list}")
+            append("· 证书与网络：cert{list|import|select|remove|system} · tls{status|policy|trust|untrust|pending|allow|deny} · cookie · cache · ua · auth · download · net")
+            append("· 开发者模式（**关键**）：抓包 capture{do:list|detail|curl|har|clear,filter,limit}、控制台 console{do:list|clear}、")
+            append("  元素 elements{do:pick 或读上次拾取}、存储 storage{do:list|clear}、表格 table{selector}、抓取 crawl{item,fields,next,pages}、")
+            append("  六栏汇总 devtools{tab:net|console|elements|storage|crawl|info,show?}。")
+            append("  🔴 这些动作**直接回数据**，开发者模式必须用它们取证（先 console 看有没有报错，再 capture 看请求，再 elements 定位元素）；")
+            append("  devtools 是六栏的统一入口，它本身也回数据，**默认不打开面板**（show:true 才把面板显示给用户，会顶掉用户正在看的界面）。")
+            append("  只调 devtools 然后说「已打开开发者工具」等于什么都没做，用户看到的就是「唤起了 UI 没干活」。")
+            append("· 浏览器截图：用 browser{op:\"screenshot\"}（只截当前网页视口，图片作为附图回传）；")
+            append("  主屏 / 后台虚拟屏的截图另有 screenshot / virtual_screen_capture，**不要拿它们替代网页截图**。")
+            append("· 结果里 ok:false 会带 why；read 之前若 open 超时说明还停在旧页，先 ready 或重发 open，不要接着读。")
             append("跑命令/操作文件/数据处理用 linux 工具（动手前先自检：uname -a、cat /etc/os-release）；")
             append("AI 文件产出（报告/笔记/代码交付物）写进 workspace 工具（list/read/write/mkdir/delete，用户可在输入框选手机任意文件夹）；")
             append("需要在用户看不见的后台屏上操作手机应用时用 virtual_screen —— 这块屏是给**真实应用**用的：create 建屏 → apps 看能拉哪个 → launch 把应用拉进屏（pkg 传包名）→ screenshot 看清界面 → tap/swipe/type/key 操作，坐标按该屏自身像素（先 status 看宽高）。🔴 这块屏**不是手机投屏电脑的桌面模式**：create 会临时关掉开发者选项「强制使用桌面模式」，正确形态是应用铺满整块屏。若建完仍是壁纸+自由小窗，说明该 ROM 要重启才生效，要提示用户手动关掉该开发者选项并重启，不要自己瞎操作。必须以 launch 返回的「成功/未成功 + 顶层 Activity」为准，launch 会强制全屏并回读落点。若返回未成功，说明应用还在主屏或只开了小窗，先 key HOME 再 launch 重试，然后 screenshot 核对；没确认落点前不要说「已经打开」；")
@@ -1064,6 +1177,7 @@ class ChatViewModel(
                     append("\n【当前已注册的外部工具（真实可用，直接按名调用）】")
                     append(ext.take(60).joinToString("；") { "${it.name}" })
                     if (ext.size > 60) append(" … 共 ${ext.size} 个")
+                    append("\n- 外部工具以本轮实际下发的工具表为准；调用报「未找到/失败」时**不要原样重试**，换一条路或如实告诉用户去 设置 › 工具调用 核对。")
                 }
             }
             // 🔴 v1.9.40：这里原来调 selectedSourcesDescribe()，而那个函数和 expandSources()
@@ -1255,7 +1369,23 @@ class ChatViewModel(
                         }.getOrDefault("")
                     } else ""
                     val outText = if (attach.isBlank()) replayText else attach + "\n\n" + replayText
-                    turns.add(OpenAiClient.ChatTurn(m.role, outText, m.images, parts = parts))
+                    // 🔴 2026-12-13 用户裁定「子 Agent 结束任务不要回收对话」。
+                    //    旧实现：交付消息原样以 **assistant** 角色回放给主模型 ——
+                    //    等于把子 Agent 的对话"回收"成主 AI 自己说过的话，之后每一轮
+                    //    主 AI 都顺着这段自我引用，用户再想追问"这句到底是谁说的"已经分不出来。
+                    //    现在交付一律以 **user 注记**回放并标明"他人产出"：
+                    //    主对话不吞并它的对话，子 Agent 那边保有自己完整的上下文，
+                    //    两边的对话各自独立（结束任务只翻状态，一条消息都不动）。
+                    if (m.subAgentTaskId != 0L) {
+                        turns.add(OpenAiClient.ChatTurn(
+                            "user",
+                            "【子 Agent「${m.subAgentTitle}」的交付 · 他人产出，不是你自己说过的话】\n" + outText +
+                                "\n（这条只是它的成果，别当成你的上文。要它继续，用 delegate_task 优先派给原任务；" +
+                                "要细节，让用户打开该子 Agent 的对话框。）",
+                        ))
+                    } else {
+                        turns.add(OpenAiClient.ChatTurn(m.role, outText, m.images, parts = parts))
+                    }
                 }
             }
         }
@@ -1379,6 +1509,7 @@ class ChatViewModel(
         // 新一轮开始必须清掉上一轮遗留的停止标志（否则发出就立刻"停"）
         stopRequested = false
         streaming = true
+        busy = true
         // 息屏执行：AI 任务期间拉起保活前台服务（PARTIAL_WAKE_LOCK，息屏/后台持续执行）
         runCatching { com.seltran.service.KeepAliveService.start(appContext) }
         persist()
@@ -1446,12 +1577,40 @@ class ChatViewModel(
                 //    整段内容瞬间消失 —— 用户看到的就是"话说了一半突然没了"。
                 //    现在：fullBuf 存已完成轮次的正文，UI 显示 fullBuf + contentBuf，轮末并入。
                 val fullBuf = StringBuilder()
+
+                // 🔴 重复失败熔断（2026-12-12）：MCP/连接器偶发失败时，小模型会把同一个
+                //    工具同一套参数反复发 64 轮 —— 用户看到的就是「AI 幻觉了、卡死」。
+                //    key 只用工具名+参数（不含结果），失败计数跨轮保留、成功即清零。
+                val repeatedFail = HashMap<String, Int>()
+                var circuitHint = ""
                 // liveContent 推送节流：0.06s 一次。因为推的是**全量**正文（不是增量），
                 // 被跳过的那次下一拍必然补上，永远不会出现内容不跟/丢字。
                 var lastLiveMs = 0L
 
                 while (true) {
                     iter++
+                    // 🔴 运行中被用户"再点一次"插入的引导：直接补一条 user turn 给下一轮，
+                    //    不新开会话、不动占位 assistant 消息 —— 模型下一步立刻按新指示改方向。
+                    takeSteerInject()?.let { d ->
+                        // 🔴 必须同时上屏：只塞进 turns 不给 c.messages 加消息，
+                        //    用户看到的就是"引导发送了却没进聊天"。
+                        val steerMsg = Message(
+                            com.seltran.data.IdGen.next(), "user", d.text,
+                            System.currentTimeMillis(),
+                            images = d.images, attachments = d.attachments,
+                        )
+                        refreshUi(c, force = true) {
+                            c.messages.add(steerMsg)
+                            c.updated = System.currentTimeMillis()
+                        }
+                        persist()
+                        turns = turns + OpenAiClient.ChatTurn(
+                            "user",
+                            "【运行中的引导 · 请立即据此调整】\n" + d.text,
+                            images = d.images,
+                        )
+                        _toast.value = "引导已上屏并送达本轮，AI 下一步会按它继续"
+                    }
                     val contentBuf = StringBuilder()
                     val thinkingStart = System.currentTimeMillis()
                     val pendingCalls = LinkedHashMap<Int, OpenAiClient.ToolCallData>()
@@ -1578,9 +1737,32 @@ class ChatViewModel(
                         // 判据在那边是「模块声明了该工具」，且统一在 Default 线程执行、
                         // 带 ensureActive —— 工具可能长轮询，主线程跑会 ANR。
                         val tTool = System.currentTimeMillis()
-                        val outcome = com.seltran.net.ToolDispatch.execute(
-                            appContext, tc.name, args, config,
-                        )
+                        // 同一工具 + 同一参数已经失败两次 → 第三次不再真打，直接回一句
+                        // 明确的"停止重试"给模型，并在本轮结束后结束工具循环。
+                        val failKey = tc.name + "|" + args
+                        val priorFails = repeatedFail[failKey] ?: 0
+                        val outcome: com.seltran.net.ToolOutcome = if (priorFails >= 2) {
+                            circuitHint = "\n\n（已停止重复调用：${tc.name} 用同一组参数连续失败，为避免卡住不再重试。" +
+                                "上面已经拿到的结果就是本轮能给出的全部结论。）"
+                            com.seltran.net.ToolOutcome(
+                                "【工具调用熔断】该工具同一参数已连续失败 3 次，系统不再执行。" +
+                                    "请换一种方法或直接把已确认的信息告诉用户，不要原样重试。"
+                            )
+                        } else {
+                            com.seltran.net.ToolDispatch.execute(
+                                appContext, tc.name, args, config,
+                            )
+                        }
+                        // 熔断只认明确失败信号：不用 UI 的 detectResultFailed（它把正文里
+                        // 出现 "error" 的日志也染红，误判会让正常工具被熔断）。
+                        if (circuitHint.isEmpty()) {
+                            val head = outcome.result.take(160)
+                            val hardFail = head.startsWith("错误") || head.startsWith("失败") ||
+                                head.contains("\"ok\":false") || head.contains("未知工具") ||
+                                head.contains("未找到") || head.contains("工具调用失败")
+                            if (hardFail) repeatedFail[failKey] = priorFails + 1
+                            else repeatedFail.remove(failKey)
+                        }
                         val toolCost = System.currentTimeMillis() - tTool
                         // 手机工具带回的图片（相机/相册/屏幕截图）附加到 AI 消息：用户可见，多模态模型下一轮也能看到
                         outcome.imageBase64?.let { b64 ->
@@ -1640,6 +1822,13 @@ class ChatViewModel(
                     if (contentBuf.isNotBlank()) {
                         if (fullBuf.isNotEmpty() && !fullBuf.endsWith("\n")) fullBuf.append("\n\n")
                         fullBuf.append(contentBuf)
+                    }
+                    // 熔断触发：本轮 tool 结果已经按协议回传了，立刻结束循环并给用户一句人话，
+                    // 不再让模型拿到熔断消息后又发起下一批同样的调用。
+                    if (circuitHint.isNotBlank()) {
+                        ai.content = fullBuf.toString() + circuitHint
+                        liveContent = ai.content
+                        break
                     }
                 }
                 if (cancelled || stopRequested) ai.stopped = true
@@ -1715,6 +1904,16 @@ class ChatViewModel(
                     // 🔴 用独立 IO 协程：NotifyTools 在权限缺失时会跑特权 shell（最长 15s），
                     //    直接在这里调会阻塞流式收尾所在的线程；也不能挂在 streamJob 上，
                     //    否则用户下一条消息一取消就把它一起带走。
+                    // ── 引导收口 ──
+                    // 点过「立即插入」但本轮没有下一轮工具调用（模型正在写最终答案）时，
+                    // steerInject 不会被 while 头部消费 —— 这里退回待发，交给下面的自动发送，
+                    // 绝不让用户补的话凭空消失。
+                    synchronized(steerLock) {
+                        steerInject?.let { _steerPending.value = it; steerInject = null }
+                    }
+                    // 没点过的引导：本轮结束自动发送（用户明确认可的那一种收口）
+                    if (!retried && !stopped && !superseded) dispatchPendingSteer()
+
                     if (!retried && !stopped) {
                         val doneTitle = c.title
                         val doneBody = ai.content
@@ -1728,8 +1927,32 @@ class ChatViewModel(
                             }
                         }
                     }
+                    // 收尾窗口（正文定格 → 弹通知这几毫秒）里用户又挂了一条 —— 一并交出去，
+                    // 否则它会跨轮残留，等下一个任务结束时才突然冒出来（更像"自己发出去的"）。
+                    if (!retried && !stopped && !superseded) dispatchPendingSteer()
+                    // 生命周期真正结束：此后点发送才算"新消息"。
+                    busy = false
                 }
+                // 兜底：withContext 里若抛（persist / refreshUi 的 IO 异常），busy 不能永远卡在 true ——
+                // 那会让之后每次点发送都被当成"挂起"，用户看到的是话永远发不出去。
+                // 被新一轮接管（liveMsgId 已指向别人）时不清：那颗 busy 属于新一轮。
+                if (liveMsgId == ai.id) busy = false
             }
+        }
+    }
+
+    /**
+     * 把挂着的待发引导交出去（本轮已自然结束时的收口）。
+     *
+     * 延迟 80ms 是为了让 `streaming=false` 的状态先落定，否则 `send()` 会撞上
+     * 还没翻完的 streaming 标志被直接丢弃。`busy` 保留到 finally 末尾才置 false，
+     * 所以这 80ms 里用户再点发送也不会被当成新消息。
+     */
+    private fun dispatchPendingSteer() {
+        val d = takeSteerPending() ?: return
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(80)
+            send(d.text, d.images, d.attachments)
         }
     }
 

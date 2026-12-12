@@ -1,5 +1,6 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.components.pressableOn
 import android.Manifest
 import android.content.Intent
 import android.net.Uri
@@ -180,8 +181,8 @@ fun HooksContent() {
             GroupTitle("事件钩子", Modifier.weight(1f), topPad = 0.dp)
             Row(
                 Modifier
-                    .background(Accent, RoundedCornerShape(9.dp))
-                    .clickable {
+                    .background(Accent, RoundedCornerShape(8.dp))
+                    .pressableOn {
                         editId = null
                         formOpen = !formOpen
                     }
@@ -247,7 +248,7 @@ fun HooksContent() {
                     "清空",
                     fontSize = 12.sp,
                     color = Ink3,
-                    modifier = Modifier.clickable {
+                    modifier = Modifier.pressableOn {
                         HookStore.clearEvents(ctx)
                         refresh()
                     }.padding(horizontal = 6.dp, vertical = 4.dp),
@@ -302,7 +303,7 @@ fun HooksContent() {
                             )
                             Box(
                                 Modifier
-                                    .background(statusColor(t.status).copy(alpha = 0.12f), RoundedCornerShape(6.dp))
+                                    .background(statusColor(t.status).copy(alpha = 0.12f), RoundedCornerShape(8.dp))
                                     .padding(horizontal = 7.dp, vertical = 2.dp)
                             ) {
                                 Text(statusLabel(t.status), fontSize = 10.sp, color = statusColor(t.status))
@@ -341,7 +342,7 @@ fun HooksContent() {
         if (toast.isNotBlank()) {
             Box(
                 Modifier.fillMaxWidth().padding(top = 14.dp)
-                    .background(AccentSoft, RoundedCornerShape(10.dp))
+                    .background(AccentSoft, RoundedCornerShape(12.dp))
                     .padding(12.dp)
             ) {
                 Text(toast, fontSize = 12.sp, color = AccentInk, lineHeight = 17.sp)
@@ -389,7 +390,7 @@ private fun RuleRow(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Rounded.NotificationsActive, null, Modifier.size(15.dp), tint = if (rule.enabled) Accent else Ink4)
             Spacer(Modifier.width(8.dp))
-            Column(Modifier.weight(1f).clickable { onEdit() }) {
+            Column(Modifier.weight(1f).pressableOn { onEdit() }) {
                 Text(
                     rule.name.ifBlank { HookKind.label(rule.kind) },
                     fontSize = 13.5.sp, color = if (rule.enabled) Ink else Ink3, fontWeight = FontWeight.Medium,
@@ -407,10 +408,10 @@ private fun RuleRow(
             Text(
                 "测试",
                 fontSize = 11.5.sp, color = AccentInk,
-                modifier = Modifier.clickable { onTest() }.padding(horizontal = 8.dp, vertical = 3.dp),
+                modifier = Modifier.pressableOn { onTest() }.padding(horizontal = 8.dp, vertical = 3.dp),
             )
             Icon(
-                Icons.Rounded.Delete, "删除", Modifier.size(15.dp).clickable { onDelete() },
+                Icons.Rounded.Delete, "删除", Modifier.size(15.dp).pressableOn { onDelete() },
                 tint = Ink4,
             )
         }
@@ -491,7 +492,7 @@ private fun RuleForm(
         Input(cooldown, { cooldown = it.filter { c -> c.isDigit() } }, "30", KeyboardType.Number)
 
         Row(
-            Modifier.fillMaxWidth().padding(top = 12.dp).clickable { allowQuiet = !allowQuiet },
+            Modifier.fillMaxWidth().padding(top = 12.dp).pressableOn { allowQuiet = !allowQuiet },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Switch(
@@ -509,12 +510,12 @@ private fun RuleForm(
         Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.End) {
             Text(
                 "取消", fontSize = 12.5.sp, color = Ink3,
-                modifier = Modifier.clickable { onCancel() }.padding(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.pressableOn { onCancel() }.padding(horizontal = 10.dp, vertical = 6.dp),
             )
             Spacer(Modifier.width(6.dp))
             Box(
-                Modifier.background(Accent, RoundedCornerShape(9.dp))
-                    .clickable {
+                Modifier.background(Accent, RoundedCornerShape(8.dp))
+                    .pressableOn {
                         val r = HookRule(
                             id = initial?.id ?: ("h" + System.currentTimeMillis().toString(36)),
                             name = name.trim(),
@@ -595,7 +596,7 @@ private fun Chip(text: String, on: Boolean, modifier: Modifier = Modifier, onCli
         modifier
             .background(if (on) Accent else Card, RoundedCornerShape(8.dp))
             .border(0.5.dp, if (on) Accent else Line2, RoundedCornerShape(8.dp))
-            .clickable { onClick() }
+            .pressableOn { onClick() }
             .padding(horizontal = 8.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -612,8 +613,8 @@ private fun Chip(text: String, on: Boolean, modifier: Modifier = Modifier, onCli
 @Composable
 private fun SmallBtn(text: String, color: Color, onClick: () -> Unit) {
     Box(
-        Modifier.background(color.copy(alpha = 0.10f), RoundedCornerShape(7.dp))
-            .clickable { onClick() }
+        Modifier.background(color.copy(alpha = 0.10f), RoundedCornerShape(8.dp))
+            .pressableOn { onClick() }
             .padding(horizontal = 9.dp, vertical = 4.dp)
     ) {
         Text(text, fontSize = 11.sp, color = color)
@@ -629,8 +630,8 @@ private fun Input(
 ) {
     Box(
         Modifier.fillMaxWidth()
-            .background(Card, RoundedCornerShape(9.dp))
-            .border(0.5.dp, Line2, RoundedCornerShape(9.dp))
+            .background(Card, RoundedCornerShape(8.dp))
+            .border(0.5.dp, Line2, RoundedCornerShape(8.dp))
             .padding(horizontal = 10.dp, vertical = 9.dp)
     ) {
         if (value.isEmpty()) {
@@ -671,8 +672,8 @@ private fun PermRow(
         if (!ok) {
             Spacer(Modifier.width(8.dp))
             Box(
-                Modifier.background(AccentSoft, RoundedCornerShape(7.dp))
-                    .clickable { onClick() }
+                Modifier.background(AccentSoft, RoundedCornerShape(8.dp))
+                    .pressableOn { onClick() }
                     .padding(horizontal = 9.dp, vertical = 5.dp)
             ) {
                 Text(action, fontSize = 11.sp, color = AccentInk, fontWeight = FontWeight.Medium)
