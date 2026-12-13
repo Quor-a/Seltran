@@ -18,7 +18,15 @@ import java.io.File
  */
 object SelapiAssets {
 
-    /** 🔴 资产内容一改就必须 +1，否则旧文件会被继续用。 */
+    /**
+     * 版本戳前缀。
+     *
+     * 真正防「改了资产还在用旧文件」的是 [stampLine]：它把**每个资产的字节数**
+     * 也写进戳里，重跑 `scripts/build-seltranshell-index.py` 换了索引内容，
+     * 长度几乎必然变化 → 自动重解，不依赖谁记得改常量。
+     * 这个常量只是兜底：万一新索引与旧索引字节数完全相同（改了内容没变长度），
+     * 手动 +1 才会生效。
+     */
     private const val STAMP = "selapi-v1"
 
     private const val DIR = "seltranshell"

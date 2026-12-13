@@ -225,6 +225,9 @@ def main(argv):
     print('✔ bash.tsv     %d 条源码面' % n_bash)
     if n_lim != 45:
         print('  ⚠ 面数不是 45，核对源 FACES_EVIDENCE.csv', file=sys.stderr)
+    print('')
+    print('下一步：重新出包。设备侧解压戳含每个资产的字节数，')
+    print('        索引一变就会自动重解，不需要手改 SelapiAssets.STAMP。')
     return 0
 
 
