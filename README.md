@@ -306,6 +306,16 @@ TerminalScreen (Compose)
   `app sources` / `app tools` 读设置页同款的工具来源与授权状态，
   `app call <工具> '<argsJson>'` 走**同一个** `Tools.execute` 分发入口 —— 明确拒绝 `seltranshell`
   自身，避免工具循环套娃。
+- **`hub`：全子系统接线 + 所有工具调用统一入口**。直接敲 `hub` 出目录，
+  `hub browser` 看内置浏览器标签/当前地址，`hub box` 看脚本匣运行时，`hub flow` 工作流
+  （`run/export`），`hub task` 定时任务，`hub adb` 提权通道，`hub mcp` MCP 连接器，
+  `hub skill` 技能，`hub kaleido` 工具包运行时，`hub model` / `hub fmodel` 主模型与功能模型，
+  `hub agent` 子代理，`hub domain` 域名与远程连接，`hub proactive` 主动能力，
+  `hub voice say` 语音（悬浮宠物共用 TTS），`hub soul` 灵魂注入状态，`hub tools` 全部工具来源。
+  **所有工具调用统一走 `app call <工具名> '<argsJson>'`** —— 与对话里同一个 `Tools.execute` 分发入口；
+  明确拒绝 `app call seltranshell` 自身以避免工具循环套娃。
+  🔴 密钥红线：`apiKey`、MCP 鉴权头、OAuth 令牌**只报是否已配置，绝不回显** —— 终端输出会进会话历史。
+  已有独立命令的（screen / plugin / app / perm / bash / rga）不在 hub 里重做，help 里互相指路。
 - **`capability` 之外的判定面**：`api limits [面] [--tier T1..T6]` 把 45 个权限面
   按六层归因（T1 自身命令面缺口 / T2 protectionLevel / T3 OPSTR 不在 SDK 签名 /
   T4 binder_uid / T5 平台行为限制 / T6 Mainline 在 base 之外）——
@@ -319,9 +329,10 @@ TerminalScreen (Compose)
   `scripts/build-anbash-android.sh`（原生存壳）、
   `scripts/check-selapi-parity.sh`（C 与 Java 两端 selapi 逐字节对照）、
   `scripts/check-rga-parity.sh`（两端 rga 重叠语料的命中集合对照）、
-  `scripts/check-shell-api.sh`（110 条命令的声明/注册链静态核对）。
+  `scripts/check-shell-api.sh`（命令声明/注册链静态核对）。
   前两个改了就必须重跑；后三个是漂移的拦网 —— 同一份事实写两遍，早晚有一边会忘。
   第三个脚本真抓到过一条：`sign` / `pkginfo` 写好了却没进注册链，AI 一直看不到。
+  最近一次核对：`hub` 接线后命令表仍是声明数 == 注册数，没有脱线命令。
 - **服务名解析链**：精确 → 忽略大小写 → 20 组别名（如 `battery` → `batteryproperties`）→ 唯一模糊匹配（并列就不猜）→ 提权通道 `dumpsys` 兜底。
 - **`perm faces`**：45 面 × 23 权限 × 30 OPSTR 的能力面表，落点对齐本 App 的真实命令；声明状态**运行时从 manifest 读**，未声明的直接标 `DENIED(必然)`。
 - **`diag` 只认实测**：写唯一临时键 → 读回比对 → 删除。权限位 GRANTED 但写不进去会显式告警 —— 不拿"有权限"当"能用"。

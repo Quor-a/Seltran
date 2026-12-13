@@ -111,6 +111,7 @@ public class Shell {
         CmdsPlugin.register(this);
         CmdsScreen.register(this);
         CmdsApp.register(this);
+        CmdsHub.register(this);
         CmdsBash.register(this);
         CmdsProbe.register(this);
         // CmdsSig 提供 sign（ APK 签名指纹）与 pkginfo extract（拷 base.apk）——
