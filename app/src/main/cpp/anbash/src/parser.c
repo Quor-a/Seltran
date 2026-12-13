@@ -89,6 +89,69 @@ static Node *parse_andor(P *p);
 static Node *parse_pipeline(P *p);
 static Node *parse_command(P *p);
 
+/**
+ * 读 here-doc 主体（原创实现，不转发外部 shell）。
+ *
+ * 调用时机：分隔符 token 刚被消费，lexer 指针停在「命令那一行」的分隔符之后。
+ * 主体从**下一行**开始，逐行找与 delim 完全相等的行；之间的原文（含 $VAR）全部收进来，
+ * 变量展开留到执行期由 exec.c 的 expand_plain 做 —— 与 here-string 走同一条路。
+ *
+ * 这里刻意不支持在分隔符后接其他 token：`cat <<EOF; echo hi` 的 POSIX 语义要求
+ * 先解析完本行的 echo、再回头读主体，需要两遍扫描。半吊子实现会静默吞掉 echo，
+ * 那比明确报错更糟。所以遇到这种情况直接给语法错误。
+ */
+static char *read_heredoc(Lexer *lx, const char *delim, int strip_tabs, int *failed) {
+    const char *p = lx->p;
+    while (*p && *p != '\n') p++;
+    if (*p == '\n') p++;
+
+    size_t cap = 256, n = 0;
+    char *buf = (char *)xmalloc(cap);
+    buf[0] = 0;
+    size_t dl = strlen(delim);
+
+    while (*p) {
+        const char *e = strchr(p, '\n');
+        size_t len = e ? (size_t)(e - p) : strlen(p);
+        if (len && p[len - 1] == '\r') len--;        /* CRLF 脚本兼容 */
+        const char *line = p;
+        size_t ll = len;
+        if (strip_tabs) while (ll && *line == '\t') { line++; ll--; }
+
+        if (ll == dl && !strncmp(line, delim, dl)) {
+            /* 结束行：lexer 推到它后面。
+             * 🔴 还要把一个 T_NEWLINE 推回 look —— 主体是从换行之后读的，
+             *    token 流里就少了「结束命令的那一个换行」。不推回去的话，
+             *    紧跟的 `echo done` 会被并进 `cat <<EOF` 的同一个 N_CMD，
+             *    变成 `cat echo done`。这是实测 harness 抓到的。 */
+            lx->p = e ? e + 1 : p + len;
+            if (e) lx->line++;
+            Token nl;
+            memset(&nl, 0, sizeof nl);
+            nl.kind = T_NEWLINE;
+            nl.line = lx->line;
+            lex_unget(lx, nl);
+            return buf;
+        }
+        size_t need = n + len + 2;
+        if (need > cap) {
+            while (cap < need) cap *= 2;
+            buf = (char *)xrealloc(buf, cap);
+        }
+        memcpy(buf + n, p, len);
+        n += len;
+        buf[n++] = '\n';
+        buf[n] = 0;
+        if (!e) { lx->p = p + len; break; }
+        p = e + 1;
+        lx->line++;
+    }
+    /* 没找到结束符：返回已读到的内容，并如实报出来（shell 常见做法是给警告后继续） */
+    perr("here-doc 缺少结束行 %s", delim);
+    if (failed) *failed = 1;
+    return buf;
+}
+
 static void parse_redir(P *p, Node *n) {
     Token t = p->cur;
     Redir r; memset(&r, 0, sizeof(r));
@@ -104,8 +167,27 @@ static void parse_redir(P *p, Node *n) {
     else return;
     pnext(p);
     if (p->cur.kind != T_WORD) { perr("redirection target missing after %s", t.op); p->err = 1; return; }
-    r.file = xstrdup(p->cur.word.text);
-    if (r.op == 4 || r.op == 6) r.heredoc = xstrdup(r.file);
+    char *delim = xstrdup(p->cur.word.text);
+    if (r.op == 6) {
+        /* << 真 here-doc：后面到行尾只允许空白（否则两遍扫描才做得到，明确拒绝） */
+        const char *q = p->lx.p;
+        while (*q == ' ' || *q == '\t') q++;
+        if (*q && *q != '\n') {
+            perr("here-doc 分隔符 %s 后不能有其他 token", delim);
+            p->err = 1;
+            free(delim);
+            return;
+        }
+        int hdFailed = 0;
+        r.heredoc = read_heredoc(&p->lx, delim, 0, &hdFailed);
+        if (hdFailed) p->err = 1;
+        r.file = NULL;                 /* 没有文件名，只有主体 */
+    } else {
+        r.file = delim;
+        delim = NULL;
+        if (r.op == 4) r.heredoc = xstrdup(r.file);  /* <<< here-string：整段就是这一行 */
+    }
+    free(delim);
     pnext(p);
     radd(n, r);
 }

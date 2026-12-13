@@ -44,8 +44,11 @@ public final class CmdsBash {
                  + "        glob、if/for/while/until/case、函数、管道、重定向、后台作业、\n"
                  + "        set -e/-u/-x、内建含 selapi/rga（cd/echo/printf/test/eval/source/jobs/\n"
                  + "        getprop/setprop/...；bash help 看全部）\n"
-                 + "未实现（如实）: trap、here-doc <<（用 <<< 代替）、\n"
-                 + "        完整 POSIX 兼容（它不是 bash/mksh/ash 的移植或包装）\n"
+                 + "已实现: trap EXIT/INT/TERM/HUP/QUIT/USR1/USR2（信号只置标志，\n"
+                 + "        命令在安全点执行）、here-doc <<（基础形式，正文可含 $VAR）。\n"
+                 + "here-doc 限制: 结束符后只能跟换行；不支持 <<- 去 tab、\n"
+                 + "        也不支持 <<'EOF' 禁止变量展开（明确报错比假装支持好）。\n"
+                 + "未实现（如实）: 完整 POSIX 兼容（它不是 bash/mksh/ash 的移植或包装）\n"
                  + "\n"
                  + "要求 Android 9+（API 28）：依赖 bionic 的 glob(3)，该符号 API 28 起才有。\n"
                  + "只查 API 面不需要它，用 api 命令（纯 App 进程内，全版本可用）。";

@@ -26,7 +26,7 @@ static int bi_cd(Ctx *, char **), bi_pwd(Ctx *, char **), bi_echo(Ctx *, char **
        bi_return(Ctx *, char **), bi_history(Ctx *, char **),
        bi_alias(Ctx *, char **), bi_unalias(Ctx *, char **),
        bi_getprop(Ctx *, char **), bi_setprop(Ctx *, char **),
-       bi_selapi(Ctx *, char **), bi_rga(Ctx *, char **),
+       bi_selapi(Ctx *, char **), bi_rga(Ctx *, char **), bi_trap(Ctx *, char **),
        bi_printf(Ctx *, char **), bi_jobs_wrap(Ctx *, char **),
        bi_fg_wrap(Ctx *, char **), bi_bg_wrap(Ctx *, char **);
 
@@ -66,6 +66,7 @@ static Bi BIS[] = {
     {"setprop", bi_setprop, "setprop KEY VAL — 设置安卓系统属性"},
     {"selapi", bi_selapi, "selapi <stats|class|sig|check|limits|tiers|bash> [args] — 查 AOSP public API 面（进程内直读索引）"},
     {"rga", bi_rga, "rga [-s] [-n N] [-p DIR] [-C N] <关键词…> — 在索引表/目录里找那一行（App 侧同名命令的 shell 版）"},
+    {"trap", bi_trap, "trap ['命令'|''|-] 信号… — 信号到达/退出时执行（EXIT INT TERM HUP QUIT USR1 USR2）"},
     {NULL, NULL, NULL}
 };
 static int NBI = (int)(sizeof(BIS) / sizeof(BIS[0])) - 1;
@@ -438,6 +439,51 @@ static int bi_setprop(Ctx *c, char **a) {
     (void)c;
     if (!a[1] || !a[2]) { fputs("anbash: setprop: KEY VAL required\n", stderr); return 2; }
     return an_prop_set(a[1], a[2]) == 0 ? 0 : 1;
+}
+
+static int bi_trap(Ctx *c, char **a) {
+    /* 原创实现：信号处理器只置标志，命令在命令之间的安全点执行。 */
+    static const struct { const char *name; int sig; } SIGS[] = {
+        {"EXIT", 0}, {"HUP", 1}, {"INT", 2}, {"QUIT", 3},
+        {"USR1", 10}, {"USR2", 12}, {"TERM", 15}, {NULL, 0}
+    };
+    if (!a[1]) {
+        for (int i = 0; i < 32; i++) {
+            if (!c->traps[i]) continue;
+            const char *nm = "?";
+            for (int k = 0; SIGS[k].name; k++) if (SIGS[k].sig == i) nm = SIGS[k].name;
+            fprintf(stdout, "trap -- '%s' %s\n", *c->traps[i] ? c->traps[i] : "(忽略)", nm);
+        }
+        return 0;
+    }
+    if (!strcmp(a[1], "-l")) {
+        for (int k = 0; SIGS[k].name; k++) printf("%2d %s\n", SIGS[k].sig, SIGS[k].name);
+        return 0;
+    }
+    const char *cmd = a[1];
+    int reset = !strcmp(cmd, "-");
+    int ignore = !*cmd;
+    if (!a[2]) { fputs("anbash: trap: 缺少信号名\n", stderr); return 2; }
+    for (int i = 2; a[i]; i++) {
+        int sig = -1;
+        for (int k = 0; SIGS[k].name; k++) if (!strcmp(a[i], SIGS[k].name)) sig = SIGS[k].sig;
+        if (sig < 0 && isdigit((unsigned char)a[i][0])) sig = atoi(a[i]);
+        if (sig < 0 || sig >= 32) {
+            fprintf(stderr, "anbash: trap: 不认识的信号 %s\n", a[i]);
+            return 2;
+        }
+        free(c->traps[sig]);
+        c->traps[sig] = NULL;
+        if (reset) {
+            if (sig != 0) signal(sig, SIG_DFL);
+        } else if (ignore) {
+            if (sig != 0) signal(sig, SIG_IGN);
+        } else {
+            c->traps[sig] = xstrdup(cmd);
+            if (sig != 0) signal(sig, nb_trap_handler);
+        }
+    }
+    return 0;
 }
 
 static int bi_rga(Ctx *c, char **a) {

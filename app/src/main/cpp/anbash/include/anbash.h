@@ -50,6 +50,11 @@ typedef struct {
      * in_cond > 0 时（if / while / until 的条件）不触发 errexit，
      * 与 bash 一致；N_ANDOR 的子节点不经过 N_LIST 循环，天然豁免。 */
     int      opt_errexit, opt_nounset, opt_xtrace, in_cond, nounset_hit;
+    /* 第 16 轮：trap。索引 0 = EXIT，其余按 signo。
+     * 信号处理函数**只置 pending_sig**；真正的 trap 命令在 N_LIST 的安全点执行 ——
+     * 在信号上下文里跑 run_source 会踩到不可重入的 malloc / stdio。 */
+    char    *traps[32];
+    volatile int pending_sig;
     int      loop_depth;    /* break / continue 用 */
     int      break_n, continue_n, return_n;
     int      fun_depth;
@@ -138,6 +143,7 @@ const char *parser_error(void);
 /* ── 执行（exec.c） ── */
 int    run_node(Ctx *c, Node *n);       /* 返回退出状态 */
 int    run_source(Ctx *c, const char *src);   /* 解析 + 执行 */
+void   nb_trap_handler(int sig);              /* 只置 pending_sig，不做实际工作 */
 void   jobs_init(void);
 void   jobs_add(pid_t pid, const char *cmd, int bg);
 void   jobs_reap(void);

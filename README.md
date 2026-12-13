@@ -279,7 +279,12 @@ TerminalScreen (Compose)
   不用 `system()`/`popen()`/`wordexp()`。已实现参数修饰 `${V#p}`/`${V%p}`/`${V/p/r}`、
   `$(...)`、`$((算术))`、glob、`if/for/while/case`、函数、管道、重定向、`set -e/-u/-x`，
   内建含 `selapi` 与 `rga`（`bash help` 看全部，数量不在这里写死）。
-  **未实现如实标注**：`trap`、here-doc `<<`（用 `<<<` 代替）、完整 POSIX 兼容。
+  第 16 轮补齐：`set -x` 执行跟踪、`trap`（EXIT/INT/TERM/HUP/QUIT/USR1/USR2；
+  信号处理器只置标志，trap 命令在命令之间的安全点执行，不在信号上下文跑脚本）、
+  here-doc `<<`（读真实主体，变量在执行期展开）。
+  **here-doc 限制如实标注**：结束符后只能跟换行（管道/分号会明确报错而不是静默吞命令）；
+  不支持 `<<-` 去 tab、不支持 `<<'EOF'` 禁止变量展开。
+  **未实现如实标注**：完整 POSIX 兼容。
   与终端是两条并行通道：要 `apk add` 那种生态用终端，跑一段 shell 逻辑用 `bash`。
   🔴 运行时要求 Android 9+：bionic 的 `glob(3)` 是 `__INTRODUCED_IN(28)`，
   目标 android-26/27 编译直接 `glob undeclared`，硬跑到低版本会 `cannot locate symbol`。
@@ -306,6 +311,13 @@ TerminalScreen (Compose)
   `app sources` / `app tools` 读设置页同款的工具来源与授权状态，
   `app call <工具> '<argsJson>'` 走**同一个** `Tools.execute` 分发入口 —— 明确拒绝 `seltranshell`
   自身，避免工具循环套娃。
+- **`web`：浏览器完整自动化**（不是只查状态）。`web example.com` 打开（不像网址就当搜索词），
+  `web js` / `web click` / `web type` / `web scroll` / `web text` / `web tab` /
+  `web back|forward|reload` / `web links|forms|info` / `web console` / `web net` / `web crawl`。
+  **多步优先 `web raw '{"actions":[...]}'`**：整批透传给 `BrowserAutomation`，它每步都会
+  resync 当前活动标签的内核（新建/切换标签后旧引擎会失效），单步失败只回 `ok:false`，
+  不会废掉整批。返回是 JSON；截图 base64 在 shell 输出里省略（灌满上下文），
+  要真图用对话里的 browser 工具走图片通道。
 - **`hub`：全子系统接线 + 所有工具调用统一入口**。直接敲 `hub` 出目录，
   `hub browser` 看内置浏览器标签/当前地址，`hub box` 看脚本匣运行时，`hub flow` 工作流
   （`run/export`），`hub task` 定时任务，`hub adb` 提权通道，`hub mcp` MCP 连接器，
@@ -329,7 +341,8 @@ TerminalScreen (Compose)
   `scripts/build-anbash-android.sh`（原生存壳）、
   `scripts/check-selapi-parity.sh`（C 与 Java 两端 selapi 逐字节对照）、
   `scripts/check-rga-parity.sh`（两端 rga 重叠语料的命中集合对照）、
-  `scripts/check-shell-api.sh`（命令声明/注册链静态核对）。
+  `scripts/check-shell-api.sh`（命令声明/注册链静态核对）、
+  `scripts/check-anbash-extra.sh`（here-doc / trap 桌面真跑用例）。
   前两个改了就必须重跑；后三个是漂移的拦网 —— 同一份事实写两遍，早晚有一边会忘。
   第三个脚本真抓到过一条：`sign` / `pkginfo` 写好了却没进注册链，AI 一直看不到。
   最近一次核对：`hub` 接线后命令表仍是声明数 == 注册数，没有脱线命令。

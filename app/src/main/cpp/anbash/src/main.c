@@ -61,6 +61,16 @@ static char *read_file(const char *path) {
     return b;
 }
 
+/* 退出前跑 EXIT trap。和其它 trap 一样在安全点执行，不在信号上下文里跑。 */
+static int finish(int s) {
+    if (CTX.traps[0] && *CTX.traps[0]) {
+        char *cmd = xstrdup(CTX.traps[0]);
+        run_source(&CTX, cmd);
+        free(cmd);
+    }
+    return s & 255;
+}
+
 int main(int argc, char **argv) {
     init_ctx(argc, argv);
     int status = 0;
@@ -72,7 +82,7 @@ int main(int argc, char **argv) {
         if (argc > 3) { CTX.argv0 = argv + 3; CTX.argc0 = argc - 3; }
         status = run_source(&CTX, src);
         free(src);
-        return CTX.exit_requested ? status & 255 : status & 255;
+        return finish(status);
     }
     if (argc > 1 && !strcmp(argv[1], "--version")) {
         printf("%s %s (Android native shell, own implementation)\n", ANBASH_NAME, ANBASH_VERSION);
@@ -86,7 +96,7 @@ int main(int argc, char **argv) {
         CTX.argv0 = argv + 1; CTX.argc0 = argc - 1;
         status = run_source(&CTX, src);
         free(src);
-        return status & 255;
+        return finish(status);
     }
 
     /* REPL 或 stdin */
@@ -111,5 +121,5 @@ int main(int argc, char **argv) {
         free(line);
         if (CTX.exit_requested) break;
     }
-    return status & 255;
+    return finish(status);
 }

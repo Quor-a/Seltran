@@ -291,11 +291,30 @@ static int run_func(Ctx *c, Node *body, char **argv, int argc) {
     return s;
 }
 
+/* 信号处理函数：只置标志，绝不在这里跑 shell 代码（malloc/stdio 不可重入）。 */
+void nb_trap_handler(int sig) {
+    if (sig >= 0 && sig < 32) CTX.pending_sig = sig;
+}
+
+/** 在命令之间的安全点执行待处理的 trap。返回是否真的执行了。 */
+static int run_pending_trap(Ctx *c) {
+    if (!c->pending_sig) return 0;
+    int sig = c->pending_sig;
+    c->pending_sig = 0;
+    if (sig <= 0 || sig >= 32 || !c->traps[sig] || !*c->traps[sig]) return 0;
+    char *cmd = xstrdup(c->traps[sig]);
+    int st = run_source(c, cmd);
+    free(cmd);
+    c->last_status = st;
+    return 1;
+}
+
 static int run_node_inner(Ctx *c, Node *n) {
     switch (n->kind) {
     case N_LIST: {
         int s = c->last_status;
         for (int i = 0; i < n->nchild; i++) {
+            run_pending_trap(c);
             jobs_reap();
             /* ★ break/continue/return 必须中断当前命令列表，
              *   否则 if 之后的命令还会继续执行。 */
