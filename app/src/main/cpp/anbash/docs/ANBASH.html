@@ -1,0 +1,41 @@
+<!DOCTYPE html><html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Anbash 手册 — 安卓自研 shell</title><style>
+*{box-sizing:border-box}body{margin:0;background:#0f1115;color:#e6e8ee;
+font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+header{padding:16px;background:#171a21;border-bottom:1px solid #2a2f3a;position:sticky;top:0;z-index:9}
+h1{margin:0 0 6px;font-size:18px}h1 small{color:#8b93a7;font-size:12px;font-weight:400}
+.stats{color:#9aa3b8;font-size:12px;display:flex;gap:10px;flex-wrap:wrap}.stats b{color:#6ee7b7}
+#q{width:100%;padding:10px 12px;margin:10px 0 0;background:#1c2029;border:1px solid #333b4d;border-radius:8px;color:#e6e8ee}
+nav{display:flex;gap:6px;flex-wrap:wrap;padding:10px 16px;background:#171a21;border-bottom:1px solid #2a2f3a}
+nav button{background:#222733;color:#c9d1e0;border:1px solid #333b4d;border-radius:16px;padding:5px 12px;font-size:12px;cursor:pointer}
+nav button.on{background:#2b6cb0;border-color:#2b6cb0;color:#fff}
+main{padding:12px 16px 60px}.warn{background:#1b332a;border:1px solid #2f6b52;color:#9be3bd;padding:10px;border-radius:8px;margin-bottom:10px;font-size:12px}
+.card{background:#171a21;border:1px solid #2a2f3a;border-radius:10px;padding:10px;margin-bottom:8px}
+table{width:100%;border-collapse:collapse;font-size:12px}
+td,th{padding:6px 8px;border-bottom:1px solid #242a35;text-align:left;vertical-align:top}
+th{color:#8b93a7;font-weight:500}td.v{color:#6ee7b7;font-family:ui-monospace,Menlo,monospace;word-break:break-all}
+td.f{color:#aab3c6;word-break:break-all}td.k{color:#f3c68a;font-size:11px}
+</style></head><body>
+<header><h1>Anbash 手册 <small>0.1.0 · 安卓自研 shell，非移植 / 非兼容层</small></h1>
+<div class="stats" id="stats"></div><input id="q" placeholder="搜索内建 / 语法 / 展开 / 边界…"></header>
+<nav id="nav"></nav><main><div class="warn">★ 每条「已实现」对应真跑用例或源码位置；
+每条「未实现 / 未验证」写进边界。未在 Android 真机或 NDK 交叉编译。</div><div id="list"></div></main>
+<script>
+const D={"bi":[["cd","cd [dir] — 切换工作目录（~ / - 支持）"],["pwd","pwd — 输出当前目录"],["echo","echo [-n] [-e] [args] — 输出参数"],["printf","printf fmt [args] — 格式化输出（%s %d %%）"],["export","export NAME[=VAL] — 设置导出变量"],["unset","unset NAME... — 删除变量"],["set","set [-- args] — 显示变量或设置位置参数"],["read","read [-r] NAME... — 读一行到变量"],["test","test EXPR — 条件判断"],["[","[ EXPR ] — 条件判断"],["true","true — 返回 0"],["false","false — 返回 1"],["type","type NAME — 报告内建/函数/文件"],["help","help — 列出内建命令"],["exit","exit [n] — 退出 shell"],["eval","eval [args] — 拼接后由本 shell 重新解析执行"],["exec","exec cmd [args] — 用命令替换本进程"],["source","source file — 在当前 shell 读文件执行"],[".",". file — 同 source"],["jobs","jobs — 列出后台作业"],["fg","fg — 把最近作业调回前台"],["bg","bg — 继续最近作业"],["wait","wait [pid] — 等待子进程"],["umask","umask [mask] — 显示或设置 umask"],["shift","shift [n] — 移动位置参数"],["break","break [n] — 跳出循环"],["continue","continue [n] — 继续下一轮"],["return","return [n] — 从函数返回"],["history","history — 显示命令历史"],["alias","alias [NAME=VAL] — 定义/列出别名"],["unalias","unalias NAME — 删除别名"],["getprop","getprop KEY — 安卓系统属性（Android 专有内建）"],["setprop","setprop KEY VAL — 设置安卓系统属性"],["selapi","selapi <stats|version|class|member|shell> [args] — 直连 Seltranshell 只读查询 CLI"]],"feats":[["展开","$VAR","变量取值，作用域从函数局部层往全局层"],["展开","${VAR:-w} / ${VAR:=w}","空值默认值；后者同时赋值"],["展开","${#VAR}","取字符串长度"],["展开","$(cmd) / `cmd`","命令替换，捕获 stdout 并去尾部换行"],["展开","$((算术))","算术展开：+ - * / % << >> & ^ | && || 比较 ?: ()"],["展开","~","词首未引用波浪号展开为 $HOME"],["展开","字段拆分 / glob","只有未引用展开区参与 IFS 拆分；* ? [] 用 glob(3)"],["★15","${V#p} / ${V##p}","前缀删最短/最长匹配，fnmatch(3) 与 case 同语义"],["★15","${V%p} / ${V%%p}","后缀删最短/最长匹配，同一套候选逻辑反向取"],["★15","${V/p/r} / ${V//p/r}","strstr 字面子串首替换 / 全替换，不是 glob"],["★15","set -e / set +e","非条件上下文失败即退出；豁免 if/while/until 条件与 &&/|| 短路左侧"],["★15","set -u / set +u","未定义变量真报错并给非 0 退出码；${V:-w} 与带修饰形式豁免"],["语法","; & && || |","命令分隔、后台、与或、管道"],["语法","> >> < 2> 2>> &> <<<","重定向，保存/恢复 fd"],["语法","{ } / ( )","分组 / 子 shell"],["语法","if/then/elif/else/fi","条件"],["语法","for/in/do/done / while / until","循环"],["语法","case/esac","模式匹配，fnmatch(3)"],["语法","f() { } / function f { }","函数，独立作用域层与位置参数"],["执行","fork/execvp","外部命令由本 shell 直接执行"],["执行","jobs / fg / bg / wait","作业表与 tcsetpgrp 前后台切换"],["交互","自研行编辑","termios raw + VT100，无 readline/ncurses"],["交互","历史 / Tab 补全","512 条历史；内建名 / PATH 可执行文件 / 路径"],["Android","getprop / setprop","__ANDROID__ 下 Bionic __system_property_get/set"],["Android","默认 PATH","/system/bin:/system/xbin:/vendor/bin:/sbin"],["接线","selapi <子命令>","Anbash → Seltranshell：直连 tools/query.py 只读查询 CLI"],["接线","query.py shell <词>","Seltranshell → Anbash：从 BRIDGE.json 查本 shell 源码面"],["接线","$(selapi stats)","接线内建可用于命令替换（fork+wait 不替换 shell）"]],"bounds":["未在 Android 真机或 NDK 交叉编译；host 验证为 gcc / glibc / x86-64","getprop/setprop 在 host 上是 ANBASH_PROP_* 环境变量回退，不代表 Android 属性行为","不是完整 POSIX shell：set -x、trap、信号作业控制完整语义、here-doc << 未实现","第 15 轮修饰词按字面取、不二次展开；#/% 用 fnmatch，/ 替换是 strstr 字面子串","set -e 只豁免条件与短路左侧，未实现 bash 全部豁免规则（! 取反、管道中间段）","set 其余单字母选项按旧行为忽略","here-doc << 按 <<< 单行语义简化","行编辑按字节处理，需要支持 ANSI/VT100 的终端","函数表 256 / 作业表 128 / 历史 512，有意限制规模","不含 GNU bash、mksh、ash 源码；不调用外部 shell 解释用户命令","selapi 调的是只读查询 CLI，不是把用户命令转发给 sh；非兼容层结论不变"],"tests":[["basic",12],["expand",19],["control",11],["builtin",12],["io",5],["script",1],["stdin",1],["android",1],["noncompat",1],["interactive",1]],"meta":{"bi":34,"feats":28,"tests":64,"bounds":11,"version":"0.1.0","round":"第 15 轮"}};let tab='bi',kw='';
+const nav=document.getElementById('nav');
+[['bi','内建命令'],['feats','语法与展开'],['tests','测试组'],['bounds','边界']]
+ .forEach(([k,label],i)=>{const b=document.createElement('button');b.textContent=label;b.dataset.k=k;
+ if(i===0)b.className='on';b.onclick=()=>{tab=k;document.querySelectorAll('nav button').forEach(x=>x.className='');b.className='on';render()};nav.appendChild(b)});
+document.getElementById('stats').innerHTML='内建 <b>'+D.meta.bi+'</b> · 语法/展开 <b>'+D.meta.feats+
+ '</b> · 测试 <b>'+D.meta.tests+'</b> 项 · 边界 <b>'+D.meta.bounds+'</b> 条';
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function render(){let a=D[tab];if(kw){const q=kw.toLowerCase();a=a.filter(x=>x.join(' ').toLowerCase().includes(q))}
+ const head=tab==='bi'?['内建','说明']:tab==='feats'?['类别','项目','说明']:
+  tab==='tests'?['测试组','项数']:['边界'];
+ let h='<div class="card"><table><thead><tr>'+head.map(x=>'<th>'+x+'</th>').join('')+
+  '</tr></thead><tbody>'+a.map(r=>'<tr>'+r.map((c,i)=>'<td class="'+(i?'f':'v')+'">'+esc(c)+'</td>').join('')+
+  '</tr>').join('')+'</tbody></table><div class="stats" style="margin-top:8px">共 '+a.length+' 条</div></div>';
+ document.getElementById('list').innerHTML=h}
+document.getElementById('q').oninput=e=>{kw=e.target.value.trim();render()};render();
+</script></body></html>

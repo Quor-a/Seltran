@@ -1,0 +1,34 @@
+// Anbash —— 放进 AOSP 树（如 packages/modules/Anbash/ 或 external/anbash/）编译。
+// 只依赖 Bionic libc，不链接 readline / ncurses / GNU bash。
+// 用法：在 AOSP 根目录  m anbash
+cc_binary {
+    name: "anbash",
+    srcs: [
+        "src/util.c",
+        "src/lexer.c",
+        "src/parser.c",
+        "src/exec.c",
+        "src/builtin.c",
+        "src/lineedit.c",
+        "src/android.c",
+        "src/selapi.c",
+        "src/main.c",
+    ],
+    local_include_dirs: ["include"],
+    cflags: [
+        "-std=c11",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Wno-unused-parameter",
+        "-D_POSIX_C_SOURCE=200809L",
+    ],
+    // Bionic 提供 termios / glob(3) / fnmatch / __system_property_get；
+    // 无需 shared_libs，静态链接 libc 即可。
+    //
+    // 🔴 实测边界（NDK 27 交叉编译验证）：bionic 的 glob(3) 标注 __INTRODUCED_IN(28)，
+    //    在 android-26/27 目标下编译直接报 'glob' undeclared。要支持 minSdk 26
+    //    就得自己写 glob 或放弃 glob 展开，本仓库选择「目标 android-28 + 运行时按
+    //    SDK_INT >= 28 放行」，因为内置 shell 只在 Android 9+ 提供。
+    clang: true,
+}

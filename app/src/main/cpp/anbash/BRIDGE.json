@@ -1,0 +1,568 @@
+{
+  "round": "第 12 轮：完整接线 shell ↔ Seltranshell",
+  "direction": "双向：Anbash 的 selapi 内建直连 query.py；query.py shell 子命令查 Anbash 源码面",
+  "entries": [
+    {
+      "kind": "builtin",
+      "name": "cd",
+      "help": "cd [dir] — 切换工作目录（~ / - 支持）",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 32,
+      "symbol": "bi_cd"
+    },
+    {
+      "kind": "builtin",
+      "name": "pwd",
+      "help": "pwd — 输出当前目录",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 33,
+      "symbol": "bi_pwd"
+    },
+    {
+      "kind": "builtin",
+      "name": "echo",
+      "help": "echo [-n] [-e] [args] — 输出参数",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 34,
+      "symbol": "bi_echo"
+    },
+    {
+      "kind": "builtin",
+      "name": "printf",
+      "help": "printf fmt [args] — 格式化输出（%s %d %%）",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 35,
+      "symbol": "bi_printf"
+    },
+    {
+      "kind": "builtin",
+      "name": "export",
+      "help": "export NAME[=VAL] — 设置导出变量",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 36,
+      "symbol": "bi_export"
+    },
+    {
+      "kind": "builtin",
+      "name": "unset",
+      "help": "unset NAME... — 删除变量",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 37,
+      "symbol": "bi_unset"
+    },
+    {
+      "kind": "builtin",
+      "name": "set",
+      "help": "set [-- args] — 显示变量或设置位置参数",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 38,
+      "symbol": "bi_set"
+    },
+    {
+      "kind": "builtin",
+      "name": "read",
+      "help": "read [-r] NAME... — 读一行到变量",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 39,
+      "symbol": "bi_read"
+    },
+    {
+      "kind": "builtin",
+      "name": "test",
+      "help": "test EXPR — 条件判断",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 40,
+      "symbol": "bi_test"
+    },
+    {
+      "kind": "builtin",
+      "name": "[",
+      "help": "[ EXPR ] — 条件判断",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 41,
+      "symbol": "bi_test"
+    },
+    {
+      "kind": "builtin",
+      "name": "true",
+      "help": "true — 返回 0",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 42,
+      "symbol": "bi_true"
+    },
+    {
+      "kind": "builtin",
+      "name": "false",
+      "help": "false — 返回 1",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 43,
+      "symbol": "bi_false"
+    },
+    {
+      "kind": "builtin",
+      "name": "type",
+      "help": "type NAME — 报告内建/函数/文件",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 44,
+      "symbol": "bi_type"
+    },
+    {
+      "kind": "builtin",
+      "name": "help",
+      "help": "help — 列出内建命令",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 45,
+      "symbol": "bi_help"
+    },
+    {
+      "kind": "builtin",
+      "name": "exit",
+      "help": "exit [n] — 退出 shell",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 46,
+      "symbol": "bi_exit"
+    },
+    {
+      "kind": "builtin",
+      "name": "eval",
+      "help": "eval [args] — 拼接后由本 shell 重新解析执行",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 47,
+      "symbol": "bi_eval"
+    },
+    {
+      "kind": "builtin",
+      "name": "exec",
+      "help": "exec cmd [args] — 用命令替换本进程",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 48,
+      "symbol": "bi_exec"
+    },
+    {
+      "kind": "builtin",
+      "name": "source",
+      "help": "source file — 在当前 shell 读文件执行",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 49,
+      "symbol": "bi_source"
+    },
+    {
+      "kind": "builtin",
+      "name": ".",
+      "help": ". file — 同 source",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 50,
+      "symbol": "bi_source"
+    },
+    {
+      "kind": "builtin",
+      "name": "jobs",
+      "help": "jobs — 列出后台作业",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 51,
+      "symbol": "bi_jobs_wrap"
+    },
+    {
+      "kind": "builtin",
+      "name": "fg",
+      "help": "fg — 把最近作业调回前台",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 52,
+      "symbol": "bi_fg_wrap"
+    },
+    {
+      "kind": "builtin",
+      "name": "bg",
+      "help": "bg — 继续最近作业",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 53,
+      "symbol": "bi_bg_wrap"
+    },
+    {
+      "kind": "builtin",
+      "name": "wait",
+      "help": "wait [pid] — 等待子进程",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 54,
+      "symbol": "bi_wait"
+    },
+    {
+      "kind": "builtin",
+      "name": "umask",
+      "help": "umask [mask] — 显示或设置 umask",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 55,
+      "symbol": "bi_umask"
+    },
+    {
+      "kind": "builtin",
+      "name": "shift",
+      "help": "shift [n] — 移动位置参数",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 56,
+      "symbol": "bi_shift"
+    },
+    {
+      "kind": "builtin",
+      "name": "break",
+      "help": "break [n] — 跳出循环",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 57,
+      "symbol": "bi_break"
+    },
+    {
+      "kind": "builtin",
+      "name": "continue",
+      "help": "continue [n] — 继续下一轮",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 58,
+      "symbol": "bi_continue"
+    },
+    {
+      "kind": "builtin",
+      "name": "return",
+      "help": "return [n] — 从函数返回",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 59,
+      "symbol": "bi_return"
+    },
+    {
+      "kind": "builtin",
+      "name": "history",
+      "help": "history — 显示命令历史",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 60,
+      "symbol": "bi_history"
+    },
+    {
+      "kind": "builtin",
+      "name": "alias",
+      "help": "alias [NAME=VAL] — 定义/列出别名",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 61,
+      "symbol": "bi_alias"
+    },
+    {
+      "kind": "builtin",
+      "name": "unalias",
+      "help": "unalias NAME — 删除别名",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 62,
+      "symbol": "bi_unalias"
+    },
+    {
+      "kind": "builtin",
+      "name": "getprop",
+      "help": "getprop KEY — 安卓系统属性（Android 专有内建）",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 63,
+      "symbol": "bi_getprop"
+    },
+    {
+      "kind": "builtin",
+      "name": "setprop",
+      "help": "setprop KEY VAL — 设置安卓系统属性",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 64,
+      "symbol": "bi_setprop"
+    },
+    {
+      "kind": "builtin",
+      "name": "selapi",
+      "help": "selapi <stats|version|class|member|shell> [args] — 直连 Seltranshell 只读查询 CLI",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 65,
+      "symbol": "bi_selapi"
+    },
+    {
+      "kind": "syntax",
+      "name": "N_LIST",
+      "help": "AST 节点 N_LIST（include/anbash.h 枚举）",
+      "file": "extra/anbash/include/anbash.h",
+      "line": 103,
+      "symbol": "N_LIST"
+    },
+    {
+      "kind": "syntax",
+      "name": "N_ANDOR",
+      "help": "AST 节点 N_ANDOR（include/anbash.h 枚举）",
+      "file": "extra/anbash/include/anbash.h",
+      "line": 103,
+      "symbol": "N_ANDOR"
+    },
+    {
+      "kind": "syntax",
+      "name": "N_PIPE",
+      "help": "AST 节点 N_PIPE（include/anbash.h 枚举）",
+      "file": "extra/anbash/include/anbash.h",
+      "line": 103,
+      "symbol": "N_PIPE"
+    },
+    {
+      "kind": "syntax",
+      "name": "N_CMD",
+      "help": "AST 节点 N_CMD（include/anbash.h 枚举）",
+      "file": "extra/anbash/include/anbash.h",
+      "line": 103,
+      "symbol": "N_CMD"
+    },
+    {
+      "kind": "syntax",
+      "name": "N_IF",
+      "help": "AST 节点 N_IF（include/anbash.h 枚举）",
+      "file": "extra/anbash/include/anbash.h",
+      "line": 103,
+      "symbol": "N_IF"
+    },
+    {
+      "kind": "syntax",
+      "name": "N_FOR",
+      "help": "AST 节点 N_FOR（include/anbash.h 枚举）",
+      "file": "extra/anbash/include/anbash.h",
+      "line": 103,
+      "symbol": "N_FOR"
+    },
+    {
+      "kind": "syntax",
+      "name": "N_WHILE",
+      "help": "AST 节点 N_WHILE（include/anbash.h 枚举）",
+      "file": "extra/anbash/include/anbash.h",
+      "line": 103,
+      "symbol": "N_WHILE"
+    },
+    {
+      "kind": "syntax",
+      "name": "N_CASE",
+      "help": "AST 节点 N_CASE（include/anbash.h 枚举）",
+      "file": "extra/anbash/include/anbash.h",
+      "line": 104,
+      "symbol": "N_CASE"
+    },
+    {
+      "kind": "syntax",
+      "name": "N_FUNC",
+      "help": "AST 节点 N_FUNC（include/anbash.h 枚举）",
+      "file": "extra/anbash/include/anbash.h",
+      "line": 104,
+      "symbol": "N_FUNC"
+    },
+    {
+      "kind": "syntax",
+      "name": "N_GROUP",
+      "help": "AST 节点 N_GROUP（include/anbash.h 枚举）",
+      "file": "extra/anbash/include/anbash.h",
+      "line": 104,
+      "symbol": "N_GROUP"
+    },
+    {
+      "kind": "syntax",
+      "name": "N_SUBSHELL",
+      "help": "AST 节点 N_SUBSHELL（include/anbash.h 枚举）",
+      "file": "extra/anbash/include/anbash.h",
+      "line": 104,
+      "symbol": "N_SUBSHELL"
+    },
+    {
+      "kind": "syntax",
+      "name": "N_ASSIGN",
+      "help": "AST 节点 N_ASSIGN（include/anbash.h 枚举）",
+      "file": "extra/anbash/include/anbash.h",
+      "line": 104,
+      "symbol": "N_ASSIGN"
+    },
+    {
+      "kind": "exec_branch",
+      "name": "N_LIST",
+      "help": "exec.c 执行分支 N_LIST",
+      "file": "extra/anbash/src/exec.c",
+      "line": 289,
+      "symbol": "N_LIST"
+    },
+    {
+      "kind": "exec_branch",
+      "name": "N_ANDOR",
+      "help": "exec.c 执行分支 N_ANDOR",
+      "file": "extra/anbash/src/exec.c",
+      "line": 308,
+      "symbol": "N_ANDOR"
+    },
+    {
+      "kind": "exec_branch",
+      "name": "N_PIPE",
+      "help": "exec.c 执行分支 N_PIPE",
+      "file": "extra/anbash/src/exec.c",
+      "line": 316,
+      "symbol": "N_PIPE"
+    },
+    {
+      "kind": "exec_branch",
+      "name": "N_CMD",
+      "help": "exec.c 执行分支 N_CMD",
+      "file": "extra/anbash/src/exec.c",
+      "line": 317,
+      "symbol": "N_CMD"
+    },
+    {
+      "kind": "exec_branch",
+      "name": "N_ASSIGN",
+      "help": "exec.c 执行分支 N_ASSIGN",
+      "file": "extra/anbash/src/exec.c",
+      "line": 318,
+      "symbol": "N_ASSIGN"
+    },
+    {
+      "kind": "exec_branch",
+      "name": "N_IF",
+      "help": "exec.c 执行分支 N_IF",
+      "file": "extra/anbash/src/exec.c",
+      "line": 319,
+      "symbol": "N_IF"
+    },
+    {
+      "kind": "exec_branch",
+      "name": "N_FOR",
+      "help": "exec.c 执行分支 N_FOR",
+      "file": "extra/anbash/src/exec.c",
+      "line": 331,
+      "symbol": "N_FOR"
+    },
+    {
+      "kind": "exec_branch",
+      "name": "N_WHILE",
+      "help": "exec.c 执行分支 N_WHILE",
+      "file": "extra/anbash/src/exec.c",
+      "line": 351,
+      "symbol": "N_WHILE"
+    },
+    {
+      "kind": "exec_branch",
+      "name": "N_CASE",
+      "help": "exec.c 执行分支 N_CASE",
+      "file": "extra/anbash/src/exec.c",
+      "line": 368,
+      "symbol": "N_CASE"
+    },
+    {
+      "kind": "exec_branch",
+      "name": "N_FUNC",
+      "help": "exec.c 执行分支 N_FUNC",
+      "file": "extra/anbash/src/exec.c",
+      "line": 387,
+      "symbol": "N_FUNC"
+    },
+    {
+      "kind": "exec_branch",
+      "name": "N_GROUP",
+      "help": "exec.c 执行分支 N_GROUP",
+      "file": "extra/anbash/src/exec.c",
+      "line": 394,
+      "symbol": "N_GROUP"
+    },
+    {
+      "kind": "exec_branch",
+      "name": "N_SUBSHELL",
+      "help": "exec.c 执行分支 N_SUBSHELL",
+      "file": "extra/anbash/src/exec.c",
+      "line": 401,
+      "symbol": "N_SUBSHELL"
+    },
+    {
+      "kind": "expand",
+      "name": "$(...)",
+      "help": "$(...) 命令/算术替换整段扫描",
+      "file": "extra/anbash/src/lexer.c",
+      "line": 86,
+      "symbol": "$(...) 命令/算术替换整段扫描"
+    },
+    {
+      "kind": "expand",
+      "name": "${VAR:-w}",
+      "help": "${VAR:-w} / ${VAR:=w}",
+      "file": "extra/anbash/src/lexer.c",
+      "line": 505,
+      "symbol": "${VAR:-w} / ${VAR:=w}"
+    },
+    {
+      "kind": "expand",
+      "name": "${#VAR}",
+      "help": "${#VAR} 取长度",
+      "file": "extra/anbash/src/lexer.c",
+      "line": 401,
+      "symbol": "${#VAR} 取长度"
+    },
+    {
+      "kind": "expand",
+      "name": "算术递归下降求值",
+      "help": "算术递归下降求值",
+      "file": "extra/anbash/src/lexer.c",
+      "line": 345,
+      "symbol": "算术递归下降求值"
+    },
+    {
+      "kind": "expand",
+      "name": "IFS",
+      "help": "IFS 字段拆分只作用于 u 区",
+      "file": "extra/anbash/src/lexer.c",
+      "line": 540,
+      "symbol": "IFS 字段拆分只作用于 u 区"
+    },
+    {
+      "kind": "expand",
+      "name": "glob(3)",
+      "help": "glob(3) 路径名展开",
+      "file": "extra/anbash/src/lexer.c",
+      "line": 561,
+      "symbol": "glob(3) 路径名展开"
+    },
+    {
+      "kind": "expand",
+      "name": "波浪号展开",
+      "help": "波浪号展开",
+      "file": "extra/anbash/src/lexer.c",
+      "line": 591,
+      "symbol": "波浪号展开"
+    },
+    {
+      "kind": "wire",
+      "name": "selapi 内建实现",
+      "help": "接线点：selapi 内建实现",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 463,
+      "symbol": "bi_selapi"
+    },
+    {
+      "kind": "wire",
+      "name": "ROOT 从 /proc/self/exe 推导",
+      "help": "接线点：ROOT 从 /proc/self/exe 推导",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 450,
+      "symbol": "bridge_root"
+    },
+    {
+      "kind": "wire",
+      "name": "fork+wait 保证不替换 shell",
+      "help": "接线点：fork+wait 保证不替换 shell",
+      "file": "extra/anbash/src/builtin.c",
+      "line": 487,
+      "symbol": "bi_selapi"
+    },
+    {
+      "kind": "wire",
+      "name": "query.py 的 shell 子命令",
+      "help": "接线点：query.py 的 shell 子命令",
+      "file": "tools/query.py",
+      "line": 56,
+      "symbol": "query.py:shell"
+    }
+  ],
+  "counts": {
+    "builtin": 34,
+    "syntax": 12,
+    "exec_branch": 12,
+    "expand": 7,
+    "wire": 4
+  },
+  "total": 69,
+  "evidence": "69 条带 file:line，全部回放通过（非注释/非空行）",
+  "boundary": "selapi 调的是只读查询 CLI，不是把用户命令转发给 sh；Anbash 仍自研解析/展开/执行，非兼容层结论不变"
+}

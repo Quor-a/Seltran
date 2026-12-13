@@ -1,0 +1,6 @@
+T1	sdk_public_gap	22	AOSP public 签名里有对应类，Seltran 落点写「无 X 命令/封装」——自身命令面缺口，非系统禁止
+T2	protection_level	34	限制来自 protectionLevel / 签名保护 / AppOps 授权模型
+T3	appops_hidden	5	OPSTR 不在 AppOpsManager 的 SDK 签名里（@hide/源码层常量）
+T4	binder_uid	0	限制来自 Binder.getCallingUid() / gate() / AMS IPC 入口
+T5	platform_behavior	4	Android 版本行为限制（后台启动 / 后台读剪贴板 / 包可见性）
+T6	mainline_outside_base	4	类不在 frameworks/base 五层签名（Mainline / 独立 provider）——索引边界

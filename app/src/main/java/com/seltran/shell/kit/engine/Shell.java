@@ -107,6 +107,8 @@ public class Shell {
         CmdsAccess.register(this);
         CmdsLink.register(this);
         CmdsCapability.register(this);
+        CmdsApi.register(this);
+        CmdsBash.register(this);
         CmdsProbe.register(this);
         CmdsMeta.register(this);
         CmdsUtil.register(this);

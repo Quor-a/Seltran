@@ -1,0 +1,45 @@
+闹钟	android.permission.SCHEDULE_EXACT_ALARM	T1|T2|T3	T1	3	2	android.app.AlarmManager	索引/设置面；无专门闹钟命令
+天气		T2	T2	0	0		无系统级天气 API；索引里只有键名，不能读取天气
+电池		T1	T1	1	3	android.os.BatteryManager	battery / thermal 命令直读 BatteryManager 与 /sys，无需权限
+桌面		T2	T2	2	2	android.app.WallpaperManager	wallpaper 命令 + intent LAUNCHER；壁纸写入是 AppOps 项
+声音与震动	android.permission.VIBRATE	T2	T2	7	11	android.media.AudioManager	audio / vibrate 命令；VIBRATE 是 normal 档
+蓝牙	android.permission.BLUETOOTH_CONNECT	T2|T3|T6	T2	0	0	android.bluetooth.BluetoothAdapter	索引/设置面；无专门蓝牙命令
+开发者选项		T2|T5	T2	8	14	android.provider.Settings	settings/prop 只读观测；受限设置是 AppOps 项
+日期时间		T2	T2	0	0		无系统级写时间能力(signature)；只能 sysprop / date 只读
+系统导航键		T1	T1	2	0	android.view.WindowInsetsController	input key 注入 + settings 只读；无专门导航模式封装
+显示与亮度		T2	T2	4	7	android.view.WindowManager	bright / display / wm 命令；写亮度走 WRITE_SETTINGS(appop)
+锁屏		T1	T1	6	4	android.app.KeyguardManager	power 命令；无 KeyguardManager 解锁能力
+树节点		T2	T2	0	0		无 PreferenceScreen 树遍历；HiddenApiIndex 是扁平 Entry 表
+安卓系统shell		T1	T1	1	2	android.os.Binder	shelluid exec / 终端控制 / 无线调试 ADB 三阶段，本项目主通道
+输入法		T1	T1	1	2	android.view.inputmethod.InputMethodManager	无 InputMethodManager 切换能力；input text 只注入文本
+复制		T1|T2	T1	2	2	android.content.ClipboardManager	clipboard set；写剪贴板无需权限，AppOps 有对应项
+粘贴		T5	T5	2	2	android.content.ClipboardManager	clipboard get；Android 10+ 后台读会拿到空，不是权限被拒
+粘贴板		T2	T2	2	2	android.content.ClipboardManager	clipboard 命令；同「粘贴」，读/写是两条独立 AppOps
+返回		T2	T2	0	0		input key 4 / injectKeyEvent；INJECT_EVENTS(signature)
+点击		T2	T2	0	0		input tap / injectTap；INJECT_EVENTS(signature)
+上下滑		T2	T2	0	0		input swipe / injectSwipe；INJECT_EVENTS(signature)
+设备信息		T3	T3	5	5	android.os.Build	sysinfo / sysprop / pkginfo 只读
+短信	android.permission.READ_SMS	T1|T2	T1	2	2	android.telephony.SmsManager	无 SmsManager 命令，只能 shelluid exec 转发
+电话	android.permission.CALL_PHONE	T1|T2	T1	7	10	android.telephony.TelephonyManager	telephony 只读，无拨号封装
+相机	android.permission.CAMERA	T1|T2	T1	3	4	android.hardware.camera2.CameraManager	无 CameraManager 命令
+麦克风	android.permission.RECORD_AUDIO	T1|T2	T1	7	5	android.media.AudioRecord	无录音封装
+日历	android.permission.READ_CALENDAR	T1|T2	T1	25	2	android.provider.CalendarContract	无 CalendarContract 查询
+照片和视频	android.permission.READ_MEDIA_IMAGES	T2|T6	T2	0	0	android.provider.MediaStore	无 MediaStore 枚举，只能 shelluid exec 转发
+音乐和音频	android.permission.READ_MEDIA_AUDIO	T2	T2	21	2	android.media.MediaPlayer	audio 命令只读系统音量设置
+健康	android.permission.BODY_SENSORS	T1|T2	T1	12	10	android.hardware.Sensor	sensor 命令只列传感器，不读健康数据
+设备动作方向		T1	T1	2	1	android.hardware.SensorManager	sensor 命令直读 SensorManager；普通 App 可用，无需权限
+联系人	android.permission.READ_CONTACTS	T1|T2	T1	75	18	android.provider.ContactsContract	无 ContactsContract 查询
+音频文件	android.permission.READ_MEDIA_AUDIO	T2|T6	T2	0	0	android.provider.MediaStore	无 MediaStore 文件枚举
+通话记录	android.permission.READ_CALL_LOG	T1|T2	T1	3	2	android.provider.CallLog	无 CallLog 查询
+健身运动	android.permission.ACTIVITY_RECOGNITION	T1|T2	T1	12	10	android.hardware.Sensor	无计步/运动识别封装
+apk文件提取包		T1	T1	9	8	android.content.pm.PackageManager	pkginfo 只读 sourceDir；实际提取只能 shelluid exec cp
+读取应用列表	android.permission.QUERY_ALL_PACKAGES	T2|T3|T5	T2	9	8	android.content.pm.PackageManager	pm list / pkginfo，受包可见性限制
+修改系统设置	android.permission.WRITE_SETTINGS	T2	T2	8	14	android.provider.Settings	settings 命令 + appops check 才是真判定
+设备和应用通知	android.permission.POST_NOTIFICATIONS	T2	T2	2	5	android.app.NotificationManager	notify 命令 + NotificationManager
+使用情况访问	android.permission.PACKAGE_USAGE_STATS	T2	T2	1	2	android.app.usage.UsageStatsManager	真正状态要看 AppOpsManager，不是 checkSelfPermission
+所有文件访问	android.permission.MANAGE_EXTERNAL_STORAGE	T2	T2	2	4	android.os.storage.StorageManager	safeRead 白名单读取；全盘要 appops 允许
+WLAN	android.permission.ACCESS_WIFI_STATE	T2|T6	T2	0	0	android.net.wifi.WifiManager	net / iface 只读链路
+悬浮窗	android.permission.SYSTEM_ALERT_WINDOW	T1|T2	T1	4	7	android.view.WindowManager	无 TYPE_APPLICATION_OVERLAY，弹窗只在自己 Activity
+画中画		T1	T1	2	1	android.app.PictureInPictureParams	无 PiP 封装；Activity 未配置 supportsPictureInPicture
+后台弹出界面		T1|T5	T1	14	18	android.app.Activity	无后台启动 Activity 封装；Android 10+ 受限且静默失败
+发生全屏通知	android.permission.USE_FULL_SCREEN_INTENT	T1|T2|T3	T1	31	16	android.app.Notification	notify 只发普通通知，无 fullScreenIntent

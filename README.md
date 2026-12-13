@@ -262,11 +262,38 @@ TerminalScreen (Compose)
   `capability open <项>` 直接跳对应系统设置页。并且严格区分两件事：
   **「设备根本没这个能力」** 与 **「有，但用户还没在设置里打开」** ——
   后者能开、只是没开，说成「系统不给」会让人直接放弃。
+- **`api`：AOSP public API 面查询（第三批接线，把「凭记忆写 API」这件事从根上掐掉）**。
+  索引从 AOSP 五层签名抽出来：**132,572 条唯一 API / 7,016 类 / API 24-36**，
+  每条带层归属（public / system / module-lib / system-server / test）与 API 区间。
+  `api check <名字>` 是判定口径核心 —— **退 0 才算 public 能编译**；
+  只在 system/module-lib 层出现时如实说「能查到名字但 public 编译不到」，
+  这就是「签名层 ≠ 实现层」，不能说成「系统不给」。
+  本项目踩过的实例全部能被它拦住：`Settings.Secure.INPUT_METHOD`（真名 `DEFAULT_INPUT_METHOD`）、
+  `CameraManager.getTorchMode`（全层 0 命中）、`TelephonyManager.getNetworkTypeName`（全层 0 命中）、
+  `ACTION_REQUEST_SCHEDULE_EXACT_ALARM`（在 `Settings` 不在 `AlarmManager`）。
+  另有 `api class` / `api sig` / `api limits` / `api tiers` / `api dir`。
+  索引格式是**前缀压缩**（18 MB → 7 MB），C 与 Kotlin 各自顺序解码，共用同一份文件。
+- **`bash`：Anbash —— 安卓自己的 shell**（原创 C11 实现，92 KB 原生可执行文件）。
+  不依赖 rootfs / proot / busybox，装完即用；`bash -c '<脚本>'` 直接跑。
+  它自己切词、自己建语法树、自己展开、自己 fork/exec，**不转发给 bash/sh/mksh**，
+  不用 `system()`/`popen()`/`wordexp()`。已实现参数修饰 `${V#p}`/`${V%p}`/`${V/p/r}`、
+  `$(...)`、`$((算术))`、glob、`if/for/while/case`、函数、管道、重定向、`set -e/-u`、34 个内建。
+  **未实现如实标注**：`set -x`、`trap`、here-doc `<<`（用 `<<<` 代替）、完整 POSIX 兼容。
+  与终端是两条并行通道：要 `apk add` 那种生态用终端，跑一段 shell 逻辑用 `bash`。
+  🔴 运行时要求 Android 9+：bionic 的 `glob(3)` 是 `__INTRODUCED_IN(28)`，
+  目标 android-26/27 编译直接 `glob undeclared`，硬跑到低版本会 `cannot locate symbol`。
+- **`capability` 之外的判定面**：`api limits [面] [--tier T1..T6]` 把 45 个权限面
+  按六层归因（T1 自身命令面缺口 / T2 protectionLevel / T3 OPSTR 不在 SDK 签名 /
+  T4 binder_uid / T5 平台行为限制 / T6 Mainline 在 base 之外）——
+  「限制太多」到底是哪一层造成的，这里给的是可核对的分层结论，不是印象。
 - **子命令补齐**：`wallpaper set/live/id`（壁纸写入与动态壁纸）、`audio devices/focus/mode/props`
   （音频设备/焦点/模式/底层采样率）、`pkginfo extract`（直接拷 base.apk）、
   `alarm exact`（精确闹钟授权判定 —— 被撤权时 `setExact*` 会**静默降级**，不是报错）、
   `notify channels`（渠道重要性归用户，代码改不动）。
 - 命令总数不在这里写死：用 `list` 看实测值。这类计数一旦抄进文档就会跟代码漂移（本项目踩过）。
+- 索引与 anbash 都是**可重跑的生成物**：`scripts/build-seltranshell-index.py`（索引）、
+  `scripts/build-anbash-android.sh`（原生存壳）、`scripts/check-selapi-parity.sh`
+  （C 与 Java 两端 selapi 逐字节对照）。前两个改了就必须重跑，第三个是漂移的拦网。
 - **服务名解析链**：精确 → 忽略大小写 → 20 组别名（如 `battery` → `batteryproperties`）→ 唯一模糊匹配（并列就不猜）→ 提权通道 `dumpsys` 兜底。
 - **`perm faces`**：45 面 × 23 权限 × 30 OPSTR 的能力面表，落点对齐本 App 的真实命令；声明状态**运行时从 manifest 读**，未声明的直接标 `DENIED(必然)`。
 - **`diag` 只认实测**：写唯一临时键 → 读回比对 → 删除。权限位 GRANTED 但写不进去会显式告警 —— 不拿"有权限"当"能用"。
