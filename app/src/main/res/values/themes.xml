@@ -18,4 +18,15 @@
         <item name="android:backgroundDimEnabled">true</item>
         <item name="android:windowContentOverlay">@null</item>
     </style>
+
+    <!-- 系统 UI 接入面的承载页（解锁 / 画中画）：完全透明、不压暗、不留痕迹。
+         它只是给 public API 一个「看得见的界面」这个前提，本身不该被用户察觉。 -->
+    <style name="Theme.Seltran.Transparent" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
 </resources>

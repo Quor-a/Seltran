@@ -7,7 +7,7 @@ import android.content.Context
  *
  * ## 这个类解决什么
  *
- * 引擎里那 95 条命令全部跑在 App 进程内，身份是本 App 的 uid。`shelluid`
+ * 引擎里全部命令都跑在 App 进程内，身份是本 App 的 uid。`shelluid`
  * 这一族命令要的是 **shell(2000) 身份**，那就必须有一个跑在 zygote 之外的
  * 独立进程 —— 也就是 `com.seltran.server.ServerMain`。
  *

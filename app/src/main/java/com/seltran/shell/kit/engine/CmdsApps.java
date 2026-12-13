@@ -1,10 +1,12 @@
 package com.seltran.shell.kit.engine;
 
+import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.usage.UsageStats;
 import android.app.usage.UsageStatsManager;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 
 import java.util.List;
@@ -316,35 +318,113 @@ public final class CmdsApps {
 
     static class CmdNotify implements Shell.Command {
         public String name() { return "notify"; }
-        public String desc() { return "发一条通知（Android 13+ 需 POST_NOTIFICATIONS）"; }
+        public String desc() { return "发通知（普通 / 全屏）[POST_NOTIFICATIONS]"; }
         public String usage() {
-            return "notify <标题> <内容>\n"
+            return "notify <标题> <内容>          发一条普通通知\n"
+                 + "notify full <标题> <内容>     发**全屏通知**（来电式：直接顶到全屏）\n"
+                 + "notify list                  列出本 App 当前挂着的通知\n"
+                 + "notify cancel <id>           收掉一条\n"
+                 + "notify cancelall             全收\n"
                  + "\n"
-                 + "权限: POST_NOTIFICATIONS（Android 13+ 属 dangerous，需用户授权）\n"
-                 + "      Android 12 及以下无需授权。这是普通 App 能直接用的少数\n"
-                 + "      「操纵系统 UI」能力之一。";
+                 + "权限: POST_NOTIFICATIONS（Android 13+ 属 dangerous，需用户授权）；\n"
+                 + "      Android 12 及以下无需授权。\n"
+                 + "      full 另要 USE_FULL_SCREEN_INTENT（manifest 已声明）—— 但 Android 14+\n"
+                 + "      把它变成**用户可撤销的开关**：设置 › 应用 › 通知 › 全屏通知。\n"
+                 + "      发不出来先看这个开关，别当成 bug。\n"
+                 + "\n"
+                 + "注意: full / list / cancel 这几个词是子命令，标题别用它们开头。\n"
+                 + "      每次发的 id 会打在返回里，要收掉用它。";
         }
 
         public String exec(String[] argv, Shell sh) {
-            String title = Shell.need(argv, 0, usage());
-            String text = Shell.need(argv, 1, usage());
+            String head = Shell.need(argv, 0, usage());
             NotificationManager nm = (NotificationManager) sh.context()
                     .getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return "✘ 拿不到 NotificationManager";
 
-            String chId = "seltran_shell";
-            if (nm.getNotificationChannel(chId) == null) {
-                nm.createNotificationChannel(new NotificationChannel(
-                        chId, "SeltranShell", NotificationManager.IMPORTANCE_DEFAULT));
+            switch (head) {
+                case "list": {
+                    StringBuilder sb = new StringBuilder();
+                    android.service.notification.StatusBarNotification[] arr =
+                            nm.getActiveNotifications();
+                    sb.append("本 App 挂着 ").append(arr.length).append(" 条:\n");
+                    for (android.service.notification.StatusBarNotification s : arr) {
+                        sb.append("  id=").append(s.getId())
+                          .append("  ").append(s.getPostTime())
+                          .append("  ").append(s.getTag() == null ? "-" : s.getTag())
+                          .append('\n');
+                    }
+                    if (arr.length == 0) sb.append("（空）\n");
+                    return sb.toString();
+                }
+                case "cancel": {
+                    int id = Shell.needInt(argv, 1, usage());
+                    nm.cancel(id);
+                    return "✔ 已收掉 id=" + id;
+                }
+                case "cancelall":
+                    nm.cancelAll();
+                    return "✔ 本 App 的通知已全部收掉";
+                default:
+                    break;
             }
-            android.app.Notification n =
-                    new android.app.Notification.Builder(sh.context(), chId)
-                            .setContentTitle(title)
-                            .setContentText(text)
-                            .setSmallIcon(android.R.drawable.ic_dialog_info)
-                            .build();
-            nm.notify((int) System.currentTimeMillis(), n);
-            return "✔ 通知已发出";
+
+            boolean full = head.equals("full");
+            int titleIdx = full ? 1 : 0;
+            String title = Shell.need(argv, titleIdx, usage());
+            StringBuilder body = new StringBuilder();
+            for (int i = titleIdx + 1; i < argv.length; i++) {
+                if (body.length() > 0) body.append(' ');
+                body.append(argv[i]);
+            }
+            String text = body.toString();
+
+            Notification.Builder nb;
+            if (full) {
+                // 全屏通知要足够高的重要性才会顶到全屏，复用普通通道是不够的
+                String chId = "seltran_shell_full";
+                if (nm.getNotificationChannel(chId) == null) {
+                    NotificationChannel ch = new NotificationChannel(chId, "SeltranShell 全屏",
+                            NotificationManager.IMPORTANCE_HIGH);
+                    ch.setBypassDnd(true);
+                    nm.createNotificationChannel(ch);
+                }
+                nb = new Notification.Builder(sh.context(), chId)
+                        .setCategory(Notification.CATEGORY_CALL)
+                        .setPriority(Notification.PRIORITY_MAX);
+
+                // 系统要求全屏通知必须带一个 PendingIntent：真到全屏时显示的就是它。
+                // 走本 App 主界面 —— 不伪造别的应用的界面。
+                android.app.PendingIntent pi = android.app.PendingIntent.getActivity(
+                        sh.context(), 0,
+                        new Intent(sh.context(), com.seltran.MainActivity.class),
+                        android.app.PendingIntent.FLAG_IMMUTABLE
+                                | android.app.PendingIntent.FLAG_UPDATE_CURRENT);
+                nb.setFullScreenIntent(pi, true);
+            } else {
+                String chId = "seltran_shell";
+                if (nm.getNotificationChannel(chId) == null) {
+                    nm.createNotificationChannel(new NotificationChannel(
+                            chId, "SeltranShell", NotificationManager.IMPORTANCE_DEFAULT));
+                }
+                nb = new Notification.Builder(sh.context(), chId);
+            }
+
+            android.app.Notification n = nb
+                    .setContentTitle(title)
+                    .setContentText(text)
+                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setAutoCancel(!full)
+                    .build();
+            int id = (int) (System.currentTimeMillis() & 0x7FFFFFFF);
+            nm.notify(id, n);
+            return (full ? "✔ 全屏通知已发出" : "✔ 通知已发出") + "   id=" + id + "\n"
+                 + (full
+                    ? "  屏幕会亮起并顶出本 App 的全屏界面（来电那种）。\n"
+                      + "  Android 14+ 要用户在设置里放开「全屏通知」才能真的顶出来，\n"
+                      + "  没顶出来就退化成一条普通高优先级通知 —— 不是没发出去。\n"
+                      + "  收掉: notify cancel " + id
+                    : "  收掉: notify cancel " + id);
         }
     }
 

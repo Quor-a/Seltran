@@ -104,6 +104,7 @@ public class Shell {
         CmdsApps.register(this);
         CmdsDevice.register(this);
         CmdsSystem.register(this);
+        CmdsAccess.register(this);
         CmdsProbe.register(this);
         CmdsMeta.register(this);
         CmdsUtil.register(this);
@@ -534,6 +535,27 @@ public class Shell {
     /** 两列对齐输出 */
     public static String kv(String key, Object value) {
         return String.format("%-26s %s%n", key, String.valueOf(value));
+    }
+
+    /**
+     * 按**显示宽度**补齐：汉字/全角标点占两格，ASCII 占一格。
+     *
+     * 为什么不直接 String.format("%-16s")：那按 char 数补，中文列会整体左偏，
+     * 手机上看着像没对齐的表。超宽不截断（宁可错位也不丢信息）。
+     *
+     * 🔴 这是全引擎唯一的实现。以前 `perm faces` 里另抄了一份私有的，两份已经
+     * 各改各的（一份加了超宽判断、另一份没有）—— 同一份事实写两遍必漂移。
+     * 谁要对齐列都走这里，别再复制。
+     */
+    public static String padW(String s, int width) {
+        int w = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            w += (c >= 0x1100 && c <= 0xFF60) ? 2 : 1;
+        }
+        StringBuilder sb = new StringBuilder(s);
+        for (int i = w; i < width; i++) sb.append(' ');
+        return sb.toString();
     }
 
     /** 生成 help 文本 */

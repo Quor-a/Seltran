@@ -591,6 +591,34 @@
         </activity>
 
         <!--
+          系统 UI 接入面的两个承载页（对应 `keyguard dismiss` / `pip` 命令）。
+          这里补的是 perm faces 里「无 KeyguardManager 解锁能力」「无 PiP 封装」
+          这两个 T1 缺口：类在 public SDK 里，只差一个**看得见的界面**作前提。
+
+          两个都不导出、不进最近任务、透明主题 —— 用户不该察觉它们存在。
+        -->
+        <activity
+            android:name=".sysui.KeyguardUnlockActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:theme="@style/Theme.Seltran.Transparent" />
+
+        <!-- 画中画：必须声明 supportsPictureInPicture，否则 enterPictureInPictureMode 必败。
+             configChanges 要含 screenSize|smallestScreenSize，否则进/出 PiP 会重建 Activity。 -->
+        <activity
+            android:name=".sysui.PipActivity"
+            android:exported="false"
+            android:supportsPictureInPicture="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:taskAffinity=""
+            android:theme="@style/Theme.Seltran.Transparent" />
+
+        <!--
           Shower 后台虚拟屏的 Binder 握手入口（原样取自 上游 `ShowerBinderReceiver`）。
           服务端是独立 app_process 进程，不注册系统服务，而是把 IShowerService 的 Binder
           用广播回传。

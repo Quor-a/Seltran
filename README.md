@@ -3,9 +3,9 @@
 > 一个住在 Android 设备里的 AI 助手：原生 Kotlin / Jetpack Compose 写成的对话客户端，
 > 把模型、终端、系统 shell、内置浏览器、脚本引擎与设备事件全部接进同一套工具调用循环。
 
-**当前版本 v1.0.0**（versionCode 84） · 包名 `com.seltran` · minSdk 26 / targetSdk 34 · ABI `arm64-v8a` · release 签名 `CN=Seltran`
+**当前版本 v1.0.1**（versionCode 85） · 包名 `com.seltran` · minSdk 26 / targetSdk 34 · ABI `arm64-v8a` · release 签名 `CN=Seltran`
 
-[![Release](https://img.shields.io/badge/release-v1.0.0-8a6a4f)](../../releases/latest)
+[![Release](https://img.shields.io/badge/release-v1.0.1-8a6a4f)](../../releases/latest)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-2f6f4f)](LICENSE)
 [![Compose](https://img.shields.io/badge/UI-Jetpack%20Compose-4285f4)](https://developer.android.com/jetpack/compose)
 [![Kotlin](https://img.shields.io/badge/Kotlin-1.9-7f52ff)](https://kotlinlang.org)
@@ -69,7 +69,7 @@ Seltran 不是一个"套 WebView 的聊天壳"。它是一个**本地优先**（
 
 ## 二、安装与升级
 
-- **下载**：见 [Releases](../../releases/latest)。APK 文件名带版本与主题，例如 `Seltran-1.0.0.apk`。
+- **下载**：见 [Releases](../../releases/latest)。APK 文件名带版本与主题，例如 `Seltran-1.0.1.apk`。
 - **覆盖升级**：release 签名固定为 `CN=Seltran`（SHA-256 `063b982f…19c7`），**可以直接覆盖安装**，不丢数据、不需要卸载。
 - **构建指纹**：包内 `BuildConfig.BUILD_STAMP` 形如 `build-<时间戳> commit-<短哈希>`，与仓库 commit 一一对应 —— GPL 分发义务里的"对应源码"就靠它核对。
 - **应用内更新检测**（v1.0.0 起）：「设置 › 关于 Seltran › 检查更新」直接查 GitHub Releases 公开接口，有新版可下载并校验后交给系统安装器。详见 [3.16](#316-应用内更新检测)。
@@ -239,6 +239,13 @@ TerminalScreen (Compose)
 进程内直调 Binder / AIDL 的 shell —— 回答"这台机器现在到底是什么状态"；要真去改系统，用 `exec` 借提权通道跑真实命令。
 
 - **命令族**：`sysprop` `settings` `service` `dumpsys` `binder` `pm` `am` `appops` `provider` `intent` `reflect` `hidden` `svcdeep` `diag` `propwatch` `watch` `death` `iface` `reach` `shelluid` `ssaid` `solib` `sig` `parcel` `keys` `find` `grep` …（`help` 看全部）。
+- **接入面命令族**（public SDK 里本来就有、只是没人接进工具循环的那一层）：
+  `content`（联系人/日历/通话记录/短信/媒体，11 个内容别名）、`camera`（列表/特性/手电筒）、
+  `keyguard`（锁屏状态 + 解锁）、`pip`（画中画）、`alarm`（下个闹钟/建闹钟/倒计时）、`ime`（输入法列表与切换）、
+  `sms`（发短信/算条数）、`tel`（拨号/电话状态）、`bt`（蓝牙状态/已配对/改名）、`mic`（录音出 WAV）、
+  `overlay`（悬浮窗）、`notify full`（全屏通知）、`sensor read/steps`（传感器读数/计步）。
+  这一层的结论：「**限制太多**」的大头不在 Android 不给，而在接入面没接 —— 权限早就在 manifest 里声明了。
+  调用被拒一律如实说缺哪个权限，不把「用户没授权」说成「系统不给」。
 - **服务名解析链**：精确 → 忽略大小写 → 20 组别名（如 `battery` → `batteryproperties`）→ 唯一模糊匹配（并列就不猜）→ 提权通道 `dumpsys` 兜底。
 - **`perm faces`**：45 面 × 23 权限 × 30 OPSTR 的能力面表，落点对齐本 App 的真实命令；声明状态**运行时从 manifest 读**，未声明的直接标 `DENIED(必然)`。
 - **`diag` 只认实测**：写唯一临时键 → 读回比对 → 删除。权限位 GRANTED 但写不进去会显式告警 —— 不拿"有权限"当"能用"。
@@ -610,4 +617,4 @@ Seltran 申请的权限很宽，但**每一条都对应一个具体功能，且�
 
 ---
 
-<sub>最近更新：2026-12-09 · v1.0.0 · 发布说明见 [docs/releases/](docs/releases/)</sub>
+<sub>最近更新：2026-12-14 · v1.0.1 · 发布说明见 [docs/releases/](docs/releases/)</sub>

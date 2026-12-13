@@ -7,17 +7,27 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.os.BatteryManager;
 import android.os.Debug;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Process;
 import android.os.StatFs;
 import android.util.DisplayMetrics;
 
 import java.io.BufferedReader;
 import java.io.FileReader;
+import java.lang.reflect.Field;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 探测类命令组：只读地观察整机状态。
@@ -368,8 +378,8 @@ public final class CmdsProbe {
                 } catch (PackageManager.NameNotFoundException ignored) { }
                 StringBuilder sb = new StringBuilder();
                 // 中文占两格，%-16s 按字符数补空格会让整列错位 —— 一律走 padW。
-                sb.append(padW("能力面", 14)).append(padW("声明", 8))
-                  .append(padW("自检", 13)).append(padW("权限", 45))
+                sb.append(Shell.padW("能力面", 14)).append(Shell.padW("声明", 8))
+                  .append(Shell.padW("自检", 13)).append(Shell.padW("权限", 45))
                   .append("AppOps OPSTR").append('\n');
                 int nd = 0, nu = 0;
                 for (String[] r : PermissionFaces.FACES) {
@@ -398,9 +408,9 @@ public final class CmdsProbe {
                                 == PackageManager.PERMISSION_GRANTED
                                 ? "GRANTED" : "DENIED";
                     }
-                    sb.append(padW(face, 14)).append(padW(state, 8))
-                      .append(padW(selfCheck, 13))
-                      .append(padW(perm.isEmpty() ? "（无系统权限）" : perm, 45))
+                    sb.append(Shell.padW(face, 14)).append(Shell.padW(state, 8))
+                      .append(Shell.padW(selfCheck, 13))
+                      .append(Shell.padW(perm.isEmpty() ? "（无系统权限）" : perm, 45))
                       .append(op.isEmpty() ? "—" : op).append('\n');
                 }
                 sb.insert(0, String.format(
@@ -415,22 +425,6 @@ public final class CmdsProbe {
             throw new Shell.CmdException("未知子命令: " + sub);
         }
 
-        /**
-         * 按**显示宽度**补齐：汉字/全角标点占两格，ASCII 占一格。
-         *
-         * 为什么不直接 String.format("%-16s")：那按 char 数补，中文列会整体
-         * 左偏，手机上看着像没对齐的表。超宽不截断（宁可错位也不丢信息）。
-         */
-        private static String padW(String s, int width) {
-            int w = 0;
-            for (int i = 0; i < s.length(); i++) {
-                char c = s.charAt(i);
-                w += (c >= 0x1100 && c <= 0xFF60) ? 2 : 1;
-            }
-            StringBuilder sb = new StringBuilder(s);
-            for (int i = w; i < width; i++) sb.append(' ');
-            return sb.toString();
-        }
 
         /** 真查 protectionLevel，而不是靠权限名猜档位。 */
         private static String protectionOf(PackageManager pm, String p) {
@@ -497,19 +491,55 @@ public final class CmdsProbe {
 
     static class CmdSensor implements Shell.Command {
         public String name() { return "sensor"; }
-        public String desc() { return "列出设备上的传感器"; }
+        public String desc() { return "传感器：列表 / 类型常量 / 实时读数 / 今日步数"; }
         public String usage() {
-            return "sensor list     列出全部传感器\n"
+            return "sensor list                         列出全部传感器\n"
+                 + "sensor types                        类型常量对照（反射读 Sensor.TYPE_*，不手抄）\n"
+                 + "sensor read <类型|名称> [条数] [间隔ms]   实时读传感器值\n"
+                 + "sensor steps                        计步器累计步数\n"
                  + "\n"
-                 + "权限: 列传感器无需权限。\n"
-                 + "      但注册监听受 Android 12+ 的传感器隐私开关限制，\n"
-                 + "      且高采样率需要 HIGH_SAMPLING_RATE_SENSORS 权限。";
+                 + "例:\n"
+                 + "  sensor read 5            读光线（TYPE_LIGHT=5）\n"
+                 + "  sensor read 心率 5 500   读 5 条心率，每 500ms 一条\n"
+                 + "  sensor read steps        读计步\n"
+                 + "\n"
+                 + "权限: 列表/类型/计步/加速度/光线这类**无需权限**。\n"
+                 + "      心率、体温这类身体数据要 BODY_SENSORS(dangerous)，manifest 已声明。\n"
+                 + "      运动识别（走路/跑步）要 ACTIVITY_RECOGNITION(dangerous)。\n"
+                 + "      另：Android 12+ 有传感器隐私总开关，关了会读到静止/零值，不是读失败。\n"
+                 + "\n"
+                 + "边界: 计步是**开机以来的累计值**（Sensor.TYPE_STEP_COUNTER 的定义），\n"
+                 + "      不是「今天走的」。要当天步数得自己记基准点，这里不做假。\n"
+                 + "      TYPE_STEP_DETECTOR 每走一步报一次，也在这里能读到。";
         }
 
         public String exec(String[] argv, Shell sh) {
+            String sub = Shell.need(argv, 0, usage());
             SensorManager sm = (SensorManager) sh.context()
                     .getSystemService(Context.SENSOR_SERVICE);
             if (sm == null) return "✘ 拿不到 SensorManager";
+            switch (sub) {
+                case "list": return list(sm);
+                case "types": return types();
+                case "steps": return read(sh, String.valueOf(Sensor.TYPE_STEP_COUNTER),
+                        2, 500);
+                case "read": {
+                    String key = Shell.need(argv, 1, usage());
+                    if (key.equalsIgnoreCase("steps")) {
+                        key = String.valueOf(Sensor.TYPE_STEP_COUNTER);
+                    }
+                    int count = argv.length > 2 ? Shell.needInt(argv, 2, usage()) : 3;
+                    int interval = argv.length > 3 ? Shell.needInt(argv, 3, usage()) : 200;
+                    count = Math.max(1, Math.min(50, count));
+                    interval = Math.max(20, Math.min(5000, interval));
+                    return read(sh, key, count, interval);
+                }
+                default:
+                    throw new Shell.CmdException("未知子命令: " + sub);
+            }
+        }
+
+        private static String list(SensorManager sm) {
             List<Sensor> ss = sm.getSensorList(Sensor.TYPE_ALL);
             StringBuilder sb = new StringBuilder("共 " + ss.size() + " 个传感器:\n");
             sb.append(String.format("%-32s %-10s %-10s %s%n",
@@ -520,6 +550,130 @@ public final class CmdsProbe {
                 sb.append(String.format("%-32s %-10d %-10s %s%n",
                         name, s.getType(), s.getVendor(), s.getMaximumRange()));
             }
+            return sb.toString();
+        }
+
+        /**
+         * 类型常量直接反射 `Sensor.TYPE_*`。
+         *
+         * 不手抄一份常量表：抄了就会和 SDK 漂移（新版本加常量、旧表不知道），
+         * 而且没法自证「没编造」。和 `appops list` 是同一个思路。
+         */
+        private static String types() {
+            StringBuilder sb = new StringBuilder("Sensor.TYPE_* 常量:\n");
+            int n = 0;
+            for (Field f : Sensor.class.getFields()) {
+                if (!f.getName().startsWith("TYPE_")) continue;
+                try {
+                    sb.append(String.format(Locale.ROOT, "  %-34s %s%n",
+                            f.getName().substring(5), f.getInt(null)));
+                    n++;
+                } catch (Throwable ignored) { }
+            }
+            return "共 " + n + " 个（直接读自 SDK，未手抄）:\n" + sb
+                 + "\n用法: sensor read <上面的数字或名称>";
+        }
+
+        private static String read(Shell sh, String key, int count, int intervalMs) {
+            SensorManager sm = (SensorManager) sh.context()
+                    .getSystemService(Context.SENSOR_SERVICE);
+            if (sm == null) return "✘ 拿不到 SensorManager";
+            Sensor target = find(sm, key);
+            if (target == null) {
+                return "✘ 找不到传感器: " + key + "\n"
+                     + "  跑 sensor list 看全部，或 sensor types 看类型常量。";
+            }
+
+            HandlerThread ht = new HandlerThread("sensor-read");
+            ht.start();
+            Handler h = new Handler(ht.getLooper());
+            List<String> rows = Collections.synchronizedList(new ArrayList<String>());
+            final CountDownLatch latch = new CountDownLatch(count);
+            SensorEventListener l = new SensorEventListener() {
+                public void onSensorChanged(SensorEvent e) {
+                    if (rows.size() >= count) return;
+                    rows.add(fmt(e));
+                    latch.countDown();
+                }
+                public void onAccuracyChanged(Sensor sensor, int accuracy) { }
+            };
+
+            int periodUs = Math.max(intervalMs, 20) * 1000;
+            boolean ok;
+            try {
+                ok = sm.registerListener(l, target, periodUs, 0, h);
+            } catch (SecurityException se) {
+                ht.quitSafely();
+                return "✘ 未授权，注册监听被拒：" + se.getMessage() + "\n"
+                     + "  这类身体/运动数据要 BODY_SENSORS 或 ACTIVITY_RECOGNITION，\n"
+                     + "  manifest 已声明，是用户还没授权 —— 先跑 perm faces 看对应面。";
+            } catch (Throwable t) {
+                ht.quitSafely();
+                return "✘ 注册监听失败: " + t;
+            }
+            if (!ok) {
+                ht.quitSafely();
+                return "✘ 系统拒绝注册这个传感器的监听。\n"
+                     + "  常见原因：Android 12+ 传感器隐私开关被关，或这个传感器是单次触发型（如 significant_motion）。";
+            }
+
+            long timeout = Math.max(2500, count * (long) intervalMs + 2500);
+            boolean gotAll;
+            try {
+                gotAll = latch.await(timeout, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ie) {
+                gotAll = false;
+            }
+            sm.unregisterListener(l);
+            ht.quitSafely();
+
+            StringBuilder sb = new StringBuilder();
+            sb.append("传感器: ").append(target.getName())
+              .append("  type=").append(target.getType())
+              .append("  采集 ").append(rows.size()).append('/').append(count)
+              .append(gotAll ? " 条\n" : " 条（到时未收满）\n");
+            if (rows.isEmpty()) {
+                sb.append("  ⚠ 一条都没收到。\n")
+                  .append("    可能：① 传感器隐私开关关了（Android 12+）② 设备静止，阈值型传感器不报\n")
+                  .append("    ③ 该传感器是「事件型」（发生才报一次，不是连续采样）。\n")
+                  .append("    这不是权限问题 —— 权限被拒会在注册时就抛 SecurityException。");
+                return sb.toString();
+            }
+            sb.append(String.format("%-6s %-8s %s%n", "序", "值[0]", "全部值"));
+            int i = 1;
+            for (String r : rows) {
+                sb.append(String.format("%-6d %s%n", i++, r));
+            }
+            return sb.toString();
+        }
+
+        /** 按类型数字或名字模糊找一个传感器。 */
+        private static Sensor find(SensorManager sm, String key) {
+            try {
+                int type = Integer.parseInt(key.trim());
+                return sm.getDefaultSensor(type);
+            } catch (NumberFormatException ignored) { }
+            List<Sensor> all = sm.getSensorList(Sensor.TYPE_ALL);
+            String k = key.toLowerCase(Locale.ROOT);
+            for (Sensor s : all) {
+                String n = s.getName().toLowerCase(Locale.ROOT);
+                if (n.equals(k)) return s;
+            }
+            for (Sensor s : all) {
+                String n = s.getName().toLowerCase(Locale.ROOT);
+                if (n.contains(k)) return s;
+            }
+            return null;
+        }
+
+        private static String fmt(SensorEvent e) {
+            StringBuilder sb = new StringBuilder(String.format(Locale.ROOT,
+                    "%-8.3f", e.values.length > 0 ? e.values[0] : 0f));
+            for (int i = 1; i < e.values.length && i < 4; i++) {
+                sb.append(String.format(Locale.ROOT, " %-8.3f", e.values[i]));
+            }
+            if (e.values.length > 4) sb.append(" …(共 ").append(e.values.length).append(" 路)");
+            sb.append("  t=").append(e.timestamp);
             return sb.toString();
         }
     }
