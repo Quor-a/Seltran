@@ -670,13 +670,19 @@ public final class CmdsAccess {
             return "alarm next                  下一个闹钟何时响\n"
                  + "alarm add <时> <分> [标签] [skipui]   建闹钟（跳系统闹钟 App）\n"
                  + "alarm timer <分钟> [标签]            建倒计时\n"
+                 + "alarm exact                 精确闹钟授权状态 + 一句话结论\n"
                  + "\n"
                  + "权限: add/timer 需 com.android.alarm.permission.SET_ALARM（normal，已声明）。\n"
                  + "      带 skipui 时系统闹钟 App 不弹编辑页，直接建好。\n"
                  + "      next 只读，无需任何权限。\n"
                  + "\n"
+                 + "⚠ Android 12+ 必看: SCHEDULE_EXACT_ALARM 是**可撤销**的授权。\n"
+                 + "  用户在「闹钟和提醒」里一关，AlarmManager.setExact* 静默退化成不精确，\n"
+                 + "  **不抛异常**。所以排精确任务前先跑 alarm exact 确认。\n"
+                 + "  这也解释了一类常见误判:「定时没到点响」很多时候不是权限被拒，是被降级。\n"
+                 + "\n"
                  + "边界: 系统**没有**「列出全部闹钟」的公开 API（getAlarmClock 只给下一次），\n"
-                 + "      所以这里不做假列表。要精确闹钟（到点必响）另说：那要 SCHEDULE_EXACT_ALARM。";
+                 + "      所以这里不做假列表。";
         }
 
         public String exec(String[] argv, Shell sh) {
@@ -685,6 +691,29 @@ public final class CmdsAccess {
                     .getSystemService(Context.ALARM_SERVICE);
             if (am == null) return "✘ 拿不到 AlarmManager";
             switch (sub) {
+                case "exact": {
+                    StringBuilder sb = new StringBuilder();
+                    boolean okE;
+                    if (Build.VERSION.SDK_INT < 31) {
+                        okE = true;
+                        sb.append(Shell.kv("精确闹钟", "无需授权（API " + Build.VERSION.SDK_INT
+                                + " < 31，本机不限制）"));
+                    } else {
+                        try {
+                            okE = am.canScheduleExactAlarms();
+                        } catch (Throwable tt) {
+                            return "✘ 查不了精确闹钟授权: " + tt;
+                        }
+                        sb.append(Shell.kv("精确闹钟授权", okE ? "已允许" : "未允许（被撤销或从未开）"));
+                    }
+                    sb.append(Shell.kv("manifest 声明", "SCHEDULE_EXACT_ALARM 已声明"));
+                    sb.append("\n结论: ").append(okE
+                            ? "setExact / setExactAndAllowWhileIdle 能按准点触发。\n"
+                            : "排精确时间会被系统**静默降级**成不精确 —— 不抛异常、只是晚到。\n"
+                              + "  开法: capability open exactalarm\n"
+                              + "  或手动: 设置 → 应用 → 特殊权限 → 闹钟和提醒\n");
+                    return sb.toString();
+                }
                 case "next": {
                     AlarmManager.AlarmClockInfo info = am.getNextAlarmClock();
                     if (info == null) return "没有排定的闹钟。";

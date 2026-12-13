@@ -1,9 +1,16 @@
 package com.seltran.shell.kit.engine;
 
+import android.Manifest;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.media.AudioAttributes;
+import android.media.AudioDeviceInfo;
+import android.media.AudioFocusRequest;
 import android.media.AudioManager;
+import android.os.Build;
 import android.os.PowerManager;
 import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
@@ -12,6 +19,7 @@ import com.seltran.shell.kit.HiddenApi;
 import com.seltran.shell.kit.SysServices;
 
 import java.util.List;
+import java.util.Locale;
 
 /**
  * 设备与硬件命令组。
@@ -29,6 +37,15 @@ public final class CmdsDevice {
         sh.register(new CmdWallpaper());
         sh.register(new CmdAudio());
         sh.register(new CmdStorage());
+    }
+
+    /** 运行时授权状态。只看「实际给了没」，不看 manifest 声明过没 —— 后者是 perm self 的事。 */
+    private static boolean granted(Context c, String perm) {
+        try {
+            return c.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     // ==================================================================
@@ -168,13 +185,19 @@ public final class CmdsDevice {
 
     static class CmdWallpaper implements Shell.Command {
         public String name() { return "wallpaper"; }
-        public String desc() { return "壁纸信息查询"; }
+        public String desc() { return "壁纸：信息 / ID / 设置 / 动态壁纸"; }
         public String usage() {
-            return "wallpaper info        壁纸尺寸提示与是否支持\n"
-                 + "wallpaper id          当前壁纸 ID\n"
+            return "wallpaper info        壁纸尺寸提示、是否支持、是否允许设置\n"
+                 + "wallpaper id          当前壁纸 ID（system / lock / both）\n"
+                 + "wallpaper set <文件> [system|lock|both]   把图片设为壁纸\n"
+                 + "wallpaper live        打开动态壁纸选择器\n"
                  + "\n"
-                 + "权限: 读信息基本开放；设置壁纸需要 SET_WALLPAPER(normal)\n"
-                 + "      读取壁纸图像需要 READ_EXTERNAL_STORAGE";
+                 + "权限: info/id 基本开放；set 需 SET_WALLPAPER(normal，已声明)。\n"
+                 + "      Android 7+ 还有「setWallpaper 是否被设备策略允许」这一层\n"
+                 + "      (isSetWallpaperAllowed)，被策略关了会 SecurityException。\n"
+                 + "\n"
+                 + "注: 桌面面在 perm faces 里的落点原来只写「wallpaper 命令 + 壁纸写入是\n"
+                 + "    AppOps 项」。读 ID / 写壁纸 / 动态壁纸三条现在都接上了。";
         }
 
         public String exec(String[] argv, Shell sh) {
@@ -185,15 +208,87 @@ public final class CmdsDevice {
                 case "info": {
                     StringBuilder sb = new StringBuilder();
                     sb.append(Shell.kv("是否支持壁纸", wm.isWallpaperSupported()));
+                    sb.append(Shell.kv("是否允许设置", wm.isSetWallpaperAllowed()));
                     sb.append(Shell.kv("宽度提示", wm.getDesiredMinimumWidth()));
                     sb.append(Shell.kv("高度提示", wm.getDesiredMinimumHeight()));
+                    sb.append(Shell.kv("SET_WALLPAPER", granted(sh.context(), Manifest.permission.SET_WALLPAPER)
+                            ? "已声明并授予" : "未声明/未授予"));
                     return sb.toString();
                 }
-                case "id":
-                    return String.valueOf(wm.getWallpaperId(
-                            android.app.WallpaperManager.FLAG_SYSTEM));
+                case "id": {
+                    String which = argv.length > 1 ? argv[1] : "system";
+                    int flag = wmFlag(which);
+                    StringBuilder sb = new StringBuilder();
+                    try {
+                        if ((flag & android.app.WallpaperManager.FLAG_SYSTEM) != 0) {
+                            sb.append(Shell.kv("system 壁纸 ID", wm.getWallpaperId(
+                                    android.app.WallpaperManager.FLAG_SYSTEM)));
+                        }
+                        if ((flag & android.app.WallpaperManager.FLAG_LOCK) != 0) {
+                            sb.append(Shell.kv("lock 壁纸 ID", wm.getWallpaperId(
+                                    android.app.WallpaperManager.FLAG_LOCK)));
+                        }
+                    } catch (Throwable t) {
+                        return "✘ 读壁纸 ID 失败: " + t;
+                    }
+                    sb.append("\nID 是系统内部的版本号，壁纸一换就变 —— 可以用它判断「换没换」。\n");
+                    return sb.toString();
+                }
+                case "set": {
+                    String path = Shell.need(argv, 1, usage());
+                    String which = argv.length > 2 ? argv[2] : "system";
+                    int flag = wmFlag(which);
+                    java.io.File f = new java.io.File(path);
+                    if (!f.exists()) {
+                        return "✘ 文件不存在: " + path + "\n"
+                             + "  相对路径是相对**引擎进程**的 cwd，建议写绝对路径";
+                    }
+                    if (!f.canRead()) {
+                        return "✘ 文件读不了（权限）: " + path + "\n"
+                             + "  共享存储里的文件可能受分区存储限制，先 cp 到本 App 私有目录";
+                    }
+                    java.io.InputStream in = null;
+                    try {
+                        in = new java.io.FileInputStream(f);
+                        int id = wm.setStream(in, null, true, flag);
+                        return "✔ 壁纸已设置 → " + which + "（新 ID " + id + "）\n"
+                             + "  源: " + path + "（" + f.length() + " 字节）";
+                    } catch (SecurityException se) {
+                        return "✘ 设置壁纸被拒（SecurityException）: " + se.getMessage()
+                             + "\n  可能原因: 设备策略禁止改壁纸 / SET_WALLPAPER 没声明"
+                             + "\n  可跳到系统壁纸设置手动设: intent start android.intent.action.SET_WALLPAPER";
+                    } catch (Throwable t) {
+                        return "✘ 设置壁纸失败: " + t;
+                    } finally {
+                        if (in != null) {
+                            try { in.close(); } catch (Throwable ignored) { }
+                        }
+                    }
+                }
+                case "live": {
+                    Intent it = new Intent(android.app.WallpaperManager.ACTION_LIVE_WALLPAPER_CHOOSER)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    try {
+                        sh.context().startActivity(it);
+                    } catch (Throwable t) {
+                        return "✘ 打不开动态壁纸选择器: " + t + "\n"
+                             + "  部分 ROM 没有独立选择器，改跳桌面设置";
+                    }
+                    return "✔ 已打开动态壁纸选择器（选择器由系统提供，本命令不代选）";
+                }
                 default:
-                    throw new Shell.CmdException("未知子命令: " + sub);
+                    throw new Shell.CmdException("未知子命令: " + sub + "\n" + usage());
+            }
+        }
+
+        private static int wmFlag(String which) {
+            switch (which.toLowerCase(Locale.ROOT)) {
+                case "system": case "home": return android.app.WallpaperManager.FLAG_SYSTEM;
+                case "lock":               return android.app.WallpaperManager.FLAG_LOCK;
+                case "both": case "all":   return android.app.WallpaperManager.FLAG_SYSTEM
+                                                 | android.app.WallpaperManager.FLAG_LOCK;
+                default:
+                    throw new Shell.CmdException("位置只能是 system / lock / both，收到: " + which);
             }
         }
     }
@@ -204,17 +299,25 @@ public final class CmdsDevice {
 
     static class CmdAudio implements Shell.Command {
         public String name() { return "audio"; }
-        public String desc() { return "音量与铃声模式（MODIFY_AUDIO_SETTINGS，普通 App 可用）"; }
+        public String desc() { return "音量 / 铃声模式 / 音频设备 / 焦点 / 模式（MODIFY_AUDIO_SETTINGS）"; }
         public String usage() {
             return "audio vol <流> [值]         读写音量，不给值就是读\n"
                  + "audio vol <流> max          该流最大音量\n"
                  + "audio ringer                铃声模式\n"
                  + "audio ringer <0|1|2>        设置铃声模式(0静音 1振动 2正常)\n"
+                 + "audio devices [in|out]      音频设备列表（默认全部）\n"
+                 + "audio focus <gain|transient|duck>  申请一次音频焦点并立刻释放（探测用）\n"
+                 + "audio mode [值]             读写音频模式（normal/ringtone/incall/communication）\n"
+                 + "audio props                 底层输出采样率 / 每缓冲帧数\n"
                  + "\n"
                  + "流: music ring alarm notification system call\n"
                  + "\n"
                  + "权限: MODIFY_AUDIO_SETTINGS(normal，manifest 声明即可)。\n"
-                 + "      Android 7+ 部分机型对通知流做了限制。";
+                 + "      Android 7+ 部分机型对通知流做了限制。\n"
+                 + "\n"
+                 + "注: 「音乐和音频」面在 perm faces 里原来只写「audio 命令只读系统音量设置」，\n"
+                 + "    设备 / 焦点 / 模式 / 底层参数这几层现在都接上了。\n"
+                 + "    焦点探测会「申请到手立刻 abandon」，不会真的霸占播放。";
         }
 
         public String exec(String[] argv, Shell sh) {
@@ -229,6 +332,40 @@ public final class CmdsDevice {
                     return "✔ 铃声模式 → " + argv[1];
                 }
                 return String.valueOf(am.getRingerMode());
+            }
+
+            if (sub.equals("devices")) {
+                return devices(am, argv);
+            }
+
+            if (sub.equals("focus")) {
+                return focus(am, argv);
+            }
+
+            if (sub.equals("mode")) {
+                if (argv.length > 1) {
+                    int m = modeId(argv[1]);
+                    try {
+                        am.setMode(m);
+                        return "✔ 音频模式 → " + modeName(m);
+                    } catch (Throwable t) {
+                        return "✘ 改音频模式失败: " + t
+                             + "\n  改 mode 需要 MODIFY_AUDIO_SETTINGS（已声明），"
+                             + "部分 ROM 还要求前台服务或通话用途";
+                    }
+                }
+                return Shell.kv("当前音频模式", modeName(am.getMode()));
+            }
+
+            if (sub.equals("props")) {
+                StringBuilder sb = new StringBuilder();
+                sb.append(Shell.kv("输出采样率",
+                        am.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE) + " Hz"));
+                sb.append(Shell.kv("每缓冲帧数",
+                        am.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER)));
+                sb.append(Shell.kv("当前模式", modeName(am.getMode())));
+                sb.append("\n这两个值决定低延迟播放的缓冲长度，做实时音频时要用。\n");
+                return sb.toString();
             }
 
             if (sub.equals("vol")) {
@@ -270,6 +407,136 @@ public final class CmdsDevice {
                 }
             }
             throw new Shell.CmdException("未知子命令: " + sub);
+        }
+
+        /** 音频设备：手机里所有输入/输出端点，含内置扬声器、麦克风、蓝牙、USB、耳机 */
+        private String devices(AudioManager am, String[] argv) {
+            AudioDeviceInfo[] ds;
+            try {
+                // 只用 GET_DEVICES_ALL 再自己筛 —— 少依赖一个常量，也不会漏
+                ds = am.getDevices(AudioManager.GET_DEVICES_ALL);
+            } catch (Throwable t) {
+                return "✘ 列音频设备失败: " + t;
+            }
+            if (ds == null || ds.length == 0) return "系统没有报告任何音频设备（少见）。";
+            String want = argv.length > 1 ? argv[1].toLowerCase(Locale.ROOT) : "all";
+            StringBuilder sb = new StringBuilder();
+            int n = 0;
+            for (AudioDeviceInfo d : ds) {
+                boolean in = d.isSource();
+                boolean out = d.isSink();
+                if (want.equals("in") && !in) continue;
+                if (want.equals("out") && !out) continue;
+                n++;
+                sb.append("  #").append(d.getId()).append(' ')
+                  .append(Shell.padW(typeName(d.getType()), 26))
+                  .append(in ? "输入" : "    ").append(out ? "/输出" : "      ");
+                CharSequence pn = null;
+                try {
+                    pn = d.getProductName();
+                } catch (Throwable ignored) { }
+                sb.append(pn == null ? "" : "  " + pn);
+                sb.append('\n');
+                int[] sr = d.getSampleRates();
+                int[] ch = d.getChannelCounts();
+                if (sr != null && sr.length > 0) {
+                    sb.append("      采样率: ");
+                    for (int k = 0; k < sr.length && k < 8; k++) {
+                        if (k > 0) sb.append(", ");
+                        sb.append(sr[k]);
+                    }
+                    if (sr.length > 8) sb.append(" …");
+                    sb.append('\n');
+                }
+                if (ch != null && ch.length > 0) {
+                    sb.append("      声道数: ");
+                    for (int k = 0; k < ch.length && k < 8; k++) {
+                        if (k > 0) sb.append(", ");
+                        sb.append(ch[k]);
+                    }
+                    sb.append('\n');
+                }
+            }
+            if (n == 0) return "没有匹配「" + want + "」的音频设备。";
+            return "共 " + n + " 个音频设备:\n" + sb;
+        }
+
+        /** 设备类型名：反射 AudioDeviceInfo.TYPE_* 反查，不手抄对照表 */
+        private static String typeName(int type) {
+            try {
+                for (java.lang.reflect.Field f : AudioDeviceInfo.class.getFields()) {
+                    if (!f.getName().startsWith("TYPE_")) continue;
+                    if (f.getInt(null) == type) return f.getName().substring(5);
+                }
+            } catch (Throwable ignored) { }
+            return "TYPE_" + type;
+        }
+
+        /** 申请一次音频焦点，拿到立刻放弃 —— 纯探测，不霸占播放 */
+        private String focus(AudioManager am, String[] argv) {
+            String kind = argv.length > 1 ? argv[1].toLowerCase(Locale.ROOT) : "gain";
+            int gain;
+            switch (kind) {
+                case "gain":      gain = AudioManager.AUDIOFOCUS_GAIN; break;
+                case "transient": gain = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT; break;
+                case "duck":      gain = AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK; break;
+                default:
+                    throw new Shell.CmdException("焦点类型只能是 gain / transient / duck，收到: " + kind);
+            }
+            if (Build.VERSION.SDK_INT < 26) {
+                return "✘ 本机 API " + Build.VERSION.SDK_INT + " 低于 26，AudioFocusRequest 不可用";
+            }
+            AudioFocusRequest req;
+            try {
+                req = new AudioFocusRequest.Builder(gain)
+                        .setAudioAttributes(new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                                .build())
+                        .build();
+            } catch (Throwable t) {
+                return "✘ 构造焦点请求失败: " + t;
+            }
+            int r;
+            try {
+                r = am.requestAudioFocus(req);
+            } catch (Throwable t) {
+                return "✘ 申请音频焦点失败: " + t;
+            }
+            String res;
+            switch (r) {
+                case AudioManager.AUDIOFOCUS_REQUEST_GRANTED:  res = "GRANTED（拿到了）"; break;
+                case AudioManager.AUDIOFOCUS_REQUEST_FAILED:   res = "FAILED（被拒）"; break;
+                case AudioManager.AUDIOFOCUS_REQUEST_DELAYED:  res = "DELAYED（排队中）"; break;
+                default: res = String.valueOf(r);
+            }
+            try {
+                am.abandonAudioFocusRequest(req);
+            } catch (Throwable ignored) { }
+            return "焦点申请结果: " + res + "\n"
+                 + "已立刻 abandon，没有霸占播放。\n"
+                 + "（FAILED 通常是系统里别的通话/语音正在占焦点，不是权限问题）";
+        }
+
+        private static int modeId(String m) {
+            switch (m.toLowerCase(Locale.ROOT)) {
+                case "normal": case "0":        return AudioManager.MODE_NORMAL;
+                case "ringtone": case "1":      return AudioManager.MODE_RINGTONE;
+                case "incall": case "2":        return AudioManager.MODE_IN_CALL;
+                case "communication": case "3": return AudioManager.MODE_IN_COMMUNICATION;
+                default:
+                    throw new Shell.CmdException("模式只能是 normal / ringtone / incall / communication，收到: " + m);
+            }
+        }
+
+        private static String modeName(int m) {
+            try {
+                for (java.lang.reflect.Field f : AudioManager.class.getFields()) {
+                    if (!f.getName().startsWith("MODE_")) continue;
+                    if (f.getInt(null) == m) return f.getName().substring(5) + "(" + m + ")";
+                }
+            } catch (Throwable ignored) { }
+            return "MODE_" + m;
         }
 
         private static int streamId(String name) {

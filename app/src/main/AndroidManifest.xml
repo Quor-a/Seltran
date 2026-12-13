@@ -213,6 +213,18 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!--
+        NEARBY_WIFI_DEVICES: Android 13（API 33）起 wifi scan / getScanResults 的
+        推荐授权（neverForLocation 表示不拿它推断位置）。缺它就只能靠
+        ACCESS_FINE_LOCATION 兜底，而很多 ROM 会把「定位权限」和「WLAN 扫描」
+        两件事绑在一起收 —— 声明上它，扫描才在 13+ 上稳。
+    -->
+    <uses-permission
+        android:name="android.permission.NEARBY_WIFI_DEVICES"
+        android:usesPermissionFlags="neverForLocation"
+        tools:targetApi="33" />
+    <!-- 设壁纸：SET_WALLPAPER 是 normal 档，声明即得（wallpaper set 用） -->
+    <uses-permission android:name="android.permission.SET_WALLPAPER" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />

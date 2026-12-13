@@ -234,6 +234,7 @@ public final class CmdsSig {
             return "pkginfo <包名>          完整信息\n"
                  + "pkginfo sys            列出所有系统应用\n"
                  + "pkginfo priv           列出所有特权应用(/system/priv-app)\n"
+                  + "pkginfo extract <包名> [输出路径]   把该包的 APK 拷出来\n"
                  + "\n"
                  + "── 关键字段 ──\n"
                  + "  系统应用      FLAG_SYSTEM，装在系统分区\n"
@@ -243,12 +244,78 @@ public final class CmdsSig {
                  + "\n"
                  + "privileged 档（signature|privileged）的权限，\n"
                  + "只要预装进 /system/priv-app 就能拿到，不需要签名匹配。\n"
-                 + "纯 signature 档则必须签名一致，priv-app 也没用。";
+                 + "纯 signature 档则必须签名一致，priv-app 也没用。\n"
+                  + "\n"
+                  + "extract 的可行性: /data/app 下 APK 是 world-readable，普通 App 通常\n"
+                  + "  能直接读别的包 base.apk —— 这正是各类「APK 提取器」能工作的原因。\n"
+                  + "  读不到（部分 ROM 收紧）再走 shelluid exec cp。";
         }
 
         public String exec(String[] argv, Shell sh) {
             String sub = Shell.need(argv, 0, usage());
             PackageManager pm = sh.context().getPackageManager();
+
+            if (sub.equals("extract")) {
+                String pkg = Shell.need(argv, 1, usage());
+                String destArg = argv.length > 2 ? argv[2] : null;
+                ApplicationInfo ai;
+                try {
+                    ai = pm.getApplicationInfo(pkg, 0);
+                } catch (PackageManager.NameNotFoundException e) {
+                    return "✘ 找不到包: " + pkg;
+                }
+                java.io.File src = new java.io.File(ai.sourceDir);
+                if (!src.exists()) {
+                    return "✘ 源 APK 不存在: " + src.getAbsolutePath();
+                }
+                if (!src.canRead()) {
+                    return "✘ 读不到源 APK（权限）: " + src.getAbsolutePath() + "\n"
+                         + "  这个 ROM 收紧了 /data/app 的可读性。走 shelluid 通道:\n"
+                         + "  shelluid exec cp " + src.getAbsolutePath() + " /sdcard/Download/" + pkg + ".apk";
+                }
+                java.io.File out;
+                if (destArg != null) {
+                    out = new java.io.File(destArg);
+                } else {
+                    java.io.File dir = sh.context().getExternalFilesDir(null);
+                    if (dir == null) dir = sh.context().getFilesDir();
+                    out = new java.io.File(dir, pkg + ".apk");
+                }
+                java.io.File parent = out.getParentFile();
+                if (parent != null && !parent.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    parent.mkdirs();
+                }
+                long copied = 0;
+                java.io.InputStream in = null;
+                java.io.OutputStream os = null;
+                try {
+                    in = new java.io.FileInputStream(src);
+                    os = new java.io.FileOutputStream(out);
+                    byte[] buf = new byte[64 * 1024];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        os.write(buf, 0, n);
+                        copied += n;
+                    }
+                } catch (Throwable tt) {
+                    return "✘ 拷贝失败: " + tt;
+                } finally {
+                    if (in != null) { try { in.close(); } catch (Throwable ignored) { } }
+                    if (os != null) { try { os.close(); } catch (Throwable ignored) { } }
+                }
+                StringBuilder sb = new StringBuilder();
+                sb.append("✔ 已提取 ").append(pkg).append("\n");
+                sb.append(Shell.kv("源", src.getAbsolutePath()));
+                sb.append(Shell.kv("输出", out.getAbsolutePath()));
+                sb.append(Shell.kv("大小", copied + " 字节（" + (copied / 1024 / 1024) + " MB）"));
+                if (ai.splitSourceDirs != null && ai.splitSourceDirs.length > 0) {
+                    sb.append(Shell.kv("注意", "该包有 " + ai.splitSourceDirs.length
+                            + " 个 split APK，本命令只提 base.apk"));
+                }
+                return sb.toString();
+            }
+
 
             if (sub.equals("sys") || sub.equals("priv")) {
                 boolean wantPriv = sub.equals("priv");

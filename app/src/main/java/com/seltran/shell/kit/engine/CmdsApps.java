@@ -325,6 +325,7 @@ public final class CmdsApps {
                  + "notify list                  列出本 App 当前挂着的通知\n"
                  + "notify cancel <id>           收掉一条\n"
                  + "notify cancelall             全收\n"
+                 + "notify channels              列出本 App 的通知渠道与各自重要性\n"
                  + "\n"
                  + "权限: POST_NOTIFICATIONS（Android 13+ 属 dangerous，需用户授权）；\n"
                  + "      Android 12 及以下无需授权。\n"
@@ -333,7 +334,9 @@ public final class CmdsApps {
                  + "      发不出来先看这个开关，别当成 bug。\n"
                  + "\n"
                  + "注意: full / list / cancel 这几个词是子命令，标题别用它们开头。\n"
-                 + "      每次发的 id 会打在返回里，要收掉用它。";
+                 + "      每次发的 id 会打在返回里，要收掉用它。\n"
+                  + "      channels 是诊断用：Android 8+ 渠道一创建，重要性只能由**用户**改，\n"
+                  + "      App 再 createNotificationChannel 改重要性是无效的 —— 别指望代码改得动。";
         }
 
         public String exec(String[] argv, Shell sh) {
@@ -361,6 +364,48 @@ public final class CmdsApps {
                     int id = Shell.needInt(argv, 1, usage());
                     nm.cancel(id);
                     return "✔ 已收掉 id=" + id;
+                }
+                case "channels": {
+                    StringBuilder sb = new StringBuilder();
+                    sb.append(Shell.kv("通知总开关", nm.areNotificationsEnabled()
+                            ? "开" : "关  ← 发了也不会显示（去 capability open notify）"));
+                    try {
+                        sb.append(Shell.kv("全局重要性", nm.getImportance()));
+                    } catch (Throwable ignored) { }
+                    List<NotificationChannel> cs;
+                    try {
+                        cs = nm.getNotificationChannels();
+                    } catch (Throwable tt) {
+                        return "✘ 列通知渠道失败: " + tt;
+                    }
+                    if (cs == null || cs.isEmpty()) {
+                        sb.append("\n本 App 还没有创建过任何通知渠道。\n"
+                                + "  （渠道是第一次 notify 时创建的，发一条再看）\n");
+                        return sb.toString();
+                    }
+                    sb.append("\n共 ").append(cs.size()).append(" 个渠道:\n");
+                    for (NotificationChannel c : cs) {
+                        sb.append("  ").append(c.getId()).append('\n');
+                        sb.append("      名称    ").append(c.getName()).append('\n');
+                        sb.append("      重要性  ").append(c.getImportance())
+                          .append("（").append(channelImportance(c.getImportance())).append("）");
+                        if (c.getImportance() == NotificationManager.IMPORTANCE_NONE) {
+                            sb.append("  ← 被用户关了");
+                        }
+                        sb.append('\n');
+                        try {
+                            sb.append("      声音    ").append(c.getSound() == null ? "无" : c.getSound())
+                              .append("   振动 ").append(c.shouldVibrate()).append('\n');
+                            sb.append("      绕过勿扰 ").append(c.canBypassDnd()).append('\n');
+                        } catch (Throwable ignored) { }
+                        if (c.getDescription() != null && !c.getDescription().isEmpty()) {
+                            sb.append("      描述    ").append(c.getDescription()).append('\n');
+                        }
+                    }
+                    sb.append("\n⚠ Android 8+ 铁律: 渠道**一创建**，重要性就归用户了。\n"
+                            + "  App 再调 createNotificationChannel 改 IMPORTANCE 是无效的（系统忽略）。\n"
+                            + "  所以 notify 发不出横幅/声音时先看这里，不要怀疑代码没生效。\n");
+                    return sb.toString();
                 }
                 case "cancelall":
                     nm.cancelAll();
@@ -498,6 +543,19 @@ public final class CmdsApps {
             }
         }
     }
+
+    private static String channelImportance(int imp) {
+        switch (imp) {
+            case NotificationManager.IMPORTANCE_NONE:    return "关";
+            case NotificationManager.IMPORTANCE_MIN:     return "最低";
+            case NotificationManager.IMPORTANCE_LOW:     return "低（无声）";
+            case NotificationManager.IMPORTANCE_DEFAULT: return "默认";
+            case NotificationManager.IMPORTANCE_HIGH:    return "高（弹横幅）";
+            case NotificationManager.IMPORTANCE_MAX:     return "最高";
+            default: return "未指定";
+        }
+    }
+
 
     private CmdsApps() {
     }

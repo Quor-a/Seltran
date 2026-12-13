@@ -246,6 +246,27 @@ TerminalScreen (Compose)
   `overlay`（悬浮窗）、`notify full`（全屏通知）、`sensor read/steps`（传感器读数/计步）。
   这一层的结论：「**限制太多**」的大头不在 Android 不给，而在接入面没接 —— 权限早就在 manifest 里声明了。
   调用被拒一律如实说缺哪个权限，不把「用户没授权」说成「系统不给」。
+- **连通性与系统面命令族**（第二批接线，`CmdsLink` + `CmdsCapability`）：
+  `wifi`（state/info/scan/ip/link；扫热点前会先报「定位总开关关着」而不是给空表）、
+  `loc`（定位开关/provider/最后已知位置，且明说那是缓存不是实时）、`nfc`、
+  `traffic`（`TrafficStats`，**零权限**，自开机累计）、`tts speak`（语音播报）、
+  `datetime`（时间/时区/12-24 制/时区列表）、`navmode`（三键/两键/手势 + 手势返回灵敏度）、
+  `bgact`（后台起界面：先 `check` 判限制，再 `start`，静默失败也说得清）、
+  `capability`（见下）。
+- **`capability`：能力许可矩阵（这一条是本项目「接线」的闭环）**。
+  悬浮窗、精确闹钟、电池优化白名单、使用情况访问、所有文件访问、通知监听、无障碍 ——
+  这七类**不走 `checkSelfPermission`**，用 `perm self` 查永远显示「没有」。
+  `capability` 按各自真实判据（`Settings.canDrawOverlays`、`AlarmManager.canScheduleExactAlarms`、
+  `PowerManager.isIgnoringBatteryOptimizations`、`AppOpsManager.checkOpNoThrow`、
+  `Environment.isExternalStorageManager`、`Settings.Secure` 键）逐项判真假，
+  `capability open <项>` 直接跳对应系统设置页。并且严格区分两件事：
+  **「设备根本没这个能力」** 与 **「有，但用户还没在设置里打开」** ——
+  后者能开、只是没开，说成「系统不给」会让人直接放弃。
+- **子命令补齐**：`wallpaper set/live/id`（壁纸写入与动态壁纸）、`audio devices/focus/mode/props`
+  （音频设备/焦点/模式/底层采样率）、`pkginfo extract`（直接拷 base.apk）、
+  `alarm exact`（精确闹钟授权判定 —— 被撤权时 `setExact*` 会**静默降级**，不是报错）、
+  `notify channels`（渠道重要性归用户，代码改不动）。
+- 命令总数不在这里写死：用 `list` 看实测值。这类计数一旦抄进文档就会跟代码漂移（本项目踩过）。
 - **服务名解析链**：精确 → 忽略大小写 → 20 组别名（如 `battery` → `batteryproperties`）→ 唯一模糊匹配（并列就不猜）→ 提权通道 `dumpsys` 兜底。
 - **`perm faces`**：45 面 × 23 权限 × 30 OPSTR 的能力面表，落点对齐本 App 的真实命令；声明状态**运行时从 manifest 读**，未声明的直接标 `DENIED(必然)`。
 - **`diag` 只认实测**：写唯一临时键 → 读回比对 → 删除。权限位 GRANTED 但写不进去会显式告警 —— 不拿"有权限"当"能用"。
