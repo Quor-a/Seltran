@@ -216,6 +216,13 @@ static int run_command(Ctx *c, Node *n) {
     int status = 0;
     Saved sv;
     if (apply_redirs(c, n, &sv) != 0) { restore_assigns(c, asv, na); strvec_free(argv); return 1; }
+    /* set -x：在重定向生效之后打，和 bash 一样会跟着 2> 走进目标文件。
+     * cmd/nc 是别名展开 + 剥离前置赋值之后的最终命令，才是真正要跑的东西。 */
+    if (c->opt_xtrace && nc > 0) {
+        fputc('+', stderr);
+        for (int ti = 0; ti < nc; ti++) fprintf(stderr, " %s", cmd[ti]);
+        fputc('\n', stderr);
+    }
     if (nc == 0) {
         status = 0;                        /* 纯赋值：保留 */
         free(asv); asv = NULL;

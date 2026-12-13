@@ -23,6 +23,10 @@ void   strvec_push(char ***v, char *s);
 void   strvec_free(char **v);
 int    strvec_len(char **v);
 
+/* ── 文本匹配（ansi 大小写不敏感子串） ──
+ * selapi 与 rga 共用这一份：同一件事写两遍，早晚有一边改了一边没改。 */
+int    nb_icontains(const char *hay, const char *needle);
+
 /* ── 变量表（全局 + 函数局部层） ── */
 typedef struct Var Var;
 struct Var { char *name, *val; int exported; Var *next; };
@@ -45,7 +49,7 @@ typedef struct {
     /* 第 15 轮：set -e / -u 与「条件上下文」豁免。
      * in_cond > 0 时（if / while / until 的条件）不触发 errexit，
      * 与 bash 一致；N_ANDOR 的子节点不经过 N_LIST 循环，天然豁免。 */
-    int      opt_errexit, opt_nounset, in_cond, nounset_hit;
+    int      opt_errexit, opt_nounset, opt_xtrace, in_cond, nounset_hit;
     int      loop_depth;    /* break / continue 用 */
     int      break_n, continue_n, return_n;
     int      fun_depth;

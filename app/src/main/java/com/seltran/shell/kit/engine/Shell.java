@@ -108,9 +108,16 @@ public class Shell {
         CmdsLink.register(this);
         CmdsCapability.register(this);
         CmdsApi.register(this);
+        CmdsPlugin.register(this);
+        CmdsScreen.register(this);
+        CmdsApp.register(this);
         CmdsBash.register(this);
         CmdsProbe.register(this);
+        // CmdsSig 提供 sign（ APK 签名指纹）与 pkginfo extract（拷 base.apk）——
+        // 此前只写了类、没进注册链，命令表里一直看不到。API 面核对脚本抓到的真缺口。
+        CmdsSig.register(this);
         CmdsMeta.register(this);
+        CmdsRga.register(this);
         CmdsUtil.register(this);
         CmdsStore.register(this);
         // 提权接线（本项目自加，非上游移植）：exec / priv。
@@ -236,6 +243,57 @@ public class Shell {
 
     public Command find(String name) {
         return mCmds.get(name);
+    }
+
+    // ==================================================================
+    //  语料源（rga 用）
+    // ==================================================================
+
+    /** 逐条回调：no 从 1 起（行号 / 序号），text 是整条可检索文本。 */
+    public interface RowFn {
+        void on(int no, String text);
+    }
+
+    /**
+     * 可被 {@code rga} 检索的文本语料源。
+     *
+     * <h3>为什么是注册制，而不是 rga 自己去 new 各语料</h3>
+     * 语料的事实源分散在不同层：命令表在 {@link Shell} 自己、系统提示词在
+     * kit 包的 SeltranShellEngine、索引在 data/engine 的 SelapiAssets / SelapiIndex。
+     * 如果 rga 逐个反向 import 去抓，一是 engine 包会反过来依赖 kit 包，
+     * 二是每份语料会被 rga 再抄一遍 —— 抄的那一刻就埋下了漂移。
+     * 注册制让**事实的持有者**自己交出视图，rga 只负责打分、排序、排版。
+     *
+     * <h3>each 为什么要收关键词</h3>
+     * API 索引有 13 万行。不预筛就得把 13 万行物化成字符串交给 rga 打分，
+     * 光分配就够卡一次终端。所以允许源用主关键词做**无损失**预筛 ——
+     * AND 语义下，第一个词都不出现的行绝不可能命中。小语料直接忽略这个参数。
+     */
+    public interface DocSource {
+        /** 源 id，用于 --src（cmd / prompt / limits …）。 */
+        String id();
+
+        /** 中文名，--src list 与分组标题用。 */
+        String label();
+
+        /** 人读规模，如 "108 条"。每次 --src list 现算，不写死。 */
+        String size();
+
+        /** 命中后建议的下一步命令；没有就返回 null。 */
+        String hint();
+
+        void each(String kw, RowFn fn);
+    }
+
+    /** 注册顺序即 rga 的默认分组顺序。 */
+    private final Map<String, DocSource> mDocs = new LinkedHashMap<>();
+
+    public void registerDocSource(DocSource src) {
+        if (src != null) mDocs.put(src.id(), src);
+    }
+
+    public Map<String, DocSource> docSources() {
+        return mDocs;
     }
 
     // ==================================================================
@@ -411,6 +469,9 @@ public class Shell {
             sb.append("未知命令: ").append(name).append("\n");
             String guess = nearest(name, mCmds.keySet());
             if (guess != null) sb.append("你是不是想输入: ").append(guess).append("\n");
+            // 拼错和「不知道叫什么」是两件事。前者靠编辑距离，后者只能按功能找 ——
+            // 这里直接把按功能找的入口给出来，省掉一轮「输入 help 翻全表」。
+            sb.append("按功能找命令: rga <关键词>（如 rga 截屏 / rga 短信）\n");
             sb.append("输入 help 查看全部命令");
             return sb.toString();
         }

@@ -20,6 +20,7 @@ add_executable(anbash
     src/lineedit.c
     src/android.c
     src/selapi.c
+    src/rga.c
     src/main.c
 )
 target_include_directories(anbash PRIVATE include)

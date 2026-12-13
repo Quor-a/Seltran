@@ -6,6 +6,6 @@ layers	public=106771,system=82200,test=66773,removed=714,module-lib=489
 source	Seltranshell extra/merge/MERGED_API.csv.gz
 generator	scripts/build-seltranshell-index.py
 bytes	7320811
-bash_faces	67
-bash_counts	builtin=34,syntax=12,exec_branch=12,expand=7,wire=2
+bash_faces	68
+bash_counts	builtin=35,syntax=12,exec_branch=12,expand=7,wire=2
 bash_src	app/src/main/cpp/anbash（builtin 表从本仓副本重抽）

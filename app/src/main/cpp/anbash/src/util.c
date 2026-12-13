@@ -1,5 +1,6 @@
 /* Anbash 通用工具与变量表 */
 #include "anbash.h"
+#include <ctype.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
@@ -65,6 +66,22 @@ int strvec_len(char **v) {
     int n = 0;
     if (v) while (v[n]) n++;
     return n;
+}
+
+/* ASCII 大小写不敏感子串包含。
+ *
+ * 只折 A-Z / a-z，不做 Unicode 折叠 —— 中文关键词原样比较即可（中文没有大小写），
+ * 而 locale 相关的 tolower 在设备上会引入平台差异，反而让两端对照失真。 */
+int nb_icontains(const char *hay, const char *needle) {
+    if (!needle || !*needle) return 1;
+    size_t nl = strlen(needle);
+    for (const char *p = hay; *p; p++) {
+        size_t i = 0;
+        while (i < nl && p[i]
+               && tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) i++;
+        if (i == nl) return 1;
+    }
+    return 0;
 }
 
 void scope_init(Scope *s) { s->head = NULL; }

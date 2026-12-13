@@ -12,6 +12,7 @@
  * 只依赖 stdio/stdlib/string/ctype：这样宿主编译器也能编，才能在桌面用同一份
  * 索引做「C 与 Java 输出逐字节一致」的对照测试（见 .wb-tmp/selapi-parity）。
  */
+#include "anbash.h"   /* nb_icontains：与 rga 共用的子串匹配 */
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -79,17 +80,8 @@ static void fcopy(const char *line, int idx, char *out, size_t cap) {
     out[n] = 0;
 }
 
-static int icontains(const char *hay, const char *needle) {
-    if (!needle || !*needle) return 1;
-    size_t nl = strlen(needle);
-    for (const char *p = hay; *p; p++) {
-        size_t i = 0;
-        while (i < nl && p[i]
-               && tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) i++;
-        if (i == nl) return 1;
-    }
-    return 0;
-}
+/* 子串匹配统一走 util.c 的 nb_icontains —— rga 内建同样需要它，
+ * 同一语义只留一处实现（两处各一份，早晚有一边改了另一边没改）。 */
 
 /* 词边界包含：check 必须用这个，不能用裸子串。
  *
@@ -252,9 +244,9 @@ static int cls_cb(const char *full, void *ud) {
     fcopy(full, 2, layers, sizeof layers);
     fcopy(full, 3, apis, sizeof apis);
 
-    int match = icontains(fqcn, s->kw)
+    int match = nb_icontains(fqcn, s->kw)
                 && (!s->layer || !*s->layer || has_layer(layers, s->layer))
-                && (!s->api || !*s->api || icontains(apis, s->api));
+                && (!s->api || !*s->api || nb_icontains(apis, s->api));
     if (!match) return 0;
 
     if (!strcmp(fqcn, s->cur_fqcn)) {
@@ -313,9 +305,9 @@ static int sig_cb(const char *full, void *ud) {
     fcopy(full, 2, layers, sizeof layers);
     fcopy(full, 3, apis, sizeof apis);
     fcopy(full, 5, sig, sizeof sig);
-    if (!icontains(sig, s->kw) && !icontains(fqcn, s->kw)) return 0;
+    if (!nb_icontains(sig, s->kw) && !nb_icontains(fqcn, s->kw)) return 0;
     if (s->layer && *s->layer && !has_layer(layers, s->layer)) return 0;
-    if (s->api && *s->api && !icontains(apis, s->api)) return 0;
+    if (s->api && *s->api && !nb_icontains(apis, s->api)) return 0;
     s->hit++;
     if (s->hit <= s->limit) {
         fprintf(s->o, "%s | %s | %s | API %s | %s\n",
@@ -419,13 +411,13 @@ static int ts_scan(const char *root, const char *file, const char *kw,
             /* tiers 列是 '|' 分隔列表：--tier T1 必须整段相等，
              * 不能用子串（否则将来出现 T10 就会误命中 T1）。 */
             if (filter_exact_list ? !has_layer(fv, filter_val)
-                                  : !icontains(fv, filter_val)) continue;
+                                  : !nb_icontains(fv, filter_val)) continue;
         }
         int ok = (kw && *kw) ? 0 : 1;
         for (int i = 0; i < ncols && !ok; i++) {
             char fv[SEL_MAXLINE];
             fcopy(l.s, kw_cols[i], fv, sizeof fv);
-            if (icontains(fv, kw)) ok = 1;
+            if (nb_icontains(fv, kw)) ok = 1;
         }
         if (!ok) continue;
         const char *p = fmt;

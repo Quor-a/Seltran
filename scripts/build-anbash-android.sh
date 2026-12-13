@@ -32,6 +32,8 @@ CC="$NDK/toolchains/llvm/prebuilt/windows-x86_64/bin/aarch64-linux-android${API#
 [ -x "$CC" ] || { echo "✘ 找不到 clang: $CC"; exit 1; }
 
 cd "$SRC"
+# 🔴 源文件清单在这里是第四份（另三份：Makefile / CMakeLists.txt / Android.bp）。
+#    新增 .c 必须四处同改，漏一处就是「编译过了但 undefined symbol」。
 # -fPIE/-pie：安卓 5.0+ 要求可执行文件是 PIE
 # -D_GNU_SOURCE：让 glob/fnmatch 等 BSD 扩展在严格 _POSIX_C_SOURCE 下可见
 "$CC" -std=c11 -O2 -fPIE -pie \
@@ -39,7 +41,7 @@ cd "$SRC"
       -D_POSIX_C_SOURCE=200809L -D_GNU_SOURCE \
       -Iinclude \
       src/util.c src/lexer.c src/parser.c src/exec.c src/builtin.c \
-      src/lineedit.c src/android.c src/selapi.c src/main.c \
+      src/lineedit.c src/android.c src/selapi.c src/rga.c src/main.c \
       -o "$OUT"
 
 python - "$OUT" <<'PY'

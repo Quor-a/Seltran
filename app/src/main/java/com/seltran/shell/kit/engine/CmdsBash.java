@@ -42,9 +42,9 @@ public final class CmdsBash {
                  + "\n"
                  + "已实现: 变量/参数修饰(${V#p}/${V%p}/${V/p/r})、$(...)、$((算术))、\n"
                  + "        glob、if/for/while/until/case、函数、管道、重定向、后台作业、\n"
-                 + "        set -e/-u、34 个内建（cd/echo/printf/test/eval/source/jobs/\n"
-                 + "        getprop/setprop/selapi…）\n"
-                 + "未实现（如实）: set -x、trap、here-doc <<（用 <<< 代替）、\n"
+                 + "        set -e/-u/-x、内建含 selapi/rga（cd/echo/printf/test/eval/source/jobs/\n"
+                 + "        getprop/setprop/...；bash help 看全部）\n"
+                 + "未实现（如实）: trap、here-doc <<（用 <<< 代替）、\n"
                  + "        完整 POSIX 兼容（它不是 bash/mksh/ash 的移植或包装）\n"
                  + "\n"
                  + "要求 Android 9+（API 28）：依赖 bionic 的 glob(3)，该符号 API 28 起才有。\n"
@@ -61,10 +61,24 @@ public final class CmdsBash {
 
             String first = argv[0];
             if (first.equals("version") || first.equals("--version")) {
-                AnbashRunner.Result r = AnbashRunner.exec(ctx, listOf(bin(ctx), "-c",
-                        "echo \"anbash (Seltran 内置) — 原创 C11 实现，非 bash 移植\"; "
-                      + "echo \"内建 $(help | wc -l) 个\"; uname -a 2>/dev/null || true"));
-                return r.ok() ? r.out : ("✘ " + r.err + r.out);
+                // 直接问 anbash 自己的 --version：main.c 里那一条只 printf 一行。
+                //
+                // 旧实现为了凑「版本 + 内建数量 + uname」跑了一整段分号脚本
+                // （echo …; echo …; uname …），真机上版本行会被重复输出几遍。
+                // 版本事实只在 C 侧那一份printf里，这里不再拼脚本、不再抄版本号。
+                AnbashRunner.Result r = AnbashRunner.exec(ctx, listOf(bin(ctx), "--version"));
+                StringBuilder sb = new StringBuilder();
+                if (r.ok() && !r.out.trim().isEmpty()) {
+                    sb.append(r.out.trim());
+                } else {
+                    sb.append("anbash (Seltran 内置) — 版本读取失败：")
+                      .append(r.err.trim().isEmpty() ? "(无错误输出)" : r.err.trim());
+                }
+                sb.append("\n实现: 原创 C11 shell，非 bash/mksh 的移植或包装\n")
+                  .append("能力: 变量/参数展开、$(...)、if/for/while/case、函数、管道、重定向、后台作业\n")
+                  .append("内建命令: bash help\n")
+                  .append("最低版本: Android 9 / API 28（bionic 的 glob(3)）\n");
+                return sb.toString();
             }
             if (first.equals("help") && argv.length == 1) {
                 AnbashRunner.Result r = AnbashRunner.exec(ctx, listOf(bin(ctx), "-c", "help"));

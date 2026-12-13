@@ -277,11 +277,35 @@ TerminalScreen (Compose)
   不依赖 rootfs / proot / busybox，装完即用；`bash -c '<脚本>'` 直接跑。
   它自己切词、自己建语法树、自己展开、自己 fork/exec，**不转发给 bash/sh/mksh**，
   不用 `system()`/`popen()`/`wordexp()`。已实现参数修饰 `${V#p}`/`${V%p}`/`${V/p/r}`、
-  `$(...)`、`$((算术))`、glob、`if/for/while/case`、函数、管道、重定向、`set -e/-u`、34 个内建。
-  **未实现如实标注**：`set -x`、`trap`、here-doc `<<`（用 `<<<` 代替）、完整 POSIX 兼容。
+  `$(...)`、`$((算术))`、glob、`if/for/while/case`、函数、管道、重定向、`set -e/-u/-x`，
+  内建含 `selapi` 与 `rga`（`bash help` 看全部，数量不在这里写死）。
+  **未实现如实标注**：`trap`、here-doc `<<`（用 `<<<` 代替）、完整 POSIX 兼容。
   与终端是两条并行通道：要 `apk add` 那种生态用终端，跑一段 shell 逻辑用 `bash`。
   🔴 运行时要求 Android 9+：bionic 的 `glob(3)` 是 `__INTRODUCED_IN(28)`，
   目标 android-26/27 编译直接 `glob undeclared`，硬跑到低版本会 `cannot locate symbol`。
+- **`rga`：按功能反查入口（不要求记得命令叫什么）**。
+  一百多条命令、十几万行索引，靠 `help` 翻全表或凭记忆猜都不成立 —— 猜错就是一轮白跑的工具调用。
+  `rga 短信` 一次给出命令表、系统提示词口径、权限面归因里的相关行，按相关度排序；
+  `rga --src list` 看全部语料源（cmd / prompt / api / limits / tiers / bash / meta / history / path），
+  `rga --path <目录> <词>` 递归 grep 文件（跳二进制与依赖目录，读不了的文件会如实报出来），
+  另有 `--re` 正则、`--case` 区分大小写、`--ctx` 上下文、`--flat` 平铺给管道。
+  **与 `find` 的分工**：rga 找「文本/描述」，find 找「数据」（服务名 / AIDL 方法名 / 常量名 / 属性名 / 包名）。
+  系统提示词已写明「记不清命令先 rga、不要猜」，未知命令的报错也直接给出这条入口。
+  语料由各事实的持有者注册进 `Shell.DocSource` —— rga 只做打分与排版，不复制任何事实。
+  anbash 里也有同名的 `rga` 内建（索引表 + 文件检索），两端重叠部分的命中集合由对照脚本守住。
+- **`plugin`：两类插件，两条通道（不混）**。APK 插件由 manifest 的 `com.seltran.plugin`
+  认领，`plugin list [--tools]` 看身份/工具表、`plugin call <包名> <工具> '<argsJson>'` 直调
+  能力 Provider、`plugin on/off` 改的是设置页同一份开关。同签名官方插件走另一条路：
+  `plugin official probe <apk>` 先按签名+入口预检，`plugin official install <apk>` 才原子装进私有目录；
+  `plugin sig` 看的是那把「钥匙」的指纹。**签名不符不是错误**，probe 标 `legacy` 后改走普通 APK 通道。
+- **`screen`：后台虚拟屏（Shower）接进工具循环**。`screen status` 看服务端错误 / displayId /
+  画面尺寸，`screen start [宽 高 dpi]` 起服务并建屏，`screen launch <包名>` 在虚拟屏里开 App，
+  `screen tap/swipe/key` 注入输入，`screen shot [文件名]` 只截**虚拟屏**画面。
+  Shower 的 suspend API 经专用线程 + 限时桥接，Binder IPC 不落在调用线程上。
+- **`app`：Seltran 自身也进命令表**。`app info` 读包名/版本/构建戳/签名指纹（与 APK 内核对版本），
+  `app sources` / `app tools` 读设置页同款的工具来源与授权状态，
+  `app call <工具> '<argsJson>'` 走**同一个** `Tools.execute` 分发入口 —— 明确拒绝 `seltranshell`
+  自身，避免工具循环套娃。
 - **`capability` 之外的判定面**：`api limits [面] [--tier T1..T6]` 把 45 个权限面
   按六层归因（T1 自身命令面缺口 / T2 protectionLevel / T3 OPSTR 不在 SDK 签名 /
   T4 binder_uid / T5 平台行为限制 / T6 Mainline 在 base 之外）——
@@ -292,8 +316,12 @@ TerminalScreen (Compose)
   `notify channels`（渠道重要性归用户，代码改不动）。
 - 命令总数不在这里写死：用 `list` 看实测值。这类计数一旦抄进文档就会跟代码漂移（本项目踩过）。
 - 索引与 anbash 都是**可重跑的生成物**：`scripts/build-seltranshell-index.py`（索引）、
-  `scripts/build-anbash-android.sh`（原生存壳）、`scripts/check-selapi-parity.sh`
-  （C 与 Java 两端 selapi 逐字节对照）。前两个改了就必须重跑，第三个是漂移的拦网。
+  `scripts/build-anbash-android.sh`（原生存壳）、
+  `scripts/check-selapi-parity.sh`（C 与 Java 两端 selapi 逐字节对照）、
+  `scripts/check-rga-parity.sh`（两端 rga 重叠语料的命中集合对照）、
+  `scripts/check-shell-api.sh`（110 条命令的声明/注册链静态核对）。
+  前两个改了就必须重跑；后三个是漂移的拦网 —— 同一份事实写两遍，早晚有一边会忘。
+  第三个脚本真抓到过一条：`sign` / `pkginfo` 写好了却没进注册链，AI 一直看不到。
 - **服务名解析链**：精确 → 忽略大小写 → 20 组别名（如 `battery` → `batteryproperties`）→ 唯一模糊匹配（并列就不猜）→ 提权通道 `dumpsys` 兜底。
 - **`perm faces`**：45 面 × 23 权限 × 30 OPSTR 的能力面表，落点对齐本 App 的真实命令；声明状态**运行时从 manifest 读**，未声明的直接标 `DENIED(必然)`。
 - **`diag` 只认实测**：写唯一临时键 → 读回比对 → 删除。权限位 GRANTED 但写不进去会显式告警 —— 不拿"有权限"当"能用"。

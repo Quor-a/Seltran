@@ -5,6 +5,8 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Seltranshell 设备侧索引查询核心（纯 Java，不引用 Android 类）。
@@ -129,11 +131,19 @@ public final class SelapiIndex {
         return false;
     }
 
-    private static boolean ident(char c) {
-        return Character.isLetterOrDigit(c) || c == '_' || c == '$';
-    }
-
-    /** layers 是 '|' 分隔；整段相等，避免 system 命中 system-server。 */
+    /**
+     * 标识符字符。包级可见：rga 的「词边界」判据与 check 用的是同一个定义。
+     *
+     * 🔴 只认 ASCII 字母数字下划线/`$`，**汉字不算**。
+     * 用 Character.isLetterOrDigit 会把汉字也算成标识符字符，于是「发短信」里的
+     * 「短信」被判成「不在词边界」—— 中文没有大小写、也没有标识符边界这回事，
+     * 拿英文的判据套中文，结果就是搜「短信」时 `sms` 命令莫名其妙排在
+     * 描述更长的命令后面。英文侧的行为不变（`glob` 仍不会命中 GlobalSearch）。
+     */
+    static boolean ident(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9') || c == '_' || c == '$';
+    }    /** layers 是 '|' 分隔；整段相等，避免 system 命中 system-server。 */
     static boolean hasLayer(String layers, String want) {
         if (want == null || want.isEmpty()) return false;
         int from = 0;
@@ -370,6 +380,128 @@ public final class SelapiIndex {
         sb.append("✘ 全层 0 命中（").append(other[0])
           .append(" 条其它层记录）：名字或签名大概率记错\n");
         return new CheckResult(sb.toString(), false);
+    }
+
+    // ───────────────────────── rga 候选（一次扫描聚合到类） ─────────────────────────
+
+    /**
+     * rga 的 API 候选：一个类 + 该类命中行数 + 一条成员签名样本。
+     *
+     * <h3>为什么不复用 cls / sig</h3>
+     * 那两个各自扫一遍索引（7 MB），而且 {@link #cls} 只匹配 fqcn ——
+     * 「我记得方法名、不记得类名」这种最真实的情况它查不到。
+     * rga 要的是「fqcn 或签名命中都算」，且**一次扫描同时出类归属与签名样本**，
+     * 所以单独给一条候选通道，聚合规则与 cls 保持一致（层取命中行并集、API 取最小区间）。
+     */
+    public static final class Cand {
+        /** 首行：类名 · 层 · API 区间 · N 条命中。 */
+        public final String head;
+        /** 成员签名样本，可为 null。 */
+        public final String sample;
+        /** 该类命中行数。 */
+        public final int hits;
+
+        Cand(String head, String sample, int hits) {
+            this.head = head;
+            this.sample = sample;
+            this.hits = hits;
+        }
+
+        /** 参与打分的整段文本（head 里没有方法名，样本必须一并参与，否则搜方法名 0 分）。 */
+        public String text() {
+            return sample == null ? head : head + " · " + sample;
+        }
+    }
+
+    /**
+     * 一次扫描产出命中类的候选列表。
+     *
+     * @param kw     关键词（空串表示全命中）
+     * @param maxOut 最多收集多少个类（防止「搜 a」把 7016 个类全塞进内存）
+     * @return 候选；索引读不到返回 <b>null</b>（让调用方如实报「查不了」，而不是空结果）
+     */
+    public List<Cand> candidates(String kw, final int maxOut) {
+        final String k = kw == null ? "" : kw;
+        final int cap = maxOut > 0 ? maxOut : 800;
+        final List<Cand> out = new ArrayList<>();
+        final String[] curFqcn = {null};
+        final String[] curLayers = {""};
+        final String[] curSample = {null};
+        // 样本优先取「能调用的东西」：搜类名时整类都命中，第一个成员常常是个常量，
+        // 而人真正想看到的是方法签名。
+        final boolean[] curSampleStrong = {false};
+        final int[] curHits = {0};
+        final ApiSpan span = new ApiSpan();
+        try {
+            scan(new RowFn() {
+                @Override public boolean on(Row r) {
+                    boolean fq = iContains(r.fqcn, k);
+                    // fq 命中说明整个类都相关，签名行自然也算命中
+                    if (!fq && !iContains(r.sig, k)) return false;
+                    if (!r.fqcn.equals(curFqcn[0])) {
+                        closeCand(out, curFqcn[0], curLayers[0], span, curHits[0], curSample[0], cap);
+                        curFqcn[0] = r.fqcn;
+                        // 从空开始走并集：直接抄首行的 layers 会让层顺序随索引行变，
+                        // 同一份事实在输出里出现两种写法。
+                        curLayers[0] = "";
+                        curSample[0] = null;
+                        curSampleStrong[0] = false;
+                        curHits[0] = 0;
+                        span.has = false;
+                    }
+                    curHits[0]++;
+                    for (String L : LAYER_ORDER) {
+                        if (hasLayer(r.layers, L) && !hasLayer(curLayers[0], L)) {
+                            curLayers[0] = curLayers[0].isEmpty() ? L : (curLayers[0] + "|" + L);
+                        }
+                    }
+                    span.union(r.apis);
+                    boolean strong = isCallable(r.kind);
+                    if (curSample[0] == null || (strong && !curSampleStrong[0])) {
+                        // sig 字段本身已带 kind 前缀（"method public void foo()"），
+                        // 再拼一次 kind 就会出现 "field field ..."。
+                        curSample[0] = r.sig.isEmpty() ? r.kind : r.sig;
+                        curSampleStrong[0] = strong;
+                    }
+                    return false;
+                }
+            });
+        } catch (IOException e) {
+            return null;
+        }
+        closeCand(out, curFqcn[0], curLayers[0], span, curHits[0], curSample[0], cap);
+        return out;
+    }
+
+    /** 能直接调用的成员类型（方法/构造器/类本身），优先作为签名样本。 */
+    private static boolean isCallable(String kind) {
+        return "method".equals(kind) || "ctor".equals(kind) || "class".equals(kind)
+                || "interface".equals(kind) || "enum".equals(kind);
+    }
+
+    private static void closeCand(List<Cand> out, String fqcn, String layers, ApiSpan span,
+                                  int hits, String sample, int cap) {
+        if (fqcn == null || hits <= 0 || out.size() >= cap) return;
+        out.add(new Cand(fqcn + " · " + (layers.isEmpty() ? "-" : orderLayers(layers))
+                + " · " + span.text() + " · " + hits + " 条命中",
+                sample == null || sample.isEmpty() ? null : sample, hits));
+    }
+
+    /**
+     * 把层按固定顺序重排（public → system → module-lib → system-server）。
+     *
+     * 并集是按命中顺序累加的，同一个类可能出 "system|public" 也可能出
+     * "public|system" —— 同一份事实两种写法，读的人会以为不同。这里统一。
+     */
+    private static String orderLayers(String layers) {
+        StringBuilder sb = new StringBuilder();
+        for (String L : LAYER_ORDER) {
+            if (hasLayer(layers, L)) {
+                if (sb.length() > 0) sb.append('|');
+                sb.append(L);
+            }
+        }
+        return sb.length() == 0 ? layers : sb.toString();
     }
 
     // ───────────────────────── limits / tiers / bash ─────────────────────────

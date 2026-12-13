@@ -1,5 +1,6 @@
 /* Anbash 内建命令：全部在 shell 自身进程内实现，不调用外部程序。 */
 #include "anbash.h"
+#include "rga.h"
 #include "selapi.h"
 #include <ctype.h>
 #include <errno.h>
@@ -25,7 +26,7 @@ static int bi_cd(Ctx *, char **), bi_pwd(Ctx *, char **), bi_echo(Ctx *, char **
        bi_return(Ctx *, char **), bi_history(Ctx *, char **),
        bi_alias(Ctx *, char **), bi_unalias(Ctx *, char **),
        bi_getprop(Ctx *, char **), bi_setprop(Ctx *, char **),
-       bi_selapi(Ctx *, char **),
+       bi_selapi(Ctx *, char **), bi_rga(Ctx *, char **),
        bi_printf(Ctx *, char **), bi_jobs_wrap(Ctx *, char **),
        bi_fg_wrap(Ctx *, char **), bi_bg_wrap(Ctx *, char **);
 
@@ -64,6 +65,7 @@ static Bi BIS[] = {
     {"getprop", bi_getprop, "getprop KEY — 安卓系统属性（Android 专有内建）"},
     {"setprop", bi_setprop, "setprop KEY VAL — 设置安卓系统属性"},
     {"selapi", bi_selapi, "selapi <stats|class|sig|check|limits|tiers|bash> [args] — 查 AOSP public API 面（进程内直读索引）"},
+    {"rga", bi_rga, "rga [-s] [-n N] [-p DIR] [-C N] <关键词…> — 在索引表/目录里找那一行（App 侧同名命令的 shell 版）"},
     {NULL, NULL, NULL}
 };
 static int NBI = (int)(sizeof(BIS) / sizeof(BIS[0])) - 1;
@@ -231,6 +233,9 @@ static int bi_set(Ctx *c, char **a) {
         char sign = a[1][0], o = a[1][1];
         if (o == 'e') { c->opt_errexit = (sign == '-'); return 0; }
         if (o == 'u') { c->opt_nounset = (sign == '-'); return 0; }
+        /* 第 16 轮：set -x / +x —— 在命令真正执行前把展开结果打到 stderr。
+         * 写在这里而不是 parser 里：parser 看到的是未展开的 $VAR，跟踪不到真值。 */
+        if (o == 'x') { c->opt_xtrace = (sign == '-'); return 0; }
         return 0;   /* 其余单字母选项仍按旧行为忽略，写在边界里 */
     }
     for (Var *v = c->scopes[0].head; v; v = v->next)
@@ -433,6 +438,13 @@ static int bi_setprop(Ctx *c, char **a) {
     (void)c;
     if (!a[1] || !a[2]) { fputs("anbash: setprop: KEY VAL required\n", stderr); return 2; }
     return an_prop_set(a[1], a[2]) == 0 ? 0 : 1;
+}
+
+static int bi_rga(Ctx *c, char **a) {
+    /* App 侧同名命令的 shell 版：只搜索引目录里的纯文本表 + 用户指定目录的文件。
+     * 与 selapi 一样原样透传 argv —— argv 里带空格的路径/关键词才不会被二次切词。 */
+    (void)c;
+    return rga_run(strvec_len(a), a, stdout);
 }
 
 static int bi_selapi(Ctx *c, char **a) {

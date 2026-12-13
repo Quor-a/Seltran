@@ -37,7 +37,10 @@ fi
 
 set -e
 printf '#include <stdio.h>\nint selapi_run(int, char **, FILE *);\nint main(int c, char **v){return selapi_run(c,v,stdout);}\n' > "$WORK/cmain.c"
-$CC -std=c11 -O2 -w "$WORK/cmain.c" "$CSRC" -o "$WORK/selapi-c"
+# selapi.c 与 rga.c 共用 include/anbash.h 里的 nb_icontains，编译要带头文件路径
+$CC -std=c11 -O2 -w -I"$ROOT/app/src/main/cpp/anbash/include" \
+    "$WORK/cmain.c" "$CSRC" "$ROOT/app/src/main/cpp/anbash/src/util.c" \
+    -o "$WORK/selapi-c"
 "$JAVAC" -encoding UTF-8 -d "$WORK/jcls" "$JSRC"
 set +e
 

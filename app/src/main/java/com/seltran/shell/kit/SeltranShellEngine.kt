@@ -127,6 +127,7 @@ object SeltranShellEngine {
                 val s = Shell(ctx)
                 shell = s
                 initError = null
+                installPromptSource(s)
                 Log.i(TAG, "引擎就绪，已注册 ${s.commands().size} 条命令")
                 s
             } catch (t: Throwable) {
@@ -393,6 +394,39 @@ object SeltranShellEngine {
     }
 
     /**
+     * 把「系统提示词」注册成 rga 的一个语料源。
+     *
+     * 为什么由这里注册、而不是让 CmdsRga 直接调 [promptSection]：
+     * engine 包不该反过来依赖 kit 包（kit 已经依赖 engine）。这份文本的
+     * 唯一持有者是这个对象，那交出视图的责任也在它这里。要是这里忘了注册，
+     * `rga --src list` 会明明白白少一行 —— 缺接线要看得见，不能静默空着。
+     *
+     * 跳过「已注册命令：…」那一行：它把上百个命令名拼在一行里，命令名搜索
+     * 必然命中的同时给不出任何定位价值，而命令已经由 cmd 源逐条覆盖。
+     */
+    private fun installPromptSource(s: Shell) {
+        s.registerDocSource(object : Shell.DocSource {
+            override fun id(): String = "prompt"
+
+            override fun label(): String = "系统提示词"
+
+            override fun size(): String = promptSection().count { it == '\n' }.let { "${it + 1} 行" }
+
+            override fun hint(): String = "AI 看到的原文；改口径要改代码"
+
+            override fun each(kw: String?, fn: Shell.RowFn) {
+                val lines = promptSection().split("\n")
+                lines.forEachIndexed { i, line ->
+                    if (line.isBlank()) return@forEachIndexed
+                    if (line.startsWith("- 已注册命令")) return@forEachIndexed
+                    // 正文在前、行号在后：布局即权重，正文命中才拿得到前缀高分
+                    fn.on(i + 1, "$line · L${i + 1}")
+                }
+            }
+        })
+    }
+
+    /**
      * 系统提示词里的能力段。
      *
      * 只写"是什么 + 什么时候用 + 怎么调"，不罗列参数细节 —— 模型需要细节时
@@ -445,11 +479,32 @@ object SeltranShellEngine {
             append("public 编译不到（这就是「签名层 ≠ 实现层」，不是「系统不给」）。")
             append("  · `api class <关键词>` 查类（层并集 + API 区间 + 成员数）；")
             append("`api sig <关键词>` 查具体签名；`api limits [面] [--tier T1..T6]` 查某个能力面为什么受限。")
+            append("\n- **Seltran 自身 `app`**：`app info` 看包名/版本/构建戳/签名指纹（可拿来核对装的是哪一版），")
+            append("`app sources` / `app tools` 看设置页同款的工具来源与授权状态，")
+            append("`app call <工具名> '<argsJson>'` 走**同一个**工具分发入口执行 Seltran 自己的工具。")
+            append("它明确拒绝调用 seltranshell 自身 —— 那会把工具循环套成死循环。")
+            append("\n- **后台虚拟屏 `screen`**（Shower）：`screen status` 看服务端错误 / displayId / 画面尺寸，")
+            append("`screen start [宽 高 dpi]` 起服务并建屏，`screen launch <包名>` 在虚拟屏里开 App，")
+            append("`screen tap/swipe/key` 注入输入，`screen shot [文件名]` 只截**虚拟屏**画面（不是物理屏）。")
+            append("输入前先 `screen status` 确认画面已就绪；这些操控在专用线程 + 限时等待里跑，不会占住 Binder 主线程。")
+            append("\n- **插件（两条通道，别混）**：`plugin list [--tools]` 查 APK 插件")
+            append("（manifest 声明 com.seltran.plugin 的那些）、`plugin call <包名> <工具> '<argsJson>'`")
+            append("直调它的能力 Provider；`plugin defs` 看暴露给 AI 的工具定义。")
+            append("\n  同签名官方插件是**另一条路**：`plugin official` 看已装、`plugin official probe <apk>`")
+            append("装前按签名+入口预检、`plugin official install <apk>` 装进私有目录；`plugin sig` 看钥匙指纹。")
+            append("签名不符不是错误，probe 会标 legacy 并让你改走 plugin install（普通 APK 插件）。")
             append("\n- **`bash` 是安卓原生 shell**（Anbash，原创 C11 实现，免 rootfs、免 proot）：")
             append("`bash -c '<脚本>'` 跑一段；它自己解析语法，不是 bash/mksh 的移植或包装。")
             append("需要 apk/npm/pip 那种生态请用终端（Alpine+proot）；只跑一段 shell 逻辑用 bash 更快。")
             append("它要求 Android 9+（依赖 bionic 的 glob(3)），低版本会明确告诉你原因。")
-            append("\n- 参数拿不准先 seltranshell help <命令>；不确定有哪些命令用 list。")
+            append("\n- 🔴 **记不清命令名、或不确定该用哪条命令时，先 `rga <功能关键词>`，不要靠猜。**")
+            append("猜错名字就是白跑一轮（本项目真实踩过多次）。rga 按相关度在所有语料里找：")
+            append("命令表（名字 + 功能描述）、系统提示词本身、45 个权限面归因、anbash 源码面、命令历史；")
+            append("加 `--path <目录>` 还能递归 grep 文件（自动跳二进制、报读不了的文件）；")
+            append("`--re` 正则、`--count` 只数条数、`--src list` 看有哪些语料。")
+            append("\n  与 `find` 的分工：**rga 找文本/描述**（记得功能忘了名字），")
+            append("**find 找数据**（某服务名 / AIDL 方法名 / 常量名 / 属性名 / 包名在不在）。")
+            append("\n- 参数拿不准先 seltranshell help <命令>；要看全表用 list。")
             append("\n- 三条通道，按需选，别乱用：")
             append("\n  ① action=run（默认）：进程内直调，身份 = 本 App。**看到的权限边界是真的**，")
             append("但 signature 级权限（DUMP / WRITE_SECURE_SETTINGS / READ_LOGS）必然被拒。")

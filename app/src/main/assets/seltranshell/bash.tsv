@@ -29,39 +29,40 @@ expand	算术递归下降求值	extra/anbash/src/lexer.c	345	算术递归下降�
 expand	IFS	extra/anbash/src/lexer.c	540	IFS 字段拆分只作用于 u 区
 expand	glob(3)	extra/anbash/src/lexer.c	561	glob(3) 路径名展开
 expand	波浪号展开	extra/anbash/src/lexer.c	591	波浪号展开
-builtin	cd	anbash/src/builtin.c	33	cd [dir] — 切换工作目录（~ / - 支持）
-builtin	pwd	anbash/src/builtin.c	34	pwd — 输出当前目录
-builtin	echo	anbash/src/builtin.c	35	echo [-n] [-e] [args] — 输出参数
-builtin	printf	anbash/src/builtin.c	36	printf fmt [args] — 格式化输出（%s %d %%）
-builtin	export	anbash/src/builtin.c	37	export NAME[=VAL] — 设置导出变量
-builtin	unset	anbash/src/builtin.c	38	unset NAME... — 删除变量
-builtin	set	anbash/src/builtin.c	39	set [-- args] — 显示变量或设置位置参数
-builtin	read	anbash/src/builtin.c	40	read [-r] NAME... — 读一行到变量
-builtin	test	anbash/src/builtin.c	41	test EXPR — 条件判断
-builtin	[	anbash/src/builtin.c	42	[ EXPR ] — 条件判断
-builtin	true	anbash/src/builtin.c	43	true — 返回 0
-builtin	false	anbash/src/builtin.c	44	false — 返回 1
-builtin	type	anbash/src/builtin.c	45	type NAME — 报告内建/函数/文件
-builtin	help	anbash/src/builtin.c	46	help — 列出内建命令
-builtin	exit	anbash/src/builtin.c	47	exit [n] — 退出 shell
-builtin	eval	anbash/src/builtin.c	48	eval [args] — 拼接后由本 shell 重新解析执行
-builtin	exec	anbash/src/builtin.c	49	exec cmd [args] — 用命令替换本进程
-builtin	source	anbash/src/builtin.c	50	source file — 在当前 shell 读文件执行
-builtin	.	anbash/src/builtin.c	51	. file — 同 source
-builtin	jobs	anbash/src/builtin.c	52	jobs — 列出后台作业
-builtin	fg	anbash/src/builtin.c	53	fg — 把最近作业调回前台
-builtin	bg	anbash/src/builtin.c	54	bg — 继续最近作业
-builtin	wait	anbash/src/builtin.c	55	wait [pid] — 等待子进程
-builtin	umask	anbash/src/builtin.c	56	umask [mask] — 显示或设置 umask
-builtin	shift	anbash/src/builtin.c	57	shift [n] — 移动位置参数
-builtin	break	anbash/src/builtin.c	58	break [n] — 跳出循环
-builtin	continue	anbash/src/builtin.c	59	continue [n] — 继续下一轮
-builtin	return	anbash/src/builtin.c	60	return [n] — 从函数返回
-builtin	history	anbash/src/builtin.c	61	history — 显示命令历史
-builtin	alias	anbash/src/builtin.c	62	alias [NAME=VAL] — 定义/列出别名
-builtin	unalias	anbash/src/builtin.c	63	unalias NAME — 删除别名
-builtin	getprop	anbash/src/builtin.c	64	getprop KEY — 安卓系统属性（Android 专有内建）
-builtin	setprop	anbash/src/builtin.c	65	setprop KEY VAL — 设置安卓系统属性
-builtin	selapi	anbash/src/builtin.c	66	selapi <stats|class|sig|check|limits|tiers|bash> [args] — 查 AOSP public API 面（进程内直读索引）
-wire	selapi 内建实现	anbash/src/builtin.c	438	进程内直读前缀压缩索引（不 fork、不需要 python3）
+builtin	cd	anbash/src/builtin.c	34	cd [dir] — 切换工作目录（~ / - 支持）
+builtin	pwd	anbash/src/builtin.c	35	pwd — 输出当前目录
+builtin	echo	anbash/src/builtin.c	36	echo [-n] [-e] [args] — 输出参数
+builtin	printf	anbash/src/builtin.c	37	printf fmt [args] — 格式化输出（%s %d %%）
+builtin	export	anbash/src/builtin.c	38	export NAME[=VAL] — 设置导出变量
+builtin	unset	anbash/src/builtin.c	39	unset NAME... — 删除变量
+builtin	set	anbash/src/builtin.c	40	set [-- args] — 显示变量或设置位置参数
+builtin	read	anbash/src/builtin.c	41	read [-r] NAME... — 读一行到变量
+builtin	test	anbash/src/builtin.c	42	test EXPR — 条件判断
+builtin	[	anbash/src/builtin.c	43	[ EXPR ] — 条件判断
+builtin	true	anbash/src/builtin.c	44	true — 返回 0
+builtin	false	anbash/src/builtin.c	45	false — 返回 1
+builtin	type	anbash/src/builtin.c	46	type NAME — 报告内建/函数/文件
+builtin	help	anbash/src/builtin.c	47	help — 列出内建命令
+builtin	exit	anbash/src/builtin.c	48	exit [n] — 退出 shell
+builtin	eval	anbash/src/builtin.c	49	eval [args] — 拼接后由本 shell 重新解析执行
+builtin	exec	anbash/src/builtin.c	50	exec cmd [args] — 用命令替换本进程
+builtin	source	anbash/src/builtin.c	51	source file — 在当前 shell 读文件执行
+builtin	.	anbash/src/builtin.c	52	. file — 同 source
+builtin	jobs	anbash/src/builtin.c	53	jobs — 列出后台作业
+builtin	fg	anbash/src/builtin.c	54	fg — 把最近作业调回前台
+builtin	bg	anbash/src/builtin.c	55	bg — 继续最近作业
+builtin	wait	anbash/src/builtin.c	56	wait [pid] — 等待子进程
+builtin	umask	anbash/src/builtin.c	57	umask [mask] — 显示或设置 umask
+builtin	shift	anbash/src/builtin.c	58	shift [n] — 移动位置参数
+builtin	break	anbash/src/builtin.c	59	break [n] — 跳出循环
+builtin	continue	anbash/src/builtin.c	60	continue [n] — 继续下一轮
+builtin	return	anbash/src/builtin.c	61	return [n] — 从函数返回
+builtin	history	anbash/src/builtin.c	62	history — 显示命令历史
+builtin	alias	anbash/src/builtin.c	63	alias [NAME=VAL] — 定义/列出别名
+builtin	unalias	anbash/src/builtin.c	64	unalias NAME — 删除别名
+builtin	getprop	anbash/src/builtin.c	65	getprop KEY — 安卓系统属性（Android 专有内建）
+builtin	setprop	anbash/src/builtin.c	66	setprop KEY VAL — 设置安卓系统属性
+builtin	selapi	anbash/src/builtin.c	67	selapi <stats|class|sig|check|limits|tiers|bash> [args] — 查 AOSP public API 面（进程内直读索引）
+builtin	rga	anbash/src/builtin.c	68	rga [-s] [-n N] [-p DIR] [-C N] <关键词…> — 在索引表/目录里找那一行（App 侧同名命令的 shell 版）
+wire	selapi 内建实现	anbash/src/builtin.c	447	进程内直读前缀压缩索引（不 fork、不需要 python3）
 wire	App 侧同一份索引	app/.../engine/SelapiIndex.java		纯 Java 查询核心，与 C 端逐字节一致（scripts/check-selapi-parity.sh）

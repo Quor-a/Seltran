@@ -12,6 +12,7 @@ cc_binary {
         "src/lineedit.c",
         "src/android.c",
         "src/selapi.c",
+        "src/rga.c",
         "src/main.c",
     ],
     local_include_dirs: ["include"],
