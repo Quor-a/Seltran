@@ -100,24 +100,262 @@ void scope_set(Scope *s, const char *name, const char *val, int exported) {
     v->val = xstrdup(val ? val : "");
     v->exported = exported > 0;
     v->next = s->head;
+    v->arr = NULL;
+    v->alen = 0;
+    v->readonly = 0; v->integer = 0;
+    v->assoc = 0; v->akeys = NULL; v->avals = NULL; v->an = v->acap = 0;
     s->head = v;
+}
+
+/* 释放一个 Var 里的数组/映射内容（不释放 name/val/Var 本身） */
+static void var_free_array(Var *p) {
+    if (p->arr) { for (int i = 0; i < p->alen; i++) free(p->arr[i]); free(p->arr); }
+    p->arr = NULL; p->alen = 0;
+    for (int i = 0; i < p->an; i++) { free(p->akeys[i]); free(p->avals[i]); }
+    free(p->akeys); free(p->avals);
+    p->akeys = p->avals = NULL; p->an = p->acap = 0;
 }
 const char *scope_get(Scope *s, const char *name) {
     for (Var *p = s->head; p; p = p->next)
         if (!strcmp(p->name, name)) return p->val;
     return NULL;
 }
+/**
+ * 设为数组。val 同步成 arr[0]，这样 `$a` 与 `${a[0]}` 是同一个值
+ * （bash 里 `a=(x y); echo $a` 就是 x）。传 n==0 表示空数组。
+ */
+void scope_set_arr(Scope *s, const char *name, char **vals, int n) {
+    Var *p = s->head;
+    for (; p; p = p->next) if (!strcmp(p->name, name)) break;
+    if (!p) {
+        p = xmalloc(sizeof(Var));
+        p->name = xstrdup(name);
+        p->val = xstrdup("");
+        p->exported = 0;
+        p->next = s->head;
+        /* 🔴 不能只填用到的那几个字段：后面 `a=(...)` 重赋值 / `unset a` 都会走
+         *    var_free_array()，它按 p->an 遍历 akeys/avals；这几个没初始化时是
+         *    堆上垃圾值 → free(垃圾指针) 段错误（实测 `a=(1 2); a=(9)`、
+         *    `a=(x y); unset a` 必崩）。与 var_ensure() 保持同一套全字段初始化。 */
+        p->arr = NULL; p->alen = 0;
+        p->readonly = 0; p->integer = 0;
+        p->assoc = 0; p->akeys = NULL; p->avals = NULL; p->an = p->acap = 0;
+        s->head = p;
+    } else {
+        free(p->val);
+        var_free_array(p);
+    }
+    p->assoc = 0;
+    p->arr = xmalloc(sizeof(char *) * (size_t)(n > 0 ? n : 1));
+    for (int i = 0; i < n; i++) p->arr[i] = xstrdup(vals[i] ? vals[i] : "");
+    p->alen = n;
+    p->val = xstrdup(n > 0 ? vals[0] : "");
+}
+
+/* 找到变量；关联数组时返回 vals（值与索引数组同构，方便统一展开），n=元素个数。
+ * 索引数组返回 arr，n=alen（含空洞，调用方需自行跳过 NULL）。 */
+char **scope_arr_get(Scope *s, const char *name, int *n) {
+    for (Var *p = s->head; p; p = p->next) {
+        if (!strcmp(p->name, name)) {
+            if (p->assoc) { if (n) *n = p->an; return p->avals; }
+            if (n) *n = p->alen;
+            return p->arr;
+        }
+    }
+    if (n) *n = 0;
+    return NULL;
+}
+
 void scope_unset(Scope *s, const char *name) {
     Var **pp = &s->head;
     while (*pp) {
         if (!strcmp((*pp)->name, name)) {
             Var *d = *pp;
             *pp = d->next;
-            free(d->name); free(d->val); free(d);
+            free(d->name); free(d->val);
+            var_free_array(d);
+            free(d);
             return;
         }
         pp = &(*pp)->next;
     }
+}
+
+/* ── 稀疏索引数组：arr[idx]=val，空洞填 NULL ── */
+static Var *var_ensure(Scope *s, const char *name) {
+    for (Var *p = s->head; p; p = p->next) if (!strcmp(p->name, name)) return p;
+    Var *v = xmalloc(sizeof(Var));
+    v->name = xstrdup(name); v->val = xstrdup(""); v->exported = 0;
+    v->next = s->head; v->arr = NULL; v->alen = 0;
+    v->readonly = 0; v->integer = 0;
+    v->assoc = 0; v->akeys = NULL; v->avals = NULL; v->an = v->acap = 0;
+    s->head = v;
+    return v;
+}
+
+int scope_set_attr(Scope *s, const char *name, int flags, int mask) {
+    Var *p = var_ensure(s, name);
+    if (p->readonly && (mask & 2) == 0) return -1;
+    if (mask & 1) p->exported = flags & 1;
+    if (mask & 2) p->readonly = flags & 2;
+    if (mask & 4) p->integer = flags & 4;
+    return 0;
+}
+int scope_get_attr(Scope *s, const char *name) {
+    for (Var *p = s->head; p; p = p->next) if (!strcmp(p->name, name))
+        return (p->exported ? 1 : 0) | (p->readonly ? 2 : 0) | (p->integer ? 4 : 0);
+    return 0;
+}
+void scope_dump(Scope *s, FILE *out) {
+    for (Var *p = s->head; p; p = p->next) {
+        if (p->assoc) {
+            fprintf(out, "declare -A %s", p->name);
+            for (int i = 0; i < p->an; i++)
+                fprintf(out, " [%s]=%s", p->akeys[i], p->avals[i]);
+            fputc('\n', out);
+        } else if (p->arr) {
+            fprintf(out, "declare -a %s=(", p->name);
+            for (int i = 0; i < p->alen; i++)
+                if (p->arr[i]) fprintf(out, " [%d]=%s", i, p->arr[i]);
+            fprintf(out, " )\n");
+        } else {
+            fprintf(out, "declare %s%s%s %s=%s\n",
+                    p->integer ? "-i " : "", p->exported ? "-x " : "",
+                    p->readonly ? "-r " : "", p->name, p->val);
+        }
+    }
+}
+
+void scope_arr_set_at(Scope *s, const char *name, int idx, const char *val) {
+    Var *p = var_ensure(s, name);
+    if (p->assoc) { scope_map_set(s, name, "0", val); return; }   /* 退化保护 */
+    if (idx < 0) return;
+    if (idx >= p->alen) {
+        int old = p->alen;
+        p->arr = xrealloc(p->arr, sizeof(char *) * (size_t)(idx + 1));
+        for (int i = old; i <= idx; i++) p->arr[i] = NULL;
+        p->alen = idx + 1;
+    }
+    free(p->arr[idx]);
+    p->arr[idx] = xstrdup(val ? val : "");
+    if (idx == 0) { free(p->val); p->val = xstrdup(p->arr[0]); }
+}
+
+const char *scope_arr_get_at(Scope *s, const char *name, int idx) {
+    for (Var *p = s->head; p; p = p->next) if (!strcmp(p->name, name)) {
+        if (p->assoc) return scope_map_get(s, name, "0");
+        if (idx < 0 || idx >= p->alen || !p->arr[idx]) return NULL;
+        return p->arr[idx];
+    }
+    return NULL;
+}
+
+void scope_arr_unset_at(Scope *s, const char *name, int idx) {
+    for (Var *p = s->head; p; p = p->next) if (!strcmp(p->name, name)) {
+        if (p->assoc) { scope_map_unset(s, name, "0"); return; }
+        if (idx >= 0 && idx < p->alen && p->arr[idx]) {
+            free(p->arr[idx]); p->arr[idx] = NULL;
+            if (idx == 0) { free(p->val); p->val = xstrdup(""); }
+        }
+        return;
+    }
+}
+
+/* ── 关联数组（declare -A）── */
+void scope_arr_make_assoc(Scope *s, const char *name) {
+    Var *p = var_ensure(s, name);
+    if (p->assoc) return;
+    var_free_array(p);
+    p->assoc = 1;
+}
+
+int scope_arr_is_assoc(Scope *s, const char *name) {
+    for (Var *p = s->head; p; p = p->next)
+        if (!strcmp(p->name, name)) return p->assoc;
+    return 0;
+}
+
+void scope_map_set(Scope *s, const char *name, const char *key, const char *val) {
+    Var *p = var_ensure(s, name);
+    if (!p->assoc) {                 /* 未 declare -A 就 m[k]=v：bash 会当索引数组，k 需为数字 */
+        char *end = NULL;
+        long i = strtol(key, &end, 10);
+        if (end != key && !*end && i >= 0) scope_arr_set_at(s, name, (int)i, val);
+        return;
+    }
+    for (int i = 0; i < p->an; i++) if (!strcmp(p->akeys[i], key)) {
+        free(p->avals[i]); p->avals[i] = xstrdup(val ? val : "");
+        if (!strcmp(key, "0")) { free(p->val); p->val = xstrdup(p->avals[i]); }
+        return;
+    }
+    if (p->an >= p->acap) {
+        p->acap = p->acap ? p->acap * 2 : 8;
+        p->akeys = xrealloc(p->akeys, sizeof(char *) * (size_t)p->acap);
+        p->avals = xrealloc(p->avals, sizeof(char *) * (size_t)p->acap);
+    }
+    p->akeys[p->an] = xstrdup(key);
+    p->avals[p->an] = xstrdup(val ? val : "");
+    p->an++;
+    if (!strcmp(key, "0")) { free(p->val); p->val = xstrdup(p->avals[p->an - 1]); }
+}
+
+const char *scope_map_get(Scope *s, const char *name, const char *key) {
+    for (Var *p = s->head; p; p = p->next) if (!strcmp(p->name, name)) {
+        if (!p->assoc) {
+            char *end = NULL; long i = strtol(key, &end, 10);
+            if (end != key && !*end && i >= 0) return scope_arr_get_at(s, name, (int)i);
+            return NULL;
+        }
+        for (int i = 0; i < p->an; i++) if (!strcmp(p->akeys[i], key)) return p->avals[i];
+        return NULL;
+    }
+    return NULL;
+}
+
+void scope_map_unset(Scope *s, const char *name, const char *key) {
+    for (Var *p = s->head; p; p = p->next) if (!strcmp(p->name, name)) {
+        if (!p->assoc) {
+            char *end = NULL; long i = strtol(key, &end, 10);
+            if (end != key && !*end && i >= 0) scope_arr_unset_at(s, name, (int)i);
+            return;
+        }
+        for (int i = 0; i < p->an; i++) if (!strcmp(p->akeys[i], key)) {
+            free(p->akeys[i]); free(p->avals[i]);
+            for (int j = i + 1; j < p->an; j++) {
+                p->akeys[j - 1] = p->akeys[j]; p->avals[j - 1] = p->avals[j];
+            }
+            p->an--;
+            if (!strcmp(key, "0")) { free(p->val); p->val = xstrdup(""); }
+            return;
+        }
+    }
+}
+
+int scope_arr_exists(Scope *s, const char *name) {
+    for (Var *p = s->head; p; p = p->next)
+        if (!strcmp(p->name, name)) return (p->assoc || p->arr) ? 1 : 0;
+    return 0;
+}
+
+int scope_arr_count(Scope *s, const char *name) {
+    for (Var *p = s->head; p; p = p->next) if (!strcmp(p->name, name)) {
+        if (p->assoc) return p->an;
+        int c = 0; for (int i = 0; i < p->alen; i++) if (p->arr[i]) c++;
+        return c;
+    }
+    return 0;
+}
+
+char **scope_map_keys(Scope *s, const char *name, int *n) {
+    char **v = strvec_new();
+    for (Var *p = s->head; p; p = p->next) if (!strcmp(p->name, name)) {
+        if (p->assoc) for (int i = 0; i < p->an; i++) strvec_push(&v, xstrdup(p->akeys[i]));
+        else for (int i = 0; i < p->alen; i++)
+            if (p->arr[i]) strvec_push(&v, xasprintf("%d", i));
+        break;
+    }
+    if (n) *n = strvec_len(v);
+    return v;
 }
 char **scope_env(Scope *s) {
     char **v = strvec_new();

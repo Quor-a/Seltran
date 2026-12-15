@@ -59,28 +59,28 @@ public final class CmdConfig implements Shell.Command {
     public String name() { return "devconfig"; }
     public String desc() { return "★ Settings 第四张表 DeviceConfig：命名空间式功能开关"; }
     public String usage() {
-        return "devconfig namespaces               ★ 列出全部命名空间\\n"
-             + "devconfig list <namespace>          列出该命名空间下全部键值\\n"
-             + "devconfig get <namespace> <键>       读一个\\n"
-             + "devconfig put <namespace> <键> <值>   写一个\\n"
-             + "devconfig syncmode                  读同步禁用模式\\n"
-             + "devconfig methods                   列出全部官方 call 方法\\n"
-             + "\\n"
-             + "── 和三张表的区别 ──\\n"
-             + "  三张表   存用户/系统偏好，值通常长期稳定\\n"
-             + "  Config   存可远程更新的标志位，值能被覆盖并同步\\n"
-             + "\\n"
-             + "大量功能开关住在这里。想看清「某功能到底开没开」，\\n"
-             + "只看 global/secure/system 三张表是不够的。\\n"
-             + "\\n"
-             + "── 命名空间 ──\\n"
-             + "Config 多一层 namespace（如 activity_manager、connectivity），\\n"
-             + "访问形式是 (namespace, key) 二元组，不是单个 key。\\n"
-             + "\\n"
-             + "典型流程:\\n"
-             + "  devconfig namespaces           # 先看有哪些\\n"
-             + "  config list activity_manager   # 再看某个里面有什么\\n"
-             + "\\n"
+        return "devconfig namespaces               ★ 列出全部命名空间\n"
+             + "devconfig list <namespace>          列出该命名空间下全部键值\n"
+             + "devconfig get <namespace> <键>       读一个\n"
+             + "devconfig put <namespace> <键> <值>   写一个\n"
+             + "devconfig syncmode                  读同步禁用模式\n"
+             + "devconfig methods                   列出全部官方 call 方法\n"
+             + "\n"
+             + "── 和三张表的区别 ──\n"
+             + "  三张表   存用户/系统偏好，值通常长期稳定\n"
+             + "  Config   存可远程更新的标志位，值能被覆盖并同步\n"
+             + "\n"
+             + "大量功能开关住在这里。想看清「某功能到底开没开」，\n"
+             + "只看 global/secure/system 三张表是不够的。\n"
+             + "\n"
+             + "── 命名空间 ──\n"
+             + "Config 多一层 namespace（如 activity_manager、connectivity），\n"
+             + "访问形式是 (namespace, key) 二元组，不是单个 key。\n"
+             + "\n"
+             + "典型流程:\n"
+             + "  devconfig namespaces           # 先看有哪些\n"
+             + "  config list activity_manager   # 再看某个里面有什么\n"
+             + "\n"
              + "── 权限现实（先说清楚） ──\n"
              + "官方注释: \"Only Android can read these and only a specific\n"
              + "configuration service can write these.\"\n"
@@ -178,11 +178,11 @@ public final class CmdConfig implements Shell.Command {
 
     private static String listMethods() {
         StringBuilder sb = new StringBuilder();
-        sb.append("── DeviceConfig 的官方 call 方法 ──\\n\\n");
+        sb.append("── DeviceConfig 的官方 call 方法 ──\n\n");
         for (String[] m : SettingsConfig.methods()) {
             sb.append(String.format("  %-38s %s%n", m[0], m[1]));
         }
-        sb.append("\\n  方法名常量从官方 Settings.java 抽取，不是手抄的。\\n");
+        sb.append("\n  方法名常量从官方 Settings.java 抽取，不是手抄的。\n");
         sb.append("  直接调: provider call settings <方法> <k=v…>");
         return sb.toString();
     }
@@ -214,16 +214,16 @@ public final class CmdConfig implements Shell.Command {
             }
         }
         if (ns.isEmpty()) {
-            return "（返回了 Bundle 但没有可识别的命名空间）\\n\\n"
-                 + "  原始 Bundle:\\n  " + dump(out) + "\\n\\n"
-                 + "  可能是权限限制，也可能返回结构与我预期不同。\\n"
+            return "（返回了 Bundle 但没有可识别的命名空间）\n\n"
+                 + "  原始 Bundle:\n  " + dump(out) + "\n\n"
+                 + "  可能是权限限制，也可能返回结构与我预期不同。\n"
                  + "  用 provider call settings LIST_namespaces_config 看原始结果。";
         }
         java.util.Collections.sort(ns);
         StringBuilder sb = new StringBuilder();
-        sb.append("── DeviceConfig 命名空间 ").append(ns.size()).append(" 个 ──\\n\\n");
-        for (String n : ns) sb.append("  ").append(n).append("\\n");
-        sb.append("\\n  看某个里面有什么: config list <命名空间>");
+        sb.append("── DeviceConfig 命名空间 ").append(ns.size()).append(" 个 ──\n\n");
+        for (String n : ns) sb.append("  ").append(n).append("\n");
+        sb.append("\n  看某个里面有什么: config list <命名空间>");
         return sb.toString();
     }
 
@@ -239,7 +239,7 @@ public final class CmdConfig implements Shell.Command {
         }
 
         StringBuilder sb = new StringBuilder();
-        sb.append("── ").append(ns).append(" ──\\n\\n");
+        sb.append("── ").append(ns).append(" ──\n\n");
         int n = 0;
         List<String> keys = new ArrayList<>(out.keySet());
         java.util.Collections.sort(keys);
@@ -249,7 +249,7 @@ public final class CmdConfig implements Shell.Command {
             n++;
         }
         if (n == 0) {
-            sb.append("（该命名空间下没有键值，或权限不足）\\n");
+            sb.append("（该命名空间下没有键值，或权限不足）\n");
             sb.append("  原始 Bundle: ").append(dump(out));
         }
         return sb.toString();
@@ -287,9 +287,9 @@ public final class CmdConfig implements Shell.Command {
     private static String syncMode(ContentResolver cr) {
         Bundle out = call(cr, SettingsConfig.GET_SYNC_DISABLED, new Bundle());
         if (out == null) return "✘ GET_SYNC_DISABLED_MODE_config 调用失败";
-        StringBuilder sb = new StringBuilder("── 同步禁用模式 ──\\n\\n");
+        StringBuilder sb = new StringBuilder("── 同步禁用模式 ──\n\n");
         sb.append(dump(out));
-        sb.append("\\n  这个模式决定是否允许同步覆盖本地值。");
+        sb.append("\n  这个模式决定是否允许同步覆盖本地值。");
         return sb.toString();
     }
 
@@ -394,7 +394,7 @@ public final class CmdConfig implements Shell.Command {
     private static String dump(Bundle b) {
         StringBuilder sb = new StringBuilder();
         for (String k : b.keySet()) {
-            sb.append("  ").append(k).append(" = ").append(b.get(k)).append("\\n");
+            sb.append("  ").append(k).append(" = ").append(b.get(k)).append("\n");
         }
         if (sb.length() == 0) return "（空 Bundle）";
         return sb.toString();

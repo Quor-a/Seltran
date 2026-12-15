@@ -144,15 +144,21 @@ object BrowserNet {
 
     /** 清 WebView 的本地存储（localStorage / IndexedDB 落在这个目录）。 */
     fun clearSiteData() {
-        BrowserHub.tabs.forEach { (it.engine?.view() as? WebView)?.clearHistory() }
-        clearCookies()
-        clearCache()
-        runCatching {
-            val ctx = appContext ?: return@runCatching
-            listOf("app_webview", "app_textures").forEach { n ->
-                runCatching { ctx.getDir(n, Context.MODE_PRIVATE) }
+        BrowserHub.tabs.forEach { tab ->
+            (tab.engine?.view() as? WebView)?.let { w ->
+                runCatching {
+                    w.clearHistory()
+                    w.clearFormData()
+                    w.clearCache(true)
+                }
             }
         }
+        clearCookies()
+        clearCache()
+        // localStorage / IndexedDB / WebSQL 只能靠 WebStorage.deleteAllData() 真清。
+        // 旧实现只 getDir("app_webview") 什么都没删 —— 站点数据原样留着，却回报「已清除」。
+        runCatching { android.webkit.WebStorage.getInstance().deleteAllData() }
+        runCatching { android.webkit.WebViewDatabase.getInstance(appContext).clearFormData() }
     }
 
     // ── HTTP Basic 认证 ──

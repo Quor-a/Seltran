@@ -15,8 +15,11 @@ import java.util.concurrent.TimeUnit
  */
 class NsdAdbServiceFinder(private val context: Context) {
 
+    /** NsdManager 同类型服务同时只允许一个 discovery；并发调用会互相踩，串行化。 */
+    private val discoveryLock = Any()
+
     /** 找本机 adbd 公布的服务端口;找不到(超时)返回空列表。 */
-    fun findPorts(serviceType: String, timeoutMs: Long): List<Int> {
+    fun findPorts(serviceType: String, timeoutMs: Long): List<Int> = synchronized(discoveryLock) {
         val nsd = context.getSystemService(Context.NSD_SERVICE) as? NsdManager
             ?: return emptyList()
         val found = CopyOnWriteArrayList<Int>()
@@ -35,23 +38,40 @@ class NsdAdbServiceFinder(private val context: Context) {
                     override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {}
                     override fun onServiceResolved(info: NsdServiceInfo) {
                         val p = info.port
-                        if (p in 1..65535 && !found.contains(p)) found.add(p)
+                        // 本机过滤：同一网段另一台开着无线调试的设备也会广播同样的服务类型，
+                        // 旧实现照单全收 —— 可能「连上」的其实是别人的手机。只认解析到本机地址的。
+                        if (p in 1..65535 && !found.contains(p) && isLocalAddress(info.host)) {
+                            found.add(p)
+                            latch.countDown() // 找到一条就够，不必空等满超时
+                        }
                     }
                 }
                 runCatching { nsd.resolveService(serviceInfo, resolveListener) }
             }
         }
 
-        return try {
+        try {
             runCatching { nsd.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener) }
                 .onFailure { latch.countDown() }
             latch.await(timeoutMs, TimeUnit.MILLISECONDS)
-            runCatching { nsd.stopServiceDiscovery(listener) }
             found.toList()
         } catch (t: Throwable) {
             Log.w(TAG, "mDNS 查找失败: ${t.message}")
             emptyList()
+        } finally {
+            runCatching { nsd.stopServiceDiscovery(listener) }
         }
+    }
+
+    /** 解析结果是否为本机地址（回环或本机任一网卡地址）。 */
+    private fun isLocalAddress(host: java.net.InetAddress?): Boolean {
+        if (host == null) return false
+        return runCatching {
+            if (host.isLoopbackAddress) true
+            else java.net.NetworkInterface.getNetworkInterfaces().asSequence()
+                .flatMap { it.inetAddresses.asSequence() }
+                .any { it == host }
+        }.getOrDefault(false)
     }
 
     companion object {

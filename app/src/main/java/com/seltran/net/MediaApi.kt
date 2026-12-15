@@ -54,7 +54,13 @@ object MediaApi {
         val ready: Boolean get() = baseUrl.isNotBlank() && apiKey.isNotBlank() && model.isNotBlank()
         fun url(path: String): String {
             val b = baseUrl.trim().trimEnd('/')
-            return if (b.endsWith("/v1")) b + path else "$b/v1$path"
+            // 基座本身已带路径（/v1、/v1beta、/openai/deployments/…、/api/v3）就直接拼，
+            // 只有「纯主机名」才补 /v1。旧实现只在恰以 /v1 结尾时跳过、其余一律强插 ——
+            // 自定义网关 / Azure 式 /v1beta 端点全被拼成 404。
+            val hasPath = runCatching {
+                java.net.URI(b).path?.trim('/')?.isNotEmpty() == true
+            }.getOrDefault(b.count { it == '/' } > 2)
+            return if (hasPath) b + path else "$b/v1$path"
         }
     }
 
@@ -75,6 +81,8 @@ object MediaApi {
             SeltranFunctionType.IMAGE_RECOGNITION,
             SeltranFunctionType.VIDEO_RECOGNITION,
             SeltranFunctionType.AUDIO_RECOGNITION,
+            // 翻译是纯文本任务，主对话模型大都能翻；只填了模型名没填端点时也回落主模型。
+            SeltranFunctionType.TRANSLATION,
             -> true
             else -> false
         }
@@ -91,6 +99,59 @@ object MediaApi {
             model = model,
             fromGlobal = false,
         )
+    }
+
+    // ---------- 文本翻译 ----------
+
+    /**
+     * 用「翻译」功能绑定的独立模型做翻译。
+     *
+     * 之前 TRANSLATION 只是一个设置页开关 + "翻译官"系统提示词预设，
+     * 走的是主对话模型，用户在功能模型配置里给翻译选的模型从未被读取 —— 配置说谎。
+     * 这里补上真实消费方：走 OpenAI 兼容 /chat/completions，端点由 TRANSLATION 绑定决定，
+     * 没单独配置时（allowFallback）回落到主模型。
+     *
+     * @param text       待翻译原文
+     * @param targetLang 目标语言（如 "中文" / "English" / "日语"）
+     * @param sourceLang 源语言，"auto" 表示自动识别
+     * @return 纯译文（无解释、无原文回显）
+     */
+    fun translate(
+        ep: Endpoint,
+        text: String,
+        targetLang: String = "中文",
+        sourceLang: String = "auto",
+    ): String {
+        require(ep.ready) { "翻译模型未配置：去 设置 › 功能模型配置 › 翻译 填 baseUrl / apiKey / 模型名，或让它跟随主模型" }
+        require(text.isNotBlank()) { "待翻译文本不能为空" }
+        val system = buildString {
+            append("你是专业翻译引擎。只输出译文，不要解释、不要加引号、不要回显原文。")
+            if (!sourceLang.isNullOrBlank() && sourceLang != "auto") append("\n源语言：$sourceLang")
+            append("\n目标语言：$targetLang")
+        }
+        val body = buildJsonObject {
+            put("model", ep.model)
+            put("stream", false)
+            put("max_tokens", 4096)
+            put("messages", buildJsonArray {
+                add(buildJsonObject { put("role", "system"); put("content", system) })
+                add(buildJsonObject { put("role", "user"); put("content", text) })
+            })
+        }
+        val raw = postJson(ep.url("/chat/completions"), ep, body.toString())
+        val root = json.parseToJsonElement(raw).jsonObject
+        root["error"]?.let { throw IllegalStateException("翻译模型返回错误：" + it.toString().take(300)) }
+        val choice = root["choices"]?.let { it as? JsonArray }?.firstOrNull()?.jsonObject
+            ?: throw IllegalStateException("翻译返回格式异常：" + raw.take(300))
+        val content = choice["message"]?.jsonObject?.get("content")
+        return when (content) {
+            is JsonPrimitive -> content.content
+            // 部分网关把 content 返回成 [{type:text,text:...}]
+            is JsonArray -> content.joinToString("\n") {
+                (it as? JsonObject)?.get("text")?.jsonPrimitive?.content.orEmpty()
+            }.trim()
+            else -> ""
+        }.ifBlank { "（翻译模型没有返回译文）" }
     }
 
     // ---------- 视觉理解 ----------
@@ -219,6 +280,10 @@ object MediaApi {
     fun test(type: SeltranFunctionType, ep: Endpoint): String {
         require(ep.ready) { "未配置（baseUrl / apiKey / 模型名 三者都要有）" }
         return when (type) {
+            SeltranFunctionType.TRANSLATION -> {
+                val out = translate(ep, "Hello, world. This is a translation test.", "中文")
+                "翻译可用（模型 ${ep.model}）：${out.take(120)}"
+            }
             SeltranFunctionType.IMAGE_GEN -> {
                 val (bytes, _) = imageGen(ep, "a small red dot on white background", "1024x1024")
                 "图片生成可用（返回 ${bytes.size / 1024} KB）"

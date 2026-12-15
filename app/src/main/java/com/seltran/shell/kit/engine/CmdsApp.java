@@ -2,7 +2,7 @@ package com.seltran.shell.kit.engine;
 
 import com.seltran.data.OfficialPluginManager;
 import com.seltran.net.ToolCatalog;
-import com.seltran.net.Tools;
+import com.seltran.net.ToolDispatch;
 
 import java.util.List;
 
@@ -11,7 +11,8 @@ import java.util.List;
  *
  * <h3>这不等于把 shell 变成另一个工具系统</h3>
  * 工具定义、来源分组、授权状态全部现读 {@link ToolCatalog}，
- * 执行走 {@link Tools#execute} 这一同一个入口 —— 不在这里另建一张工具表，
+ * 执行走 {@link ToolDispatch#executeForShell} —— 与 AI、语音、自动化走的是同一个
+ * 分发入口，因此「AI 能调的工具，shell 不经过 AI 也能调」。这里不另建工具表，
  * 也不复制一份「我觉得用户开了哪些工具」。
  *
  * <h3>递归闸</h3>
@@ -36,8 +37,11 @@ public final class CmdsApp {
             return "app info                       包名/版本/构建戳/ABI/SDK/签名指纹\n"
                  + "app sources                    工具来源面板的同款列表（含未就绪原因）\n"
                  + "app tools [源id]               某来源的工具名；不给就列全部来源的工具数\n"
-                 + "app call <工具名> <argsJson>    经 Seltran 同一个分发入口执行工具\n"
+                 + "app call <工具名> <argsJson>    经统一分发执行工具（与 AI 同一套：13 工具族全部可达）\n"
                  + "\n"
+                 + "覆盖: 内置(builtin) + 手机(phone) + 多媒体(media) + 浏览器(browser) + 语音(speak)\n"
+                 + "      + 提醒/文档/自动化/KaleidoBox/SeltranBox/MCP/连接器/插件 + 子任务(delegate_task)。\n"
+                 + "      即 app tools 里列得出的工具，app call 都能调，不依赖 AI 会话。\n"
                  + "注: app call 不接受 seltranshell 自身工具 —— 那会形成工具调用死循环。\n"
                  + "    看本机插件用 plugin；看虚拟屏用 screen；跑 shell 命令直接写命令。";
         }
@@ -62,7 +66,7 @@ public final class CmdsApp {
                     }
                     String args = joinFrom(argv, 2);
                     if (args.isEmpty()) args = "{}";
-                    return Tools.INSTANCE.execute(name, args);
+                    return ToolDispatch.INSTANCE.executeForShell(sh.context(), name, args);
                 }
                 default:
                     throw new Shell.CmdException("未知子命令: " + sub + "\n" + usage());
@@ -82,7 +86,10 @@ public final class CmdsApp {
                     OfficialPluginManager.INSTANCE.hostSignatures(sh.context());
             sb.append(Shell.kv("自身签名", sigs.isEmpty() ? "读不到"
                     : String.join(",", sigs)));
-            sb.append(Shell.kv("shell 命令数", sh.commands().size()));
+            // 口径唯一：SeltranShellEngine.commandStats 同时给出总数与 AI 可调数，
+            // 免得这里报 115、priv check 报 109，看着像少了一半命令。
+            sb.append(Shell.kv("已注册命令",
+                    com.seltran.shell.kit.SeltranShellEngine.INSTANCE.commandStats(sh)));
             sb.append("→ 构建戳可与 APK 内 BuildConfig.BUILD_STAMP 对照，确认装的是哪一版。\n");
             return sb.toString().trim();
         }

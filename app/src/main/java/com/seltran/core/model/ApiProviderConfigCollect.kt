@@ -125,8 +125,15 @@ object ApiProviderConfigs {
         ),
         ProviderApiConfig(
             providerType = ApiProviderType.DEEPSEEK,
-            defaultModelName = "deepseek-v4-flash",
-            defaultApiEndpoint = "https://api.deepseek.com/v1"
+            // 🔴 2026-12-15 追官方：V4.1 Flash 已把模型名改成 deepseek-flash（2026-10-17 公告），
+            //    旧 deepseek-chat / deepseek-reasoner 于 2026-07-24 起进入弃用期。
+            //    选 DeepSeek 时默认直接给当前官方型号，不再让用户选完就拿到一个过时名。
+            defaultModelName = "deepseek-flash",
+            defaultApiEndpoint = "https://api.deepseek.com/v1",
+            endpointOptions = listOf(
+                ProviderEndpointOption("https://api.deepseek.com/v1", "OpenAI 兼容（/v1）"),
+                ProviderEndpointOption("https://api.deepseek.com", "OpenAI 兼容（官方基址）")
+            )
         ),
         ProviderApiConfig(
             providerType = ApiProviderType.BAIDU,

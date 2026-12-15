@@ -41,7 +41,7 @@ cd "$SRC"
       -D_POSIX_C_SOURCE=200809L -D_GNU_SOURCE \
       -Iinclude \
       src/util.c src/lexer.c src/parser.c src/exec.c src/builtin.c \
-      src/lineedit.c src/android.c src/selapi.c src/rga.c src/main.c \
+      src/lineedit.c src/android.c src/selapi.c src/rga.c src/bridge.c src/main.c \
       -o "$OUT"
 
 python - "$OUT" <<'PY'

@@ -135,7 +135,7 @@ public final class CmdsHub {
                     sb.append(Shell.kv("加载中", e.getLoading()));
                 }
             }
-            sb.append("→ 浏览/抓取走工具: app call browser_open / browser_snapshot 等\n");
+            sb.append("→ 浏览/抓取走工具: app call browser '{\"actions\":[{\"op\":\"open\",\"url\":\"...\"},{\"op\":\"read\"}]}'\n");
             return trimTail(sb.toString());
         }
 
@@ -147,7 +147,7 @@ public final class CmdsHub {
             sb.append(Shell.kv("schema", SeltranBoxRuntime.SCHEMA));
             sb.append(Shell.kv("包目录", SeltranBoxRuntime.INSTANCE.packagesDir(ctx).getAbsolutePath()));
             sb.append("已装清单：\n").append(SeltranBoxRuntime.INSTANCE.list(ctx).toString()).append('\n');
-            sb.append("→ 运行脚本走工具: app call box_run 等\n");
+            sb.append("→ 运行脚本走工具: app call seltranbox '{\"action\":\"run\",\"name\":\"...\"}'\n");
             return trimTail(sb.toString());
         }
 

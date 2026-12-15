@@ -260,6 +260,26 @@ private fun FunctionConfigCard(
                 Text(type.label, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Ink)
                 Spacer(Modifier.height(2.dp))
                 Text(type.desc, fontSize = 11.5.sp, color = Ink3, lineHeight = 16.sp)
+                Spacer(Modifier.height(5.dp))
+                // 🔴 如实说「谁在读它」。旧版 13 个功能只画不接，用户在「记忆」「翻译」
+                //    里选了独立模型、实际一次都没被读过，界面却毫无提示 —— 这是配置在说谎。
+                //    真相由 FunctionModelRoute 单点给出，与运行时接线同一份定义。
+                val wired = com.seltran.core.model.FunctionModelRoute.isWired(type)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(5.dp).background(
+                            if (wired) Ok else Ink4,
+                            androidx.compose.foundation.shape.CircleShape,
+                        ),
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        com.seltran.core.model.FunctionModelRoute.statusText(type),
+                        fontSize = 10.5.sp,
+                        color = if (wired) Ink2 else Ink3,
+                        lineHeight = 14.sp,
+                    )
+                }
                 Spacer(Modifier.height(10.dp))
 
                 // 当前配置行

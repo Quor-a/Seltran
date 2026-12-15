@@ -54,7 +54,12 @@ private class SeltranBridge(private val ctx: Context) : KaleidoAppBridge {
             return KaleidoAiResult.Err("宿主还没有配置模型：请先在「设置」里填 baseUrl / API Key / 模型名")
         }
         return runCatching {
-            val cfg = runBlocking { SettingsStore(ctx).config.first() }
+            // Kaleido 应用内 AI = 界面生成/控制类，跟「功能模型 › 界面控制」走
+            val cfg = com.seltran.core.model.FunctionModelRoute.cfg(
+                ctx,
+                com.seltran.core.model.SeltranFunctionType.UI_CONTROL,
+                runBlocking { SettingsStore(ctx).config.first() },
+            )
             // 多轮历史压成单轮 prompt：completeEx 是单轮接口，但角色与换行都保留，
             // 让模型至少能看清「谁说了什么」——比只塞最后一句强得多。
             val prompt = buildString {

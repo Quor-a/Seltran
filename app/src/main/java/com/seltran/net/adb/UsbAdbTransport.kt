@@ -60,16 +60,32 @@ class UsbAdbTransport(
 
         override fun read(b: ByteArray, off: Int, len: Int): Int {
             if (len == 0) return 0
-            if (closed) return -1
-            val n = synchronized(ioLock) {
-                // bulkTransfer 直接写进调用方的数组，不做任何中间拷贝
-                connection.bulkTransfer(inEp, b, off, len, readTimeout)
+            // bulkTransfer 的 -1 同时代表「超时（这段时间没有数据）」和「真错误」。
+            // 旧实现一律抛 IOException —— 而 adb 空闲等 OKAY / 等命令输出是常态，
+            // 于是 USB 链路空闲 60s（TLS 30s）就被自己的读线程拆掉。
+            // 现在按「超时即继续等」处理，只有显式 close 或设备 fd 失效才结束。
+            val deadline = System.currentTimeMillis() + MAX_IDLE_MS
+            while (true) {
+                if (closed) return -1
+                val t0 = System.currentTimeMillis()
+                val n = synchronized(ioLock) {
+                    // bulkTransfer 直接写进调用方的数组，不做任何中间拷贝
+                    connection.bulkTransfer(inEp, b, off, len, readTimeout)
+                }
+                if (closed) return -1
+                if (n > 0) return n
+                // n <= 0：本读窗口没数据，或设备已拔。先看 fd —— 拔线后 fd 立即失效，
+                // 不会像旧实现那样拖着假「已连接」状态直到下次读超时。
+                val fd = runCatching { connection.fileDescriptor }.getOrDefault(-1)
+                if (fd < 0) throw IOException("USB 设备已断开（文件描述符失效）")
+                // 拔线/异常时 bulkTransfer 会立刻返回 -1，不睡就是空转烤 CPU
+                if (System.currentTimeMillis() - t0 < 20) {
+                    runCatching { Thread.sleep(50) }
+                }
+                if (System.currentTimeMillis() >= deadline) {
+                    throw IOException("USB 设备 ${MAX_IDLE_MS / 60_000} 分钟无任何数据，判定链路已死")
+                }
             }
-            if (closed) return -1
-            if (n < 0) {
-                throw IOException("USB 读取超时（${readTimeout / 1000}s 内对方没有回包）")
-            }
-            return n
         }
 
         override fun available(): Int = 0
@@ -113,6 +129,9 @@ class UsbAdbTransport(
         const val SHELL_READ_TIMEOUT_MS = 60_000
 
         private const val WRITE_TIMEOUT_MS = 30_000
+
+        /** 读线程允许的最长完全空闲时间（超过视为链路已死；正常空闲等输出远低于此）。 */
+        private const val MAX_IDLE_MS = 15 * 60_000L
 
         /** USB 单次 bulk 传输上限（高速端点 maxPacket ≤1024，16KB 足够且通用）。 */
         private const val MAX_BULK_CHUNK = 16 * 1024

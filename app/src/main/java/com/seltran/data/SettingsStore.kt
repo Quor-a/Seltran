@@ -5,7 +5,10 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -40,14 +43,32 @@ class SettingsStore(private val context: Context) {
 }
 
 class ChatStore(private val context: Context) {
+    companion object {
+        /**
+         * 🔴 进程级写锁：ChatViewModel / Proactive / Autonomous 三处各自
+         * `conversations.first() → save(...)`，DataStore 虽串行化 edit，但"读到的快照"
+         * 与"写回"之间会插进别的写入者 → 后写覆盖先写（消息凭空消失）。
+         * 这里把读-改-写变成同一把锁内的原子操作。
+         */
+        private val WRITE_LOCK = Mutex()
+    }
+
     val conversations: Flow<List<Conversation>> = context.convStore.data.map { p ->
         p[CONVS_KEY]?.let {
             runCatching { json.decodeFromString<List<Conversation>>(it) }.getOrDefault(emptyList())
         } ?: emptyList()
     }
 
-    suspend fun save(list: List<Conversation>) {
+    suspend fun save(list: List<Conversation>) = WRITE_LOCK.withLock {
         context.convStore.edit { it[CONVS_KEY] = json.encodeToString(list) }
+    }
+
+    /** 原子读-改-写：lambda 拿到的是锁内的最新快照。 */
+    suspend fun update(f: (List<Conversation>) -> List<Conversation>) = WRITE_LOCK.withLock {
+        val cur = context.convStore.data.first()[CONVS_KEY]?.let {
+            runCatching { json.decodeFromString<List<Conversation>>(it) }.getOrDefault(emptyList())
+        } ?: emptyList()
+        context.convStore.edit { it[CONVS_KEY] = json.encodeToString(f(cur)) }
     }
 
     /** 备份：全部会话序列化为 JSON。 */

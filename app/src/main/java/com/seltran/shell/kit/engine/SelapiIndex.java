@@ -322,14 +322,21 @@ public final class SelapiIndex {
 
     // ───────────────────────── check ─────────────────────────
 
-    /** check 的结果：文本 + 是否 public 可编译。调用方决定怎么报给模型。 */
+    /** check 的结果：文本 + 是否 public 可编译 + 命中条数。调用方决定怎么报给模型。 */
     public static final class CheckResult {
         public final String text;
         public final boolean compilable;
+        /** 全层命中条数。0 表示名字本身没命中 —— 这和「命中了但只在 @hide 层」是两种错，纠错动作不同。 */
+        public final int hits;
 
         CheckResult(String text, boolean compilable) {
+            this(text, compilable, compilable ? 1 : 0);
+        }
+
+        CheckResult(String text, boolean compilable, int hits) {
             this.text = text;
             this.compilable = compilable;
+            this.hits = hits;
         }
     }
 
@@ -370,16 +377,16 @@ public final class SelapiIndex {
         if (pub[0] > 0) {
             sb.append("✔ public 层命中 ").append(pub[0])
               .append(" 条：可以 public 编译（示例 ≤3 条）\n");
-            return new CheckResult(sb.toString(), true);
+            return new CheckResult(sb.toString(), true, pub[0] + sysOnly[0] + other[0]);
         }
         if (sysOnly[0] > 0) {
             sb.append("✘ public 层 0 命中；system/module-lib 层有 ").append(sysOnly[0])
               .append(" 条 —— 能查到名字但 public 编译不到（@hide/@SystemApi）\n");
-            return new CheckResult(sb.toString(), false);
+            return new CheckResult(sb.toString(), false, sysOnly[0] + other[0]);
         }
         sb.append("✘ 全层 0 命中（").append(other[0])
           .append(" 条其它层记录）：名字或签名大概率记错\n");
-        return new CheckResult(sb.toString(), false);
+        return new CheckResult(sb.toString(), false, other[0]);
     }
 
     // ───────────────────────── rga 候选（一次扫描聚合到类） ─────────────────────────

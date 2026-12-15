@@ -1208,13 +1208,13 @@ private fun userProfileTool(context: Context, action: String, args: JsonObject):
             val p = repo.load()
             when (action) {
                 "read" -> ToolOutcome(buildString {
-                    append("用户画像（用户自己填写）：\\n")
-                    append("称呼：").append(p.addressName.ifBlank { "（用户没填，不要臆造称呼）" }).append("\\n")
-                    append("城市：").append(p.city.ifBlank { "（未填）" }).append("\\n")
-                    append("职业：").append(p.occupation.ifBlank { "（未填）" }).append("\\n")
-                    append("生日：").append(p.birthday.ifBlank { "（未填）" }).append("\\n")
+                    append("用户画像（用户自己填写）：\n")
+                    append("称呼：").append(p.addressName.ifBlank { "（用户没填，不要臆造称呼）" }).append("\n")
+                    append("城市：").append(p.city.ifBlank { "（未填）" }).append("\n")
+                    append("职业：").append(p.occupation.ifBlank { "（未填）" }).append("\n")
+                    append("生日：").append(p.birthday.ifBlank { "（未填）" }).append("\n")
                     append("偏好：").append(if (p.preferences.isEmpty()) "（未填）" else p.preferences.joinToString("、"))
-                    append("\\nAI 已记住的事实（").append(p.facts.size).append("）：")
+                    append("\nAI 已记住的事实（").append(p.facts.size).append("）：")
                     append(if (p.facts.isEmpty()) "（空）" else p.facts.joinToString("；"))
                 })
                 "remember" -> {

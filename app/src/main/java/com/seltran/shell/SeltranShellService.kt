@@ -27,6 +27,17 @@ import android.hardware.display.VirtualDisplay
 
 class SeltranShellService : ISeltranShellService.Stub() {
 
+    /**
+     * 包名白名单校验：Android 包名只能是 [A-Za-z][A-Za-z0-9_]*（点分隔）。
+     * 服务里多处包名会被直接拼进 `sh -c` 命令行（am force-stop / cmd package …），
+     * 不校验就等于把 shell 注入（`foo; rm -rf /data`）交给调用方 —— 一律以 shell uid 执行。
+     */
+    private fun safePackage(name: String): String? =
+        name.takeIf {
+            it.length <= 255 &&
+                it.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)*"))
+        }
+
     companion object {
         private const val TAG = "SeltranShellSvc"
         private const val MAIN_DISPLAY = 0
@@ -382,13 +393,14 @@ class SeltranShellService : ISeltranShellService.Stub() {
 
     override fun restartApp(displayId: Int, packageName: String): Int {
         if (packageName.isBlank() || !ownDisplay(displayId)) return START_ERROR
+        val pkg = safePackage(packageName) ?: return START_ERROR
         // 用户正看着主屏那份时**不做 force-stop**（那会把他眼前的 App 干掉），
         // 交给 startApp 的接管阶梯去另起独立实例或挪过来。
-        val r = if (inUseOnMainScreen(packageName)) {
-            startApp(displayId, packageName)
+        val r = if (inUseOnMainScreen(pkg)) {
+            startApp(displayId, pkg)
         } else {
-            runCatching { exec("am force-stop $packageName") }
-            startApp(displayId, packageName)
+            runCatching { exec("am force-stop $pkg") }
+            startApp(displayId, pkg)
         }
         return r
     }
@@ -444,18 +456,19 @@ class SeltranShellService : ISeltranShellService.Stub() {
 
     /** 按 userId 解析 launch intent：分身里的包在主用户 PackageManager 可能查不到。 */
     private fun launchIntentAsUser(packageName: String, userId: Int): Intent? {
-        if (userId < 0) return launchIntent(packageName)
+        val safe = safePackage(packageName) ?: return null
+        if (userId < 0) return launchIntent(safe)
         // ① SystemApi getLaunchIntentForPackageAsUser
         runCatching {
             val m = android.content.pm.PackageManager::class.java.methods.firstOrNull {
                 it.name == "getLaunchIntentForPackageAsUser" && it.parameterTypes.size == 2
             }
-            (m?.invoke(privilegedContext.packageManager, packageName, 0) as? Intent)?.let { return it }
+            (m?.invoke(privilegedContext.packageManager, safe, 0) as? Intent)?.let { return it }
         }
         // ② cmd package resolve-activity --user N
         runCatching {
             val out = exec("cmd package resolve-activity --user $userId" +
-                " -a android.intent.action.MAIN -c android.intent.category.LAUNCHER $packageName")
+                " -a android.intent.action.MAIN -c android.intent.category.LAUNCHER $safe")
             val raw = Regex("""name=([A-Za-z][\w.]*)/([\w.$]+)""").find(out)?.let {
                 it.groupValues[1] to it.groupValues[2]
             } ?: Regex("""([A-Za-z][\w.]*)/(\.?[\w.$]+)""").find(out)?.let {
@@ -471,15 +484,16 @@ class SeltranShellService : ISeltranShellService.Stub() {
                 }
             }
         }
-        return launchIntent(packageName)
+        return launchIntent(safe)
     }
 
     override fun startAppInUser(displayId: Int, packageName: String, userId: Int, cold: Boolean): Int {
         if (!ownDisplay(displayId)) return START_ERROR
+        val safe = safePackage(packageName) ?: return START_ERROR
         val allowed = appCopyUsers()?.getIntArray(KEY_COPY_USERS)?.toSet() ?: emptySet()
         if (userId !in allowed) return START_USER_NOT_ALLOWED
-        if (cold) runCatching { exec("am force-stop --user $userId $packageName") }
-        val intent = launchIntentAsUser(packageName, userId) ?: return START_NOT_FOUND
+        if (cold) runCatching { exec("am force-stop --user $userId $safe") }
+        val intent = launchIntentAsUser(safe, userId) ?: return START_NOT_FOUND
         return if (startIntentOnDisplay(intent, displayId, userId)) START_OK else START_ERROR
     }
 

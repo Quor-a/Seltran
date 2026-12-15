@@ -129,6 +129,23 @@ object BrowserAutomation {
             val op = (str(a, "op") ?: str(a, "action") ?: "").lowercase()
             // 活动标签变了就换引擎，别拿旧 WebView 假装还在当前页
             if (BrowserHub.activeEngine?.let { it !== engine } == true) resync(1_500L)
+            // 关掉最后一个标签后引擎已 destroy：旧实现继续对死引擎发动作（全部打在已销毁
+            // WebView 上）。没有活动标签时，open 自动开新标签恢复，其余动作明确中止整批。
+            if (BrowserHub.activeEngine == null) {
+                if (op in setOf("open", "goto", "navigate")) {
+                    val u = normalizeUrl(str(a, "url") ?: str(a, "text") ?: "")
+                    if (u.isNotBlank()) {
+                        BrowserHub.openUrl(u, newTab = true)
+                        if (resync(8_000L)) {
+                            val r = engine.awaitIdle((int(a, "timeout_ms") ?: 30_000).toLong())
+                            push(r.ok, op, if (r.ok) "已重新打开 ${r.url}（${r.title}）" else r.reason)
+                        } else push(false, op, "标签已建但内核未就绪，请稍后重试")
+                        continue
+                    }
+                }
+                push(false, op.ifBlank { "?" }, "没有可用的浏览器标签（最后一个标签已关闭）；请先 open 打开页面")
+                break
+            }
             // 球/小窗标题条上显示的"它现在在干什么"
             BrowserHub.agentLabel = op
             when (op) {
@@ -267,7 +284,14 @@ object BrowserAutomation {
                     val snap = engine.snapshot(chars)
                     val text = if (sel.isNullOrBlank()) snap.text else runCatching {
                         JsKit.unquote(engine.eval("(document.querySelector(${JsKit.q(sel)})||{}).innerText||''") ?: "")
-                    }.getOrDefault("")
+                    }.getOrDefault("").let { raw ->
+                        // chars 对选择器分支同样生效：旧实现只截正文快照，选择器读回来是全文，
+                        // 大容器一读就是几十 KB 塞爆上下文。
+                        if (raw.length > chars) {
+                            val half = (chars / 2).coerceAtLeast(200)
+                            raw.take(half) + "\n…[中间省略 ${raw.length - chars} 字符]…\n" + raw.takeLast(half)
+                        } else raw
+                    }
                     // 页面还没 complete 就把内容回给模型，它会当成"结果页"——必须标明
                     val warn = if (snap.ready.isNotBlank() && snap.ready != "complete") {
                         "\n（注意：页面仍在加载 readyState=${snap.ready}，正文可能不完整；先 ready/timeout 再读更稳）"
@@ -815,11 +839,15 @@ object BrowserAutomation {
                     if (bytes == null || bytes.isEmpty()) {
                         push(false, op, "浏览器截图失败：${engine.lastError.ifBlank { "视图未就绪" }}")
                     } else {
+                        // 图片通道一次调用只回传一张：旧实现静默用后一张覆盖前一张，
+                        // 模型以为截了两张其实只拿到最后一张，前面那步的画面彻底丢了。
+                        val replaced = lastScreenshot != null
                         lastScreenshot = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
                         push(
                             true, op,
                             "已截取当前网页视口 ${bytes.size / 1024} KB（${engine.url}）· 画面见附图；" +
-                                "这是浏览器页面截图，不是手机主屏。",
+                                "这是浏览器页面截图，不是手机主屏。" +
+                                if (replaced) "（本批前一张截图未单独附出：一次调用只回传最后一张图）" else "",
                         )
                     }
                 }

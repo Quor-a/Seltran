@@ -185,6 +185,11 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+        // 🔴 Seltranshell 自己的运行时权限：dangerous 级，系统不会自动授予。
+        //    它是 exec（借 shell/root 身份执行）的唯一身份闸，首启问一次即可；
+        //    问过之后就记在 SP 里，用户拒绝就不再骚扰他（可在 `shellperm open` 里自己开）。
+        //    放在通知权限之后：两个弹窗不会叠在同一帧上。
+        runCatching { com.seltran.permission.SeltranShellRuntimePerm.ensureOnce(this) }
         // 🔴 首次启动自动把「提醒三权限」补齐。
         //
         // 这三枚（通知 / 显示在其他应用上层 / 全屏提醒）都是「用户不去设置里翻三层菜单

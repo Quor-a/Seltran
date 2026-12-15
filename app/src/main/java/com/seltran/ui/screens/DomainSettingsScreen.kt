@@ -167,6 +167,18 @@ fun DomainSettingsScreen(context: Context, onBack: () -> Unit) {
                 checked = cfg.allowExternal,
                 onCheckedChange = { save(cfg.copy(allowExternal = it)); status = "重启服务后生效" },
             )
+            OutlinedField("访问令牌（外网连接必带）", cfg.mcpToken) { save(cfg.copy(mcpToken = it)) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SettingsPrimaryButton("生成随机令牌", Modifier.width(130.dp)) {
+                    save(cfg.copy(mcpToken = java.util.UUID.randomUUID().toString().replace("-", "").take(32)))
+                    status = "重启服务后生效；外网请求带 Authorization: Bearer <令牌>"
+                }
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "未设令牌时即使开了局域网访问也只绑本机",
+                    fontSize = 11.sp, color = Ink3,
+                )
+            }
             SettingDivider()
             Text(
                 "公网入口",

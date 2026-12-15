@@ -271,8 +271,8 @@ object ShellPrivilege {
         out += runCatching {
             val s = com.seltran.shell.kit.SeltranShellEngine.ensure()
                 ?: return@runCatching Probe("引擎", false, com.seltran.shell.kit.SeltranShellEngine.lastInitError ?: "未知原因")
-            val n = s.commands().size
-            Probe("引擎", n > 0, "已注册 $n 条命令")
+            val n = s.commandCount()
+            Probe("引擎", n > 0, "已注册 " + com.seltran.shell.kit.SeltranShellEngine.commandStats(s))
         }.getOrElse { Probe("引擎", false, "${it.javaClass.simpleName}: ${it.message}") }
 
         fun probe(what: String, cmd: String) {

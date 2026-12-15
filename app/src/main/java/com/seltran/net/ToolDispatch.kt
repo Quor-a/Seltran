@@ -5,7 +5,14 @@ import com.seltran.data.ModelConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 工具执行的**唯一**分发点。
@@ -115,6 +122,62 @@ object ToolDispatch {
                 ToolOutcome(com.seltran.data.PluginManager.execute(ctx, name, args))
 
             else -> ToolOutcome(Tools.execute(name, args))
+        }
+    }
+
+    /**
+     * 同步门面：给「不是协程、但也要跑全套工具」的入口用（SeltranShell 的 `app call`）。
+     *
+     * ## 为什么必须是同一个 [execute]
+     * 这一层**不重写分发逻辑**：shell 里 `app call` 和 AI 对话框走的是同一个
+     * [execute]，所以「AI 能用的工具，shell 不用 AI 也能用」。如果在这里另写一份
+     * if-链，就会回到「语音一份、对话一份」的老问题——那正是本对象要消灭的东西。
+     *
+     * ## 线程模型（对齐 ShowerShellBridge）
+     * [execute] 是 suspend 且内部已经 `withContext(Dispatchers.Default)`；多媒体
+     * 工具还要弹授权框、起 app_process。绝不能直接在调用线程 `runBlocking`（交互
+     * 终端可能从主线程进来），更不能有上限等待占住引擎串行锁。所以丢进 daemon
+     * 线程池 + Future 限时，超时/异常都变成可读文本，不吞原因。
+     */
+    private const val SHELL_CALL_TIMEOUT_MS = 90_000L
+    private val shellSeq = AtomicInteger(0)
+    private val shellPool = Executors.newCachedThreadPool { r ->
+        Thread(r, "tool-dispatch-shell-${shellSeq.incrementAndGet()}").apply { isDaemon = true }
+    }
+
+    @JvmStatic
+    fun executeForShell(ctx: Context, name: String, args: String): String {
+        val appCtx = ctx.applicationContext
+        val task = FutureTask(Callable {
+            runBlocking {
+                val cfg = runCatching { com.seltran.data.SettingsStore(appCtx).config.first() }.getOrNull()
+                val outcome = runCatching { execute(appCtx, name, args, cfg) }
+                    .getOrElse { ToolOutcome("工具执行异常：${it.message ?: it.javaClass.simpleName}") }
+                buildString {
+                    append(outcome.result)
+                    if (!outcome.imageBase64.isNullOrBlank()) {
+                        append("\n[图片结果已生成（base64 ").append(outcome.imageBase64.length)
+                            .append(" 字符）— 纯文本 shell 不渲染图片，可在对话界面查看]")
+                    }
+                    outcome.attachment?.let { a ->
+                        append("\n[附件 ").append(a.name).append(" (").append(a.type)
+                            .append(", ").append(a.size).append(" B) — 纯文本 shell 不渲染附件]")
+                    }
+                }
+            }
+        })
+        shellPool.execute(task)
+        return try {
+            task.get(SHELL_CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (e: java.util.concurrent.TimeoutException) {
+            task.cancel(true)
+            "✘ 工具 $name 超过 ${SHELL_CALL_TIMEOUT_MS / 1000}s 未返回（已中止等待，工具可能仍在后台运行）"
+        } catch (e: java.util.concurrent.ExecutionException) {
+            val root = e.cause ?: e
+            "✘ ${root.javaClass.simpleName}: ${root.message ?: "无错误信息"}"
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            "✘ 等待工具 $name 时被中断"
         }
     }
 

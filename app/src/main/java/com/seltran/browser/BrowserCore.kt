@@ -353,13 +353,16 @@ object BrowserHub {
     fun closeTab(tab: BrowserTab) {
         val i = tabs.indexOf(tab)
         if (i < 0) return
+        val wasActive = i == activeIndex
         tab.release()
         tabs.removeAt(i)
-        if (tabs.isEmpty()) {
-            activeIndex = -1
-        } else {
-            activeIndex = activeIndex.coerceAtMost(tabs.lastIndex)
-            if (i <= activeIndex) activeIndex = (activeIndex - 1).coerceAtLeast(0)
+        // 旧实现先 coerce 再按 i 减一 = 双重修正：关左边的标签时当前标签被误指到隔壁。
+        // 正确语义分三种：关的是当前 / 关的是当前左边 / 关的是当前右边（索引不动）。
+        activeIndex = when {
+            tabs.isEmpty() -> -1
+            wasActive -> i.coerceAtMost(tabs.lastIndex)
+            i < activeIndex -> activeIndex - 1
+            else -> activeIndex
         }
     }
 

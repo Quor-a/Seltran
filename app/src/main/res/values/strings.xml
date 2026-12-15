@@ -13,6 +13,13 @@
     <string name="perm_shell_exec_label">经 SeltranShell 执行命令</string>
     <string name="perm_shell_exec_desc">允许经 SeltranShell 以 shell(2000) 或 root(0) 身份执行任意命令。这是高危及能力，仅授予同签名应用；跨签名联调需由 adb pm grant 显式授予。</string>
 
+    <!-- Seltranshell 的**运行时**自定义权限。
+         上面两枚是 signature，系统自动授予、不进「所有权限」列表；
+         这一枚刻意用 dangerous 声明，让它在系统权限页里有自己的一栏和开关，
+         并且真的守住最高危的那条路（exec 借 shell/root 身份跑命令）。 -->
+    <string name="perm_shell_runtime_label">Seltranshell 系统指令台</string>
+    <string name="perm_shell_runtime_desc">允许 Seltranshell 以 shell(2000) / root(0) 身份执行系统命令（终端里的 exec、AI 的提权执行）。关闭后 Seltranshell 仍可在应用内读写设置、查服务、调 Binder，但不能再借系统身份跑命令。</string>
+
     <!-- Seltran 主应用本身的自定义权限（对齐 Shizuku manager 的 MANAGER / API_V23 结构） -->
     <string name="perm_group_api_label">Seltran 接入能力</string>
     <string name="perm_group_api_desc">其他应用接入 Seltran API 所需的权限组。由 Seltran 主应用声明，含管理与执行两级。</string>

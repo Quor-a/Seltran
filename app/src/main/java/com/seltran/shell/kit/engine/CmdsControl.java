@@ -104,9 +104,11 @@ public final class CmdsControl {
         public String name() { return "wm"; }
         public String desc() { return "窗口与显示：分辨率/DPI/旋转/锁屏"; }
         public String usage() {
-            return "wm size <宽x高>        强制分辨率，如 wm size 1080x1920\n"
+            return "wm                     不带子命令时：直接报当前分辨率/DPI/旋转\n"
+                 + "wm size                同 wm（读当前分辨率）\n"
+                 + "wm size <宽x高>        强制分辨率，如 wm size 1080x1920\n"
                  + "wm size reset          恢复默认分辨率\n"
-                 + "wm density <dpi>       强制 DPI，如 wm density 420\n"
+                 + "wm density [<dpi>]     不带参数读当前 DPI，带了就强制\n"
                  + "wm freeze <0|1|2|3>    冻结方向(0竖 1横 2反向竖 3反向横)\n"
                  + "wm thaw                解冻方向\n"
                  + "wm frozen              方向是否被冻结\n"
@@ -119,21 +121,31 @@ public final class CmdsControl {
         }
 
         public String exec(String[] argv, Shell sh) {
-            String sub = Shell.need(argv, 0, usage());
+            // 裸 wm / wm size / wm density 都当「读当前状态」——
+            // 和 `wm size` 在 adb 里的行为一致，省掉「先查用法再重打一遍」。
+            if (argv.length == 0) return current(sh);
+            String sub = argv[0];
             com.seltran.shell.kit.SysControl c = sh.control();
             switch (sub) {
                 case "size": {
-                    String v = Shell.need(argv, 1, usage());
+                    if (argv.length < 2) return current(sh);
+                    String v = argv[1];
                     if (v.equals("reset")) return c.setForcedDisplaySize(0, 0, 0).toString();
                     int x = v.indexOf('x');
                     if (x < 0) throw new Shell.CmdException("格式应为 宽x高，如 1080x1920");
-                    return c.setForcedDisplaySize(0,
-                            Integer.parseInt(v.substring(0, x)),
-                            Integer.parseInt(v.substring(x + 1))).toString();
+                    int w, h;
+                    try {
+                        w = Integer.parseInt(v.substring(0, x).trim());
+                        h = Integer.parseInt(v.substring(x + 1).trim());
+                    } catch (NumberFormatException e) {
+                        throw new Shell.CmdException("分辨率要写成 宽x高，如 1080x1920");
+                    }
+                    return c.setForcedDisplaySize(0, w, h).toString();
                 }
-                case "density":
-                    return c.setForcedDisplayDensity(0,
-                            Shell.needInt(argv, 1, usage())).toString();
+                case "density": {
+                    if (argv.length < 2) return current(sh);
+                    return c.setForcedDisplayDensity(0, Shell.needInt(argv, 1, usage())).toString();
+                }
                 case "freeze":
                     return c.freezeRotation(Shell.needInt(argv, 1, usage())).toString();
                 case "thaw":
@@ -145,7 +157,40 @@ public final class CmdsControl {
                 case "navbar":
                     return String.valueOf(c.hasNavigationBar(0));
                 default:
-                    throw new Shell.CmdException("未知子命令: " + sub);
+                    throw new Shell.CmdException("未知子命令: " + sub + "\n" + usage());
+            }
+        }
+
+        /** 读当前显示状态。用 DisplayMetrics 而不是 IWindowManager 的隐藏 getter，免得被 uid 拒。 */
+        private static String current(Shell sh) {
+            android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+            android.view.Display d = null;
+            try {
+                android.view.WindowManager wm =
+                        (android.view.WindowManager) sh.context()
+                                .getSystemService(android.content.Context.WINDOW_SERVICE);
+                d = wm == null ? null : wm.getDefaultDisplay();
+                if (d != null) d.getRealMetrics(dm);
+            } catch (Throwable ignored) { }
+            StringBuilder sb = new StringBuilder();
+            if (dm.widthPixels > 0) {
+                sb.append(Shell.kv("当前分辨率", dm.widthPixels + "x" + dm.heightPixels));
+            } else {
+                sb.append(Shell.kv("当前分辨率", "取不到（Display 不可用）"));
+            }
+            sb.append(Shell.kv("密度 DPI", dm.densityDpi));
+            if (d != null) sb.append(Shell.kv("旋转", rotationText(d.getRotation())));
+            sb.append("  改: wm size <宽x高> / wm size reset / wm density <dpi>\n");
+            return sb.toString();
+        }
+
+        private static String rotationText(int r) {
+            switch (r) {
+                case android.view.Surface.ROTATION_0: return "0（自然方向）";
+                case android.view.Surface.ROTATION_90: return "90";
+                case android.view.Surface.ROTATION_180: return "180";
+                case android.view.Surface.ROTATION_270: return "270";
+                default: return "未知(" + r + ")";
             }
         }
     }

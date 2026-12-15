@@ -371,7 +371,11 @@ object SubAgentManager {
         return turns
     }
 
-    private fun runLoop(ctx: Context, task: SubAgentTask, cfg: ModelConfig) {
+    private fun runLoop(ctx: Context, task: SubAgentTask, cfgIn: ModelConfig) {
+        // 子 Agent = 主对话同一类工作，跟「功能模型 › 主对话」走（未绑则原样）
+        val cfg = com.seltran.core.model.FunctionModelRoute.cfg(
+            ctx, com.seltran.core.model.SeltranFunctionType.CHAT, cfgIn,
+        )
         val job = scope.launch {
             task.status = "running"
             task.error = ""

@@ -3,9 +3,9 @@
 > 一个住在 Android 设备里的 AI 助手：原生 Kotlin / Jetpack Compose 写成的对话客户端，
 > 把模型、终端、系统 shell、内置浏览器、脚本引擎与设备事件全部接进同一套工具调用循环。
 
-**当前版本 v1.0.1**（versionCode 85） · 包名 `com.seltran` · minSdk 26 / targetSdk 34 · ABI `arm64-v8a` · release 签名 `CN=Seltran`
+**当前版本 v1.0.2**（versionCode 86） · 包名 `com.seltran` · minSdk 26 / targetSdk 34 · ABI `arm64-v8a` · release 签名 `CN=Seltran`
 
-[![Release](https://img.shields.io/badge/release-v1.0.1-8a6a4f)](../../releases/latest)
+[![Release](https://img.shields.io/badge/release-v1.0.2-8a6a4f)](../../releases/latest)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-2f6f4f)](LICENSE)
 [![Compose](https://img.shields.io/badge/UI-Jetpack%20Compose-4285f4)](https://developer.android.com/jetpack/compose)
 [![Kotlin](https://img.shields.io/badge/Kotlin-1.9-7f52ff)](https://kotlinlang.org)
@@ -69,7 +69,7 @@ Seltran 不是一个"套 WebView 的聊天壳"。它是一个**本地优先**（
 
 ## 二、安装与升级
 
-- **下载**：见 [Releases](../../releases/latest)。APK 文件名带版本与主题，例如 `Seltran-1.0.1.apk`。
+- **下载**：见 [Releases](../../releases/latest)。APK 文件名带版本与主题，例如 `Seltran-1.0.2.apk`。
 - **覆盖升级**：release 签名固定为 `CN=Seltran`（SHA-256 `063b982f…19c7`），**可以直接覆盖安装**，不丢数据、不需要卸载。
 - **构建指纹**：包内 `BuildConfig.BUILD_STAMP` 形如 `build-<时间戳> commit-<短哈希>`，与仓库 commit 一一对应 —— GPL 分发义务里的"对应源码"就靠它核对。
 - **应用内更新检测**（v1.0.0 起）：「设置 › 关于 Seltran › 检查更新」直接查 GitHub Releases 公开接口，有新版可下载并校验后交给系统安装器。详见 [3.16](#316-应用内更新检测)。
@@ -717,4 +717,4 @@ Seltran 申请的权限很宽，但**每一条都对应一个具体功能，且�
 
 ---
 
-<sub>最近更新：2026-12-14 · v1.0.1 · 发布说明见 [docs/releases/](docs/releases/)</sub>
+<sub>最近更新：2026-12-15 · v1.0.2 · 发布说明见 [docs/releases/](docs/releases/)</sub>

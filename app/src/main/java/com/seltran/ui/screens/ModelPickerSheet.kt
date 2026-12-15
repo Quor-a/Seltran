@@ -154,6 +154,40 @@ fun ModelPickerSheet(
             },
         )
     }
+    // ── 内置 DeepSeek 型号（不用联网拉 /models 就能选）──
+    // 官方 2026-10-17 起最新为 deepseek-flash（V4.1 Flash，原生多模态）；
+    // deepseek-v4-pro 为旗舰；chat/reasoner 仍在兼容期（官方文档标注 2026-07-24 起弃用）。
+    // 仅在 DeepSeek 端点下出现，避免污染其它服务商的模型列表。
+    val isDeepSeek = com.seltran.core.model.ApiProviderType.fromProviderTypeId(cfg.provider) ==
+        com.seltran.core.model.ApiProviderType.DEEPSEEK ||
+        cfg.baseUrl.contains("api.deepseek.com", ignoreCase = true)
+    val deepseekGroup = if (isDeepSeek) PickerGroup(
+        title = "DeepSeek 内置模型",
+        models = listOf(
+            PickerModel(
+                id = "deepseek-flash", name = "deepseek-flash",
+                desc = "V4.1 Flash · 最新官方型号 · 原生多模态 · 1M 上下文", mark = "D",
+                contextLength = 1_000_000,
+            ),
+            PickerModel(
+                id = "deepseek-v4-pro", name = "deepseek-v4-pro",
+                desc = "V4 Pro 旗舰 · 1M 上下文 · 支持 thinking/reasoning_effort", mark = "D",
+                contextLength = 1_000_000,
+            ),
+            PickerModel(
+                id = "deepseek-v4-flash", name = "deepseek-v4-flash",
+                desc = "V4 Flash（上一代，仍可用）", mark = "D",
+            ),
+            PickerModel(
+                id = "deepseek-chat", name = "deepseek-chat",
+                desc = "兼容旧名：对应 deepseek-flash 非思考模式（官方标注弃用中）", mark = "D",
+            ),
+            PickerModel(
+                id = "deepseek-reasoner", name = "deepseek-reasoner",
+                desc = "兼容旧名：对应 deepseek-flash 思考模式（官方标注弃用中）", mark = "D",
+            ),
+        ),
+    ) else null
     val customGroup = vm.seltranCustomProviders.takeIf { it.isNotEmpty() }?.let { list ->
         PickerGroup(
             title = "自建供应商",
@@ -186,6 +220,7 @@ fun ModelPickerSheet(
     }
     val groups = buildList {
         add(currentGroup)
+        deepseekGroup?.let { add(it) }
         profileGroup?.let { add(it) }
         customGroup?.let { add(it) }
         fetchedGroup?.let { add(it) }
@@ -197,7 +232,7 @@ fun ModelPickerSheet(
                 .verticalScroll(rememberScrollState()).padding(bottom = 20.dp)
         ) {
             // ① 标题
-            SheetHeader("选择模型", "当前配置 · 已保存 · 自建供应商 · API 拉取")
+            SheetHeader("选择模型", "当前配置 · 内置型号 · 已保存 · 自建供应商 · API 拉取")
 
             // ② 手动拉取入口：打开面板不联网，点这一行才拉，拉到的结果本地缓存
             Row(

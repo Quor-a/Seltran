@@ -81,13 +81,7 @@ public final class CmdsApi {
             }
             if (sub.equals("check")) {
                 String kw = Shell.need(argv, 1, usage());
-                SelapiIndex.CheckResult r = idx.check(kw);
-                // 不可编译时用异常把非零退出码带进工具循环：AI 必须看见「编译不了」
-                if (!r.compilable) {
-                    throw new Shell.CmdException("public 层不可编译：\n" + r.text
-                            + "  → 换成 public 层存在的等价 API，或改用反射/公开替代方案");
-                }
-                return r.text;
+                return check(idx, kw);
             }
             switch (sub) {
                 case "stats":
@@ -110,6 +104,94 @@ public final class CmdsApi {
                 default:
                     throw new Shell.CmdException("未知子命令: " + sub + "\n" + usage());
             }
+        }
+
+        /**
+         * `api check <名字>` 的完整判定。
+         *
+         * <h3>为什么不能只查一次</h3>
+         * 索引里 fqcn 是 `android.provider.Settings.Secure`，sig 是
+         * `field public static final String DEFAULT_INPUT_METHOD = ...`。
+         * 人和模型习惯写 `Settings.Secure.DEFAULT_INPUT_METHOD` —— 容器 + 成员连写。
+         * 这个词在 fqcn 和 sig 里都不连续出现（check 用的是词边界匹配，
+         * 不是子串），于是明明存在的字段被判成「名字记错」。
+         * 实测 `Settings.Secure.DEFAULT_INPUT_METHOD` 就是这么被冤的。
+         *
+         * <h3>兜底顺序</h3>
+         *   1. 原样查
+         *   2. 逐级剥掉前面的包/类段（`Secure.DEFAULT_INPUT_METHOD` →
+         *      `DEFAULT_INPUT_METHOD`），第一个命中的就是答案
+         *   3. 全败 → 按成员名给近似候选 + 说明可接受的写法
+         */
+        private static String check(SelapiIndex idx, String raw) {
+            SelapiIndex.CheckResult r = idx.check(raw);
+            if (r.compilable) return r.text;
+
+            String used = null;
+            SelapiIndex.CheckResult ok = null;
+            for (String v : variants(raw)) {
+                SelapiIndex.CheckResult r2 = idx.check(v);
+                if (r2.compilable) { used = v; ok = r2; break; }
+            }
+            if (ok != null) {
+                return ok.text
+                        + "  · 原样 `" + raw + "` 不直接命中（容器+成员连写的复合名）\n"
+                        + "    按 `" + used + "` 判定：public 可编译。\n";
+            }
+
+            StringBuilder sb = new StringBuilder(r.text);
+            if (r.hits == 0) {
+                sb.append("  ⚠ 名字本身 0 命中 —— 是写法/记错，不是权限问题。\n");
+                String member = lastSeg(raw);
+                if (!member.equals(raw) && member.length() >= 4) {
+                    String near = idx.sig(member, "public", null, 5);
+                    StringBuilder lines = new StringBuilder();
+                    int shown = 0;
+                    for (String ln : near.split("\n")) {
+                        if (ln.indexOf('|') < 0) continue;
+                        if (shown++ >= 5) break;
+                        lines.append("    ").append(ln).append('\n');
+                    }
+                    if (lines.length() > 0) {
+                        sb.append("  按成员名 `").append(member).append("` 在 public 层找到的近似项:\n")
+                          .append(lines);
+                    }
+                }
+                sb.append("  可接受的写法: Settings / Settings.Secure / Settings.Secure.<成员> / 全限定名\n");
+            }
+            throw new Shell.CmdException("public 层不可编译：\n" + sb
+                    + "  → 换成 public 层存在的等价 API，或改用反射/公开替代方案");
+        }
+
+        /** 复合名字的候选写法：逐级剥掉前段，外加 $ 形式的容器。 */
+        private static java.util.List<String> variants(String raw) {
+            java.util.LinkedHashSet<String> out = new java.util.LinkedHashSet<>();
+            String s = raw.trim().replace('$', '.');
+            String[] seg = s.split("\\.");
+            if (seg.length <= 1) return new java.util.ArrayList<>(out);
+            for (int i = 1; i < seg.length; i++) {
+                StringBuilder sb = new StringBuilder();
+                for (int j = i; j < seg.length; j++) {
+                    if (j > i) sb.append('.');
+                    sb.append(seg[j]);
+                }
+                out.add(sb.toString());
+            }
+            // 容器写成 a$b 的形态（旧索引/嵌套类写法）
+            if (seg.length > 2) {
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < seg.length - 1; i++) {
+                    if (i > 0) sb.append('$');
+                    sb.append(seg[i]);
+                }
+                out.add(sb.toString());
+            }
+            return new java.util.ArrayList<>(out);
+        }
+
+        private static String lastSeg(String raw) {
+            int dot = Math.max(raw.lastIndexOf('.'), raw.lastIndexOf('$'));
+            return dot >= 0 && dot < raw.length() - 1 ? raw.substring(dot + 1) : raw;
         }
 
         /** 子命令之后第一个非选项参数。 */

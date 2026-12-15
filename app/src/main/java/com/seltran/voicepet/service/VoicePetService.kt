@@ -867,9 +867,13 @@ class VoicePetService : Service(), CoroutineScope by CoroutineScope(Dispatchers.
      *  4) 最终正文只念一次，不逐轮念，否则用户会听到模型自言自语。
      */
     private suspend fun runVoiceTurn(
-        cfg: com.seltran.data.ModelConfig,
+        cfgIn: com.seltran.data.ModelConfig,
         userText: String,
     ): String {
+        // 桌宠语音对话 = 主对话同一类工作，跟「功能模型 › 主对话」走（未绑则原样）
+        val cfg = com.seltran.core.model.FunctionModelRoute.cfg(
+            this, com.seltran.core.model.SeltranFunctionType.CHAT, cfgIn,
+        )
         val system = buildVoiceSystemPrompt()
         var turns = listOf(com.seltran.net.OpenAiClient.ChatTurn("system", system)) +
             voiceHistory.toList() +

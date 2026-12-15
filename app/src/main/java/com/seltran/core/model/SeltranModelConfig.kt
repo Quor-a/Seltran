@@ -68,6 +68,8 @@ class SeltranModelConfigRepository(context: Context) {
         localModelPath = prefs.getString(KEY_LOCAL_PATH, "") ?: "",
         useFullTools = prefs.getBoolean(KEY_FULL_TOOLS, true),
         skillToolsEnabled = prefs.getBoolean(KEY_SKILL_TOOLS, true),
+        // maxSkillTools 之前只在数据类里、load/save 都没带上 —— 用户改了重启就回默认 16
+        maxSkillTools = prefs.getInt(KEY_MAX_SKILL_TOOLS, SeltranModelConfig().maxSkillTools),
         localTemperature = prefs.getFloat(KEY_LOCAL_TEMP, SeltranModelConfig().localTemperature),
         localMaxTokens = prefs.getInt(KEY_LOCAL_MAX_TOKENS, SeltranModelConfig().localMaxTokens),
         localEnableTools = prefs.getBoolean(KEY_LOCAL_TOOLS, SeltranModelConfig().localEnableTools),
@@ -90,6 +92,7 @@ class SeltranModelConfigRepository(context: Context) {
         putString(KEY_LOCAL_PATH, cfg.localModelPath)
         putBoolean(KEY_FULL_TOOLS, cfg.useFullTools)
         putBoolean(KEY_SKILL_TOOLS, cfg.skillToolsEnabled)
+        putInt(KEY_MAX_SKILL_TOOLS, cfg.maxSkillTools)
         putFloat(KEY_LOCAL_TEMP, cfg.localTemperature)
         putInt(KEY_LOCAL_MAX_TOKENS, cfg.localMaxTokens)
         putBoolean(KEY_LOCAL_TOOLS, cfg.localEnableTools)
@@ -159,6 +162,7 @@ class SeltranModelConfigRepository(context: Context) {
         private const val KEY_LOCAL_PATH = "local_model_path"
         private const val KEY_FULL_TOOLS = "use_full_tools"
         private const val KEY_SKILL_TOOLS = "skill_tools_enabled"
+        private const val KEY_MAX_SKILL_TOOLS = "max_skill_tools"
         private const val KEY_LOCAL_TEMP = "local_temperature"
         private const val KEY_LOCAL_MAX_TOKENS = "local_max_tokens"
         private const val KEY_LOCAL_TOOLS = "local_enable_tools"

@@ -33,6 +33,8 @@ object DomainManager {
         val tunnelType: String = "NONE",   // NONE | IPV6 | TUNNEL | REVERSE_PROXY
         val tunnelToken: String = "",
         val allowExternal: Boolean = false,
+        /** 外网调用 MCP 的访问令牌（Bearer）。留空 = 外网一律拒绝，本机回环免令牌。 */
+        val mcpToken: String = "",
         // ── DNS 记录管理（不是只读解析，要能真的增删改）──
         val dnsProvider: String = "NONE",  // NONE | CLOUDFLARE | DNSPOD
         val dnsToken: String = "",          // Cloudflare API Token / DNSPod "ID,TOKEN"
@@ -66,6 +68,7 @@ object DomainManager {
                 tunnelType = o.optString("tunnelType", "NONE"),
                 tunnelToken = o.optString("tunnelToken"),
                 allowExternal = o.optBoolean("allowExternal", false),
+                mcpToken = o.optString("mcpToken"),
                 dnsProvider = o.optString("dnsProvider", "NONE"),
                 dnsToken = o.optString("dnsToken"),
                 dnsZoneId = o.optString("dnsZoneId"),
@@ -83,6 +86,7 @@ object DomainManager {
             put("tunnelType", c.tunnelType)
             put("tunnelToken", c.tunnelToken.trim())
             put("allowExternal", c.allowExternal)
+            put("mcpToken", c.mcpToken.trim())
             put("dnsProvider", c.dnsProvider)
             put("dnsToken", c.dnsToken.trim())
             put("dnsZoneId", c.dnsZoneId.trim())
@@ -419,7 +423,14 @@ object DomainManager {
     /** 架构完整性提示：告诉用户当前缺哪一环，而不是假装已经公网可达。 */
     fun describe(cfg: Config): String = buildString {
         append("本机：").append(cfg.mcpUrl()).append("\n")
-        append("监听：").append(if (cfg.allowExternal) "0.0.0.0（局域网可达）" else "127.0.0.1（仅本机）").append("\n")
+        append("监听：").append(
+            when {
+                cfg.allowExternal && cfg.mcpToken.isNotBlank() -> "0.0.0.0（局域网可达，需访问令牌）"
+                cfg.allowExternal -> "127.0.0.1（仅本机 —— 已开外网但未设访问令牌，安全回退）"
+                else -> "127.0.0.1（仅本机）"
+            },
+        ).append("\n")
+        append("访问令牌：").append(if (cfg.mcpToken.isBlank()) "未设置（外网连接会被拒绝）" else "已设置").append("\n")
         append("公网：").append(if (cfg.publicDomain.isBlank()) "未配置（需要内网穿透或反代域名）" else cfg.publicMcpUrl()).append("\n")
         append("穿透方式：").append(cfg.tunnelType).append("\n")
         append("凭据：").append(if (cfg.tunnelToken.isBlank()) "未填写" else "已填写（仅存本机）")

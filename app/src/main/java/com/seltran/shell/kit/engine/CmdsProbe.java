@@ -187,7 +187,8 @@ public final class CmdsProbe {
         public String name() { return "battery"; }
         public String desc() { return "电池状态（BatteryManager 公开 API）"; }
         public String usage() {
-            return "battery status    电池与充电状态\n"
+            return "battery            直接给全套（不带子命令时）\n"
+                 + "battery status    电池与充电状态\n"
                  + "battery health    健康度与温度\n"
                  + "\n"
                  + "权限: 无需权限。Android 9+ 起电池信息不再需要\n"
@@ -195,7 +196,9 @@ public final class CmdsProbe {
         }
 
         public String exec(String[] argv, Shell sh) {
-            String sub = Shell.need(argv, 0, usage());
+            // 不带子命令 = 全给。以前直接 Shell.need 抛「缺参数」，
+            // 等于让用户先猜子命令名，明明一条命令能说完的信息要两次调用。
+            String sub = argv.length == 0 ? "all" : argv[0];
             android.content.Intent it = sh.context().registerReceiver(
                     null, new android.content.IntentFilter(
                             android.content.Intent.ACTION_BATTERY_CHANGED));
@@ -207,25 +210,26 @@ public final class CmdsProbe {
             int plug = it.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1);
 
             StringBuilder sb = new StringBuilder();
-            if (sub.equals("status")) {
+            if (sub.equals("status") || sub.equals("all")) {
                 sb.append(Shell.kv("电量", level + " / " + scale
                         + (scale > 0 ? "（" + (level * 100 / scale) + "%）" : "")));
                 sb.append(Shell.kv("状态", statusText(status)));
                 sb.append(Shell.kv("充电方式", plugText(plug)));
                 sb.append(Shell.kv("电压",
                         it.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1) + " mV"));
-                return sb.toString();
             }
-            if (sub.equals("health")) {
+            if (sub.equals("health") || sub.equals("all")) {
                 sb.append(Shell.kv("健康度", healthText(
                         it.getIntExtra(BatteryManager.EXTRA_HEALTH, -1))));
                 sb.append(Shell.kv("温度",
                         it.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) / 10.0 + " °C"));
                 sb.append(Shell.kv("技术",
                         it.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY)));
+            }
+            if (sub.equals("status") || sub.equals("health") || sub.equals("all")) {
                 return sb.toString();
             }
-            throw new Shell.CmdException("未知子命令: " + sub);
+            throw new Shell.CmdException("未知子命令: " + sub + "\n" + usage());
         }
 
         private static String statusText(int s) {
@@ -761,7 +765,22 @@ public final class CmdsProbe {
                     StringBuilder sb = new StringBuilder();
                     sb.append(Shell.kv("CPU 核数", Runtime.getRuntime().availableProcessors()));
                     sb.append(Shell.kv("/proc/cpuinfo 首行", readFirstLine("/proc/cpuinfo")));
-                    sb.append("\n/proc/stat:\n").append(readFirstLine("/proc/stat"));
+                    String stat = readAll("/proc/stat", 8);
+                    if (stat == null || stat.trim().isEmpty()) {
+                        // Android 8 起 SELinux 给 /proc/stat 打了 proc_stat 标签，
+                        // untrusted_app 直接 fopen 会被拒。这不是路径写错，
+                        // 所以必须说清原因 + 给能读的替代路径，否则会一直试。
+                        sb.append("\n/proc/stat: 读不到（EACCES）\n")
+                          .append("  原因: Android 8 起 SELinux 收紧 proc_stat，普通 App\n")
+                          .append("        直接读会被拒 —— 不是路径写错，重试也没用。\n")
+                          .append("  同一份数据的三条路:\n")
+                          .append("    stat proc /proc/loadavg   通常可读\n")
+                          .append("    stat proc /proc/uptime    通常可读\n")
+                          .append("    exec cat /proc/stat       借 shell 通道（Shizuku/root/ADB）\n");
+                    } else {
+                        sb.append("\n/proc/stat（前 8 行）:\n").append(stat);
+                    }
+                    sb.append(Shell.kv("/proc/loadavg", readFirstLine("/proc/loadavg")));
                     return sb.toString();
                 }
                 case "storage": {

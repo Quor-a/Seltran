@@ -29,6 +29,23 @@ public final class AdbKeys {
 
     private AdbKeys() {}
 
+    /**
+     * 清除本地密钥身份（「忘记设备」/重新配对时调用）。
+     * 旧实现 forget() 只清了端口和配对标记，adbkey/adbcert.pem 原样留着 ——
+     * 号称忘了设备，重连还在用旧身份。删掉后下次 privateKey() 自动重新生成新身份。
+     */
+    public static void reset(Context ctx) {
+        synchronized (LOCK) {
+            cachedKey = null;
+            cachedCertPem = null;
+            File d = dir(ctx);
+            File kf = new File(d, "adbkey");
+            File cf = new File(d, "adbcert.pem");
+            if (kf.isFile()) kf.delete();
+            if (cf.isFile()) cf.delete();
+        }
+    }
+
     private static File dir(Context ctx) {
         File d = new File(ctx.getFilesDir(), "adb");
         if (!d.isDirectory()) d.mkdirs();

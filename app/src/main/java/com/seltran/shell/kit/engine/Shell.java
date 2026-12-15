@@ -243,6 +243,17 @@ public class Shell {
         return mCmds;
     }
 
+    /**
+     * 命令总数的**唯一口径**。
+     *
+     * 以前 `app info` 和 `priv check` 各自数一遍（一个读 commands().size，
+     * 一个读注册日志），报出 115 / 109 两个数，看起来像有一半命令没生效。
+     * 凡是需要报"有多少条命令"的地方一律调这里，别再各数一遍。
+     */
+    public int commandCount() {
+        return mCmds.size();
+    }
+
     public Command find(String name) {
         return mCmds.get(name);
     }

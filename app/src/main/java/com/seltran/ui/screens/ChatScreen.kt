@@ -715,8 +715,9 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
                     }
         VisualAskHost(
             ask = ask,
-            onAnswer = { com.seltran.data.AskUserBridge.submit(it) },
-            onSkip = { com.seltran.data.AskUserBridge.skip() },
+            // 🔴 带上 req.id：并发提问时答案只能回到发起它的那一个工具调用
+            onAnswer = { com.seltran.data.AskUserBridge.submit(req.id, it) },
+            onSkip = { com.seltran.data.AskUserBridge.skip(req.id) },
             extra = if (req.html.isBlank()) null else {
                 {
                     com.seltran.ui.components.VisualHtmlBody(
@@ -1745,6 +1746,44 @@ private fun ComposerBar(
             .then(if (longForm) Modifier.fillMaxHeight() else Modifier)
             .padding(horizontal = 14.dp, vertical = if (longForm) 8.dp else 3.dp)
     ) {
+            // ── 雷霆大思考逃生口：纯思考太久 → 出「跳过思考」按钮 ──────────
+            // 只在模型长时间「只思考、不产出」时出现（vm.canSkipThinking，看门狗持续
+            // 10s 纯思考后置位；8min 会自动跳过）。平时不显示、不打扰正常对话，
+            // 也不占用「屏幕上只该有一颗键」的发送区。点它 = 去掉思考参数重发强制直答
+            // （不是停止，任务继续往下跑）。
+            if (vm.canSkipThinking) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = AccentSoft,
+                    modifier = Modifier.fillMaxWidth().pressable({
+                        hapticTick(context)
+                        vm.skipThinking()
+                    }, context),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.AutoAwesome, "跳过思考",
+                            Modifier.size(15.dp), tint = AccentInk,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "思考较久 · 可能陷入长思考",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Ink3,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            "跳过思考 →",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = AccentInk,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+            }
             // ── 运行中的引导（待发卡）────────────────────────────────
             // 不是消息气泡：用户还能改主意（立即插入 / 丢弃），AI 也没被打断。
             val steerNow = steer

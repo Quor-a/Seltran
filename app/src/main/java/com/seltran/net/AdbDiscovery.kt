@@ -180,34 +180,39 @@ object AdbDiscovery {
             }
         }
         var listener: NsdManager.DiscoveryListener? = null
-        withTimeoutOrNull(timeoutMs) {
-            suspendCancellableCoroutine<Unit> { cont ->
-                listener = object : NsdManager.DiscoveryListener {
-                    override fun onStartDiscoveryFailed(t: String?, e: Int) {
-                        if (cont.isActive) cont.resume(Unit)
+        try {
+            withTimeoutOrNull(timeoutMs) {
+                suspendCancellableCoroutine<Unit> { cont ->
+                    listener = object : NsdManager.DiscoveryListener {
+                        override fun onStartDiscoveryFailed(t: String?, e: Int) {
+                            if (cont.isActive) cont.resume(Unit)
+                        }
+
+                        override fun onStopDiscoveryFailed(t: String?, e: Int) {}
+
+                        override fun onDiscoveryStarted(t: String?) {}
+
+                        override fun onDiscoveryStopped(t: String?) {
+                            if (cont.isActive) cont.resume(Unit)
+                        }
+
+                        override fun onServiceFound(info: NsdServiceInfo) {
+                            pending.addLast(info)
+                            pump()
+                        }
+
+                        override fun onServiceLost(info: NsdServiceInfo) {}
                     }
-
-                    override fun onStopDiscoveryFailed(t: String?, e: Int) {}
-
-                    override fun onDiscoveryStarted(t: String?) {}
-
-                    override fun onDiscoveryStopped(t: String?) {
-                        if (cont.isActive) cont.resume(Unit)
-                    }
-
-                    override fun onServiceFound(info: NsdServiceInfo) {
-                        pending.addLast(info)
-                        pump()
-                    }
-
-                    override fun onServiceLost(info: NsdServiceInfo) {}
+                    runCatching {
+                        nsd.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
+                    }.onFailure { if (cont.isActive) cont.resume(Unit) }
                 }
-                runCatching {
-                    nsd.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
-                }.onFailure { if (cont.isActive) cont.resume(Unit) }
             }
+        } finally {
+            // 外部取消（协程被 cancel）会直接抛 CancellationException 跳过收尾，
+            // 旧的「顺序写法」在取消路径上把 mDNS discovery 永久留在系统里。finally 保证注销。
+            runCatching { listener?.let { nsd.stopServiceDiscovery(it) } }
         }
-        runCatching { listener?.let { nsd.stopServiceDiscovery(it) } }
         return found.values.toList()
     }
 

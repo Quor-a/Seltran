@@ -15,18 +15,25 @@ import java.util.List;
  * 从官方 framework 源码全量扫描 @hide / @UnsupportedAppUsage 标记得到。
  * 这些正是 SDK android.jar 里被删掉、普通 App 编译期看不见的那部分。
  *
- * 目前覆盖 25 个类 4546 个隐藏成员（方法 1413、字段 3052、嵌套类 81）。
+ * 目前覆盖 43 个外层类、6049 个隐藏成员（方法 2230、字段 3717、嵌套类 102）。
+ * 嵌套类不单独立键，成员挂在宿主类上、用 owner 区分 ——
+ * 所以 `hide Settings.Secure` 会先解析成 owner=Settings$Secure 再过滤。
  */
 public final class CmdHide implements Shell.Command {
 
     public String name() { return "hide"; }
-    public String desc() { return "★ 查隐藏 API 索引（@hide 全量扫描，2678 个成员）"; }
+    public String desc() { return "★ 查隐藏 API 索引（@hide / @UnsupportedAppUsage 全量扫描）"; }
     public String usage() {
         return "hide classes                    列出收录的类（含各类的隐藏成员数）\n"
              + "hide <类名> [关键字]              列出该类的隐藏成员\n"
+             + "hide <外层类>.<嵌套类> [关键字]    只列嵌套类的（同 Settings$Secure）\n"
              + "hide static <类名>               只列静态的（可直接调，不用先造对象）\n"
              + "hide find <关键字> [m|f|c]        全库搜索（m=方法 f=字段 c=类）\n"
              + "hide stat                        统计\n"
+             + "\n"
+             + "── 类名怎么写都行 ──\n"
+             + "  Settings / Settings.Secure / Settings$Secure\n"
+             + "  android.provider.Settings.Secure  ← 全限定名也认\n"
              + "\n"
              + "── 和 hidden 的区别 ──\n"
              + "  hidden   看隐藏限制解除了没有（运行时状态）\n"
@@ -39,6 +46,7 @@ public final class CmdHide implements Shell.Command {
              + "\n"
              + "例:\n"
              + "  hide PowerManager brightness\n"
+             + "  hide Settings.Secure DEFAULT_INPUT_METHOD\n"
              + "  hide find wake\n"
              + "  hide find brightness f        # 只找字段\n"
              + "\n"
@@ -123,34 +131,13 @@ public final class CmdHide implements Shell.Command {
 
         // hide <类名> [关键字]
         String cls = first;
-        List<HiddenApiIndex.Entry> es = HiddenApiIndex.of(cls);
-        if (es == null) {
-            // 容错：用户可能只写了简单类名 —— 或反过来写了全限定名
-            for (String c : HiddenApiIndex.classes()) {
-                if (c.equalsIgnoreCase(cls)) {
-                    cls = c;
-                    es = HiddenApiIndex.of(c);
-                    break;
-                }
-            }
-        }
-        if (es == null) {
-            String simple = shortName(cls);
-            if (!simple.equals(cls)) {
-                for (String c : HiddenApiIndex.classes()) {
-                    if (c.equalsIgnoreCase(simple)) {
-                        cls = c;
-                        es = HiddenApiIndex.of(c);
-                        break;
-                    }
-                }
-            }
-        }
-        if (es == null) {
+        Target t = resolve(cls);
+        if (t == null) {
             // 报错要把「收录的是短名」讲明白，否则每次都得先跑 hide classes 才知道口径
             StringBuilder sb = new StringBuilder("✘ 未收录类: " + first + "\n\n");
-            sb.append("  ⚠ 这里收录的是**短类名**（如 ActivityManager），不是全限定名。\n")
-              .append("    全限定名也能识别，但如果它不在索引里，两种写法结果一样。\n\n");
+            sb.append("  ⚠ 索引收录的是**类短名**（如 ActivityManager），不是全限定名。\n")
+              .append("    嵌套类两种写法都认：Settings$Secure 或 Settings.Secure。\n")
+              .append("    全限定名（android.provider.Settings）也能识别。\n\n");
             String simple = shortName(first).toLowerCase();
             StringBuilder near = new StringBuilder();
             for (String c : HiddenApiIndex.classes()) {
@@ -163,6 +150,7 @@ public final class CmdHide implements Shell.Command {
             return sb.toString();
         }
 
+        List<HiddenApiIndex.Entry> es = scoped(t);
         String kw = argv.length > 1 ? argv[1].toLowerCase() : null;
         StringBuilder sb = new StringBuilder();
         int shown = 0;
@@ -178,7 +166,7 @@ public final class CmdHide implements Shell.Command {
             hasNested |= (e.owner != null && e.owner.contains("$"));
             shown++;
         }
-        String title = "── " + cls + " 的隐藏成员";
+        String title = "── " + t.label() + " 的隐藏成员";
         if (kw != null) title += "（含 \"" + kw + "\"）";
         title += " " + shown + " 个 ──\n\n";
         sb.insert(0, title);
@@ -204,33 +192,12 @@ public final class CmdHide implements Shell.Command {
      * 先看静态那批往往就能拿到想要的值（如 ProcessStateEnum、各种 MODE 常量）。
      */
     private static String listStatic(String clsName) {
-        List<HiddenApiIndex.Entry> es = HiddenApiIndex.of(clsName);
-        if (es == null) {
-            // 容错：简单类名 / 全限定名 / 大小写差异都收
-            for (String c : HiddenApiIndex.classes()) {
-                if (c.equalsIgnoreCase(clsName)) {
-                    clsName = c;
-                    es = HiddenApiIndex.of(c);
-                    break;
-                }
-            }
-        }
-        if (es == null) {
-            String simple = shortName(clsName);
-            if (!simple.equals(clsName)) {
-                for (String c : HiddenApiIndex.classes()) {
-                    if (c.equalsIgnoreCase(simple)) {
-                        clsName = c;
-                        es = HiddenApiIndex.of(c);
-                        break;
-                    }
-                }
-            }
-        }
-        if (es == null) {
-            return "✘ 未收录类: " + clsName + "\n  收录的是短类名（如 ActivityManager）\n"
+        Target t = resolve(clsName);
+        if (t == null) {
+            return "✘ 未收录类: " + clsName + "\n  收录的是短类名（如 ActivityManager），嵌套类写 Settings$Secure\n"
                     + "  全部收录:\n  " + String.join(" ", HiddenApiIndex.classes());
         }
+        List<HiddenApiIndex.Entry> es = scoped(t);
         StringBuilder sb = new StringBuilder();
         int n = 0;
         for (HiddenApiIndex.Entry e : es) {
@@ -238,11 +205,108 @@ public final class CmdHide implements Shell.Command {
             n++;
             sb.append("  ").append(e.toString()).append("\n");
         }
-        String title = "── " + clsName + " 的静态隐藏成员 " + n + " 个 ──\n\n";
+        String title = "── " + t.label() + " 的静态隐藏成员 " + n + " 个 ──\n\n";
         if (n == 0) {
             return title + "（这个类没有收录到静态成员；去掉 static 看全部）";
         }
         return title + sb + "\n  这些可以直接 reflect call / get，不需要先造对象。";
+    }
+
+    /* ---------------- 类名解析 ---------------- */
+
+    /**
+     * 一次解析的结果。
+     *
+     * owner != null 表示用户给的是**嵌套类**（Settings.Secure / Settings$Secure），
+     * 这类在索引里没有自己的键，成员挂在外层类的表里，靠 owner
+     * 字段区分。以前只认短类名，`hide Settings.Secure` 会落到
+     * 最后一段 "Secure" 上，然后查不到 —— 明明索引里有 559 条。
+     */
+    private static final class Target {
+        final String cls;
+        final String owner;
+
+        Target(String cls, String owner) { this.cls = cls; this.owner = owner; }
+
+        String label() { return owner != null ? owner : cls; }
+    }
+
+    /** 输入 → 类（可选带 owner 限定）；解析不出来返回 null。 */
+    private static Target resolve(String raw) {
+        if (raw == null || raw.isEmpty()) return null;
+
+        // 1) 直接命中（大小写不敏感）
+        for (String c : HiddenApiIndex.classes()) {
+            if (c.equalsIgnoreCase(raw)) return new Target(c, null);
+        }
+
+        // 2) 规整：去包名前缀，$ 与 . 都当分隔符
+        String s = raw;
+        if (s.startsWith("android.")) s = s.substring("android.".length());
+        else if (s.startsWith("com.android.")) s = s.substring("com.android.".length());
+        else if (s.startsWith("java.lang.")) s = s.substring("java.lang.".length());
+        String dotted = s.replace('$', '.');
+        String dollar = s.replace('.', '$');
+
+        // 2a) 嵌套类：按 owner 精确匹配（Settings.Secure → Settings$Secure）
+        Target byOwner = byOwner(dollar);
+        if (byOwner == null) byOwner = byOwner(s);
+        if (byOwner != null) return byOwner;
+
+        // 2b) 外层类就是输入的前缀（Settings.Secure.X → Settings）
+        String lower = dotted.toLowerCase();
+        String best = null;
+        for (String c : HiddenApiIndex.classes()) {
+            String cl = c.toLowerCase();
+            if (lower.startsWith(cl + ".") && (best == null || c.length() > best.length())) best = c;
+        }
+        if (best != null) return new Target(best, null);
+
+        // 2c) 最后一段当类短名
+        String last = shortName(dotted);
+        for (String c : HiddenApiIndex.classes()) {
+            if (c.equalsIgnoreCase(last)) return new Target(c, null);
+        }
+
+        // 2d) owner 后缀匹配（Secure → Settings$Secure）
+        String suffix = "$" + last.toLowerCase();
+        for (String c : HiddenApiIndex.classes()) {
+            List<HiddenApiIndex.Entry> es = HiddenApiIndex.of(c);
+            if (es == null) continue;
+            for (HiddenApiIndex.Entry e : es) {
+                if (e.owner != null && e.owner.toLowerCase().endsWith(suffix)) {
+                    return new Target(c, e.owner);
+                }
+            }
+        }
+        return null;
+    }
+
+    /** 在全部索引里找 owner 等于给定串的那个类。 */
+    private static Target byOwner(String ownerName) {
+        if (ownerName == null || ownerName.isEmpty()) return null;
+        for (String c : HiddenApiIndex.classes()) {
+            List<HiddenApiIndex.Entry> es = HiddenApiIndex.of(c);
+            if (es == null) continue;
+            for (HiddenApiIndex.Entry e : es) {
+                if (e.owner != null && e.owner.equalsIgnoreCase(ownerName)) {
+                    return new Target(c, e.owner);
+                }
+            }
+        }
+        return null;
+    }
+
+    /** 取该类全部成员；有 owner 限定时只留该嵌套类的。 */
+    private static List<HiddenApiIndex.Entry> scoped(Target t) {
+        List<HiddenApiIndex.Entry> all = HiddenApiIndex.of(t.cls);
+        if (all == null) return new java.util.ArrayList<>();
+        if (t.owner == null) return all;
+        List<HiddenApiIndex.Entry> out = new java.util.ArrayList<>();
+        for (HiddenApiIndex.Entry e : all) {
+            if (t.owner.equalsIgnoreCase(e.owner)) out.add(e);
+        }
+        return out;
     }
 
     /** `android.app.ActivityManager` → `ActivityManager` */

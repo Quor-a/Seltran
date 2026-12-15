@@ -134,6 +134,42 @@ public final class Pipeline {
         return s == null ? new String[0] : s.split("\\r?\\n");
     }
 
+    /**
+     * 取行数参数。三种写法都认：`8` / `-8` / `-n 8`。
+     *
+     * 🔴 为什么必须认 `-8`：Unix 的写法是 `head -8`，而早期实现只
+     * parseInt(args[0])，`-8` 被解析成**负八**，循环一次都不进，
+     * 于是 `service list | head -8` 输出全空 —— 命令明明跑了，
+     * 屏幕上什么都没有，看起来像管道坏了。
+     */
+    private static int countArg(String[] args, int def) {
+        for (int i = 0; i < args.length; i++) {
+            String a = args[i];
+            if (a.equals("-n") || a.equals("--lines")) {
+                if (i + 1 < args.length) return nonNeg(args[i + 1], def);
+                continue;
+            }
+            String s = a.startsWith("-") ? a.substring(1) : a;
+            if (s.isEmpty()) continue;
+            Integer v = intOrNull(s);
+            if (v != null) return Math.max(0, v);
+        }
+        return def;
+    }
+
+    private static int nonNeg(String s, int def) {
+        Integer v = intOrNull(s.trim());
+        return v == null ? def : Math.max(0, v);
+    }
+
+    private static Integer intOrNull(String s) {
+        try {
+            return Integer.valueOf(s);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
     // ==================================================================
     //  grep
     // ==================================================================
@@ -179,11 +215,11 @@ public final class Pipeline {
 
     static class Head implements Filter {
         public String name() { return "head"; }
-        public String usage() { return "head [行数]"; }
+        public String usage() { return "head [行数]   # 8 / -8 / -n 8 都行"; }
         public String desc() { return "取前 N 行（默认 10）"; }
 
         public String apply(String input, String[] args) {
-            int n = args.length > 0 ? Integer.parseInt(args[0]) : 10;
+            int n = countArg(args, 10);
             String[] ls = lines(input);
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < Math.min(n, ls.length); i++) sb.append(ls[i]).append("\n");
@@ -193,11 +229,11 @@ public final class Pipeline {
 
     static class Tail implements Filter {
         public String name() { return "tail"; }
-        public String usage() { return "tail [行数]"; }
+        public String usage() { return "tail [行数]   # 8 / -8 / -n 8 都行"; }
         public String desc() { return "取后 N 行（默认 10）"; }
 
         public String apply(String input, String[] args) {
-            int n = args.length > 0 ? Integer.parseInt(args[0]) : 10;
+            int n = countArg(args, 10);
             String[] ls = lines(input);
             int start = Math.max(0, ls.length - n);
             StringBuilder sb = new StringBuilder();
@@ -307,8 +343,13 @@ public final class Pipeline {
             int field = 1;
             for (int i = 0; i < args.length - 1; i++) {
                 if (args[i].equals("-d")) delim = args[i + 1];
-                if (args[i].equals("-f")) field = Integer.parseInt(args[i + 1]);
+                if (args[i].equals("-f")) {
+                    Integer f = intOrNull(args[i + 1]);
+                    if (f == null) throw new Shell.CmdException("cut -f 需要列号，收到: " + args[i + 1]);
+                    field = f;
+                }
             }
+            if (field < 1) throw new Shell.CmdException("cut -f 列号从 1 开始");
             StringBuilder sb = new StringBuilder();
             for (String l : lines(input)) {
                 String[] parts = l.split(Pattern.quote(delim));

@@ -39,13 +39,17 @@ object BrowserBridge {
             task.get(TIMEOUT_MS, TimeUnit.MILLISECONDS)
         } catch (e: java.util.concurrent.TimeoutException) {
             task.cancel(true)
-            """{"ok":false,"why":"浏览器自动化超过 ${TIMEOUT_MS / 1000} 秒未返回（已中止等待）"}"""
+            errJson("浏览器自动化超过 ${TIMEOUT_MS / 1000} 秒未返回（已中止等待）")
         } catch (e: java.util.concurrent.ExecutionException) {
             val root = e.cause ?: e
-            """{"ok":false,"why":"${root.javaClass.simpleName}: ${root.message ?: "无错误信息"}"}"""
+            errJson("${root.javaClass.simpleName}: ${root.message ?: "无错误信息"}")
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
-            """{"ok":false,"why":"等待被中断"}"""
+            errJson("等待被中断")
         }
     }
+
+    /** 错误也走 JSONObject 转义 —— 异常消息里带引号/换行时手拼字符串会产出非法 JSON。 */
+    private fun errJson(why: String): String =
+        org.json.JSONObject().put("ok", false).put("why", why).toString()
 }

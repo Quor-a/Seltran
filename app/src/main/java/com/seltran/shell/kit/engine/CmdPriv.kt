@@ -29,6 +29,7 @@ object CmdPriv {
     fun register(sh: Shell) {
         sh.register(ExecCmd)
         sh.register(PrivCmd)
+        sh.register(ShellPermCmd)
     }
 
     // ════════════════════════════════════════════════════════════════
@@ -49,11 +50,70 @@ object CmdPriv {
             if (cmd.isBlank()) {
                 return "✘ 用法：exec <命令>，如 exec id / exec ls -l /data/local/tmp"
             }
+            // 🔴 唯一需要用户点头的一步：exec 换了身份（shell 2000 / root 0）。
+            //    这条闸对应系统权限页里那一栏「Seltranshell 系统指令台」，
+            //    关掉它只断这一条腿，其余 100+ 条进程内命令照跑。
+            if (!com.seltran.permission.SeltranShellRuntimePerm.granted(sh.context())) {
+                return com.seltran.permission.SeltranShellRuntimePerm.deniedHint(sh.context())
+            }
             val r = ShellPrivilege.exec(cmd)
             return if (r.ok) {
                 "[${r.via}] $cmd\n" + r.output
             } else {
                 "✘ exec 失败：$cmd\n" + r.output
+            }
+        }
+    }
+
+    // ════════════════════════════════════════════════════════════════
+    // shellperm —— 这条权限自己的入口
+    // ════════════════════════════════════════════════════════════════
+
+    /**
+     * 系统权限页里那一栏「Seltranshell 系统指令台」的命令行入口。
+     *
+     * 为什么单独一条而不是塞进 `priv`：`priv` 管的是**借来的**宿主权限
+     * （pm grant 能补的那些），这条是**本包自己声明的**运行时权限，
+     * 只有用户能在系统界面里开 —— 两者授权主体完全不同，混在一起会误导。
+     */
+    private val ShellPermCmd = object : Shell.Command {
+        override fun name(): String = "shellperm"
+
+        override fun usage(): String =
+            "shellperm           当前状态（默认）\n" +
+                "shellperm status    同上\n" +
+                "shellperm open      跳到本应用的系统权限页\n" +
+                "shellperm check     exec 现在能不能用（退出码即答案）"
+
+        override fun desc(): String = "Seltranshell 自己的运行时权限（exec 的身份闸）"
+
+        override fun exec(argv: Array<String>, sh: Shell): String {
+            val ctx = sh.context()
+            val p = com.seltran.permission.SeltranShellRuntimePerm
+            return when (argv.firstOrNull()?.lowercase().orEmpty().ifBlank { "status" }) {
+                "status", "show" -> buildString {
+                    append(p.describe(ctx)).append('\n')
+                    if (!p.granted(ctx)) {
+                        append("\n怎么开（三种任选）：\n")
+                        append("  1. shellperm open            → 直接跳本应用权限页\n")
+                        append("  2. 设置 › 应用 › Seltran › 权限 › 所有权限\n")
+                        append("  3. adb shell pm grant ").append(ctx.packageName)
+                        append(' ').append(p.PERM).append('\n')
+                        append("\n拒绝的后果只有一条：exec 不能用。")
+                        append("settings/dumpsys/sysprop/service/binder 全部照常。")
+                    } else {
+                        append("\nexec 可用；关掉它只会断 exec 这一条，其余命令不受影响。")
+                    }
+                }
+                "open" -> if (p.openSettings(ctx)) "已打开本应用的权限页，找到「Seltranshell 系统指令台」打开即可。"
+                          else "✘ 打不开设置页（系统限制），请手动去：设置 › 应用 › Seltran › 权限"
+                "check" -> if (p.granted(ctx)) {
+                    "✔ 已授予，exec 可用"
+                } else {
+                    // 只有"未授予"才算失败，退非零 —— 反过来会让一切正常也报错。
+                    throw Shell.CmdException("✘ 未授予，exec 会被拒\n" + p.deniedHint(ctx))
+                }
+                else -> "✘ 未知子命令：${argv[0]}\n" + usage()
             }
         }
     }
@@ -102,6 +162,9 @@ object CmdPriv {
         append("\n").append(com.seltran.permission.SeltranApiPermission.howToIntegrate(ctx)).append('\n')
         append("\n② SeltranShell 子系统入口权限（兼容旧调用方）：\n")
         append(ShellPermission.describe(ctx)).append('\n')
+        append("\n③ Seltranshell 运行时权限（系统权限页里那一栏，唯一需要用户点头的）：\n")
+        append("  ").append(com.seltran.permission.SeltranShellRuntimePerm.describe(ctx)).append('\n')
+        append("  管的是 exec 一条（换 shell/root 身份执行）；用 `shellperm` 看状态、`shellperm open` 去开。\n")
         append("\n对外入口：content://").append(ShellPermission.authority(ctx))
         append("\n  ").append(ShellPermission.METHOD_PING).append("      自检，返回版本/调用方（需 ")
         append(ShellPermission.SHELL).append("）")

@@ -116,8 +116,13 @@ object BrowserTools {
                 put("parameters", buildJsonObject {
                     put("type", "object")
                     putJsonObject("properties") {
-                        putJsonArray("actions") {
-                            add(buildJsonObject {
+                        // 🔴 必须是 JSON Schema 对象（type=array + items），不能写成数组字面量：
+                        //    `"actions": [ {...} ]` 不是 schema，严格上游（MiMo v2.6）会按
+                        //    「Invalid request parameters」把**整轮请求**拒收（400），
+                        //    表现为「一开工具调用就失败」。已用真实端点复现并验证。
+                        putJsonObject("actions") {
+                            put("type", "array")
+                            putJsonObject("items") {
                                 put("type", "object")
                                 putJsonObject("properties") {
                                     putJsonObject("op") {
@@ -186,7 +191,8 @@ object BrowserTools {
                                     putJsonObject("fields") {
                                         put("description", "crawl 用：字段定义。字符串数组（title=h3 / link=a@href）或对象数组 {name,selector,attr}")
                                         put("type", "array")
-                                        putJsonArray("items") { add(JsonPrimitive("string")) }
+                                        // items 也必须是 schema 对象；写成 ["string"]（元组数组）会被严格上游拒收。
+                                        putJsonObject("items") { put("type", "string") }
                                     }
                                     putJsonObject("next") {
                                         put("type", "string")
@@ -210,7 +216,7 @@ object BrowserTools {
                                     }
                                 }
                                 putJsonArray("required") { add(JsonPrimitive("op")) }
-                            })
+                            }
                         }
                     }
                     putJsonArray("required") { add(JsonPrimitive("actions")) }

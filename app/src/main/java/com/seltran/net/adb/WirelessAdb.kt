@@ -230,8 +230,11 @@ object WirelessAdb {
         disconnect()
         forgetPort(context)
         runCatching { prefs(context).edit().putBoolean(KEY_PAIRED, false).apply() }
+        // 真正删掉本机 ADB 密钥身份 —— 旧实现只清端口/配对标记，密钥原样保留，
+        // 号称「忘了设备」实际重连还在用旧身份。删掉后下次使用自动生成新密钥。
+        runCatching { AdbKeys.reset(context) }
         paired = false
-        Log.i(TAG, "已清除本地配对身份与端口记忆")
+        Log.i(TAG, "已清除本地配对身份（密钥已删）与端口记忆")
     }
 
     /** 状态摘要（给工具/UI 用）。 */

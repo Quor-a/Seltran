@@ -372,7 +372,12 @@ object WorkflowEngine {
                 NodeType.AI -> {
                     val prompt = p["prompt"] ?: throw IllegalArgumentException("AI 节点缺少 prompt")
                     val system = p["system"]
-                    val cfg = SettingsStore(appCtx).config.first()
+                    // 工作流 AI 节点 = 界面自动化类工作，跟「功能模型 › 界面控制」走
+                    val cfg = com.seltran.core.model.FunctionModelRoute.cfg(
+                        appCtx,
+                        com.seltran.core.model.SeltranFunctionType.UI_CONTROL,
+                        SettingsStore(appCtx).config.first(),
+                    )
                     if (cfg.key.isBlank() || cfg.url.isBlank()) {
                         throw IllegalStateException("AI 节点需要模型配置，请先在「设置」里填好 baseUrl / API Key / 模型名")
                     }

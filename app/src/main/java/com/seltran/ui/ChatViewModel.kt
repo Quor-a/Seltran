@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -39,6 +40,27 @@ class ChatViewModel(
     private val TOOL_GAP_MS = 320L
 
     /**
+     * 雷霆大思考看门狗阈值（单位 ms）。
+     *
+     * 雷霆大思考 = GLM-5.4 系「异常过量 token / 时间、一直想不干活」的失控长思考。
+     * 业界对策是给思考上「时间护栏」：
+     *  · [THINK_SKIP_MENU_MS] 思考-only 持续这么久 → 出「跳过思考」按钮（手动逃生口）；
+     *  · [THINK_GUARD_MS]      思考-only 持续这么久 → 自动跳过（去掉思考参数重发强制直答）。
+     * 只统计「思考-only」（有思考增量、且尚无正文增量 / 工具调用）的连续时长，
+     * 正常「边想边写 / 想完就调工具」不受影响。
+     */
+    private val THINK_SKIP_MENU_MS = 10_000L
+    private val THINK_GUARD_MS = 8 * 60 * 1000L
+
+    /** 跨对话排队消息（AI 在 A 执行时，用户在 B 发的话）—— 等当前回合落幕再作为普通消息发到 B。 */
+    private data class PendingSend(
+        val convId: Long,
+        val text: String,
+        val images: List<String>,
+        val attachments: List<com.seltran.data.Attachment>,
+    )
+
+    /**
      * 🔴 流式重组节流：每个 token 都触发一次 Compose 全量重组会让主线程 ANR（真机已复现）。
      * 流式期间最多每 80ms 刷新一次；工具完成/流结束等关键点强制刷新。
      */
@@ -52,7 +74,11 @@ class ChatViewModel(
         val now = System.currentTimeMillis()
         if (force || now - lastUiRefreshMs >= 80) {
             lastUiRefreshMs = now
-            current = c
+            // 🔴 串台修复（2026-12-14）：只有用户正看着这个对话时才把指针拨给它。
+            //    旧实现无条件 `current = c` —— 后台对话每 80ms 刷新一次就从「新建对话 /
+            //    别的历史对话」把视图硬拽回执行中的那个（用户报的「不管切到哪个都是
+            //    正在执行任务的对话」）。数据写入（apply）不受影响，照样落。
+            if (current?.id == c.id) current = c
         }
     }
 
@@ -199,6 +225,34 @@ class ChatViewModel(
      */
     @Volatile
     private var stopRequested = false
+
+    /**
+     * 正在执行回合的对话（**可能不是**用户正在看的对话）—— 串台修复的核心指针。
+     *
+     * 🔴 2026-12-14 用户报：「AI 还在执行任务时，新建对话 / 切换历史对话，
+     *    看到的都是那个正在执行任务的对话」。根因是执行回合里的 refreshUi / autoTitle /
+     *    rename / dispatchSteer 一律认 [current]，而后台任务跑的是**另一个**对话 ——
+     *    于是后台对话的状态（工具白名单、停止标记、引导注入、自动起标题）全读错了对象，
+     *    视图也被反复拽回执行中的那个。
+     *    现在：回合的**目标**一律认 [activeTurnConv]（send 时定死的那个），
+     *    [current] 只代表「用户此刻在看谁」，两者解耦。
+     */
+    @Volatile
+    private var activeTurnConv: Conversation? = null
+
+    /**
+     * 用户点了「跳过思考」。置位后当前回合若仍处于「纯思考、无正文无工具」状态，
+     * 流会被就地掐断，随后**去掉思考参数重发**同一批上下文强制直答。
+     *
+     * 雷霆大思考（GLM-5.4 系 Loop Transformer 失控长思考）的逃生口：
+     * 模型起手就想十几分钟不产出，用户要么手动按这个钮，要么等看门狗自动跳过。
+     */
+    @Volatile
+    private var skipThinkRequested = false
+    /** 界面是否显示「跳过思考」按钮（思考-only 持续够久才出现，避免误伤正常思考）。 */
+    var canSkipThinking by mutableStateOf(false)
+        private set
+
     /** 手机能力授权引导：是否已询问过（DataStore 记忆，弹一次）。 */
     var phoneAsked by mutableStateOf(true)
         private set
@@ -236,7 +290,15 @@ class ChatViewModel(
     private val _quotedMessages = MutableStateFlow<List<Message>>(emptyList())
     val quotedMessages: StateFlow<List<Message>> = _quotedMessages.asStateFlow()
 
+    /** 🔴 引用属于某一条对话：切走再切回来不能把 A 的引用带进 B（2026-12-15）。 */
+    private var quotedConvId: Long? = null
+
     fun toggleQuote(msg: Message) {
+        val cid = current?.id
+        if (quotedConvId != cid) {
+            quotedConvId = cid
+            _quotedMessages.value = emptyList()
+        }
         _quotedMessages.value = if (_quotedMessages.value.any { it.id == msg.id })
             _quotedMessages.value.filterNot { it.id == msg.id }
         else _quotedMessages.value + msg
@@ -246,7 +308,10 @@ class ChatViewModel(
         _quotedMessages.value = _quotedMessages.value.filterNot { it.id == id }
     }
 
-    fun clearQuotes() { _quotedMessages.value = emptyList() }
+    fun clearQuotes() {
+        _quotedMessages.value = emptyList()
+        quotedConvId = current?.id
+    }
 
     private var streamJob: Job? = null
 
@@ -520,21 +585,13 @@ class ChatViewModel(
 
     /**
      * 孵化用的模型配置：主模型；若「功能模型 › 人格孵化」绑了独立模型则覆盖。
-     * `resolveConfig(PERSONA_INCUBATE, cfg)`。
+     * 走唯一出口 [com.seltran.core.model.FunctionModelRoute]（与主对话/总结同一套语义）。
      */
-    private fun incubateCfg(): ModelConfig {
-        val base = config
-        val b = runCatching {
-            com.seltran.core.model.SeltranFunctionModelConfigRepository(appContext)
-                .getBinding(com.seltran.core.model.SeltranFunctionType.PERSONA_INCUBATE)
-        }.getOrNull() ?: return base
-        if (b.useGlobal) return base
-        return base.copy(
-            model = b.model.ifBlank { base.model },
-            url = b.baseUrl.ifBlank { base.url },
-            key = b.apiKey.ifBlank { base.key },
-        )
-    }
+    private fun incubateCfg(): ModelConfig = com.seltran.core.model.FunctionModelRoute.cfg(
+        appContext,
+        com.seltran.core.model.SeltranFunctionType.PERSONA_INCUBATE,
+        config,
+    )
 
     /**
      * 编辑器里的「AI 孵化」：按名字 + 描述 + 标签蒸馏一份设定，**不落库**，
@@ -732,6 +789,7 @@ class ChatViewModel(
         val c = Conversation(id = com.seltran.data.IdGen.next(), title = "新对话", created = now,
             soulId = activeSoulId)
         current = c
+        clearQuotes()   // 新对话不继承上一条对话的引用 chip
         conversations = conversations + c
         rerollWelcome()
         persist()
@@ -742,21 +800,30 @@ class ChatViewModel(
         val target = conversations.firstOrNull { it.id == id }
         if (target != null && target.messages.isEmpty()) rerollWelcome()
         current = target
+        clearQuotes()   // 切对话时清掉上一条的引用，避免 send() 拼进错误的对话
         // 恢复该对话的助手
         val name = current?.assistantName
         assistant = com.seltran.data.DEFAULT_ASSISTANTS.firstOrNull { it.name == name }
     }
 
     fun deleteAllConversations() {
+        // 正在跑的回合必须先停：旧实现直接清列表，后台回合继续跑、finally 落库时
+        // 把刚删掉的对话又「复活」回来（与「串台」同源的实体复活）。
+        if (streaming || busy) runCatching { stop() }
+        activeTurnConv = null
         conversations = emptyList()
         current = null
+        clearQuotes()
         rerollWelcome()
         persist()
     }
 
     fun deleteConversation(id: Long) {
+        // 删的正是正在回复的对话 → 先停，否则回合的 finally 落库会把它写回来
+        if (activeTurnConv?.id == id && (streaming || busy)) runCatching { stop() }
+        if (activeTurnConv?.id == id) activeTurnConv = null
         conversations = conversations.filterNot { it.id == id }
-        if (current?.id == id) { current = null; rerollWelcome() }
+        if (current?.id == id) { current = null; clearQuotes(); rerollWelcome() }
         persist()
     }
 
@@ -819,6 +886,8 @@ class ChatViewModel(
         val text: String,
         val images: List<String> = emptyList(),
         val attachments: List<com.seltran.data.Attachment> = emptyList(),
+        /** 这条引导/消息归属的对话 id（串台修复：注入/补发都必须回到它自己的对话）。 */
+        val convId: Long = -1L,
     )
 
     private val steerLock = Any()
@@ -826,6 +895,8 @@ class ChatViewModel(
     /** 输入框上方那张"待发引导"卡的数据源。 */
     val steerPending: androidx.compose.runtime.State<SteerDraft?> get() = _steerPending
     @Volatile private var steerInject: SteerDraft? = null
+    /** 跨对话排队（与 steer 同一把锁）：AI 在别的对话执行时，发给当前对话的话先排队。 */
+    private val pendingSends = mutableListOf<PendingSend>()
 
     /** 生成中接收一条引导；返回 false 表示本轮已经彻底结束，调用方应走普通 send。 */
     fun queueSteer(text: String, images: List<String>, attachments: List<com.seltran.data.Attachment>): Boolean {
@@ -833,9 +904,21 @@ class ChatViewModel(
         //    但这一轮并没有真的结束 —— 此时挂起才是用户要的，不能顺势直发。
         if (!streaming && !busy) return false
         if (text.isBlank() && images.isEmpty()) return false
+        val viewing = current
+        val executing = activeTurnConv
+        // 🔴 串台修复：只有用户正看着「正在执行的这个对话」时，发送才是对它的引导。
+        //    若此刻在看**别的**对话（新建 / 切换历史），这句话是发给当前对话的普通消息，
+        //    绝不能被劫成后台任务的引导 —— 那正是「不管切到哪个都是执行任务的那个」的数据层根因。
+        if (executing != null && viewing != null && viewing.id != executing.id) {
+            synchronized(steerLock) {
+                pendingSends.add(PendingSend(viewing.id, text.trim(), images, attachments))
+            }
+            _toast.value = "AI 正在另一个对话执行任务 · 这条已排队，等它结束后发到此对话"
+            return true
+        }
         synchronized(steerLock) {
             // 后写的覆盖先写的：输入框里只有一份草稿，多次点发送不该堆一叠卡。
-            _steerPending.value = SteerDraft(text.trim(), images, attachments)
+            _steerPending.value = SteerDraft(text.trim(), images, attachments, convId = viewing?.id ?: -1L)
             steerInject = null
         }
         _toast.value = "引导已挂起 · 点上方卡片插入本轮，不点则本轮结束后再发"
@@ -857,7 +940,8 @@ class ChatViewModel(
             _toast.value = "引导已插入本轮：${d.text.take(18)}"
         } else {
             // 用户已经按停止 / AI 已结束：这张卡就按普通消息立刻发出去。
-            send(d.text, d.images, d.attachments)
+            // 🔴 串台修复：发回它**自己的**对话，而不是 current（用户可能已切走）。
+            sendToConv(d.convId, d.text, d.images, d.attachments)
         }
     }
 
@@ -878,29 +962,11 @@ class ChatViewModel(
     }
 
     /* ---------- 发送 ---------- */
-    fun send(
-        text: String,
-        images: List<String> = emptyList(),
-        attachments: List<com.seltran.data.Attachment> = emptyList(),
-    ) {
-        if (streaming) return
-        if (!config.configured) { _toast.value = "请先在设置中完成模型配置"; return }
-        // 🔴 新一轮开始复位 speak 标记：
-        //    否则上一轮对话框调 speak 置位的标记没被语音宠物消费，会残留到下一轮，
-        //    把下一轮的自动朗读误判成「已让位」而跳过，表现为“有时不朗读”。
-        com.seltran.voicepet.core.TtsHolder.speakToolFiredThisTurn = false
-        val c = current ?: run { newConversation(); current!! }
-        val now = System.currentTimeMillis()
-        if (c.messages.isEmpty()) c.title = text.replace("\n", " ").trim().take(18)
-        // 🔴 用户选中的技能全文**不再写进消息对象**。
-        //    旧实现把 attachedBlock 拼进 wireText 再 c.messages.add(...) ——
-        //    结果整篇技能正文被当成用户消息上屏，用户在对话框里看到一大坨指令，
-        //    而且落库后每轮都要靠字符串切分去剥。现在正文只保存在 c.selectedSkills，
-        //    由 historyUpTo 在「发给模型的那一刻」拼到最后一条 user 消息上。
-        // 🔴 多选引用：把引用的消息（AI 或自己都行）拼成引用块放在正文前，
-        //    用户能在气泡里看到引了谁，AI 也能在上下文里看到。发完即清空引用。
+
+    /** 多选引用块拼接（send / 引导补发 / 跨对话补发共用一套口径）。 */
+    private fun buildWireText(text: String): String {
         val quotes = _quotedMessages.value
-        val wireText = if (quotes.isEmpty()) text else buildString {
+        return if (quotes.isEmpty()) text else buildString {
             append("【引用 ${quotes.size} 条】\n")
             quotes.forEach { q ->
                 val who = if (q.role == "user") "我" else "AI"
@@ -908,6 +974,40 @@ class ChatViewModel(
             }
             append("\n").append(text)
         }
+    }
+
+    /**
+     * 真正的发送落地：把 `text` 作为用户消息写进对话 `c` 并发起回合。
+     *
+     * 🔴 串台修复的关键抽象：目标对话由**调用方显式传入**（[c]），
+     *    不再隐式取 [current] —— 后台任务 / 排队补发 / 引导补发都必须回到它们自己的对话，
+     *    而不是"用户此刻正看着谁就发给谁"。
+     */
+    private fun sendTo(
+        c: Conversation,
+        text: String,
+        images: List<String>,
+        attachments: List<com.seltran.data.Attachment>,
+    ) {
+        if (streaming) {
+            // 旧实现直接 return：消息静默消失（流式期间连发/切对话后补发必踩，用户以为是网络丢消息）。
+            _toast.value = if (activeTurnConv?.id == c.id) {
+                "当前对话还在回复中，等它结束或点「停止」后再发"
+            } else {
+                "另一个对话正在回复，等它结束再发（多会话并发回复尚未支持）"
+            }
+            return
+        }
+        if (!config.configured) { _toast.value = "请先在设置中完成模型配置"; return }
+        // 🔴 新一轮开始复位 speak 标记：
+        //    否则上一轮对话框调 speak 置位的标记没被语音宠物消费，会残留到下一轮，
+        //    把下一轮的自动朗读误判成「已让位」而跳过，表现为“有时不朗读”。
+        com.seltran.voicepet.core.TtsHolder.speakToolFiredThisTurn = false
+        val now = System.currentTimeMillis()
+        if (c.messages.isEmpty()) c.title = text.replace("\n", " ").trim().take(18)
+        // 🔴 多选引用：把引用的消息（AI 或自己都行）拼成引用块放在正文前，
+        //    用户能在气泡里看到引了谁，AI 也能在上下文里看到。发完即清空引用。
+        val wireText = buildWireText(text)
         c.messages.add(Message(
             com.seltran.data.IdGen.next(), "user", wireText, now,
             images = images,
@@ -916,6 +1016,27 @@ class ChatViewModel(
         clearQuotes()
         c.updated = now
         request(c, historyUpTo(c, c.messages.lastIndex))
+    }
+
+    /** 按目标对话 id 补发一条消息（引导补发 / 跨对话排队补发用）。 */
+    private fun sendToConv(
+        convId: Long,
+        text: String,
+        images: List<String>,
+        attachments: List<com.seltran.data.Attachment>,
+    ) {
+        val target = if (convId == current?.id) current else conversations.firstOrNull { it.id == convId }
+        if (target == null) { _toast.value = "目标对话已不存在，消息未发送"; return }
+        sendTo(target, text, images, attachments)
+    }
+
+    fun send(
+        text: String,
+        images: List<String> = emptyList(),
+        attachments: List<com.seltran.data.Attachment> = emptyList(),
+    ) {
+        val c = current ?: run { newConversation(); current!! }
+        sendTo(c, text, images, attachments)
     }
 
     fun regenerate(msg: Message) {
@@ -963,13 +1084,29 @@ class ChatViewModel(
         //    只标 liveMsgId 那一条 —— 否则「还没生成出 AI 消息就按停止」会把上一条
         //    早已完成的回复标成中止。
         runCatching {
-            val c = current ?: return@runCatching
+            // 🔴 串台修复：标「已停止」要标在**正在执行的这个对话**上（activeTurnConv），
+            //    而不是用户此刻正看着的 current —— 否则停止标记会打到别的对话的消息上。
+            val c = activeTurnConv ?: current ?: return@runCatching
             val m = c.messages.lastOrNull() ?: return@runCatching
             if (m.role == "assistant" && m.id == liveMsgId && !m.stopped) {
                 m.stopped = true
                 refreshUi(c, force = true)
             }
         }
+    }
+
+    /**
+     * 用户手动点「跳过思考」（雷霆大思考逃生口）。
+     *
+     * 不是停止，而是「别再想了，直接说」：置位后当前回合若仍处于纯思考状态，
+     * 流会被就地掐断（takeWhile），随后**去掉思考参数重发**同一批上下文强制直答。
+     * 已经吐了正文 / 已经在调工具的回合不受影响（那不是「一直想不干活」）。
+     */
+    fun skipThinking() {
+        if (!streaming && !busy) return
+        skipThinkRequested = true
+        canSkipThinking = false
+        _toast.value = "已跳过思考，改为直接作答…"
     }
 
     /* ---------- 编辑 / 重命名 / 导出 ---------- */
@@ -990,7 +1127,8 @@ class ChatViewModel(
             it.title = title.ifBlank { "新对话" }
             it.updated = System.currentTimeMillis()
             persist()
-            current = null; current = it
+            // 🔴 串台修复：只在用户正看着这个对话时才刷新指针；改的是别的对话时不动视图。
+            if (current?.id == it.id) { current = null; current = it }
         }
     }
 
@@ -1423,7 +1561,10 @@ class ChatViewModel(
             }
         }
         viewModelScope.launch {
-            val cfg = config
+            // 压缩是「总结」类工作：功能模型 › 总结 绑了独立模型就用它（便宜模型干这个最常见）
+            val cfg = com.seltran.core.model.FunctionModelRoute.cfg(
+                appContext, com.seltran.core.model.SeltranFunctionType.SUMMARY, config,
+            )
             val summary = withContext(Dispatchers.IO) {
                 client.complete(cfg, "把以下对话历史压缩成要点笔记，必须保留：用户目标与约束、已完成的步骤与结果、关键数据/文件路径、待办与未解决的问题。直接输出笔记本身：\n" + digest, maxTokens = 700).getOrNull()
             }
@@ -1439,7 +1580,10 @@ class ChatViewModel(
     private fun autoTitle(c: Conversation) {
         val firstUser = c.messages.firstOrNull { it.role == "user" } ?: return
         val firstAi = c.messages.firstOrNull { it.role == "assistant" && !it.isError } ?: return
-        val cfg = config
+        // 自动起标题属于「总结」类（短输出、可换便宜模型）
+        val cfg = com.seltran.core.model.FunctionModelRoute.cfg(
+            appContext, com.seltran.core.model.SeltranFunctionType.SUMMARY, config,
+        )
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val prompt = "根据下面这段对话，起一个不超过12个字的中文标题。只输出标题本身，不要引号、句号或任何解释。\n" +
                 "用户：${firstUser.content.take(300)}\n助手：${firstAi.content.take(300)}"
@@ -1449,7 +1593,11 @@ class ChatViewModel(
                     c.title = title.replace("\n", " ").trim()
                     c.updated = System.currentTimeMillis()
                     persist()
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { current = null; current = c }
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        // 🔴 串台修复：后台回合收尾自动起标题，只在用户正看着这个对话时
+                        //    才刷新指针；否则会把视图从别的对话硬拽回来。
+                        if (current?.id == c.id) { current = null; current = c }
+                    }
                 }
             }
         }
@@ -1497,7 +1645,14 @@ class ChatViewModel(
         // 子 Agent 派发归属：delegate_task 工具经 ToolDispatch 执行时拿不到 Conversation
         // 引用，这里登记「当前主对话 id」，spawnFromTool 据此把交付写回本会话。
         com.seltran.data.SubAgentManager.currentConversationId = c.id
-        val effCfg = config
+        // 🔴 功能模型接线（2026-12-15）：主对话若在「设置 › 功能模型 › 主对话」绑了独立模型，
+        //    从这一行起整轮（含故障转移、压缩、工具循环）都用它；没绑则原样跟随主配置。
+        //    唯一出口见 FunctionModelRoute —— 不允许在别处再手拼 model/url/key。
+        val effCfg = com.seltran.core.model.FunctionModelRoute.cfg(
+            appContext,
+            com.seltran.core.model.SeltranFunctionType.CHAT,
+            config,
+        )
         // 占位标题判定：仍是首轮占位（首条用户消息前 18 字或「新对话」）才允许自动起标题覆盖
         val placeholderTitle = c.messages.firstOrNull()?.content?.take(18).orEmpty()
         val canAutoTitle = c.title == "新对话" || c.title == placeholderTitle || c.title.startsWith("新对话 · ")
@@ -1510,6 +1665,12 @@ class ChatViewModel(
         stopRequested = false
         streaming = true
         busy = true
+        // 🔴 串台修复：登记「这一轮到底在跑哪个对话」。后续工具白名单 / 停止标记 /
+        //    引导注入 / 自动起标题一律认它，而不是用户此刻正看着的 [current]。
+        activeTurnConv = c
+        // 新一轮复位跳过思考的逃生口状态。
+        skipThinkRequested = false
+        canSkipThinking = false
         // 息屏执行：AI 任务期间拉起保活前台服务（PARTIAL_WAKE_LOCK，息屏/后台持续执行）
         runCatching { com.seltran.service.KeepAliveService.start(appContext) }
         persist()
@@ -1519,7 +1680,11 @@ class ChatViewModel(
         //    原来一关界面 ViewModel 被清、协程取消，多步任务做到一半就没了 ——
         //    用户说的"我一切走它就停"。现在界面只是观察者：任务继续跑，每轮落盘，
         //    回来时从 ChatStore 读已写入的内容。真正拉住进程的是 KeepAliveService。
-        streamJob = com.seltran.core.AppScope.launch {
+        // 🔴 把本轮的（人格, 对话）作用域注入协程：后台回合期间用户切到别的对话，
+        //    memory 工具仍写到发起这一轮的那条对话里，不会串台。
+        streamJob = com.seltran.core.AppScope.launch(
+            com.seltran.data.MemoryBridge.turnContext(c.soulId, c.id.toString()),
+        ) {
             try {
                 var turns = history
                 // AI 自己压缩上下文：估算超预算时，把将被裁掉的旧轮次让模型摘要成笔记，
@@ -1545,7 +1710,10 @@ class ChatViewModel(
                             }
                         }
                         val summary = client.complete(
-                            config,
+                            // 自动压缩同属「总结」类，与手动压缩共用同一个绑定
+                            com.seltran.core.model.FunctionModelRoute.cfg(
+                                appContext, com.seltran.core.model.SeltranFunctionType.SUMMARY, config,
+                            ),
                             "把以下对话历史压缩成要点笔记，必须保留：用户目标与约束、已完成的步骤与结果、关键数据/文件路径、待办与未解决的问题。直接输出笔记本身：\n" + digest,
                             maxTokens = 700
                         ).getOrNull()
@@ -1563,10 +1731,13 @@ class ChatViewModel(
                 // 解析放在循环外：一次对话内档位不会变，没必要每轮往返重算。
                 val probedDialect = com.seltran.data.ReasoningProbeStore
                     .get(appContext, effCfg.url, effCfg.model)
-                val reasoningSpec = com.seltran.data.ReasoningEngine.resolve(effCfg, probedDialect)
+                // 🔴 用 var 而非 val：雷霆大思考逃生口 / 纯思考空轮自愈要把档位降到 off 重发。
+                var activeSpec = com.seltran.data.ReasoningEngine.resolve(effCfg, probedDialect)
                 // 自愈开关：端点把思考参数当未知字段 400 时置 true，本轮后续不再发参数。
                 // 只降级一次，绝不循环重试。
                 var reasoningSuppressed = false
+                // 纯思考空轮自愈是否已触发过（一轮只降一次，绝不循环重发）。
+                var thinkOffForced = false
                 var lastFailCode = 0
                 var lastFailMsg = ""
 
@@ -1612,7 +1783,14 @@ class ChatViewModel(
                         _toast.value = "引导已上屏并送达本轮，AI 下一步会按它继续"
                     }
                     val contentBuf = StringBuilder()
+                    // 🔴 本轮独立思考缓冲（回传用）。协议要求 tool_calls 轮「原样回传本轮
+                    //    reasoning_content」—— 是**本轮**的，不是跨轮累计的。旧实现回传
+                    //    ai.thinking（全消息累计），等于把模型前几轮的思考整段灌回去，
+                    //    放大 Loop 模型的自我反思 → 雷霆大思考。这里每轮独立。
+                    val roundThinking = StringBuilder()
                     val thinkingStart = System.currentTimeMillis()
+                    // 「纯思考」拉伸起点：首帧思考定格，一出正文/工具即清零。看门狗只在这段计时。
+                    var thinkOnlyStartMs = 0L
                     val pendingCalls = LinkedHashMap<Int, OpenAiClient.ToolCallData>()
                     // 对话内定向选择：用户选了能力来源（MCP/连接器/内置/手机）→ 展开为工具名集合
                     // 🔴 v1.9.40：来源 id → 工具白名单的**唯一**翻译点是 ToolCatalog.allowedNames。
@@ -1620,22 +1798,31 @@ class ChatViewModel(
                     //    来源 id 二次归类 → 两层都错，勾任何一项都会把整张工具表打空。
                     //    另外这里**不再 ifEmpty { null } 兜底**：选了个没连上的来源就该得到空集，
                     //    由提示词如实告知"无可用工具"，而不是静默变成"全量下发"的另一种行为。
-                    val allowedSet = current?.enabledTools.orEmpty()
+                    // 🔴 串台修复：工具白名单认**执行中的这个对话**（c），不是用户此刻
+                    //    正看着的 current —— 否则后台任务会读到别的对话勾选的能力来源。
+                    val allowedSet = c.enabledTools.orEmpty()
                         .let { com.seltran.net.ToolCatalog.allowedNames(appContext, it) }
                     // 用户裁定「工具白名单不要」：人格卡不再裁剪工具类目，
                     // 可用工具完全由对话顶部的功能选择器决定。
                     client.stream(
                         effCfg, turns, appContext,
                         enabledTools = allowedSet,
-                        reasoning = reasoningSpec,
+                        reasoning = activeSpec,
                         suppressReasoning = reasoningSuppressed,
-                    ).collect { ev ->
+                    ).takeWhile {
+                        // 🔴 雷霆大思考逃生口：一旦请求跳过思考、且仍是「纯思考无产出」，
+                        //    就地掐断这条流（OkHttp 的取消要等挂起点，takeWhile 能立刻断流），
+                        //    让下面的「去掉思考参数重发」接管。
+                        !(skipThinkRequested && contentBuf.isEmpty() && pendingCalls.isEmpty())
+                    }.collect { ev ->
                         // 用户已按停止：cancel() 可能还没到挂起点，这一批已入队的事件一律丢弃。
                         // 没有这一行的话，停止后正文还会再往外冒一段 —— 就是「点了没用」的体感。
                         if (stopRequested) return@collect
                         when (ev) {
                             is OpenAiClient.StreamEvent.Delta -> {
                                 contentBuf.append(ev.text)
+                                thinkOnlyStartMs = 0L      // 出正文：不再是纯思考
+                                canSkipThinking = false
                                 // 🔴 每 delta 全串 toString 是 O(n²) 分配（minor faults 元凶之一）：
                                 //    只在节流点通过 apply 拷贝一次，且在触发重组前完成写入，
                                 //    避免"UI 刷新了但内容还是上一帧"的内容回退错觉。
@@ -1648,10 +1835,26 @@ class ChatViewModel(
                             is OpenAiClient.StreamEvent.ThinkingDelta -> {
                                 if (ai.thinking.isEmpty()) ai.thinkingMs = 0
                                 ai.thinking += ev.text
+                                roundThinking.append(ev.text)
                                 ai.thinkingMs = System.currentTimeMillis() - thinkingStart
+                                // ── 雷霆大思考看门狗（只在「纯思考」拉伸里计时）──
+                                if (contentBuf.isEmpty() && pendingCalls.isEmpty()) {
+                                    val t = System.currentTimeMillis()
+                                    if (thinkOnlyStartMs == 0L) thinkOnlyStartMs = t
+                                    val thinkOnly = t - thinkOnlyStartMs
+                                    when {
+                                        thinkOnly >= THINK_GUARD_MS && !skipThinkRequested -> {
+                                            skipThinkRequested = true
+                                            _toast.value = "思考时间过长，已自动跳过思考并直接作答"
+                                        }
+                                        thinkOnly >= THINK_SKIP_MENU_MS -> canSkipThinking = true
+                                    }
+                                }
                                 refreshUi(c)
                             }
                             is OpenAiClient.StreamEvent.ToolCallDelta -> {
+                                thinkOnlyStartMs = 0L      // 出工具：不再是纯思考
+                                canSkipThinking = false
                                 val tc = pendingCalls.getOrPut(ev.index) {
                                     OpenAiClient.ToolCallData(ev.id ?: "call_${iter}_${ev.index}", ev.name ?: "", "")
                                 }
@@ -1689,7 +1892,7 @@ class ChatViewModel(
                     // 认出这种情况后不带任何思考参数重发一次，并把该端点记为「不可调」，
                     // 下次启动不再白试。只降级一次，不可能成环。
                     if (ai.isError && lastFailCode == 400 && !reasoningSuppressed &&
-                        com.seltran.data.ReasoningEngine.matchReject(lastFailMsg, reasoningSpec)
+                        com.seltran.data.ReasoningEngine.matchReject(lastFailMsg, activeSpec)
                     ) {
                         reasoningSuppressed = true
                         lastFailCode = 0
@@ -1704,9 +1907,32 @@ class ChatViewModel(
                         ai.thinking = ""
                         ai.thinkingMs = 0
                         _toast.value =
-                            "该端点不接受「${reasoningSpec.dialect.label}」参数，已去掉思考参数重试"
+                            "该端点不接受「${activeSpec.dialect.label}」参数，已去掉思考参数重试"
                         refreshUi(c, force = true)
                         continue
+                    }
+
+                    // ── 雷霆大思考逃生口 / 纯思考空轮自愈（2026-12-14）──────────────
+                    // 这一轮「只顾着想、没吐正文也没调工具」（纯思考空轮），或被用户/看门狗
+                    // 要求跳过思考 → 去掉思考参数强制直答重发一次，绝不把「（模型返回了空回复）」
+                    // 或无休止的思考甩给用户。一轮只降级一次（thinkOffForced），不会成环。
+                    val noOutput = contentBuf.isBlank() && pendingCalls.isEmpty()
+                    if (noOutput && (skipThinkRequested || roundThinking.isNotEmpty())) {
+                        if (!thinkOffForced) {
+                            thinkOffForced = true
+                            activeSpec = activeSpec.copy(level = "off")
+                            skipThinkRequested = false
+                            canSkipThinking = false
+                            ai.isError = false
+                            _toast.value = "检测到只思考不作答，已跳过思考直接重试"
+                            refreshUi(c, force = true)
+                            continue
+                        } else {
+                            ai.content = (fullBuf.toString() + contentBuf)
+                                .ifBlank { ai.content.ifBlank { "（模型返回了空回复）" } }
+                            liveContent = ai.content
+                            break
+                        }
                     }
 
                     // 模型没有发起工具调用 → 最终回答完成
@@ -1803,8 +2029,10 @@ class ChatViewModel(
                     // 回传本轮全部结果继续生成（tool_calls 与 tool 结果严格一一对应）
                     turns = turns + OpenAiClient.ChatTurn("assistant", contentBuf.toString(),
                         toolCalls = executed.map { OpenAiClient.ToolCallData(it.id, it.name, it.arguments) },
-                        // 🔴 MiMo 工具调用轮回传必须带 reasoning_content（严格上游拒收）
-                        reasoning = ai.thinking) +
+                        // 🔴 MiMo 工具调用轮回传必须带 reasoning_content（严格上游拒收）。
+                        //    但只能回**本轮**的思考（roundThinking），不是跨轮累计的 ai.thinking ——
+                        //    累计回灌会放大 Loop 模型的自我反思（雷霆大思考）。
+                        reasoning = roundThinking.toString()) +
                         executed.map { OpenAiClient.ChatTurn("tool", it.result, toolCallId = it.id) } +
                         // 截图让模型真正看到画面（role=user 才能带图）
                         (if (toolImages.isEmpty()) emptyList() else listOf(
@@ -1911,8 +2139,6 @@ class ChatViewModel(
                     synchronized(steerLock) {
                         steerInject?.let { _steerPending.value = it; steerInject = null }
                     }
-                    // 没点过的引导：本轮结束自动发送（用户明确认可的那一种收口）
-                    if (!retried && !stopped && !superseded) dispatchPendingSteer()
 
                     if (!retried && !stopped) {
                         val doneTitle = c.title
@@ -1927,11 +2153,17 @@ class ChatViewModel(
                             }
                         }
                     }
-                    // 收尾窗口（正文定格 → 弹通知这几毫秒）里用户又挂了一条 —— 一并交出去，
-                    // 否则它会跨轮残留，等下一个任务结束时才突然冒出来（更像"自己发出去的"）。
-                    if (!retried && !stopped && !superseded) dispatchPendingSteer()
                     // 生命周期真正结束：此后点发送才算"新消息"。
-                    busy = false
+                    // 🔴 retried 时新的一轮已在上面 request() 接手（busy / liveMsgId 归它管），
+                    //    这里绝不能把 busy 清掉 —— 否则故障转移重发的回合会被误判成"已结束"。
+                    if (!retried) {
+                        busy = false
+                        activeTurnConv = null
+                        // 🔴 一次只放行一个新回合（单飞）：优先发引导（用户显式纠正），
+                        //    否则泵一条跨对话排队消息。stopped 时不发引导（用户停下来想改），
+                        //    但跨对话排队的照发 —— 那是发给**别的**对话的、与本次停止无关。
+                        dispatchNextTurn(allowSteer = !stopped)
+                    }
                 }
                 // 兜底：withContext 里若抛（persist / refreshUi 的 IO 异常），busy 不能永远卡在 true ——
                 // 那会让之后每次点发送都被当成"挂起"，用户看到的是话永远发不出去。
@@ -1948,11 +2180,46 @@ class ChatViewModel(
      * 还没翻完的 streaming 标志被直接丢弃。`busy` 保留到 finally 末尾才置 false，
      * 所以这 80ms 里用户再点发送也不会被当成新消息。
      */
-    private fun dispatchPendingSteer() {
-        val d = takeSteerPending() ?: return
+    /**
+     * 回合收尾后放行下一个新回合（单飞：同一时刻只有一个 streamJob）。
+     *
+     * 优先发「运行中的引导」（用户显式纠正，插进它自己的对话）；没有引导时，
+     * 泵一条跨对话排队消息。**一次只发一条** —— 一次全发会让后面的 sendTo
+     * 撞上还没翻定的 streaming 标志被丢弃。发出去的那一轮结束时又会调回这里，
+     * 形成自然流水。
+     *
+     * @param allowSteer false = 用户按了停止（停下来想改），引导不自动发，
+     *   但跨对话排队的照发（那是发给别的对话的、与本次停止无关）。
+     */
+    private fun dispatchNextTurn(allowSteer: Boolean) {
+        if (allowSteer) {
+            val d = takeSteerPending()
+            if (d != null) {
+                viewModelScope.launch {
+                    kotlinx.coroutines.delay(80)
+                    // 🔴 串台修复：发回这条引导**自己的**对话，而不是 current（用户可能已切走）。
+                    sendToConv(d.convId, d.text, d.images, d.attachments)
+                }
+                return   // 引导这一轮先跑，跨对话排队等它结束后再泵
+            }
+        }
+        pumpPendingSends()
+    }
+
+    /**
+     * 泵出一条跨对话排队消息（AI 在 A 执行时，用户在 B 排的那条）。
+     *
+     * 只取**队首一条**：回合是单飞，一次全发会让后面的 sendTo 撞上还没翻定的
+     * streaming 被丢弃。这里发一条，等它那一轮结束再由 [dispatchNextTurn] 泵下一条。
+     */
+    private fun pumpPendingSends() {
+        val next = synchronized(steerLock) {
+            if (pendingSends.isEmpty()) return
+            pendingSends.removeAt(0)
+        }
         viewModelScope.launch {
             kotlinx.coroutines.delay(80)
-            send(d.text, d.images, d.attachments)
+            sendToConv(next.convId, next.text, next.images, next.attachments)
         }
     }
 
@@ -2051,7 +2318,15 @@ class ChatViewModel(
                             soul = cur,
                             digest = digest,
                             complete = { prompt ->
-                                client.complete(cfg.copy(maxTokens = 700), prompt).getOrNull()
+                                // 人格进化 = 人格类工作，跟「人格孵化」同一个绑定（旧实现用主对话模型）
+                                client.complete(
+                                    com.seltran.core.model.FunctionModelRoute.cfg(
+                                        appContext,
+                                        com.seltran.core.model.SeltranFunctionType.PERSONA_INCUBATE,
+                                        cfg,
+                                    ).copy(maxTokens = 700),
+                                    prompt,
+                                ).getOrNull()
                             },
                         )
                         if (evolved != null) cur = evolved
@@ -2070,9 +2345,12 @@ class ChatViewModel(
     private fun persist() {
         // 🔴 快照必须包含 current：newConversation 只改 current 不进列表，
         //    旧实现存的是不含当前对话的列表 → 重启后记录全部丢失。
+        // 🔴 也必须包含 activeTurnConv：后台回合的目标对话不在 current 里时，
+        //    任一次别的 persist（改标题/切对话/删消息）都会用旧快照把它整段覆盖 ——
+        //    后台回合的输出永久丢失，这就是「切走对话回来记录少了」的持久化层根因。
         // 🔴 current 排在最前：distinctBy 保留首个同 id 对象，确保流式中的实时内容
         //    不被 conversations 里更早的反序列化快照覆盖（"内容被收回"的持久化层根因）。
-        val snapshot = (listOfNotNull(current) + conversations).distinctBy { it.id }
+        val snapshot = (listOfNotNull(current, activeTurnConv) + conversations).distinctBy { it.id }
         // 🔴 全量对话（含 base64 附件）序列化+DataStore 写盘不能在主线程（对话多时秒级卡顿）→ IO
         // 🔴 用进程级作用域而不是 viewModelScope：界面销毁后任务还在跑，落盘也必须继续，
         //    否则"切后台继续执行"只存在于内存里，进程一被回收就全丢了。

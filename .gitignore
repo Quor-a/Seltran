@@ -26,3 +26,8 @@ __pycache__/
 # 本地工作记忆 / 工具二进制（不入库）
 .workbuddy/
 tools/vmfb/vmfb-arm64
+
+# anbash 本机编译产物（PC 版 make / NDK 临时 .o；交付的是 jniLibs 里的 libanbash.so）
+app/src/main/cpp/anbash/anbash
+app/src/main/cpp/anbash/src/*.o
+app/src/main/cpp/anbash/*.o

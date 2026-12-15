@@ -76,8 +76,8 @@ object ToolCatalog {
      * 设备控制、截图、看图、生图），不是"可选插件"。所以：选择器只列**可选来源**
      * （MCP 服务器 / 连接器），基础能力不出现、也不需要勾。
      *
-     * `media` 是新增的「视觉与生成」组（screenshot / vision / image_gen / video_gen），
-     * 同样属于基础能力。
+     * `media` 是「视觉与生成」组（screenshot / vision / image_gen / video_gen / translate），
+     * 同样属于基础能力。translate 用独立的翻译功能模型，让用户在功能模型配置里选的翻译模型真生效。
      */
     /**
      * `plugin` 是 v1.9.50 新增的「APK 插件」来源：用户自己装的插件 APK 通过

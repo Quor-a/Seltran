@@ -72,6 +72,10 @@ static int finish(int s) {
 }
 
 int main(int argc, char **argv) {
+    /* 行缓冲而不是全缓冲：内建的 echo/printf 走 stdio，外部命令直接 write(2)，
+     * 全缓冲时 `echo A; cat file; echo B` 的输出会乱序（echo 的 A 要等缓冲区满才落盘），
+     * 看起来像"命令顺序错了"。行缓冲让每条内建输出立刻可见。 */
+    setvbuf(stdout, NULL, _IOLBF, 0);
     init_ctx(argc, argv);
     int status = 0;
 
@@ -110,15 +114,69 @@ int main(int argc, char **argv) {
         if (s) { run_source(&CTX, s); free(s); }
         free(rc);
     }
+
+    /* 🔴 2026-12-15 修复「脚本 heredoc 真机挂死」的最后一环。
+     *
+     * 旧实现不管 stdin 是不是 tty，都走「逐行读 + 探查 parse + 执行一段 + 回到循环
+     * 顶部等下一行」。批处理场景（真机 ProcessBuilder 把脚本喂 stdin、管道
+     * `cat f.sh | anbash`）脚本跑完（DONE 都输出了）后又卡在 lineedit_read 等下一行，
+     * 而调用方不关 stdin → 读不到 EOF → 20s 超时强杀。现象就是「脚本文件形式
+     * heredoc 挂死、-c 内联脚本却正常」（-c 走上面的分支跑完直接 finish 退出）。
+     *
+     * 分两条路，语义更干净也更健壮：
+     *  - **非交互 stdin（管道/重定向/App 喂入）**：一次性读到 EOF，攒成整段
+     *    run_source 后退出。跨行构造体（heredoc / if / 函数）本来就要求在完整
+     *    文本上 parse，整段喂反而是最正确的形态，且读到 EOF 必然退出，不会挂。
+     *  - **交互 tty**：保留逐行 REPL（用户敲一行跑一行，需要等下一行）。
+     */
+    if (!CTX.interactive) {
+        size_t cap = 8192, n = 0;
+        char *src = (char *)xmalloc(cap);
+        src[0] = 0;
+        int c;
+        while ((c = fgetc(stdin)) != EOF) {
+            if (n + 2 > cap) { while (n + 2 > cap) cap *= 2; src = (char *)xrealloc(src, cap); }
+            src[n++] = (char)c;
+        }
+        src[n] = 0;
+        const char *q = src;
+        while (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r') q++;
+        if (*q) status = run_source(&CTX, src);   /* 空 stdin 不动 $?，直接退出 */
+        free(src);
+        return finish(status);
+    }
+
+    /* 交互 tty：逐行 REPL。heredoc/复合命令靠探查 parse 判「不完整」续读，
+     * 凑完整了一次性执行（敲一行就跑会把跨行构造体拆碎）。 */
+    char *acc = NULL;
     for (;;) {
-        char *line = lineedit_read(CTX.interactive ? "anbash$ " : "");
-        if (!line) break;
-        if (*line) {
-            int s = run_source(&CTX, line);
-            status = s;
-            lineedit_history_add(line);
+        char *line = lineedit_read(acc ? "> " : "anbash$ ");
+        if (!line) {
+            /* EOF：缓冲里还剩半截就照 bash 一样执行（heredoc 缺结束行只告警）。 */
+            if (acc) { status = run_source(&CTX, acc); free(acc); acc = NULL; }
+            break;
+        }
+        {
+            size_t la = acc ? strlen(acc) : 0, ll = strlen(line);
+            acc = xrealloc(acc, la + ll + 2);
+            if (la) acc[la++] = '\n';
+            memcpy(acc + la, line, ll + 1);
         }
         free(line);
+        {
+            const char *p = acc;
+            while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+            if (!*p) { free(acc); acc = NULL; continue; }
+        }
+        {
+            Node *probe = parse_source(acc);
+            int incomplete = parser_incomplete();
+            if (probe) node_free(probe);
+            if (incomplete) continue;
+        }
+        status = run_source(&CTX, acc);
+        lineedit_history_add(acc);
+        free(acc); acc = NULL;
         if (CTX.exit_requested) break;
     }
     return finish(status);

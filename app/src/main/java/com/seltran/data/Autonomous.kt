@@ -228,7 +228,10 @@ object Autonomous {
 
         try {
             val settings = SettingsStore(ctx)
-            val cfg = settings.config.first()
+            // 长任务自主执行 = 主对话同一类工作，跟「功能模型 › 主对话」走（未绑则主配置）
+            val cfg = com.seltran.core.model.FunctionModelRoute.cfg(
+                ctx, com.seltran.core.model.SeltranFunctionType.CHAT, settings.config.first(),
+            )
             if (cfg.url.isBlank() || cfg.model.isBlank()) {
                 finish(ctx, current, "failed", "模型还没配置，任务没法开始") { step(it) }
                 return
@@ -420,9 +423,9 @@ object Autonomous {
                 proactive = true,
             )
         )
+        // 🔴 原子落盘：长任务交付与 ChatViewModel.persist 并发时不能整表覆盖
         val store = ChatStore(ctx)
-        val all = store.conversations.first()
-        store.save((listOf(conv) + all).distinctBy { it.id })
+        store.update { all -> (listOf(conv) + all).distinctBy { it.id } }
         return conv.id
     }
 

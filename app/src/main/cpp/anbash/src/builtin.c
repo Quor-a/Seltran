@@ -5,6 +5,8 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <fnmatch.h>
+#include <regex.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +22,7 @@ static int bi_cd(Ctx *, char **), bi_pwd(Ctx *, char **), bi_echo(Ctx *, char **
        bi_export(Ctx *, char **), bi_unset(Ctx *, char **), bi_set(Ctx *, char **),
        bi_read(Ctx *, char **), bi_test(Ctx *, char **), bi_true(Ctx *, char **),
        bi_false(Ctx *, char **), bi_type(Ctx *, char **), bi_help(Ctx *, char **),
+       bi_command(Ctx *, char **),
        bi_exit(Ctx *, char **), bi_eval(Ctx *, char **), bi_exec(Ctx *, char **),
        bi_source(Ctx *, char **), bi_wait(Ctx *, char **), bi_umask(Ctx *, char **),
        bi_shift(Ctx *, char **), bi_break(Ctx *, char **), bi_continue(Ctx *, char **),
@@ -27,8 +30,11 @@ static int bi_cd(Ctx *, char **), bi_pwd(Ctx *, char **), bi_echo(Ctx *, char **
        bi_alias(Ctx *, char **), bi_unalias(Ctx *, char **),
        bi_getprop(Ctx *, char **), bi_setprop(Ctx *, char **),
        bi_selapi(Ctx *, char **), bi_rga(Ctx *, char **), bi_trap(Ctx *, char **),
+       bi_colon(Ctx *, char **), bi_local(Ctx *, char **), bi_let(Ctx *, char **),
+       bi_getopts(Ctx *, char **),
        bi_printf(Ctx *, char **), bi_jobs_wrap(Ctx *, char **),
-       bi_fg_wrap(Ctx *, char **), bi_bg_wrap(Ctx *, char **);
+       bi_fg_wrap(Ctx *, char **), bi_bg_wrap(Ctx *, char **),
+       bi_sel(Ctx *, char **), bi_declare(Ctx *, char **), bi_expr(Ctx *, char **);
 
 static Bi BIS[] = {
     {"cd", bi_cd, "cd [dir] — 切换工作目录（~ / - 支持）"},
@@ -36,14 +42,22 @@ static Bi BIS[] = {
     {"echo", bi_echo, "echo [-n] [-e] [args] — 输出参数"},
     {"printf", bi_printf, "printf fmt [args] — 格式化输出（%s %d %%）"},
     {"export", bi_export, "export NAME[=VAL] — 设置导出变量"},
-    {"unset", bi_unset, "unset NAME... — 删除变量"},
+    {"declare", bi_declare, "declare [-A|-a|-i|-x|-r|-p] NAME[=VAL]… — 声明变量/数组"},
+    {"typeset", bi_declare, "typeset — 同 declare"},
+    {"unset", bi_unset, "unset NAME… — 删除变量或数组元素 unset 'a[i]'"},
     {"set", bi_set, "set [-- args] — 显示变量或设置位置参数"},
     {"read", bi_read, "read [-r] NAME... — 读一行到变量"},
     {"test", bi_test, "test EXPR — 条件判断"},
     {"[", bi_test, "[ EXPR ] — 条件判断"},
+    {":", bi_colon, ": [args] — 恒真、无副作用（while :; do 的占位）"},
+    {"local", bi_local, "local NAME[=VAL]… — 函数内局部变量"},
+    {"let", bi_let, "let EXPR… — 算术求值，末值为 0 则退 1"},
+    {"expr", bi_expr, "expr EXPR — 表达式求值（算术/比较/字符串/length/正则）"},
+    {"getopts", bi_getopts, "getopts optstring name [args…] — 解析 -abc 选项"}, 
     {"true", bi_true, "true — 返回 0"},
     {"false", bi_false, "false — 返回 1"},
     {"type", bi_type, "type NAME — 报告内建/函数/文件"},
+    {"command", bi_command, "command [-v|-V] NAME… — 查命令位置；command NAME 运行时跳过函数/别名"},
     {"help", bi_help, "help — 列出内建命令"},
     {"exit", bi_exit, "exit [n] — 退出 shell"},
     {"eval", bi_eval, "eval [args] — 拼接后由本 shell 重新解析执行"},
@@ -66,6 +80,7 @@ static Bi BIS[] = {
     {"setprop", bi_setprop, "setprop KEY VAL — 设置安卓系统属性"},
     {"selapi", bi_selapi, "selapi <stats|class|sig|check|limits|tiers|bash> [args] — 查 AOSP public API 面（进程内直读索引）"},
     {"rga", bi_rga, "rga [-s] [-n N] [-p DIR] [-C N] <关键词…> — 在索引表/目录里找那一行（App 侧同名命令的 shell 版）"},
+    {"sel", bi_sel, "sel <引擎命令> [参数…] — 把命令交给 SeltranShell 引擎（app/settings/dumpsys/sysprop…），支持管道/替换"},
     {"trap", bi_trap, "trap ['命令'|''|-] 信号… — 信号到达/退出时执行（EXIT INT TERM HUP QUIT USR1 USR2）"},
     {NULL, NULL, NULL}
 };
@@ -163,29 +178,121 @@ static int bi_echo(Ctx *c, char **a) {
     if (!nflag) fputc('\n', stdout);
     return 0;
 }
+/* 解码一个反斜杠转义：p 指向 '\'，返回其后位置；写出的字节放 ob/on。
+ * 格式串与 %b 共用同一份解码，避免两边转义集越改越不一样。 */
+static const char *esc_decode(const char *p, char *ob, int *on) {
+    p++;
+    *on = 1;
+    switch (*p) {
+    case 'n': ob[0] = '\n'; break;
+    case 't': ob[0] = '\t'; break;
+    case 'r': ob[0] = '\r'; break;
+    case 'a': ob[0] = '\a'; break;
+    case 'b': ob[0] = '\b'; break;
+    case 'f': ob[0] = '\f'; break;
+    case 'v': ob[0] = '\v'; break;
+    case '\\': ob[0] = '\\'; break;
+    case '\'': ob[0] = '\''; break;
+    case '"': ob[0] = '"'; break;
+    case '0': {                       /* \0nnn 八进制 */
+        unsigned v = 0; int k = 0;
+        p++;
+        while (k < 3 && *p >= '0' && *p <= '7') { v = v * 8 + (unsigned)(*p - '0'); p++; k++; }
+        ob[0] = (char)(v & 255); return p;
+    }
+    case 'x': {                       /* \xHH 十六进制 */
+        unsigned v = 0; int k = 0;
+        p++;
+        while (k < 2 && isxdigit((unsigned char)*p)) {
+            char d = *p;
+            int h = isdigit((unsigned char)d) ? d - '0' : (tolower((unsigned char)d) - 'a' + 10);
+            v = v * 16 + (unsigned)h; p++; k++;
+        }
+        if (!k) { ob[0] = '\\'; ob[1] = 'x'; *on = 2; return p; }
+        ob[0] = (char)(v & 255); return p;
+    }
+    case 0: ob[0] = '\\'; *on = 0; return p;
+    default: ob[0] = '\\'; ob[1] = *p; *on = 2; break;
+    }
+    return p + 1;
+}
+
 static int bi_printf(Ctx *c, char **a) {
     (void)c;
     if (!a[1]) { fputs("anbash: printf: format required\n", stderr); return 2; }
-    const char *f = a[1]; int ai = 2;
-    for (const char *p = f; *p; p++) {
-        if (*p == '\\' && p[1]) {
-            p++;
-            switch (*p) {
-            case 'n': fputc('\n', stdout); break;
-            case 't': fputc('\t', stdout); break;
-            case 'r': fputc('\r', stdout); break;
-            case '\\': fputc('\\', stdout); break;
-            default: fputc('\\', stdout); fputc(*p, stdout);
+    const char *f = a[1];
+    int ai = 2;
+    /* POSIX：格式里的转换用完后，若还有参数就把格式整段重来一遍，
+     * 直到参数耗尽或这一遍没有吃掉任何参数为止。旧的「只扫一遍」会
+     * 让 printf "%s\n" a b 丢掉 b，进程替换里的多行输出就跟着缺行。 */
+    for (;;) {
+        int used = 0;
+        for (const char *p = f; *p; p++) {
+            if (*p == '\\') {
+                char ob[4]; int on = 0;
+                p = esc_decode(p, ob, &on);
+                for (int k = 0; k < on; k++) fputc(ob[k], stdout);
+                p--;                    /* 抵消 for 的 p++ */
+                continue;
             }
-            continue;
+            if (*p != '%') { fputc(*p, stdout); continue; }
+            p++;
+            if (!*p) { fputc('%', stdout); break; }
+            if (*p == '%') { fputc('%', stdout); continue; }
+
+            char spec[48]; int sn = 0, nd = 0;
+            spec[sn++] = '%';
+            while (*p && strchr("-+ #0", *p)) { if (sn < 30) spec[sn++] = *p; p++; }
+            while (*p && isdigit((unsigned char)*p) && nd++ < 8) { if (sn < 34) spec[sn++] = *p; p++; }
+            if (*p == '.') {
+                if (sn < 34) spec[sn++] = *p;
+                p++; nd = 0;
+                while (*p && isdigit((unsigned char)*p) && nd++ < 8) { if (sn < 38) spec[sn++] = *p; p++; }
+            }
+            while (*p && strchr("lhLjzt", *p)) p++;   /* 长度修饰统一按 ll / double */
+            char cv = *p;
+            if (!cv) { fputc('%', stdout); break; }
+            /* 不在这里 p++：外层 for 的 p++ 就是用来越过转换字符的，
+             * 再加一次会把转换符后面的那个字符吞掉（"%s=%d" 的 '=' 就没了）。 */
+
+            const char *v = a[ai] ? a[ai++] : "";
+            used++;
+            char out[1024];
+            switch (cv) {
+            case 's':
+                spec[sn++] = 's'; spec[sn] = 0;
+                snprintf(out, sizeof out, spec, v); fputs(out, stdout); break;
+            case 'c':
+                spec[sn++] = 'c'; spec[sn] = 0;
+                snprintf(out, sizeof out, spec, v[0] ? (unsigned char)v[0] : 0);
+                fputs(out, stdout); break;
+            case 'd': case 'i':
+                spec[sn++] = 'l'; spec[sn++] = 'l'; spec[sn++] = cv; spec[sn] = 0;
+                snprintf(out, sizeof out, spec, (long long)strtoll(v, NULL, 10));
+                fputs(out, stdout); break;
+            case 'u': case 'o': case 'x': case 'X':
+                spec[sn++] = 'l'; spec[sn++] = 'l'; spec[sn++] = cv; spec[sn] = 0;
+                snprintf(out, sizeof out, spec, (unsigned long long)strtoull(v, NULL, 0));
+                fputs(out, stdout); break;
+            case 'f': case 'F': case 'e': case 'E': case 'g': case 'G':
+                spec[sn++] = cv; spec[sn] = 0;
+                snprintf(out, sizeof out, spec, strtod(v, NULL));
+                fputs(out, stdout); break;
+            case 'b': {
+                const char *q = v;
+                while (*q) {
+                    if (*q == '\\') { char ob[4]; int on = 0; q = esc_decode(q, ob, &on);
+                                      for (int k = 0; k < on; k++) fputc(ob[k], stdout); }
+                    else fputc(*q++, stdout);
+                }
+                break;
+            }
+            default:
+                fputc('%', stdout); fputc(cv, stdout);
+                break;
+            }
         }
-        if (*p != '%') { fputc(*p, stdout); continue; }
-        p++;
-        if (*p == '%') { fputc('%', stdout); continue; }
-        const char *v = a[ai] ? a[ai++] : "";
-        if (*p == 's') fputs(v, stdout);
-        else if (*p == 'd') printf("%ld", strtol(v, NULL, 10));
-        else { fputc('%', stdout); fputc(*p, stdout); }
+        if (!a[ai] || !used) break;
     }
     return 0;
 }
@@ -210,9 +317,88 @@ static int bi_export(Ctx *c, char **a) {
     }
     return 0;
 }
+/* declare / typeset：-A 关联、-a 索引、-i 整数、-x 导出、-r 只读、-p 打印。
+ * 无参数时列出全部变量（仅全局层，与 bash 的「当前作用域」近似）。 */
+static int bi_declare(Ctx *c, char **a) {
+    int optA = 0, opta = 0, opti = 0, optx = 0, optr = 0, optp = 0;
+    int i = 1;
+    for (; a[i] && a[i][0] == '-' && a[i][1]; i++) {
+        for (const char *q = a[i] + 1; *q; q++) {
+            switch (*q) {
+            case 'A': optA = 1; break;
+            case 'a': opta = 1; break;
+            case 'i': opti = 1; break;
+            case 'x': optx = 1; break;
+            case 'r': optr = 1; break;
+            case 'p': optp = 1; break;
+            default:
+                fprintf(stderr, "anbash: declare: 不支持 -%c\n", *q);
+                return 2;
+            }
+        }
+    }
+    if (optp) {
+        if (a[i]) {                       /* declare -p NAME：只打指定变量 */
+            for (; a[i]; i++) {
+                int found = 0;
+                for (int k = c->fun_depth; k >= 0; k--) {
+                    if (scope_get(&c->scopes[k], a[i])
+                        || scope_arr_exists(&c->scopes[k], a[i])) {
+                        fprintf(stdout, "declare -- %s=%s\n", a[i],
+                                scope_get(&c->scopes[k], a[i]) ? scope_get(&c->scopes[k], a[i]) : "");
+                        found = 1; break;
+                    }
+                }
+                if (!found) { fprintf(stderr, "anbash: declare: %s: 未定义\n", a[i]); return 1; }
+            }
+        } else scope_dump(&c->scopes[0], stdout);
+        return 0;
+    }
+    if (!a[i]) { scope_dump(&c->scopes[0], stdout); return 0; }
+    int mask = (optx ? 1 : 0) | (optr ? 2 : 0) | (opti ? 4 : 0);
+    for (; a[i]; i++) {
+        char *asg = strchr(a[i], '=');
+        char *name = asg ? xmalloc((size_t)(asg - a[i]) + 1) : xstrdup(a[i]);
+        if (asg) { memcpy(name, a[i], (size_t)(asg - a[i])); name[asg - a[i]] = 0; }
+        Scope *dst = &c->scopes[0];
+        if (!name[0] || !(isalpha((unsigned char)name[0]) || name[0] == '_')) {
+            fprintf(stderr, "anbash: declare: `%s': 不是合法标识符\n", name);
+            free(name); return 1;
+        }
+        if (optA) scope_arr_make_assoc(dst, name);
+        else if (opta && !scope_arr_exists(dst, name)) scope_set_arr(dst, name, NULL, 0);
+        if (mask) scope_set_attr(dst, name, mask, mask);
+        if (asg) {
+            if (opti) {
+                char *end = NULL; long v = strtol(asg + 1, &end, 10);
+                char buf[32]; snprintf(buf, sizeof(buf), "%ld", end && !*end ? v : 0);
+                ctx_var_set(c, name, buf, optx ? 1 : -1);
+            } else ctx_var_set(c, name, asg + 1, optx ? 1 : -1);
+        }
+        free(name);
+    }
+    return 0;
+}
 static int bi_unset(Ctx *c, char **a) {
-    for (int i = 1; a[i]; i++)
+    for (int i = 1; a[i]; i++) {
+        char *br = strchr(a[i], '[');
+        if (br && br[1] && strchr(br + 1, ']')) {
+            /* unset 'a[3]' / 'm[k]'：只删一个元素，不删整个变量 */
+            char *name = xmalloc((size_t)(br - a[i]) + 1);
+            memcpy(name, a[i], (size_t)(br - a[i])); name[br - a[i]] = 0;
+            char *key = xstrdup(br + 1);
+            char *rb = strchr(key, ']'); if (rb) *rb = 0;
+            for (int k = c->fun_depth; k >= 0; k--) {
+                if (scope_map_get(&c->scopes[k], name, key) || scope_arr_exists(&c->scopes[k], name)) {
+                    scope_map_unset(&c->scopes[k], name, key);
+                    break;
+                }
+            }
+            free(name); free(key);
+            continue;
+        }
         for (int k = 0; k <= c->fun_depth; k++) scope_unset(&c->scopes[k], a[i]);
+    }
     return 0;
 }
 static int bi_set(Ctx *c, char **a) {
@@ -243,11 +429,53 @@ static int bi_set(Ctx *c, char **a) {
         printf("%s=%s\n", v->name, v->val);
     return 0;
 }
+/* 按 IFS 把一行切成字段。IFS 的默认空白（空格/tab）连续算一个且忽略首尾；
+ * 非空白分隔符（如 ';'）连续算两个（中间是空字段），与 bash 一致。 */
+static char **split_ifs(const char *line, const char *ifs) {
+    char **f = strvec_new();
+    if (!ifs) ifs = " \t\n";
+    /* isws[c]：0 非分隔符；1 IFS 空白（空格/tab，连续算一个、忽略首尾）；
+     * 2 IFS 非空白（如 ';'，每个分隔符切一次，连续两个中间是空字段）。 */
+    int isws[256]; memset(isws, 0, sizeof(isws));
+    for (const unsigned char *p = (const unsigned char *)ifs; *p; p++)
+        isws[*p] = (*p == ' ' || *p == '\t' || *p == '\n') ? 1 : 2;
+    const char *p = line;
+    const char *start = p;
+    int last_was_sep = 0;             /* 末尾紧跟非空白分隔符 → 末字段为空也要切 */
+    while (*p) {
+        int w = isws[(unsigned char)*p];
+        if (!w) { p++; last_was_sep = 0; continue; }
+        if (w == 1) {
+            /* 空白：先把累积的字段切出（非空才切），再吃掉连续空白 */
+            if (p > start) {
+                size_t l = (size_t)(p - start);
+                char *v = xmalloc(l + 1); memcpy(v, start, l); v[l] = 0;
+                strvec_push(&f, v);
+            }
+            while (*p && isws[(unsigned char)*p] == 1) p++;
+            start = p; last_was_sep = 0;
+        } else {
+            /* 非空白：分隔符处切出字段（哪怕空），推进一个分隔符 */
+            size_t l = (size_t)(p - start);
+            char *v = xmalloc(l + 1); memcpy(v, start, l); v[l] = 0;
+            strvec_push(&f, v);
+            p++; start = p; last_was_sep = 1;
+        }
+    }
+    /* 收尾：有内容，或末尾是非空白分隔符（"a;" 的末字段为空） */
+    if (p > start || last_was_sep) {
+        size_t l = (size_t)(p - start);
+        char *v = xmalloc(l + 1); memcpy(v, start, l); v[l] = 0;
+        strvec_push(&f, v);
+    }
+    return f;
+}
 static int bi_read(Ctx *c, char **a) {
     int i = 1; int raw = 0;
     if (a[i] && !strcmp(a[i], "-r")) { raw = 1; i++; }
     (void)raw;
     if (!a[i]) { fputs("anbash: read: variable name required\n", stderr); return 2; }
+    int nvars = strvec_len(a) - i;
     size_t cap = 256, n = 0; char *buf = xmalloc(cap);
     int ch;
     while ((ch = fgetc(stdin)) != EOF) {
@@ -257,13 +485,38 @@ static int bi_read(Ctx *c, char **a) {
     }
     buf[n] = 0;
     if (ch == EOF && n == 0) { free(buf); return 1; }
-    ctx_var_set(c, a[i], buf, -1);
+    const char *ifs = ctx_var_get(c, "IFS");       /* 前缀 IFS=";" 在此已生效 */
+    char **fields = split_ifs(buf, ifs);
+    int nf = strvec_len(fields);
+    for (int k = 0; k < nvars; k++) {
+        if (k < nvars - 1) {
+            /* 前 n-1 个变量各取一个字段，缺的给空串 */
+            const char *v = (k < nf) ? fields[k] : "";
+            ctx_var_set(c, a[i + k], v, -1);
+        } else {
+            /* 最后一个变量吃剩余字段，用 IFS 首字符拼回（bash 约定） */
+            char sep = (ifs && *ifs) ? ifs[0] : ' ';
+            size_t total = 0;
+            for (int j = k; j < nf; j++) total += strlen(fields[j]) + 1;
+            char *rest = xmalloc(total + 1);
+            size_t m = 0;
+            for (int j = k; j < nf; j++) {
+                if (j > k) rest[m++] = sep;
+                size_t l = strlen(fields[j]);
+                memcpy(rest + m, fields[j], l); m += l;
+            }
+            rest[m] = 0;
+            ctx_var_set(c, a[i + k], rest, -1);
+            free(rest);
+        }
+    }
+    strvec_free(fields);
     free(buf);
     return 0;
 }
 static int bi_test(Ctx *c, char **a) {
     (void)c;
-    int i = 1, bracket = !strcmp(a[0], "[");
+    int bracket = !strcmp(a[0], "[");
     int n = strvec_len(a) - 1;
     if (bracket) { if (!a[n] || strcmp(a[n], "]")) { fputs("anbash: [: missing ']'\n", stderr); return 2; } n--; }
     if (n <= 0) return 1;
@@ -298,6 +551,520 @@ static int bi_test(Ctx *c, char **a) {
 }
 static int bi_true(Ctx *c, char **a) { (void)c; (void)a; return 0; }
 static int bi_false(Ctx *c, char **a) { (void)c; (void)a; return 1; }
+
+/* ══════════════════════════════════════════════════════════════════
+ *  [[ ... ]] —— 条件表达式
+ *
+ *  与 test / [ 的区别不是"多几个操作符"，是三条语义：
+ *    ① 不做字段拆分：`[[ $x == a b ]]` 不会因为空格变成三个词；
+ *    ② 右边是**模式**：`==` / `=` 走 fnmatch，`a*` 是通配；
+ *    ③ 有 `&&` `||` `!` `( )`，不用套 `-a` `-o`。
+ *
+ *  这三条在 parser 层就已经保证（整段收成一个节点、展开时关掉拆分与
+ *  glob，见 parse_dbracket / run_command），所以这里拿到的 argv 是
+ *  「已经展开但没拆分、没 glob」的干净操作数。
+ *
+ *  `=~` 命中时把整段和捕获组写进全局数组 BASH_REMATCH；未命中清空。
+ *  暂不支持 `<` `>` 的本地化排序（按字节比，与 bash 的 strcoll 在中文环境下会不同）。
+ * ══════════════════════════════════════════════════════════════════ */
+
+typedef struct { Ctx *c; char **v; int n, i; int err; } Db;
+
+static int db_or(Db *d);
+static int db_and(Db *d);
+
+static const char *db_peek(Db *d) { return d->i < d->n ? d->v[d->i] : NULL; }
+static const char *db_next(Db *d) { const char *s = db_peek(d); if (s) d->i++; return s; }
+
+static int is_unop(const char *s) {
+    static const char *OPS[] = {"-z","-n","-f","-d","-e","-s","-r","-w","-x",
+                                "-L","-h","-p","-S","-b","-c", NULL};
+    for (int i = 0; OPS[i]; i++) if (!strcmp(s, OPS[i])) return 1;
+    return 0;
+}
+static int is_binop(const char *s) {
+    static const char *OPS[] = {"=","==","!=","<",">","=~","-eq","-ne","-lt",
+                                "-le","-gt","-ge","-nt","-ot","-ef", NULL};
+    for (int i = 0; OPS[i]; i++) if (!strcmp(s, OPS[i])) return 1;
+    return 0;
+}
+
+/** 单目测试：-f -d -e … 与 -z -n；认不出就报语法错（bash 也报）。 */
+static int db_unary_test(const char *op, const char *arg) {
+    struct stat s;
+    if (!strcmp(op, "-z")) return arg[0] ? 1 : 0;
+    if (!strcmp(op, "-n")) return arg[0] ? 0 : 1;
+    if (!strcmp(op, "-f")) return (stat(arg, &s) == 0 && S_ISREG(s.st_mode)) ? 0 : 1;
+    if (!strcmp(op, "-d")) return (stat(arg, &s) == 0 && S_ISDIR(s.st_mode)) ? 0 : 1;
+    if (!strcmp(op, "-e")) return stat(arg, &s) == 0 ? 0 : 1;
+    if (!strcmp(op, "-s")) return (stat(arg, &s) == 0 && s.st_size > 0) ? 0 : 1;
+    if (!strcmp(op, "-r")) return access(arg, R_OK) == 0 ? 0 : 1;
+    if (!strcmp(op, "-w")) return access(arg, W_OK) == 0 ? 0 : 1;
+    if (!strcmp(op, "-x")) return access(arg, X_OK) == 0 ? 0 : 1;
+    if (!strcmp(op, "-L") || !strcmp(op, "-h")) {
+        struct stat ls;
+        return (lstat(arg, &ls) == 0 && S_ISLNK(ls.st_mode)) ? 0 : 1;
+    }
+    if (!strcmp(op, "-p")) return (stat(arg, &s) == 0 && S_ISFIFO(s.st_mode)) ? 0 : 1;
+    if (!strcmp(op, "-S")) return (stat(arg, &s) == 0 && S_ISSOCK(s.st_mode)) ? 0 : 1;
+    if (!strcmp(op, "-b")) return (stat(arg, &s) == 0 && S_ISBLK(s.st_mode)) ? 0 : 1;
+    if (!strcmp(op, "-c")) return (stat(arg, &s) == 0 && S_ISCHR(s.st_mode)) ? 0 : 1;
+    return -1;      /* 不认识 */
+}
+
+/** 双目比较：字符串 / 模式 / 数值 / 时间戳。返回 0 真 1 假 -1 不认识。 */
+static int db_binary_test(Ctx *c, const char *x, const char *op, const char *y) {
+    if (!strcmp(op, "=") || !strcmp(op, "==")) return fnmatch(y, x, 0) == 0 ? 0 : 1;
+    if (!strcmp(op, "!=")) return fnmatch(y, x, 0) == 0 ? 1 : 0;
+    if (!strcmp(op, "<")) return strcmp(x, y) < 0 ? 0 : 1;
+    if (!strcmp(op, ">")) return strcmp(x, y) > 0 ? 0 : 1;
+    if (!strcmp(op, "=~")) {
+        regex_t re;
+        if (regcomp(&re, y, REG_EXTENDED) != 0) {
+            fputs("anbash: [[: 正则语法错误\n", stderr);
+            return 2;
+        }
+        size_t nm = re.re_nsub + 1;              /* [0] 是整段匹配 */
+        regmatch_t *mm = xmalloc(sizeof(regmatch_t) * nm);
+        int hit = regexec(&re, x, nm, mm, 0) == 0;
+        if (hit) {
+            char **gv = xmalloc(sizeof(char *) * nm);
+            for (size_t i = 0; i < nm; i++) {
+                if (mm[i].rm_so >= 0 && mm[i].rm_eo >= mm[i].rm_so) {
+                    size_t len = (size_t)(mm[i].rm_eo - mm[i].rm_so);
+                    gv[i] = xmalloc(len + 1);
+                    memcpy(gv[i], x + mm[i].rm_so, len);
+                    gv[i][len] = 0;
+                } else gv[i] = xstrdup("");       /* 没参与的分支组是空串 */
+            }
+            /* BASH_REMATCH 在 bash 里是全局数组，函数里匹配也写全局 */
+            scope_set_arr(&c->scopes[0], "BASH_REMATCH", gv, (int)nm);
+            for (size_t i = 0; i < nm; i++) free(gv[i]);
+            free(gv);
+        } else {
+            char *empty[1] = { (char *)"" };
+            scope_set_arr(&c->scopes[0], "BASH_REMATCH", empty, 1);
+        }
+        free(mm);
+        regfree(&re);
+        return hit ? 0 : 1;
+    }
+    if (!strcmp(op, "-eq") || !strcmp(op, "-ne") || !strcmp(op, "-lt")
+        || !strcmp(op, "-le") || !strcmp(op, "-gt") || !strcmp(op, "-ge")) {
+        /* bash 的 [[ ]] 用算术求值，`[[ 1+1 -eq 2 ]]` 成立；test 只能比整数。 */
+        int ok1 = 1, ok2 = 1;
+        long p = eval_arith(c, x, &ok1), q = eval_arith(c, y, &ok2);
+        if (!ok1 || !ok2) { fputs("anbash: [[: 需要算术表达式\n", stderr); return 2; }
+        if (!strcmp(op, "-eq")) return p == q ? 0 : 1;
+        if (!strcmp(op, "-ne")) return p != q ? 0 : 1;
+        if (!strcmp(op, "-lt")) return p < q ? 0 : 1;
+        if (!strcmp(op, "-le")) return p <= q ? 0 : 1;
+        if (!strcmp(op, "-gt")) return p > q ? 0 : 1;
+        return p >= q ? 0 : 1;
+    }
+    if (!strcmp(op, "-nt") || !strcmp(op, "-ot") || !strcmp(op, "-ef")) {
+        struct stat a, b;
+        int ha = stat(x, &a) == 0, hb = stat(y, &b) == 0;
+        if (!strcmp(op, "-ef")) return (ha && hb && a.st_dev == b.st_dev && a.st_ino == b.st_ino) ? 0 : 1;
+        if (!strcmp(op, "-nt")) {
+            if (ha && !hb) return 0;
+            if (!ha) return 1;
+            return (a.st_mtime > b.st_mtime) ? 0 : 1;
+        }
+        if (!ha && hb) return 0;
+        if (!hb) return 1;
+        return (a.st_mtime < b.st_mtime) ? 0 : 1;
+    }
+    return -1;
+}
+
+static int db_primary(Db *d) {
+    const char *x = db_next(d);
+    if (!x) { d->err = 1; return 2; }
+    /* 单目测试 */
+    if (is_unop(x)) {
+        const char *arg = db_next(d);
+        if (!arg) { fputs("anbash: [[: 单目运算符缺操作数\n", stderr); d->err = 1; return 2; }
+        int r = db_unary_test(x, arg);
+        return r < 0 ? 2 : r;
+    }
+    /* 双目比较 */
+    const char *op = db_peek(d);
+    if (op && is_binop(op)) {
+        d->i++;
+        const char *y = db_next(d);
+        if (!y) { fputs("anbash: [[: 双目运算符缺右操作数\n", stderr); d->err = 1; return 2; }
+        int r = db_binary_test(d->c, x, op, y);
+        if (r == 2) d->err = 1;
+        return r < 0 ? 2 : r;
+    }
+    return x[0] ? 0 : 1;         /* 裸词：非空为真（bash 同） */
+}
+
+static int db_unary(Db *d) {
+    const char *t = db_peek(d);
+    if (t && !strcmp(t, "!")) { d->i++; int r = db_unary(d); return r == 2 ? 2 : !r; }
+    if (t && !strcmp(t, "(")) {
+        d->i++;
+        int r = db_or(d);
+        if (d->err) return 2;
+        const char *c2 = db_peek(d);
+        if (!c2 || strcmp(c2, ")")) { fputs("anbash: [[: 缺 )\n", stderr); d->err = 1; return 2; }
+        d->i++;
+        return r;
+    }
+    return db_primary(d);
+}
+
+static int db_and(Db *d) {
+    int r = db_unary(d);
+    while (!d->err) {
+        const char *t = db_peek(d);
+        if (!t || strcmp(t, "&&")) break;
+        d->i++;
+        int r2 = db_unary(d);
+        r = (r == 0 && r2 == 0) ? 0 : 1;
+    }
+    return r;
+}
+
+static int db_or(Db *d) {
+    int r = db_and(d);
+    while (!d->err) {
+        const char *t = db_peek(d);
+        if (!t || strcmp(t, "||")) break;
+        d->i++;
+        int r2 = db_and(d);
+        r = (r == 0 || r2 == 0) ? 0 : 1;
+    }
+    return r;
+}
+
+int dbracket_eval(Ctx *c, char **argv, int argc) {
+    if (argc > 0 && argv[argc - 1] && !strcmp(argv[argc - 1], "]]")) argc--;
+    if (argc <= 0) return 2;
+    Db d = { c, argv, argc, 0, 0 };
+    int r = db_or(&d);
+    if (d.err) return 2;
+    if (d.i < d.n) {                 /* 还有剩余 token = 表达式写错了 */
+        fprintf(stderr, "anbash: [[: 多余的参数 %s\n", d.v[d.i]);
+        return 2;
+    }
+    return r;
+}
+
+
+/* `:` —— 恒真、无副作用。看着没用，实际是脚本里出现频率最高的占位命令
+ * （`while :; do`、`${x:=默认}` 的显式分支、函数占位）。缺了它，
+ * 大量现成脚本第一行就报 not found。 */
+static int bi_colon(Ctx *c, char **a) { (void)c; (void)a; return 0; }
+
+/**
+ * `local NAME[=VAL] ...` —— 只在函数内声明局部变量。
+ *
+ * 关键点：必须**绕开 ctx_var_set 的「已存在就写在原地」逻辑**，
+ * 直接写进当前函数层 scopes[fun_depth]。否则 `local exec` 这类
+ * 与全局同名的变量会被写回全局，函数一退出就把外面污染了。
+ *
+ * 顶层（fun_depth==0）调用按 bash 的宽容处理：不报错、当普通赋值，
+ * 因为 APK 里跑的多是「粘过来的一段脚本」，为这个报错没有收益。
+ */
+static int bi_local(Ctx *c, char **a) {
+    for (int i = 1; a[i]; i++) {
+        char *eq = strchr(a[i], '=');
+        if (eq) {
+            char save = *eq;
+            *eq = 0;
+            scope_set(&c->scopes[c->fun_depth], a[i], eq + 1, 0);
+            *eq = save;
+        } else {
+            scope_set(&c->scopes[c->fun_depth], a[i], "", 0);
+        }
+    }
+    return 0;
+}
+
+/* `let EXPR...` —— 算术求值，结果非 0 则退 0、为 0 则退 1（与 bash 一致）。
+ *
+ * 三件事必须都支持，否则 `let` 等于没有：
+ *   let i=0      赋值（`=` 左侧是变量名，右侧是算术表达式）
+ *   let i+=1     复合赋值
+ *   let i++      自增/自减（前后缀都认）
+ * eval_arith 本身只做「求值」，不会写回变量 —— 写回的语义在这里补。 */
+static char *ar_lval(const char *expr, const char **rest, int *op) {
+    const char *p = expr;
+    while (*p == ' ' || *p == '\t') p++;
+    const char *n0 = p;
+    while ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z')
+           || (*p >= '0' && *p <= '9') || *p == '_') p++;
+    if (p == n0) return NULL;
+    char *name = xmalloc((size_t)(p - n0) + 1);
+    memcpy(name, n0, (size_t)(p - n0));
+    name[p - n0] = 0;
+    while (*p == ' ' || *p == '\t') p++;
+    *op = 0;                        /* 0 赋值 1 += 2 -= 3 ++ 4 -- */
+    if (p[0] == '+' && p[1] == '=') { *op = 1; p += 2; }
+    else if (p[0] == '-' && p[1] == '=') { *op = 2; p += 2; }
+    else if (p[0] == '+' && p[1] == '+') { *op = 3; p += 2; }
+    else if (p[0] == '-' && p[1] == '-') { *op = 4; p += 2; }
+    else if (p[0] == '=' && p[1] != '=') { *op = 0; p += 1; }
+    else { free(name); return NULL; }
+    *rest = p;
+    return name;
+}
+
+static long var_as_long(Ctx *c, const char *name) {
+    const char *s = ctx_var_get(c, name);
+    return s ? strtol(s, NULL, 10) : 0;
+}
+
+static int bi_let(Ctx *c, char **a) {
+    if (!a[1]) return 1;
+    long last = 0;
+    int ok = 1;
+    for (int i = 1; a[i]; i++) {
+        const char *rest = NULL;
+        int op = 0;
+        char *name = ar_lval(a[i], &rest, &op);
+        if (name && rest) {
+            long v;
+            if (op == 3) v = var_as_long(c, name) + 1;
+            else if (op == 4) v = var_as_long(c, name) - 1;
+            else {
+                long r = eval_arith(c, rest, &ok);
+                if (!ok) { free(name); goto bad; }
+                if (op == 1) v = var_as_long(c, name) + r;
+                else if (op == 2) v = var_as_long(c, name) - r;
+                else v = r;
+            }
+            char *txt = xasprintf("%ld", v);
+            ctx_var_set(c, name, txt, -1);
+            free(txt);
+            free(name);
+            last = v;
+            continue;
+        }
+        free(name);
+        last = eval_arith(c, a[i], &ok);
+        if (!ok) goto bad;
+    }
+    return last ? 0 : 1;
+bad:
+    fputs("anbash: let: 算术表达式语法错误\n", stderr);
+    return 1;
+}
+
+/* ── expr 内建（原创，POSIX 优先级递归下降） ──
+ * 值区分整数/字符串：=`!=` 两边都能转整数就按数值比，否则按字符串比；
+ * 算术运算符要求两边是整数，否则报非整数。运算符都是独立 argv（expr 6 \* 7）。 */
+typedef struct { char *s; int isint; long n; } EV;
+static EV ev_str(char *s) {
+    EV v; v.s = s; char *end = NULL;
+    if (s && *s) { v.n = strtol(s, &end, 10); v.isint = (end && !*end); }
+    else { v.n = 0; v.isint = 0; }
+    if (!v.isint) v.n = 0;
+    return v;
+}
+static EV ev_int(long n) { EV v; v.s = xasprintf("%ld", n); v.isint = 1; v.n = n; return v; }
+
+typedef struct { char **a; int i, n; Ctx *c; } EX;
+static EV ex_or(EX *e);
+static int ex_is(EX *e, const char *op) {
+    return e->i < e->n && !strcmp(e->a[e->i], op);
+}
+static EV ex_atom(EX *e) {
+    if (e->i >= e->n) return ev_str(xstrdup(""));
+    char *w = e->a[e->i++];
+    if (!strcmp(w, "(")) {                       /* 括号分组 */
+        EV v = ex_or(e);
+        if (ex_is(e, ")")) e->i++;
+        return v;
+    }
+    if (!strcmp(w, "length") && e->i < e->n) {   /* length STR */
+        char *s = e->a[e->i++];
+        return ev_int((long)strlen(s));
+    }
+    return ev_str(xstrdup(w));
+}
+static EV ex_match(EX *e) {                      /* STR : REGEX */
+    EV v = ex_atom(e);
+    while (ex_is(e, ":")) {
+        e->i++;
+        if (e->i >= e->n) break;
+        const char *re = e->a[e->i++];
+        regex_t rg;
+        if (regcomp(&rg, re, REG_EXTENDED) != 0) { v = ev_int(0); continue; }
+        regmatch_t m[1];
+        if (regexec(&rg, v.s, 1, m, 0) == 0 && m[0].rm_so == 0) {
+            size_t slen = (size_t)(m[0].rm_eo > 0 ? m[0].rm_eo : 1);
+            char *sub = xmalloc(slen + 1);
+            memcpy(sub, v.s, slen); sub[slen] = 0;
+            regfree(&rg); v = ev_str(sub);
+        } else { regfree(&rg); v = ev_str(xstrdup("")); }
+    }
+    return v;
+}
+static EV ex_mul(EX *e) {
+    EV v = ex_match(e);
+    while (ex_is(e, "*") || ex_is(e, "/") || ex_is(e, "%")) {
+        char *op = e->a[e->i++];
+        EV r = ex_match(e);
+        if (!v.isint || !r.isint) {
+            fputs("anbash: expr: 非整数操作数\n", stderr);
+            return ev_int(0);
+        }
+        if (!strcmp(op, "*")) v = ev_int(v.n * r.n);
+        else if (r.n == 0) { fputs("anbash: expr: 除零\n", stderr); return ev_int(0); }
+        else if (!strcmp(op, "/")) v = ev_int(v.n / r.n);
+        else v = ev_int(v.n % r.n);
+    }
+    return v;
+}
+static EV ex_add(EX *e) {
+    EV v = ex_mul(e);
+    while (ex_is(e, "+") || ex_is(e, "-")) {
+        char *op = e->a[e->i++];
+        EV r = ex_mul(e);
+        if (!v.isint || !r.isint) {
+            fputs("anbash: expr: 非整数操作数\n", stderr);
+            return ev_int(0);
+        }
+        v = ev_int(!strcmp(op, "+") ? v.n + r.n : v.n - r.n);
+    }
+    return v;
+}
+static EV ex_cmp(EX *e) {
+    EV v = ex_add(e);
+    while (ex_is(e, "=") || ex_is(e, "==") || ex_is(e, "!=") ||
+           ex_is(e, "<") || ex_is(e, "<=") || ex_is(e, ">") || ex_is(e, ">=")) {
+        char *op = e->a[e->i++];
+        EV r = ex_add(e);
+        int c;
+        if (v.isint && r.isint) c = (v.n > r.n) - (v.n < r.n);
+        else c = strcmp(v.s, r.s);
+        int res;
+        if (!strcmp(op, "=") || !strcmp(op, "==")) res = (c == 0);
+        else if (!strcmp(op, "!=")) res = (c != 0);
+        else if (!strcmp(op, "<")) res = (c < 0);
+        else if (!strcmp(op, "<=")) res = (c <= 0);
+        else if (!strcmp(op, ">")) res = (c > 0);
+        else res = (c >= 0);
+        v = ev_int(res);
+    }
+    return v;
+}
+static EV ex_and(EX *e) {
+    EV v = ex_cmp(e);
+    while (ex_is(e, "&")) {
+        e->i++; EV r = ex_cmp(e);
+        v = (v.isint && v.n != 0 && r.isint && r.n != 0) ? ev_int(1) : ev_int(0);
+    }
+    return v;
+}
+static EV ex_or(EX *e) {
+    EV v = ex_and(e);
+    while (ex_is(e, "|")) {
+        e->i++; EV r = ex_and(e);
+        int t = (v.isint && v.n != 0) || (r.isint && r.n != 0);
+        v = ev_int(t);
+    }
+    return v;
+}
+static int bi_expr(Ctx *c, char **a) {
+    (void)c;
+    if (!a[1]) return 1;
+    EX e = { a, 1, strvec_len(a), c };
+    EV v = ex_or(&e);
+    fputs(v.s, stdout); fputc('\n', stdout);
+    /* expr 的退出码：值非 0/非空为 0，否则为 1（GNU expr 的约定） */
+    int truth = (v.isint && v.n != 0) || (!v.isint && v.s[0] != 0);
+    return truth ? 0 : 1;
+}
+
+/**
+ * `getopts optstring name [args...]` —— 选项解析。
+ *
+ * 状态全放在 OPTIND / OPTARG 两个真变量里（bash 也是这么做的），
+ * 额外只需要记住「当前这个选项簇解析到第几个字符」。
+ * 那个位置放在静态变量里：anbash 单线程、一次只跑一条命令，
+ * 不需要像 bash 那样挂在 shell 环境里。
+ */
+static int getopts_off = 1;     /* 当前 argv 元素内的字符下标（1 起，0 是 '-'） */
+static int bi_getopts(Ctx *c, char **a) {
+    if (!a[1] || !a[2]) {
+        fputs("anbash: getopts: 用法 getopts optstring name [args...]\n", stderr);
+        return 2;
+    }
+    const char *spec = a[1];
+    const char *name = a[2];
+    char **args;
+    int nargs;
+    int base;
+    if (a[3]) { args = a + 3; nargs = strvec_len(args); base = 0; }
+    else {                       /* 默认用位置参数：argv0[1..argc0-1] */
+        args = c->argv0 ? c->argv0 + 1 : NULL;
+        nargs = c->argc0 > 0 ? c->argc0 - 1 : 0;
+        base = 0;
+    }
+    const char *ov = ctx_var_get(c, "OPTIND");
+    int optind = ov ? atoi(ov) : 1;
+    if (optind < 1) optind = 1;
+
+    char out[2] = {0, 0};
+    if (optind - 1 - base >= nargs) {          /* 走完了 */
+        ctx_var_set(c, name, "?", -1);
+        return 1;
+    }
+    char *cur = args[optind - 1];              /* 减 1 是因为 OPTIND 从 1 数 */
+    if (!cur || cur[0] != '-' || cur[1] == 0) { ctx_var_set(c, name, "?", -1); return 1; }
+    if (!strcmp(cur, "--")) { ctx_var_set(c, "OPTIND", xasprintf("%d", optind + 1), -1); ctx_var_set(c, name, "?", -1); return 1; }
+    if (getopts_off == 1 && cur[1] == '-') { getopts_off = 1; ctx_var_set(c, name, "?", -1); return 1; }
+
+    char ch = cur[getopts_off];
+    if (!ch) {                                  /* 这个簇已经用完，下一个词 */
+        getopts_off = 1;
+        optind++;
+        ctx_var_set(c, "OPTIND", xasprintf("%d", optind), -1);
+        return bi_getopts(c, a);
+    }
+    const char *found = strchr(spec, ch);
+    int silent = (spec[0] == ':');
+    if (!found || ch == ':') {                  /* 未知选项 */
+        out[0] = '?';
+        ctx_var_set(c, name, out, -1);
+        ctx_var_set(c, "OPTARG", xasprintf("%c", ch), -1);
+        if (!silent) fprintf(stderr, "anbash: getopts: 非法选项 -- %c\n", ch);
+        getopts_off++;
+        if (cur[getopts_off] == 0) { getopts_off = 1; optind++; }
+        ctx_var_set(c, "OPTIND", xasprintf("%d", optind), -1);
+        return 0;
+    }
+    out[0] = ch;
+    ctx_var_set(c, name, out, -1);
+    int wants_arg = (found[1] == ':');
+    if (wants_arg) {
+        if (cur[getopts_off + 1]) {              /* -ovalue：同一簇的后面就是值 */
+            ctx_var_set(c, "OPTARG", cur + getopts_off + 1, -1);
+            getopts_off = 1;
+            optind++;
+        } else if (optind < nargs) {             /* 值是下一个词 */
+            ctx_var_set(c, "OPTARG", args[optind], -1);
+            getopts_off = 1;
+            optind += 2;
+        } else {                                 /* 缺参数 */
+            if (silent) { ctx_var_set(c, name, ":", -1); ctx_var_set(c, "OPTARG", xasprintf("%c", ch), -1); }
+            else { ctx_var_set(c, name, "?", -1); fprintf(stderr, "anbash: getopts: 选项 -- %c 需要参数\n", ch); }
+            getopts_off = 1;
+            optind++;
+        }
+    } else {
+        getopts_off++;
+        if (!cur[getopts_off]) { getopts_off = 1; optind++; }
+    }
+    ctx_var_set(c, "OPTIND", xasprintf("%d", optind), -1);
+    return 0;
+}
+
 static int bi_type(Ctx *c, char **a) {
     (void)c;
     int rc = 0;
@@ -321,6 +1088,45 @@ static int bi_type(Ctx *c, char **a) {
         }
     }
     return rc;
+}
+static int bi_command(Ctx *c, char **a) {
+    int i = 1, vflag = 0, Vflag = 0;
+    for (; a[i]; i++) {
+        if (!strcmp(a[i], "-v")) { vflag = 1; continue; }
+        if (!strcmp(a[i], "-V")) { Vflag = 1; continue; }
+        if (!strcmp(a[i], "-p") || !strcmp(a[i], "-V") || !strcmp(a[i], "--")) {
+            if (!strcmp(a[i], "--")) { i++; }
+            continue;
+        }
+        if (a[i][0] == '-' && a[i][1]) continue;   /* 其它选项先忽略 */
+        break;
+    }
+    if (!a[i]) return 0;
+    const char *name = a[i];
+    if (vflag || Vflag) {
+        /* 查命令位置：内建 → 别名 → PATH。报告形式尽量贴近 bash 的 -v/-V，
+         * 关键是「绝不再落回外部/引擎桥」，从根上杜绝挂死。 */
+        if (is_builtin(name)) { printf("%s\n", name); return 0; }
+        const char *al = alias_get(name);
+        if (al) { if (Vflag) printf("%s is aliased to `%s'\n", name, al); else printf("%s\n", name); return 0; }
+        const char *path = getenv("PATH");
+        if (path) {
+            char *cp = xstrdup(path);
+            for (char *t = strtok(cp, ":"); t; t = strtok(NULL, ":")) {
+                char *f = xasprintf("%s/%s", t, name);
+                if (access(f, X_OK) == 0) {
+                    if (Vflag) printf("%s is %s\n", name, f); else printf("%s\n", f);
+                    free(f); free(cp); return 0;
+                }
+                free(f);
+            }
+            free(cp);
+        }
+        return 1;
+    }
+    /* 执行：内建走内建，否则走外部（exec_external 直接 fork+execvp，跳过函数/别名） */
+    if (is_builtin(name)) return call_builtin(c, a + i);
+    return exec_external(c, a + i);
 }
 static int bi_help(Ctx *c, char **a) {
     (void)c; (void)a;
@@ -370,10 +1176,16 @@ static int bi_jobs_wrap(Ctx *c, char **a) { (void)c; return builtin_jobs(a); }
 static int bi_fg_wrap(Ctx *c, char **a) { (void)c; return builtin_fg(a); }
 static int bi_bg_wrap(Ctx *c, char **a) { (void)c; return builtin_bg(a); }
 static int bi_wait(Ctx *c, char **a) {
+    /* ★ 第 26 轮：wait 只等**作业表**里的后台任务，绝不能裸 wait()。
+     * 裸 wait(&st) 会等一切子进程 —— 包括卡死的 cat/引擎协程/僵尸读者，
+     * 一个不动的子进程就让 wait 永久挂死（真机「wait 挂死」的真凶）。
+     * bash 的 wait 语义本来就是「等自己放进作业表的后台作业」。 */
     (void)c;
-    if (a[1]) { int st; pid_t p = (pid_t)strtol(a[1], NULL, 10); waitpid(p, &st, 0); return 0; }
-    int st; while (wait(&st) > 0) {}
-    return 0;
+    if (a[1]) {
+        pid_t p = (pid_t)strtol(a[1], NULL, 10);
+        return jobs_wait_pid(p);
+    }
+    return jobs_wait_all();
 }
 static int bi_umask(Ctx *c, char **a) {
     (void)c;
@@ -442,14 +1254,48 @@ static int bi_setprop(Ctx *c, char **a) {
 }
 
 static int bi_trap(Ctx *c, char **a) {
-    /* 原创实现：信号处理器只置标志，命令在命令之间的安全点执行。 */
+    /* 原创实现：信号处理器只置标志，命令在命令之间的安全点执行。
+     * 信号号用 <signal.h> 宏取，不硬编码 —— 不同架构上编号可能不同。 */
+    /* ★ 第 27 轮：补齐 POSIX 全信号名（旧表只有 7 个，ALRM/WINCH 等
+     * 「不认识的信号」报错的真凶）。信号号一律用 <signal.h> 宏，不硬编码。
+     * KILL/STOP 无法真正 trap（signal() 会失败），但名字要认识 —— bash 同样
+     * 认识这两个名字。trap 的名字查找同时接受带 SIG 前缀写法（trap 'x' SIGINT）。 */
     static const struct { const char *name; int sig; } SIGS[] = {
-        {"EXIT", 0}, {"HUP", 1}, {"INT", 2}, {"QUIT", 3},
-        {"USR1", 10}, {"USR2", 12}, {"TERM", 15}, {NULL, 0}
+        {"EXIT", 0},
+        {"HUP", SIGHUP}, {"INT", SIGINT}, {"QUIT", SIGQUIT}, {"ILL", SIGILL},
+        {"TRAP", SIGTRAP}, {"ABRT", SIGABRT}, {"BUS", SIGBUS}, {"FPE", SIGFPE},
+        {"KILL", SIGKILL}, {"USR1", SIGUSR1}, {"SEGV", SIGSEGV}, {"USR2", SIGUSR2},
+        {"PIPE", SIGPIPE}, {"ALRM", SIGALRM}, {"TERM", SIGTERM},
+#ifdef SIGSTKFLT
+        {"STKFLT", SIGSTKFLT},
+#endif
+        {"CHLD", SIGCHLD}, {"CONT", SIGCONT}, {"STOP", SIGSTOP}, {"TSTP", SIGTSTP},
+        {"TTIN", SIGTTIN}, {"TTOU", SIGTTOU}, {"URG", SIGURG}, {"XCPU", SIGXCPU},
+        {"XFSZ", SIGXFSZ}, {"VTALRM", SIGVTALRM}, {"PROF", SIGPROF},
+        {"WINCH", SIGWINCH}, {"IO", SIGIO},
+#ifdef SIGPWR
+        {"PWR", SIGPWR},
+#endif
+#ifdef SIGSYS
+        {"SYS", SIGSYS},
+#endif
+        {NULL, 0}
     };
-    if (!a[1]) {
+    /* 名字匹配：接受 "ALRM" 与 "SIGALRM" 两种写法（bash 都认）。 */
+#define SIG_MATCH(req, rec) \
+    (!strcmp((req), (rec)) || \
+     ((req)[0] == 'S' && (req)[1] == 'I' && (req)[2] == 'G' && !strcmp((req) + 3, (rec))))
+    /* trap / trap -p [SIG…]：打印当前陷阱（bash 两者等价） */
+    if (!a[1] || !strcmp(a[1], "-p")) {
+        int only = 0, only_sig = -1;
+        if (a[1] && a[2]) {
+            only = 1;
+            for (int k = 0; SIGS[k].name; k++) if (SIG_MATCH(a[2], SIGS[k].name)) only_sig = SIGS[k].sig;
+            if (only_sig < 0 && isdigit((unsigned char)a[2][0])) only_sig = atoi(a[2]);
+        }
         for (int i = 0; i < 32; i++) {
             if (!c->traps[i]) continue;
+            if (only && i != only_sig) continue;
             const char *nm = "?";
             for (int k = 0; SIGS[k].name; k++) if (SIGS[k].sig == i) nm = SIGS[k].name;
             fprintf(stdout, "trap -- '%s' %s\n", *c->traps[i] ? c->traps[i] : "(忽略)", nm);
@@ -466,7 +1312,7 @@ static int bi_trap(Ctx *c, char **a) {
     if (!a[2]) { fputs("anbash: trap: 缺少信号名\n", stderr); return 2; }
     for (int i = 2; a[i]; i++) {
         int sig = -1;
-        for (int k = 0; SIGS[k].name; k++) if (!strcmp(a[i], SIGS[k].name)) sig = SIGS[k].sig;
+        for (int k = 0; SIGS[k].name; k++) if (SIG_MATCH(a[i], SIGS[k].name)) sig = SIGS[k].sig;
         if (sig < 0 && isdigit((unsigned char)a[i][0])) sig = atoi(a[i]);
         if (sig < 0 || sig >= 32) {
             fprintf(stderr, "anbash: trap: 不认识的信号 %s\n", a[i]);
@@ -480,7 +1326,18 @@ static int bi_trap(Ctx *c, char **a) {
             if (sig != 0) signal(sig, SIG_IGN);
         } else {
             c->traps[sig] = xstrdup(cmd);
-            if (sig != 0) signal(sig, nb_trap_handler);
+            if (sig != 0) {
+                /* ★ 第 26 轮：安装 handler 时显式解除该信号的阻塞。
+                 * 真机上父进程（App 的 ProcessBuilder 线程）可能把 USR1 等
+                 * 信号留在继承的 sigprocmask 里，handler 装了也永远收不到
+                 * （「USR1 的 handler 依旧不触发」的真凶）。
+                 * signal() 只改 disposition，不动掩码 —— 必须自己解。 */
+                signal(sig, nb_trap_handler);
+                sigset_t ss;
+                sigemptyset(&ss);
+                sigaddset(&ss, sig);
+                sigprocmask(SIG_UNBLOCK, &ss, NULL);
+            }
         }
     }
     return 0;
@@ -491,6 +1348,74 @@ static int bi_rga(Ctx *c, char **a) {
      * 与 selapi 一样原样透传 argv —— argv 里带空格的路径/关键词才不会被二次切词。 */
     (void)c;
     return rga_run(strvec_len(a), a, stdout);
+}
+
+/* 把已经展开好的 argv 重新引用成一行命令行，交给引擎侧 tokenize 时不再二次切词。
+ * 规则：只含 [A-Za-z0-9_./:=@%+,^-] 的词原样写；其余用单引号包裹，内部的单引号
+ * 用 '\'' 转义（POSIX 惯例）。这是 anbash 侧的「再序列化」，不是把命令交给 sh。 */
+typedef struct { char *s; size_t n, cap; } QLine;
+static void ql_reserve(QLine *q, size_t need) {
+    if (q->n + need + 1 <= q->cap) return;
+    size_t cap = q->cap ? q->cap * 2 : 256;
+    while (cap < q->n + need + 1) cap *= 2;
+    q->s = (char *)xrealloc(q->s, cap);
+    q->cap = cap;
+}
+static void ql_putc(QLine *q, char ch) {
+    ql_reserve(q, 1);
+    q->s[q->n++] = ch;
+    q->s[q->n] = 0;
+}
+static void ql_puts(QLine *q, const char *s) {
+    size_t n = strlen(s);
+    ql_reserve(q, n);
+    memcpy(q->s + q->n, s, n);
+    q->n += n;
+    q->s[q->n] = 0;
+}
+static char *quote_argv_line(char **a, int from) {
+    QLine q = {0};
+    ql_reserve(&q, 0);
+    for (int i = from; a[i]; i++) {
+        if (i > from) ql_putc(&q, ' ');
+        const char *s = a[i];
+        int safe = *s != 0;
+        for (const char *p = s; *p; p++) {
+            unsigned char ch = (unsigned char)*p;
+            if (!(isalnum(ch) || strchr("_./:=@%+,^-", ch))) { safe = 0; break; }
+        }
+        if (safe) {
+            ql_puts(&q, s);
+        } else {
+            ql_putc(&q, '\'');
+            for (const char *p = s; *p; p++) {
+                if (*p == '\'') ql_puts(&q, "'\\''");
+                else ql_putc(&q, *p);
+            }
+            ql_putc(&q, '\'');
+        }
+    }
+    return q.s ? q.s : xstrdup("");
+}
+
+static int bi_sel(Ctx *c, char **a) {
+    (void)c;
+    if (!a[1]) {
+        fprintf(stderr, "sel: 用法 sel <引擎命令> [参数…]（如 sel settings get global adb_enabled）\n");
+        return 2;
+    }
+    if (!bridge_configured()) {
+        fprintf(stderr, "sel: 引擎桥未配置（这不是在 SeltranShell 里启动的 anbash）\n");
+        return 125;
+    }
+    char *line = quote_argv_line(a, 1);
+    int rc = bridge_exec(line, 1);   /* 写 stdout：管道/命令替换/重定向都生效 */
+    free(line);
+    if (rc < 0) {
+        fprintf(stderr, "sel: 引擎桥无响应（App 进程可能未运行引擎桥）\n");
+        return 125;
+    }
+    return rc;
 }
 
 static int bi_selapi(Ctx *c, char **a) {

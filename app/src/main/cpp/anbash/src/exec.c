@@ -9,7 +9,9 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -93,14 +95,68 @@ static char *expand_plain(Ctx *c, const char *s) {
     free(w.text); free(w.quoted);
     return r;
 }
+/* 全部词按「不拆分/不 glob」展开（`[[ ... ]]` 的操作数用）。 */
+static char **expand_words_ns(Ctx *c, Words *ws, int *n) {
+    char **v = strvec_new();
+    for (int i = 0; i < ws->n; i++) {
+        int m = 0;
+        char **p = expand_word_nosplit(c, &ws->v[i], &m);
+        for (int k = 0; k < m; k++) strvec_push(&v, xstrdup(p[k]));
+        strvec_free(p);
+    }
+    *n = strvec_len(v);
+    return v;
+}
+/* 赋值上下文的词展开：前导赋值词（NAME= / NAME[k]=）的右值不做字段拆分、不 glob
+ * （POSIX 2.6.2）—— `x=$v` 里 v="a b" 时 x 必须是 "a b" 整个值，而不是拆成
+ * x=a 再把 b 当命令。首个非赋值词之后恢复普通展开：`echo v=$v` 的 v=$v 是参数，
+ * 照旧拆。分流靠 word_is_assign 逐词判断，不动 Ctx.expand_flags（那会漏进
+ * 命令替换 fork 出来的子进程）。 */
+static char **expand_words_assign(Ctx *c, Words *ws, int *n) {
+    char **v = strvec_new();
+    int leading = 1;
+    for (int i = 0; i < ws->n; i++) {
+        int isas = word_is_assign(&ws->v[i]);
+        int m = 0;
+        char **p = (leading && isas) ? expand_word_nosplit(c, &ws->v[i], &m)
+                                     : expand_word(c, &ws->v[i], &m);
+        if (leading && !isas) leading = 0;
+        for (int k = 0; k < m; k++) strvec_push(&v, xstrdup(p[k]));
+        strvec_free(p);
+    }
+    *n = strvec_len(v);
+    return v;
+}
 static int apply_redirs(Ctx *c, Node *n, Saved *sv) {
     sv->n = 0;
     for (int i = 0; i < n->redirs.n; i++) {
         Redir *r = &n->redirs.v[i];
-        if (r->op == 3) continue;
         if (sv->n >= 30) break;
         char *f = r->file ? expand_plain(c, r->file) : NULL;
         int fd = r->fd;
+        if (r->op == 3) {            /* >&N / 2>&N / >&- / >&file */
+            if (!f) continue;
+            if (sv->n >= 29) { free(f); break; }
+            sv->v[sv->n].fd = fd; sv->v[sv->n++].saved = dup(fd);
+            if (!strcmp(f, "-")) { close(fd); free(f); continue; }   /* 关闭 fd */
+            int allnum = *f != 0;
+            for (const char *q = f; *q; q++) if (!isdigit((unsigned char)*q)) { allnum = 0; break; }
+            if (allnum) {
+                int from = atoi(f);
+                if (dup2(from, fd) < 0) {
+                    fprintf(stderr, "anbash: %s: bad file descriptor\n", f);
+                    free(f); return -1;
+                }
+            } else {
+                /* bash 的 `>&file`（目标不是数字）= `&>file`：两个流一起去那儿 */
+                int o = open(f, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+                if (o < 0) { fprintf(stderr, "anbash: %s: %s\n", f, strerror(errno)); free(f); return -1; }
+                if (sv->n >= 29) { close(o); free(f); break; }
+                sv->v[sv->n].fd = 2; sv->v[sv->n++].saved = dup(2);
+                dup2(o, 1); dup2(o, 2); close(o);
+            }
+            free(f); continue;
+        }
         if (r->op == 5) {            /* &> */
             int o = open(f, O_WRONLY | O_CREAT | O_TRUNC, 0666);
             if (o < 0) { fprintf(stderr, "anbash: %s: %s\n", f, strerror(errno)); free(f); return -1; }
@@ -109,15 +165,33 @@ static int apply_redirs(Ctx *c, Node *n, Saved *sv) {
             dup2(o, 1); dup2(o, 2); close(o);
             free(f); continue;
         }
-        if (r->op == 4 || r->op == 6) {   /* <<< / << （here-string 语义） */
-            char *text = r->heredoc ? expand_plain(c, r->heredoc) : xstrdup("");
-            int p[2]; if (pipe(p)) { free(text); free(f); return -1; }
+        if (r->op == 4 || r->op == 6) {   /* <<< / <<（正文：换行是内容不是分隔符） */
+            char *text = !r->heredoc ? xstrdup("")
+                       : (r->noexpand ? xstrdup(r->heredoc)
+                                      : expand_text_nosplit(c, r->heredoc));
+            /* ★ 不能用管道：apply_redirs 在父进程里先写完再 fork 读者，
+             * 内容超过管道缓冲（~64KB）就会写满阻塞、而唯一读者还没创建 →
+             * 永久死锁（真机上 here-doc 卡到超时被强杀就是这个）。
+             * 改用 tmpfile：先完整落盘再 dup2，读写不再有先后依赖。
+             * tmpfile 走 TMPDIR（App 里是 cacheDir），fclose 即消失，不污染用户目录。 */
+            FILE *tf = tmpfile();
+            if (!tf) {
+                fprintf(stderr, "anbash: here-doc: 无法创建临时文件 (%s)\n", strerror(errno));
+                free(text); free(f); return -1;
+            }
             size_t len = strlen(text);
-            if (len) { ssize_t w = write(p[1], text, len); (void)w; }
-            ssize_t w2 = write(p[1], "\n", 1); (void)w2;
-            close(p[1]);
+            if (len) fwrite(text, 1, len, tf);
+            /* here-string 一律补一个换行（bash 语义）；here-doc 正文逐行自带
+             * 换行（read_heredoc 收行时就补了），只兜底最后一行缺换行的极端
+             * 情况。从前无条件补一个，是给「展开把换行拆没了」做的补偿——
+             * 现在换行保留了，再补就平白多出一空行。 */
+            if (r->op == 4 || (len && text[len - 1] != '\n')) fputc('\n', tf);
+            fflush(tf);
+            rewind(tf);
+            int tf_fd = fileno(tf);
             sv->v[sv->n].fd = 0; sv->v[sv->n++].saved = dup(0);
-            dup2(p[0], 0); close(p[0]);
+            dup2(tf_fd, 0);
+            fclose(tf);                       /* fd 0 是独立副本，关 tf_fd 不影响 */
             free(text); free(f); continue;
         }
         int flags = r->op == 2 ? O_RDONLY
@@ -140,6 +214,9 @@ static void child_signals(void) {
 }
 static void child_env(void) { environ = scope_env(&CTX.scopes[0]); }
 static int wait_status(pid_t pid) {
+    if (pid <= 0) return 127;   /* fork 失败传进来的 -1 绝不能进 waitpid(-1)：
+                                 * 那会等任意子进程，把跟本命令无关的（卡住的 cat、
+                                 * 协程）一起等进来，永久挂死。 */
     int st = 0;
     while (waitpid(pid, &st, 0) < 0) { if (errno != EINTR) return 127; }
     if (WIFEXITED(st)) return WEXITSTATUS(st);
@@ -148,26 +225,51 @@ static int wait_status(pid_t pid) {
 }
 
 /* ── 赋值前缀 ── */
-typedef struct { char *name, *old; int had; } AssignSave;
+typedef struct { char *name, *old; int had; } AssignSave;  /* had<0 = 下标赋值，不恢复 */
+/* 识别 NAME=value 与 NAME[key]=value（key 已由词法展开成字面，可含数字/关联键） */
 static int is_assign_text(const char *s) {
     const char *e = strchr(s, '=');
     if (!e || e == s) return 0;
-    for (const char *p = s; p < e; p++)
-        if (!(isalnum((unsigned char)*p) || *p == '_')) return 0;
-    if (isdigit((unsigned char)*s)) return 0;
-    return 1;
+    const char *p = s;
+    if (!(isalpha((unsigned char)*p) || *p == '_')) return 0;
+    p++;
+    while (isalnum((unsigned char)*p) || *p == '_') p++;
+    if (p == e) return 1;                       /* 普通 NAME= */
+    if (*p == '[') {                             /* NAME[key]= */
+        const char *q = strchr(p + 1, ']');
+        if (q && q == e - 1 && q > p + 1) return 1;
+    }
+    return 0;
+}
+/* 下标赋值写到哪一层：最近的存在该变量的局部层，否则全局 */
+static Scope *assign_scope(Ctx *c, const char *name) {
+    for (int i = c->fun_depth; i >= 1; i--)
+        if (scope_get(&c->scopes[i], name) || scope_arr_exists(&c->scopes[i], name))
+            return &c->scopes[i];
+    return &c->scopes[0];
 }
 static AssignSave *apply_assigns(Ctx *c, char **argv, int *na) {
     AssignSave *sv = NULL; int n = 0;
     for (int i = 0; argv[i] && is_assign_text(argv[i]); i++) {
         sv = xrealloc(sv, sizeof(AssignSave) * (size_t)(n + 1));
         const char *e = strchr(argv[i], '=');
-        char *name = xmalloc((size_t)(e - argv[i]) + 1);
-        memcpy(name, argv[i], (size_t)(e - argv[i])); name[e - argv[i]] = 0;
-        const char *old = ctx_var_get(c, name);
-        sv[n].name = name; sv[n].had = old != NULL;
-        sv[n].old = old ? xstrdup(old) : NULL;
-        ctx_var_set(c, name, e + 1, 1);
+        char *lhs = xmalloc((size_t)(e - argv[i]) + 1);
+        memcpy(lhs, argv[i], (size_t)(e - argv[i])); lhs[e - argv[i]] = 0;
+        char *br = strchr(lhs, '[');
+        if (br) {
+            /* a[3]=x / m[k]=v：拆出下标，走数组/映射写入，不进恢复栈 */
+            *br = 0;
+            char *key = xstrdup(br + 1);
+            key[strlen(key) - 1] = 0;            /* 去掉结尾 ']' */
+            scope_map_set(assign_scope(c, lhs), lhs, key, e + 1);
+            free(key);
+            sv[n].name = lhs; sv[n].old = NULL; sv[n].had = -1;
+        } else {
+            const char *old = ctx_var_get(c, lhs);
+            sv[n].name = lhs; sv[n].had = old != NULL;
+            sv[n].old = old ? xstrdup(old) : NULL;
+            ctx_var_set(c, lhs, e + 1, 1);
+        }
         n++;
     }
     *na = n;
@@ -175,6 +277,7 @@ static AssignSave *apply_assigns(Ctx *c, char **argv, int *na) {
 }
 static void restore_assigns(Ctx *c, AssignSave *sv, int n) {
     for (int i = n - 1; i >= 0; i--) {
+        if (sv[i].had < 0) { free(sv[i].name); continue; }   /* 下标赋值持久生效 */
         if (sv[i].had) ctx_var_set(c, sv[i].name, sv[i].old, 1);
         else scope_unset(&c->scopes[0], sv[i].name);
         free(sv[i].old); free(sv[i].name);
@@ -185,12 +288,177 @@ static void restore_assigns(Ctx *c, AssignSave *sv, int n) {
 /* ── 前向声明 ── */
 static int run_func(Ctx *c, Node *body, char **argv, int argc);
 
-static int exec_external(Ctx *c, char **cmd) {
+/* ══ 进程替换 <(...) / >(...) ══
+ * 原创实现，没有照搬 bash 的内部做法。要点：
+ *   ① 主路用 /dev/fd/N（Android 与 Linux 上都指向 /proc/self/fd）：父进程留着
+ *      fd，fork 出来的下游进程天然继承同一份 file description，路径直接可用；
+ *   ② /dev/fd 不存在时退到命名管道（FIFO），路径换成管道文件名；
+ *   ③ 生命周期集中在 procsubst_reap()：一条命令结束时关句柄 + 非阻塞收尸。
+ *      关句柄会让对端立刻拿到 EOF / EPIPE，所以收尸几乎瞬时完成 ——
+ *      不需要像别的实现那样在命令中途做复杂的等待。
+ *   ④ 备路可用 ANBASH_PSUB=fifo 强制打开，这样两条路都能被测试覆盖。
+ */
+#define PS_MAX 32
+static struct { int fd; pid_t pid; char *fifo; unsigned long seq; } PS[PS_MAX];
+static unsigned long PS_SEQ = 0;   /* 单调递增的水位号，回收按它划界 */
+static int ps_mode = -1;           /* -1 未定 / 0 走 /dev/fd / 1 走 FIFO */
+
+static int ps_use_fifo(void) {
+    if (ps_mode >= 0) return ps_mode;
+    const char *e = getenv("ANBASH_PSUB");
+    if (e && !strcmp(e, "fifo")) ps_mode = 1;
+    else ps_mode = (access("/dev/fd", F_OK) == 0) ? 0 : 1;
+    return ps_mode;
+}
+
+/* 取一个空槽（fd/pid/fifo 都空即空闲）。没有就返回 -1。 */
+static int ps_slot(void) {
+    for (int i = 0; i < PS_MAX; i++)
+        /* seq==0 是从没用过的槽（静态初始化 fd 是 0，不能拿 fd<0 判断）；
+         * 用过的槽则要求 fd/pid/fifo 都已清空才算空闲。 */
+        if (PS[i].seq == 0 || (PS[i].pid == 0 && PS[i].fd < 0 && !PS[i].fifo)) return i;
+    return -1;
+}
+
+unsigned long procsubst_mark(void) { return PS_SEQ; }
+
+char *procsubst_start(Ctx *c, const char *body, int want_read) {
+    if (!body || !*body) return NULL;
+    int slot = ps_slot();
+    if (slot < 0) { fprintf(stderr, "anbash: 进程替换过多（上限 %d）\n", PS_MAX); return NULL; }
+
+    if (!ps_use_fifo()) {
+        int p[2];
+        if (pipe(p) != 0) { perror("anbash: pipe"); return NULL; }
+        pid_t pid = fork();
+        if (pid < 0) { close(p[0]); close(p[1]); perror("anbash: fork"); return NULL; }
+        if (pid == 0) {
+            child_signals(); child_env();
+            /* <( ) → 子进程 stdout 接写端；>( ) → 子进程 stdin 接读端 */
+            if (want_read) { dup2(p[1], 1); close(p[0]); close(p[1]); }
+            else           { dup2(p[0], 0); close(p[1]); close(p[0]); }
+            int s = run_source(c, body);
+            fflush(NULL);
+            _exit(s & 255);
+        }
+        int keep = want_read ? p[0] : p[1];
+        close(want_read ? p[1] : p[0]);
+        PS[slot].fd = keep; PS[slot].pid = pid; PS[slot].fifo = NULL;
+        PS[slot].seq = ++PS_SEQ;
+        return xasprintf("/dev/fd/%d", keep);
+    }
+
+    /* ── 备路：命名管道 ── */
+    const char *dir = getenv("TMPDIR");
+    if (!dir || !*dir) dir = (access("/data/local/tmp", W_OK) == 0) ? "/data/local/tmp" : "/tmp";
+    char *path = xasprintf("%s/.anbash-ps-%ld-%d", dir, (long)getpid(), slot);
+    unlink(path);
+    if (mkfifo(path, 0600) != 0) { perror("anbash: mkfifo"); free(path); return NULL; }
+    pid_t pid = fork();
+    if (pid < 0) { unlink(path); free(path); return NULL; }
+    if (pid == 0) {
+        child_signals(); child_env();
+        int f = open(path, want_read ? O_WRONLY : O_RDONLY);
+        if (f < 0) _exit(1);
+        dup2(f, want_read ? 1 : 0);
+        close(f);
+        int s = run_source(c, body);
+        fflush(NULL);
+        _exit(s & 255);
+    }
+    PS[slot].fd = -1; PS[slot].pid = pid; PS[slot].fifo = path;
+    PS[slot].seq = ++PS_SEQ;
+    return xstrdup(path);
+}
+
+/* 收掉水位 >= mark 的那一批。
+ * mark 的用处：`for f in <(a) <(b); do cat "$f"; done` 里两个替换是在
+ * **for 语句**展开时建的，循环体里的 `cat` 只该回收它自己那份 ——
+ * 一刀切地「命令结束就全关」，第二个元素就成了 EBADF/ENOENT。 */
+void procsubst_reap_from(unsigned long mark) {
+    int any = 0;
+    for (int i = 0; i < PS_MAX; i++)
+        if (PS[i].seq > mark && (PS[i].fd >= 0 || PS[i].pid > 0)) any = 1;
+    if (!any) return;
+
+    for (int i = 0; i < PS_MAX; i++) {
+        if (PS[i].seq <= mark) continue;
+        if (PS[i].fd >= 0) { close(PS[i].fd); PS[i].fd = -1; }
+    }
+    /* FIFO 的管道名一律立刻删掉：已经打开它的 fd 不受影响；
+     * 还没来得及打开的子进程会拿到 ENOENT 直接退出 —— 既不留垃圾文件，
+     * 也不会像「留着等一个不会来的读者」那样永久卡住。 */
+    for (int i = 0; i < PS_MAX; i++) {
+        if (PS[i].seq <= mark || !PS[i].fifo) continue;
+        unlink(PS[i].fifo); free(PS[i].fifo); PS[i].fifo = NULL;
+    }
+    /* 关句柄后对端必然收尾（EOF / EPIPE），所以只要一个很短的预算；
+     * 真碰上卡住的（例如 <(read x) 在等终端），超时就留着下轮再收，绝不挂死。 */
+    for (int round = 0; round < 200; round++) {
+        int alive = 0;
+        for (int i = 0; i < PS_MAX; i++) {
+            if (PS[i].seq <= mark || PS[i].pid <= 0) continue;
+            int st;
+            if (waitpid(PS[i].pid, &st, WNOHANG) == PS[i].pid) PS[i].pid = 0;
+            else alive++;
+        }
+        if (!alive) break;
+        struct timespec ts = { 0, 1000000L };   /* 1ms */
+        nanosleep(&ts, NULL);
+    }
+}
+void procsubst_reap(void) { procsubst_reap_from(0); }
+
+
+
+/* 把 argv 重新引用成命令行交给引擎桥（与 builtin.c 的 sel 同一套规则）。
+ * 只在 exec_external 的 ENOENT 分支用：PATH 里没有的命令，交给 SeltranShell
+ * 的命令表再试一次——于是 anbash 里敲 `settings get …` / `dumpsys …` 就跟本地
+ * 命令一样，这就是「不分彼此」。引擎桥没配或引擎里也没有该命令时，仍按 127 报。 */
+static char *argv_to_line(char **cmd) {
+    size_t cap = 256, n = 0;
+    char *s = (char *)xmalloc(cap);
+    s[0] = 0;
+    for (int i = 0; cmd[i]; i++) {
+        const char *w = cmd[i];
+        int need = (int)strlen(w) + 4 + (i ? 1 : 0);
+        if (n + need + 1 > cap) {
+            while (n + need + 1 > cap) cap *= 2;
+            s = (char *)xrealloc(s, cap);
+        }
+        if (i) s[n++] = ' ';
+        int safe = *w != 0;
+        for (const char *p = w; *p; p++)
+            if (!(isalnum((unsigned char)*p) || strchr("_./:=@%+,^-", *p))) { safe = 0; break; }
+        if (safe) {
+            size_t l = strlen(w); memcpy(s + n, w, l); n += l;
+        } else {
+            s[n++] = '\'';
+            for (const char *p = w; *p; p++) {
+                if (*p == '\'') { memcpy(s + n, "'\\''", 4); n += 4; }
+                else s[n++] = *p;
+            }
+            s[n++] = '\'';
+        }
+        s[n] = 0;
+    }
+    return s;
+}
+
+int exec_external(Ctx *c, char **cmd) {
     pid_t pid = fork();
     if (pid < 0) { perror("anbash: fork"); return 127; }
     if (pid == 0) {
         child_signals(); child_env();
         execvp(cmd[0], cmd);
+        /* PATH 里没有：若引擎桥可用，转给 SeltranShell 命令表（不分彼此）。 */
+        if (errno == ENOENT && bridge_configured()) {
+            char *line = argv_to_line(cmd);
+            int brc = bridge_exec(line, 1);   /* 写 fd 1：管道/替换/重定向照常生效 */
+            free(line);
+            if (brc >= 0) _exit(brc & 255);   /* 引擎给了明确答复（成功或命令级失败） */
+            /* brc < 0：桥连不上，落回下面的命令未找到 */
+        }
         fprintf(stderr, "anbash: %s: %s\n", cmd[0], strerror(errno));
         _exit(errno == ENOENT ? 127 : 126);
     }
@@ -198,12 +466,35 @@ static int exec_external(Ctx *c, char **cmd) {
 }
 
 static int run_command(Ctx *c, Node *n) {
+    /* `[[ ... ]]`：parser 把它整段收成了一个 N_CMD，首个词是 "[[”。
+     * 这里的两个特殊处理都不能省：
+     *   ① 展开时关掉字段拆分与 glob —— `[[ $x == a* ]]` 的 a* 是模式，
+     *      拿去 glob 目录，只要有同名文件就会判成别的结论；
+     *   ② 不 fork、不查别名/函数，直接交给 dbracket_eval。
+     */
+    if (n->words.n > 0 && !strcmp(n->words.v[0].text, "[[")) {
+        unsigned long pm = procsubst_mark();
+        /* 「不拆分/不 glob」逐词走 API，不写 Ctx.expand_flags —— 写 Ctx 会漏进
+         * `$(...)` fork 出来的子进程，把里面 `ls *.txt` 的 glob 也一起关掉。 */
+        int argc = 0;
+        char **argv = expand_words_ns(c, &n->words, &argc);
+        Saved sv;
+        if (apply_redirs(c, n, &sv) != 0) { strvec_free(argv); procsubst_reap_from(pm); return 1; }
+        int st = dbracket_eval(c, argv + 1, argc - 1);
+        restore_fds(&sv);
+        strvec_free(argv);
+        procsubst_reap_from(pm);
+        c->last_status = st;
+        return st;
+    }
+    unsigned long pm = procsubst_mark();
     int argc = 0;
-    char **argv = expand_words(c, &n->words, &argc);
+    char **argv = expand_words_assign(c, &n->words, &argc);
     if (argc == 0) {
         Saved sv;
         if (apply_redirs(c, n, &sv) == 0) restore_fds(&sv);
         strvec_free(argv);
+        procsubst_reap_from(pm);
         return c->last_status;
     }
     /* 别名：只替换首个词一次，替换后重新计算 argc */
@@ -235,13 +526,33 @@ static int run_command(Ctx *c, Node *n) {
     restore_fds(&sv);
     if (nc != 0) restore_assigns(c, asv, na);
     strvec_free(argv);
+    /* 命令已经跑完，本命令展开出的替换句柄不会再被读/写 → 按水位回收。 */
+    procsubst_reap_from(pm);
     c->last_status = status;
     return status;
 }
 
 static int run_assign(Ctx *c, Node *n) {
+    if (n->arrassign) {
+        /* name=(a b c)：元素已经过正常展开（glob/变量/命令替换都生效） */
+        int argc = 0;
+        char **argv = expand_words(c, &n->words, &argc);
+        int depth = c->fun_depth;
+        int placed = 0;
+        for (int i = depth; i >= 1; i--) {
+            if (scope_get(&c->scopes[i], n->name)) {   /* 已在该层声明过 → 原地写 */
+                scope_set_arr(&c->scopes[i], n->name, argv, argc);
+                placed = 1;
+                break;
+            }
+        }
+        if (!placed) scope_set_arr(&c->scopes[0], n->name, argv, argc);
+        strvec_free(argv);
+        c->last_status = 0;
+        return 0;
+    }
     int argc = 0;
-    char **argv = expand_words(c, &n->words, &argc);
+    char **argv = expand_words_assign(c, &n->words, &argc);
     int na = 0;
     AssignSave *sv = apply_assigns(c, argv, &na);
     free(sv);    /* 纯赋值不恢复 */
@@ -342,6 +653,16 @@ static int run_node_inner(Ctx *c, Node *n) {
     case N_PIPE: return run_pipe(c, n);
     case N_CMD:  return run_command(c, n);
     case N_ASSIGN: return run_assign(c, n);
+    case N_ARITH: {
+        /* (( expr ))：结果非 0 → 状态 0；为 0 或语法错 → 状态 1（bash 同）。 */
+        int ok = 1;
+        long v = eval_arith(c, n->name ? n->name : "", &ok);
+        if (!ok)
+            fprintf(stderr, "anbash: ((...)): 算术表达式错误: %s\n", n->name ? n->name : "");
+        int st = (ok && v != 0) ? 0 : 1;
+        c->last_status = st;
+        return st;
+    }
     case N_IF: {
         int pairs = (n->nchild - (n->op ? 1 : 0)) / 2;
         for (int i = 0; i < pairs; i++) {
@@ -355,11 +676,71 @@ static int run_node_inner(Ctx *c, Node *n) {
         return 0;
     }
     case N_FOR: {
+        /* ★ for ((init;cond;inc))：三段表达式在 patterns。
+         * cond 为 0/语法错/空（空=恒真）控制离场；continue 也必须跑 inc。 */
+        if (n->op == 3) {
+            const char *ini = n->patterns.n > 0 ? n->patterns.v[0].text : "";
+            const char *cond = n->patterns.n > 1 ? n->patterns.v[1].text : "";
+            const char *inc = n->patterns.n > 2 ? n->patterns.v[2].text : "";
+            if (ini && *ini) eval_arith(c, ini, NULL);
+            c->loop_depth++;
+            int s = 0, guard = 0;
+            while (guard++ < 10000000) {
+                if (cond && *cond) {
+                    int ok = 1;
+                    long v = eval_arith(c, cond, &ok);
+                    if (!ok || v == 0) break;
+                }
+                s = run_node(c, n->nchild ? n->children[0] : NULL);
+                if (c->break_n > 0) { c->break_n--; break; }
+                if (c->return_n || c->exit_requested) break;
+                if (c->continue_n > 0) c->continue_n--;
+                if (inc && *inc) eval_arith(c, inc, NULL);
+            }
+            c->loop_depth--;
+            return s;
+        }
+        /* in 列表里的 <(...) 属于整个 for 语句：不能在循环体第一条命令结束时
+         * 就被回收，否则第二个元素拿到的是已经关掉的 /dev/fd/N。 */
+        unsigned long pm = procsubst_mark();
         int nn = 0;
         char **vals = expand_words(c, &n->words, &nn);
         if (nn == 0) {  /* 无 in 列表 → 位置参数 */
             for (int i = 1; i < c->argc0; i++) strvec_push(&vals, xstrdup(c->argv0[i]));
             nn = strvec_len(vals);
+        }
+        if (n->op == 2) {
+            /* select NAME in list：菜单写到 stderr，PS3 作提示，读行到 REPLY；
+             * 空行/越界重显菜单，选中项赋给 NAME，EOF 结束循环。 */
+            const char *ps3 = ctx_var_get(c, "PS3");
+            if (!ps3 || !*ps3) ps3 = "#? ";
+            c->loop_depth++;
+            int s = 0;
+            for (;;) {
+                for (int i = 0; i < nn; i++)
+                    fprintf(stderr, "%d) %s\n", i + 1, vals[i]);
+                fputs(ps3, stderr); fflush(stderr);
+                char line[512];
+                if (!fgets(line, sizeof(line), stdin)) break;   /* EOF */
+                size_t ln = strlen(line);
+                if (ln && line[ln - 1] == '\n') line[--ln] = 0;
+                ctx_var_set(c, "REPLY", line, -1);
+                char *end = NULL; long pick = strtol(line, &end, 10);
+                if (end == line || *end) continue;               /* 非数字：重显 */
+                if (pick < 1 || pick > nn) {                     /* 越界：NAME 置空 */
+                    ctx_var_set(c, n->name, "", -1);
+                } else {
+                    ctx_var_set(c, n->name, vals[pick - 1], -1);
+                }
+                s = run_node(c, n->nchild ? n->children[0] : NULL);
+                if (c->break_n > 0) { c->break_n--; break; }
+                if (c->continue_n > 0) { c->continue_n--; continue; }
+                if (c->return_n) break;
+            }
+            c->loop_depth--;
+            strvec_free(vals);
+            procsubst_reap_from(pm);
+            return s;
         }
         c->loop_depth++;
         int s = 0;
@@ -372,6 +753,7 @@ static int run_node_inner(Ctx *c, Node *n) {
         }
         c->loop_depth--;
         strvec_free(vals);
+        procsubst_reap_from(pm);
         return s;
     }
     case N_WHILE: {
@@ -392,23 +774,40 @@ static int run_node_inner(Ctx *c, Node *n) {
         return s;
     }
     case N_CASE: {
-        char *subj = n->name ? expand_plain(c, n->name) : xstrdup("");
-        int off = 0;
+        unsigned long pm = procsubst_mark();
+        /* 主语/模式：换行空格是内容（不拆分）、`*?[` 是模式字符不是路径（不 glob）。
+         * 走 nosplit API 逐词展开，不动 Ctx.expand_flags。 */
+        char *subj = n->name ? expand_text_nosplit(c, n->name) : xstrdup("");
+        int off = 0, s = 0, force = 0;
         for (int i = 0; i < n->nchild; i++) {
             int cnt = (i < n->redirs.n) ? n->redirs.v[i].fd : 0;
-            int hit = 0;
-            for (int k = 0; k < cnt && off + k < n->patterns.n; k++) {
-                Word *w = &n->patterns.v[off + k];
-                char *pat = expand_plain(c, w->text);
-                if (fnmatch(pat, subj, 0) == 0) hit = 1;
-                free(pat);
-                if (hit) break;
+            int hit = force;                 /* ;& 落穿：不再看模式，直接跑下一段 */
+            if (!force) {
+                /* ★ case 的模式是**模式**，不是路径：绝不 glob。
+                 * 否则在 cwd 里有 a* 同名文件时，`case ab in a*)` 会把
+                 * 模式悄悄换成文件名，匹配结果完全跟着目录内容变。 */
+                for (int k = 0; k < cnt && off + k < n->patterns.n; k++) {
+                    Word *w = &n->patterns.v[off + k];
+                    int m = 0;
+                    char **pf = expand_word_nosplit(c, w, &m);
+                    const char *pat = m > 0 ? pf[0] : "";
+                    if (fnmatch(pat, subj, 0) == 0) hit = 1;
+                    strvec_free(pf);
+                    if (hit) break;
+                }
             }
             off += cnt;
-            if (hit) { free(subj); return run_node(c, n->children[i]); }
+            if (hit) {
+                s = run_node(c, n->children[i]);
+                int term = (i < n->redirs.n) ? n->redirs.v[i].op : 0;
+                if (c->break_n || c->return_n || c->exit_requested) break;
+                if (term == 0) break;        /* ;; 退出 */
+                force = (term == 1);         /* ;& 继续落穿；;;& 继续匹配 */
+            } else force = 0;
         }
         free(subj);
-        return 0;
+        procsubst_reap_from(pm);
+        return s;
     }
     case N_FUNC:
         if (n->nchild) {
@@ -417,6 +816,39 @@ static int run_node_inner(Ctx *c, Node *n) {
             def_func(n->name, body);
         }
         return 0;
+    case N_COPROC: {
+        /* 原创实现：两对管道 + 后台子进程。父留 out[0]（读协程输出）
+         * 与 in[1]（写协程输入），分别存进 NAME[0]/NAME[1]；NAME 默认 COPROC。 */
+        int to_co[2], from_co[2];
+        if (pipe(to_co) != 0) { perror("anbash: coproc pipe"); return 1; }
+        if (pipe(from_co) != 0) { perror("anbash: coproc pipe"); close(to_co[0]); close(to_co[1]); return 1; }
+        pid_t pid = fork();
+        if (pid < 0) {
+            perror("anbash: coproc fork");
+            close(to_co[0]); close(to_co[1]); close(from_co[0]); close(from_co[1]);
+            return 1;
+        }
+        if (pid == 0) {
+            child_signals();
+            dup2(to_co[0], 0);      /* 协程 stdin ← 父写的管道 */
+            dup2(from_co[1], 1);    /* 协程 stdout → 父读的管道 */
+            close(to_co[0]); close(to_co[1]);
+            close(from_co[0]); close(from_co[1]);
+            int s = run_node(c, n->nchild ? n->children[0] : NULL);
+            fflush(NULL); _exit(s & 255);
+        }
+        close(to_co[0]); close(from_co[1]);
+        Scope *dst = &c->scopes[0];
+        char buf[32];
+        snprintf(buf, sizeof(buf), "%d", from_co[0]);
+        scope_arr_set_at(dst, n->name, 0, buf);   /* NAME[0]：读 */
+        snprintf(buf, sizeof(buf), "%d", to_co[1]);
+        scope_arr_set_at(dst, n->name, 1, buf);   /* NAME[1]：写 */
+        jobs_add(pid, "coproc", 1);
+        c->last_bg = pid;
+        c->last_status = 0;
+        return 0;
+    }
     case N_GROUP: {
         Saved sv;
         if (apply_redirs(c, n, &sv) != 0) return 1;
@@ -461,8 +893,15 @@ int run_node(Ctx *c, Node *n) {
 int run_source(Ctx *c, const char *src) {
     Node *n = parse_source(src);
     if (!n) { fprintf(stderr, "anbash: %s\n", parser_error()); return 2; }
+    /* here-doc 缺结束行之类的非致命告警：在真正执行前打（探查性 parse 不打）。 */
+    const char *warn = parser_warning();
+    if (warn) fprintf(stderr, "anbash: %s\n", warn);
     int s = run_node(c, n);
     node_free(n);
+    /* ★ 末条命令后到达的信号也要派发：trap 之前只在 N_LIST 的「下一条命令前」
+     * 跑，`trap 'echo x' USR1; kill -USR1 $$` 这种 kill 收尾的写法就永远不触发。
+     * 这里补一个安全点 —— 真机上 USR1 的 handler 不触发就是这个洞。 */
+    run_pending_trap(c);
     /* ★ 第 15 轮：-u 命中时最后一条命令可能仍是 echo 成功，
      * 必须显式给非 0 退出码，否则「报了 unbound 却 rc=0」。 */
     return c->nounset_hit ? 1 : s;
@@ -472,6 +911,13 @@ char *capture_source(Ctx *c, const char *src, int *status) {
     int p[2];
     if (pipe(p)) { if (status) *status = 1; return xstrdup(""); }
     pid_t pid = fork();
+    if (pid < 0) {
+        /* fork 失败绝不能落到 wait_status(-1)：那会等任意子进程（挂死）。
+         * 关掉管道按「命令失败、输出为空」处理。 */
+        close(p[0]); close(p[1]);
+        if (status) *status = 127;
+        return xstrdup("");
+    }
     if (pid == 0) {
         child_signals();
         dup2(p[1], 1); close(p[0]); close(p[1]);
@@ -493,4 +939,47 @@ char *capture_source(Ctx *c, const char *src, int *status) {
     int st = wait_status(pid);
     if (status) *status = st;
     return buf;
+}
+
+/* ── wait 内建的腿：只等作业表（bash 语义）──
+ * 绝不用裸 wait()：那会把任何滞留子进程（卡住的 cat、协程、进程替换残余）
+ * 一起等进来，有一个不退出就永久挂死 —— 真机上 `wait` 挂死就是这个。
+ * bash 的 wait 也只认它自己记账的作业；不是作业的 pid 返回 127。 */
+int jobs_wait_all(void) {
+    int last = 0;
+    for (int i = 0; i < NJOB; i++) {
+        if (JOBS[i].done) { last = JOBS[i].status; continue; }
+        int st = 0;
+        for (;;) {
+            pid_t r = waitpid(JOBS[i].pid, &st, 0);
+            if (r == JOBS[i].pid) break;
+            if (r < 0 && errno == EINTR) { run_pending_trap(&CTX); continue; }
+            st = 0; break;                /* ECHILD：已被人收走，视同完成 */
+        }
+        JOBS[i].done = 1;
+        JOBS[i].status = WIFEXITED(st) ? WEXITSTATUS(st)
+                       : WIFSIGNALED(st) ? 128 + WTERMSIG(st) : 0;
+        last = JOBS[i].status;
+    }
+    return last;
+}
+int jobs_wait_pid(pid_t pid) {
+    if (pid <= 0) return 127;
+    for (int i = 0; i < NJOB; i++) {
+        if (JOBS[i].pid != pid) continue;
+        if (JOBS[i].done) return JOBS[i].status;
+        int st = 0;
+        for (;;) {
+            pid_t r = waitpid(pid, &st, 0);
+            if (r == pid) break;
+            if (r < 0 && errno == EINTR) { run_pending_trap(&CTX); continue; }
+            JOBS[i].done = 1; JOBS[i].status = 0;
+            return 0;                     /* ECHILD */
+        }
+        JOBS[i].done = 1;
+        JOBS[i].status = WIFEXITED(st) ? WEXITSTATUS(st)
+                       : WIFSIGNALED(st) ? 128 + WTERMSIG(st) : 0;
+        return JOBS[i].status;
+    }
+    return 127;                           /* 不是作业表里的任务 */
 }

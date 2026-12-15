@@ -1,5 +1,7 @@
 package com.seltran.data
 
+import kotlinx.coroutines.asContextElement
+
 /*
  * 记忆桥 —— 让 AI 自己往记忆库里写字。
  *
@@ -38,6 +40,23 @@ object MemoryBridge {
     /** 当前对话 id（空 = 还没进对话）。 */
     @Volatile var conversationId: String = ""
 
+    /**
+     * 🔴 2026-12-15 修复「全局 id 串台」：
+     *    上面两个全局变量是"当前界面"的上下文。后台回合跑在 AppScope 上，用户可以
+     *    在它写记忆之前切到别的对话 —— 工具就会把记忆落到新对话/新人格里。
+     *    每轮启动协程时注入一份 ThreadLocal 作用域（[turnContext]），协程内所有工具
+     *    调用都读这份作用域，不再被界面切换改写。
+     */
+    private data class TurnScope(val persona: String, val conversation: String)
+
+    private val turnScope = java.lang.ThreadLocal<TurnScope?>()
+
+    /** 给一轮对话注入专属作用域；作为 CoroutineContext 传给 AppScope.launch。 */
+    fun turnContext(persona: String, conversation: String): kotlin.coroutines.CoroutineContext =
+        turnScope.asContextElement(TurnScope(persona, conversation))
+
+    private fun active(): TurnScope? = turnScope.get()
+
     fun init(ctx: android.content.Context) {
         appContext = ctx.applicationContext
     }
@@ -45,10 +64,16 @@ object MemoryBridge {
     private fun repo(): SoulMemoryRepository? = appContext?.let { SoulMemoryRepository(it) }
 
     /** scope → 实际写入的 personaId。 */
-    private fun scopeId(scope: String): String = when (scope.lowercase()) {
-        "shared" -> SHARED_ID
-        "conversation", "conv" -> if (conversationId.isBlank()) "" else "$CONV_PREFIX$conversationId"
-        else -> personaId
+    private fun scopeId(scope: String): String {
+        val t = active()
+        return when (scope.lowercase()) {
+            "shared" -> SHARED_ID
+            "conversation", "conv" -> {
+                val id = t?.conversation ?: conversationId
+                if (id.isBlank()) "" else "$CONV_PREFIX$id"
+            }
+            else -> t?.persona ?: personaId
+        }
     }
 
     /** 存一条记忆。scope: persona(默认) / conversation / shared。 */

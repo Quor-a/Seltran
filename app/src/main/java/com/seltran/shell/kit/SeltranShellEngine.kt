@@ -61,6 +61,20 @@ object SeltranShellEngine {
     )
 
     /**
+     * 「有多少条命令」的**唯一口径文本**。
+     *
+     * 以前 `app info` 报 115、`priv check` 报 109 —— 两个数都没错，只是
+     * 一个数「注册总数」，另一个数的是「AI 真能调到的」。同一个问题两个答案，
+     * 只会让人以为有一半命令没装上。现在两处都调这个函数，
+     * 把总数和被挡的 5 条一起说清楚，不再留解释空间。
+     */
+    fun commandStats(s: Shell): String {
+        val total = s.commandCount()
+        val blocked = BLOCKED_FOR_AI.keys.count { s.find(it) != null }
+        return "$total 条（AI 可调 ${total - blocked}；$blocked 条长驻/无意义，工具链直接拒绝）"
+    }
+
+    /**
      * 即使是人在终端前，也要拒绝的命令 —— 它们可能**永不返回**。
      *
      * watch / sleep 不在此列：watch 起后台线程后立刻返回，sleep 上限 60 秒，
@@ -128,7 +142,7 @@ object SeltranShellEngine {
                 shell = s
                 initError = null
                 installPromptSource(s)
-                Log.i(TAG, "引擎就绪，已注册 ${s.commands().size} 条命令")
+                Log.i(TAG, "引擎就绪，已注册 " + commandStats(s))
                 s
             } catch (t: Throwable) {
                 initError = "${t.javaClass.simpleName}: ${t.message}"
@@ -229,13 +243,19 @@ object SeltranShellEngine {
      * @return 拒绝理由；可以执行则返回 null
      */
     fun blockedReason(cmd: String, interactive: Boolean): String? {
-        val parts = cmd.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-        val head = parts.firstOrNull()?.lowercase().orEmpty()
-        if (head.isEmpty()) return null
-        // watch stop 是合法的一次性调用，放行
-        if (head == "watch" && parts.getOrNull(1) == "stop") return null
-        if (interactive && head !in HARD_BLOCK_FOR_UI) return null
-        return BLOCKED_FOR_AI[head]
+        // 旧实现只看整行首个 token：`ls; propwatch`、`echo x | death`、`a | propwatch &
+        // ` 这类多段命令会把危险命令藏在 ; | & 换行或 $() 子壳后面，全部绕过黑名单。
+        // 现在按 shell 分隔符拆段，每段首 token 都过一遍黑名单。
+        for (seg in cmd.split(Regex("[;&|\\n()`]"))) {
+            val parts = seg.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val head = parts.firstOrNull()?.lowercase().orEmpty()
+            if (head.isEmpty()) continue
+            // watch stop 是合法的一次性调用，放行
+            if (head == "watch" && parts.getOrNull(1) == "stop") continue
+            if (interactive && head !in HARD_BLOCK_FOR_UI) continue
+            BLOCKED_FOR_AI[head]?.let { return it }
+        }
+        return null
     }
 
     fun runForAi(line: String): String {
@@ -492,8 +512,9 @@ object SeltranShellEngine {
             append("model（主模型配置）、fmodel（功能模型）、agent（子代理）、domain（域名与远程连接）、")
             append("proactive（主动能力）、voice（语音/TTS）、soul（灵魂注入）、tools（全部工具来源）。")
             append("\n  模型 key、MCP 鉴权头、OAuth 令牌**一律只报是否已配置**，绝不回显 —— 终端输出会进会话历史。")
-            append("\n- 🔴 **所有工具调用统一走 `app call <工具名> '<argsJson>'`**：它和对话里用的是同一个")
-            append("`Tools.execute` 分发入口。`app sources` 看来源与授权，`app tools` 看具体工具名；")
+            append("\n- 🔴 **所有工具调用统一走 `app call <工具名> '<argsJson>'`**：它和对话、语音、自动化")
+            append("走的是同一个 `ToolDispatch` 分发入口（13 工具族全部可达，不经 AI 会话也能用）。")
+            append("`app sources` 看来源与授权，`app tools` 看具体工具名；")
             append("明确拒绝 app call seltranshell 本身（会形成工具调用死循环）。")
             append("\n- **Seltran 自身 `app`**：`app info` 看包名/版本/构建戳/签名指纹（可拿来核对装的是哪一版），")
             append("`app sources` / `app tools` 看设置页同款的工具来源与授权状态，")

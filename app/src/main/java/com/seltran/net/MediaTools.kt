@@ -38,7 +38,7 @@ object MediaTools {
      * 不知道有这个能力（旧版就是这样：授权入口藏在某个开关的长按里，等于没有）。
      */
     private val owned = setOf(
-        "screenshot", "vision", "image_gen", "video_gen",
+        "screenshot", "vision", "image_gen", "video_gen", "translate",
         "enable_screen_capture", "screen_capture_status",
     )
 
@@ -97,6 +97,25 @@ object MediaTools {
                 put("parameters", buildJsonObject {
                     put("type", "object")
                     put("properties", buildJsonObject {})
+                })
+            })
+        })
+        // ---- 文本翻译 ----
+        add(buildJsonObject {
+            put("type", "function")
+            put("function", buildJsonObject {
+                put("name", "translate")
+                put("description", "用「翻译」功能绑定的独立模型把文本翻译成目标语言，只返回译文。" +
+                    "比让主对话模型顺手翻译更准、更可控（专业术语/长文本/批量）— 用户配置了专门的翻译模型时优先走它。" +
+                    "模型由「设置 › 功能模型配置 › 翻译」决定，未单独配置时跟随主模型。")
+                put("parameters", buildJsonObject {
+                    put("type", "object")
+                    put("properties", buildJsonObject {
+                        put("text", buildJsonObject { put("type", "string"); put("description", "待翻译的原文") })
+                        put("target_lang", buildJsonObject { put("type", "string"); put("description", "目标语言，如 中文 / English / 日语，默认 中文") })
+                        put("source_lang", buildJsonObject { put("type", "string"); put("description", "源语言，auto 表示自动识别，默认 auto") })
+                    })
+                    put("required", kotlinx.serialization.json.buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("text")) })
                 })
             })
         })
@@ -236,6 +255,22 @@ object MediaTools {
                     },
                     Base64.encodeToString(bytes, Base64.NO_WRAP),
                 )
+            }
+
+            "translate" -> {
+                val text = str("text") ?: return ToolOutcome("translate 需要 text（待翻译原文）")
+                val target = str("target_lang") ?: "中文"
+                val source = str("source_lang") ?: "auto"
+                val ep = MediaApi.endpoint(context, SeltranFunctionType.TRANSLATION, global)
+                if (!ep.ready) {
+                    return ToolOutcome(
+                        "翻译模型未配置。去 设置 › 功能模型配置 › 翻译 填 baseUrl / apiKey / 模型名，" +
+                            "或设为「跟随主模型」（主模型需支持文本翻译）。",
+                    )
+                }
+                runCatching { MediaApi.translate(ep, text, target, source) }
+                    .map { ToolOutcome("翻译（${ep.model} · →$target）：\n$it") }
+                    .getOrElse { ToolOutcome("翻译失败：${it.message}") }
             }
 
             "vision" -> {

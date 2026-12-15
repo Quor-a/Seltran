@@ -623,17 +623,40 @@ class OpenAiClient {
         return o.values.all { it is kotlinx.serialization.json.JsonObject }
     }
 
-    /** 规整 properties 映射：值为裸 map 的条目摊平合并进父级，其余递归规整。 */
+    /**
+     * 把 `properties.foo` 误写成数组字面量的定义转回合法 schema：
+     * `"foo": [ {...} ]` → `"foo": {"type":"array","items":{...}}`。
+     *
+     * 为什么必须在这里兜住：JSON Schema 里 properties 的每个值**必须是 schema 对象**。
+     * 数组不是 schema，严格上游（小米 MiMo v2.6 已实测）会按
+     * 「400 Invalid request parameters」把整轮请求拒收 —— 用户看到的就是
+     * 「一开工具调用就失败，关了就正常」。工具自己写错一次，不该让整轮对话报废。
+     */
+    private fun arraySchemaFrom(arr: kotlinx.serialization.json.JsonArray): kotlinx.serialization.json.JsonObject =
+        buildJsonObject {
+            put("type", "array")
+            val item = arr.firstOrNull { it is kotlinx.serialization.json.JsonObject }
+                as? kotlinx.serialization.json.JsonObject
+            put(
+                "items",
+                item?.let { normalizeSchemaNode(it) }
+                    ?: buildJsonObject { put("type", "string") },
+            )
+        }
+
+    /** 规整 properties 映射：值为裸 map 的条目摊平合并进父级，数组值转 array schema，其余递归规整。 */
     private fun normalizePropsMap(obj: kotlinx.serialization.json.JsonElement): kotlinx.serialization.json.JsonObject {
         val map = obj as? kotlinx.serialization.json.JsonObject
             ?: return kotlinx.serialization.json.JsonObject(emptyMap())
         val out = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
         for ((k, v) in map) {
             val node = v as? kotlinx.serialization.json.JsonObject
-            if (node != null && looksLikeBarePropMap(node)) {
-                for ((k2, v2) in node) out[k2] = normalizeSchemaNode(v2)
-            } else {
-                out[k] = normalizeSchemaNode(v)
+            when {
+                v is kotlinx.serialization.json.JsonArray -> out[k] = arraySchemaFrom(v)
+                node != null && looksLikeBarePropMap(node) -> {
+                    for ((k2, v2) in node) out[k2] = normalizeSchemaNode(v2)
+                }
+                else -> out[k] = normalizeSchemaNode(v)
             }
         }
         return kotlinx.serialization.json.JsonObject(out)
@@ -652,7 +675,28 @@ class OpenAiClient {
             for ((k, v) in o) {
                 when (k) {
                     "properties" -> put(k, normalizePropsMap(v))
-                    "items" -> put(k, normalizeSchemaNode(v))
+                    // items 允许是 schema 对象或类型字符串；若写成数组（元组写法 / [..] 误写），
+                    // 取第一个对象元素当 items，没有就退化为 string —— 绝不让数组进 schema。
+                    "items" -> put(
+                        k,
+                        when {
+                            v is kotlinx.serialization.json.JsonArray -> arraySchemaFrom(v)["items"]
+                                ?: buildJsonObject { put("type", "string") }
+                            else -> normalizeSchemaNode(v)
+                        },
+                    )
+                    // required 里出现 properties 中不存在的名字，严格校验会整轮拒收；
+                    // 只保留真实存在的参数名（工具定义写漏一个参数名不该毁掉整轮对话）。
+                    "required" -> {
+                        val props = o["properties"] as? kotlinx.serialization.json.JsonObject
+                        val names = (v as? kotlinx.serialization.json.JsonArray)
+                            ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+                            ?: emptyList()
+                        val kept = if (props == null) names else names.filter { props.containsKey(it) }
+                        put(k, kotlinx.serialization.json.buildJsonArray {
+                            kept.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
+                        })
+                    }
                     "type" -> put(
                         k,
                         if (v is kotlinx.serialization.json.JsonPrimitive || v is kotlinx.serialization.json.JsonArray) {
@@ -738,6 +782,10 @@ class OpenAiClient {
         kotlinx.serialization.json.buildJsonArray {
             normalizeToolTurns(history).forEach { turn ->
                 when {
+                    // 空 assistant（流式中断 / 模型没产出）不是合法消息：assistant 至少要带
+                    // content 或 tool_calls 之一。整条跳过，别把「空回复」当历史回放给上游。
+                    turn.role == "assistant" && turn.text.isBlank() && turn.toolCalls.isEmpty() &&
+                        turn.images.isEmpty() && turn.parts.isEmpty() -> Unit
                     turn.role == "tool" -> add(buildJsonObject {
                         put("role", "tool")
                         put("tool_call_id", turn.toolCallId)

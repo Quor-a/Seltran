@@ -148,7 +148,9 @@ public final class CmdsWeb {
                         if (sub.equals("wait")) {
                             a.put("ms", argv.length > 1 ? parseInt(argv[1]) : 1200);
                         } else if (argv.length > 1) {
-                            a.put("detail", argv[1]);
+                            // 子命令必须放 do 字段：BrowserAutomation 只认 do/sub。
+                            // 旧实现塞 detail，`web console clear`/`web net har` 被当 list 执行 —— 命令静默失效。
+                            a.put("do", argv[1]);
                         }
                         actions.put(a);
                         break;

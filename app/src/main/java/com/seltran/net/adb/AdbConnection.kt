@@ -418,6 +418,14 @@ class AdbStream internal constructor(
     private val queue = LinkedBlockingQueue<ByteArray>()
     private val writePermit = Semaphore(1, true)
 
+    /**
+     * 正在等 OKAY 的 WRTE 数（0/1）。
+     *
+     * 旧实现 onOkay 无条件 release 写许可：OPEN 的 OKAY 不是 WRTE 的确认，也照样放行，
+     * 许可数溢出后连续多次写都不等对端 OKAY —— 直接违反 adb 的写节流。
+     */
+    private val awaitAck = java.util.concurrent.atomic.AtomicInteger(0)
+
     /** 对方的流 id，收到第一个 OKAY 后才有值。 */
     @Volatile
     var remoteId: Int = 0
@@ -438,7 +446,8 @@ class AdbStream internal constructor(
             isOpen = true
             openLatch.countDown()
         }
-        runCatching { writePermit.release() }
+        // 只有确实有一个 WRTE 在等 OKAY 时才归还写许可（OPEN 的 OKAY 不归还）
+        if (awaitAck.compareAndSet(1, 0)) runCatching { writePermit.release() }
     }
 
     internal fun onData(data: ByteArray) {
@@ -470,15 +479,21 @@ class AdbStream internal constructor(
     fun readAll(timeoutMs: Long = 60_000): ByteArray {
         val out = java.io.ByteArrayOutputStream()
         val deadline = System.currentTimeMillis() + timeoutMs
+        var aborted = false
         while (System.currentTimeMillis() < deadline) {
             val remaining = (deadline - System.currentTimeMillis()).coerceAtLeast(1)
             val chunk = try {
                 read(remaining)
             } catch (_: InterruptedException) {
+                aborted = true
                 break
             } ?: break
             if (chunk.isNotEmpty()) out.write(chunk)
             if (remoteClosed && queue.isEmpty()) break
+        }
+        // 旧实现超时后静默返回半截数据：调用方以为命令输出完整，实际被时间截断且无任何标记。
+        if (!remoteClosed && !aborted) {
+            throw IOException("读取超时（${timeoutMs}ms，已收 ${out.size()} 字节，未到流结束）")
         }
         return out.toByteArray()
     }
@@ -496,7 +511,14 @@ class AdbStream internal constructor(
             if (!writePermit.tryAcquire(10, TimeUnit.SECONDS)) {
                 throw IOException("等待 OKAY 超时：$destination")
             }
-            connection.sendWrite(localId, remoteId, chunk)
+            awaitAck.set(1)
+            try {
+                connection.sendWrite(localId, remoteId, chunk)
+            } catch (t: Throwable) {
+                awaitAck.set(0)
+                runCatching { writePermit.release() } // 发送失败也要归还许可，别把流永久锁死
+                throw t
+            }
             offset += size
         }
     }

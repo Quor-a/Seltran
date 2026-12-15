@@ -187,6 +187,34 @@
         android:permissionGroup="com.seltran.permission-group.SHELL"
         android:protectionLevel="signature|development" />
 
+    <!-- ═══ Seltranshell 的运行时自定义权限（本包自己请求） ═══
+
+         为什么单独再加一枚：上面两个 SHELL* 是 signature|development，系统按
+         「签名权限」处理 —— 装上去就是已授予，**永远不出现在「设置 › 应用 ›
+         所有权限」里**。于是用户翻那一页时会觉得「Seltranshell 一条权限都没声明」。
+
+         这一枚用 dangerous 声明、并且本包自己 <uses-permission> 请求，于是一
+         定会出现在系统权限页，带独立开关，可随时关掉。
+
+         它不是摆设：exec（借 shell(2000)/root(0) 跑命令）以它为准。
+         关掉之后终端/AI 的 exec 直接被拒并提示去哪开，其余 100+ 条进程内命令
+         （settings / dumpsys / sysprop / transact…）不受影响 —— 那些走的是本
+         App 自己的 uid，跟这条权限无关。 -->
+    <permission
+        android:name="com.seltran.permission.SELTRANSHELL"
+        android:label="@string/perm_shell_runtime_label"
+        android:description="@string/perm_shell_runtime_desc"
+        android:permissionGroup="com.seltran.permission-group.SHELL"
+        android:protectionLevel="dangerous" />
+    <uses-permission android:name="com.seltran.permission.SELTRANSHELL" />
+
+    <!-- 删包：PackageInstaller.uninstall / ACTION_DELETE / 应用详情页的「卸载」，
+         缺它就只能先弹一次系统确认框再逐个点。加上之后能直接发起卸载请求，
+         商米/小米这类 ROM 上还会让「应用管理」里的卸载走本应用的调用链。 -->
+    <uses-permission
+        android:name="android.permission.REQUEST_DELETE_PACKAGES"
+        tools:ignore="ProtectedPermissions" />
+
     <!-- 自己也要声明使用：自定义权限虽然「声明方=持有方」，但清单里写上之后
          PackageManager 才会把它记进本包的 requestedPermissions，priv custom /
          perm faces 里查得到，卸载重装/包替换时也不会被系统判成「未请求」。 -->

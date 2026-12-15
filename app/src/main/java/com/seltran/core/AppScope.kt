@@ -33,6 +33,13 @@ object AppScope {
     /** 主线程作用域（改 Compose 状态、调 WebView 必须用它）。 */
     fun launch(block: suspend CoroutineScope.() -> Unit): Job = scope.launch { block() }
 
+    /**
+     * 带额外 context 的主线程作用域（例如给一轮对话注入 MemoryBridge 的 ThreadLocal
+     * 作用域，避免后台回合切对话后工具把记忆写到别的对话里）。
+     */
+    fun launch(context: kotlin.coroutines.CoroutineContext, block: suspend CoroutineScope.() -> Unit): Job =
+        scope.launch(context) { block() }
+
     /** IO 作用域（落盘、网络）。 */
     fun io(block: suspend CoroutineScope.() -> Unit): Job =
         scope.launch(Dispatchers.IO) { block() }

@@ -84,7 +84,7 @@ public final class CmdsRga {
     private static void installSources(final Shell sh) {
         // ── 命令表：事实源就是 sh.commands()，这里只换一种排版 ──
         sh.registerDocSource(new Src("cmd", "命令表", "看用法: help <命令名>") {
-            @Override public String size() { return sh.commands().size() + " 条"; }
+            @Override public String size() { return sh.commandCount() + " 条"; }
 
             @Override public void each(String kw, Shell.RowFn fn) {
                 int no = 0;

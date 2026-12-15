@@ -121,6 +121,10 @@ object UsbAdbManager {
 
     @Volatile
     var connected: Boolean = false
+        // 读的时候实时核对底层连接活着没有：读线程因拔线/致命错误退出时，
+        // AdbConnection 已 closed，但旧实现的 connected 永远是 true ——
+        // UI 一直显示「已连接」，重连又被「已经连上了」挡回，只能杀进程。
+        get() = field && connection?.isClosed == false
         private set
 
     /** 已连接设备的 deviceId（-1 = 未连接）。 */

@@ -21,6 +21,7 @@ add_executable(anbash
     src/android.c
     src/selapi.c
     src/rga.c
+    src/bridge.c
     src/main.c
 )
 target_include_directories(anbash PRIVATE include)

@@ -76,8 +76,9 @@ object BrowserDevTools {
     var pickMode by mutableStateOf(false)
         private set
 
-    private var seq = 0L
-    private val nextId: Long get() = ++seq
+    // 抓包记录来自 WebView 回调/抓取线程两边，非原子的 ++seq 会出重复 id
+    private val seq = java.util.concurrent.atomic.AtomicLong(0)
+    private val nextId: Long get() = seq.incrementAndGet()
 
     /**
      * 批量入库。

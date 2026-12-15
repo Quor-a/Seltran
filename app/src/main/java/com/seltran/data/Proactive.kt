@@ -399,7 +399,11 @@ object Proactive {
             log(lastError)
             return lastError
         }
-        var modelCfg = baseCfg
+        // 主动发言 = 主对话同一类工作，先按「功能模型 › 主对话」合成，
+        // 再让灵魂卡显式指定的 defaultModelId 覆盖（人格自己的选择优先级更高）。
+        var modelCfg = com.seltran.core.model.FunctionModelRoute.cfg(
+            com.seltran.core.model.SeltranFunctionType.CHAT, baseCfg,
+        )
         if (s.defaultModelId.isNotBlank()) modelCfg = modelCfg.copy(model = s.defaultModelId)
         val temp = if (s.temperatureEnabled) s.temperature else modelCfg.temperature
 
@@ -452,24 +456,26 @@ object Proactive {
             return "这次它选择不说（模型判断此刻没必要开口）"
         }
 
+        // 🔴 原子落盘：读最新快照 → 只改目标会话 → 同一把锁内写回。
+        //    旧实现 `first() → 改 → save()` 会与 ChatViewModel 的 persist 竞态，
+        //    用户此刻正在打字/发消息时，主动发言那条会把对方的新消息整段覆盖掉。
         val store = ChatStore(ctx)
-        val all = store.conversations.first()
-        val target = all.firstOrNull { it.id == c.id } ?: c
-        target.messages.add(
-            Message(
-                id = IdGen.next(),
-                role = "assistant",
-                content = text,
-                time = System.currentTimeMillis(),
-                model = modelCfg.model.ifBlank { null },
-                proactive = true,
-            )
+        val msg = Message(
+            id = IdGen.next(),
+            role = "assistant",
+            content = text,
+            time = System.currentTimeMillis(),
+            model = modelCfg.model.ifBlank { null },
+            proactive = true,
         )
-        target.updated = System.currentTimeMillis()
-        // 🔴 落盘把「目标会话」放进同一份快照：目标不在 all 内时直接 save(all) 会丢这条。
-        val snapshot = (listOf(target) + all).distinctBy { it.id }
-        runCatching { store.save(snapshot) }
-            .onFailure { Log.w(TAG, "会话落盘失败：${it.message}") }
+        runCatching {
+            store.update { all ->
+                val target = all.firstOrNull { it.id == c.id } ?: c
+                target.messages.add(msg)
+                target.updated = System.currentTimeMillis()
+                (listOf(target) + all).distinctBy { it.id }
+            }
+        }.onFailure { Log.w(TAG, "会话落盘失败：${it.message}") }
 
         noteSpoke(ctx, now)
         lastError = ""
