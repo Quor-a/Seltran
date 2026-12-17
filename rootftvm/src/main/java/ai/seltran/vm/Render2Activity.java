@@ -146,6 +146,8 @@ public class Render2Activity extends Activity implements View.OnTouchListener {
         NavUtils.hideNavigation(getWindow());
 
         super.onCreate(savedInstanceState);
+        // 系统回收进程后恢复 Activity 不会经过 Rootft.open()，这里补一次幂等初始化。
+        Rootft.ensureInit(getApplicationContext());
         mBootNow = getIntent() != null && getIntent().getBooleanExtra(EXTRA_BOOT_NOW, false)
                 && !getIntent().getBooleanExtra(EXTRA_SHOW_MANAGER, false);
 

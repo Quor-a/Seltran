@@ -1,0 +1,20 @@
+
+#ifndef RENDER_EGL_EXTENSIONS_FUNCTIONS_H
+#define RENDER_EGL_EXTENSIONS_FUNCTIONS_H
+
+#include <EGL/egl.h>
+#define EGL_EGLEXT_PROTOTYPES
+#include <EGL/eglext.h>
+#define LIST_RENDER_EGL_EXTENSIONS_FUNCTIONS(X) \
+  X(EGLImageKHR, eglCreateImageKHR, (EGLDisplay display, EGLContext context, EGLenum target, EGLClientBuffer buffer, const EGLint* attrib_list)) \
+  X(EGLBoolean, eglDestroyImageKHR, (EGLDisplay display, EGLImageKHR image)) \
+  X(EGLSyncKHR, eglCreateSyncKHR, (EGLDisplay display, EGLenum type, const EGLint* attribs)) \
+  X(EGLint, eglClientWaitSyncKHR, (EGLDisplay display, EGLSyncKHR sync, EGLint flags, EGLTimeKHR timeout)) \
+  X(EGLint, eglWaitSyncKHR, (EGLDisplay display, EGLSyncKHR sync, EGLint flags)) \
+  X(EGLBoolean, eglDestroySyncKHR, (EGLDisplay display, EGLSyncKHR sync)) \
+  X(EGLint, eglGetMaxGLESVersion, (EGLDisplay display)) \
+  X(void, eglBlitFromCurrentReadBufferANDROID, (EGLDisplay display, EGLImageKHR image)) \
+  X(void*, eglSetImageFenceANDROID, (EGLDisplay display, EGLImageKHR image)) \
+  X(void, eglWaitImageFenceANDROID, (EGLDisplay display, void* fence)) \
+
+#endif  

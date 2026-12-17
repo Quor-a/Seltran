@@ -384,8 +384,19 @@ public class FloatingBallOverlay implements Application.ActivityLifecycleCallbac
     public void onActivityStarted(@NonNull Activity activity) {
     }
 
+    /** 只服务 rootft 自己的页面；主 App 的聊天/设置等页面不挂虚拟手机把手。 */
+    private static boolean isRootftActivity(Activity activity) {
+        return activity != null && activity.getClass().getName().startsWith("ai.seltran.vm.");
+    }
+
     @Override
     public void onActivityResumed(@NonNull Activity activity) {
+        if (!isRootftActivity(activity)) {
+            if (mHostActivity != null && mHostActivity.get() == activity) {
+                detach();
+            }
+            return;
+        }
         if (mHostActivity != null && mHostActivity.get() == activity && mOverlayRoot != null
                 && mOverlayRoot.getParent() != null) {
             return;
