@@ -31,3 +31,4 @@ tools/vmfb/vmfb-arm64
 app/src/main/cpp/anbash/anbash
 app/src/main/cpp/anbash/src/*.o
 app/src/main/cpp/anbash/*.o
+/rootftvm/rootfs-src/
