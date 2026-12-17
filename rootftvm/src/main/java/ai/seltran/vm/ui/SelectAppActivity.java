@@ -55,7 +55,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import ai.seltran.vm.R;
 import ai.seltran.vm.utils.AppKV;
 import ai.seltran.vm.utils.CacheManager;
-import ai.seltran.vm.utils.IOUtils;
+import ai.seltran.vm.utils.SeltranFileOps;
 import ai.seltran.vm.utils.Installer;
 import ai.seltran.vm.utils.LogEvents;
 import ai.seltran.vm.utils.UIHelper;
@@ -323,7 +323,7 @@ public class SelectAppActivity extends AppCompatActivity {
                 Log.i(TAG, "files copied: " + files);
                 boolean allValid = Installer.checkFile(getApplicationContext(), files);
                 if (!allValid) {
-                    IOUtils.deleteAll(files);
+                    SeltranFileOps.deleteAll(files);
                     throw new RuntimeException("invalid apk file!");
                 }
                 runOnUiThread(() -> startInstall(files, dialog, false));
@@ -369,7 +369,7 @@ public class SelectAppActivity extends AppCompatActivity {
             @Override
             public void onSuccess(List<File> files) {
                 if (cleanFile) {
-                    IOUtils.deleteAll(files);
+                    SeltranFileOps.deleteAll(files);
                 }
 
                 runOnUiThread(() -> {
@@ -382,7 +382,7 @@ public class SelectAppActivity extends AppCompatActivity {
             @Override
             public void onFail(List<File> files, String msg) {
                 if (cleanFile) {
-                    IOUtils.deleteAll(files);
+                    SeltranFileOps.deleteAll(files);
                 }
 
                 runOnUiThread(() -> {

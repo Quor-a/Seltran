@@ -140,7 +140,7 @@ public class LogEvents {
             } catch (IOException ignored) {
             }
         }
-        IOUtils.closeSilently(zout);
+        SeltranFileOps.closeSilently(zout);
 
         return baos.toByteArray();
     }

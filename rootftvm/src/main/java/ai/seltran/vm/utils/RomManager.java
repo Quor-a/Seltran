@@ -59,7 +59,7 @@ public final class RomManager {
 
         File rootfs = getRootfsDir(context);
         freed += treeSize(rootfs);
-        IOUtils.deleteDirectory(rootfs);
+        SeltranFileOps.deleteDirectory(rootfs);
 
         File imported = getImportedRomFile(context);
         if (imported.exists()) {
@@ -432,7 +432,7 @@ public final class RomManager {
             String name = f.getName();
             if (name.startsWith("wallpaper")) {
                 if (f.isDirectory()) {
-                    IOUtils.deleteDirectory(f);
+                    SeltranFileOps.deleteDirectory(f);
                 } else {
 
                     f.delete();
@@ -513,7 +513,7 @@ public final class RomManager {
         File rootfsDir = getRootfsDir(context);
         File systemDir = new File(rootfsDir, partition);
 
-        IOUtils.deleteDirectory(systemDir);
+        SeltranFileOps.deleteDirectory(systemDir);
     }
 
     private static void removeSystemPartition(Context context) {

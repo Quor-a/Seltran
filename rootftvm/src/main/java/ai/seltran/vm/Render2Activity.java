@@ -40,7 +40,7 @@ import ai.seltran.vm.ui.AboutActivity;
 import ai.seltran.vm.ui.ManagerPanelController;
 import ai.seltran.vm.utils.AppKV;
 import ai.seltran.vm.utils.LogEvents;
-import ai.seltran.vm.utils.NavUtils;
+import ai.seltran.vm.utils.SeltranWindowChrome;
 import ai.seltran.vm.utils.RomManager;
 import ai.seltran.vm.utils.UIHelper;
 
@@ -143,7 +143,7 @@ public class Render2Activity extends Activity implements View.OnTouchListener {
             SeltranStatusManager.getInstance().reset();
         }
 
-        NavUtils.hideNavigation(getWindow());
+        SeltranWindowChrome.applyImmersive(getWindow());
 
         super.onCreate(savedInstanceState);
         // 系统回收进程后恢复 Activity 不会经过 Rootft.open()，这里补一次幂等初始化。
@@ -700,7 +700,7 @@ public class Render2Activity extends Activity implements View.OnTouchListener {
         super.onWindowFocusChanged(hasFocus);
 
         if (hasFocus) {
-            NavUtils.hideNavigation(getWindow());
+            SeltranWindowChrome.applyImmersive(getWindow());
             if (mRootView != null) {
                 mRootView.post(this::refreshSurface);
                 mRootView.postDelayed(this::refreshSurface, 120);

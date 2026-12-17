@@ -15,7 +15,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import ai.seltran.vm.utils.IOUtils;
+import ai.seltran.vm.utils.SeltranFileOps;
 
 public class SeltranSocketServer {
 
@@ -79,7 +79,7 @@ public class SeltranSocketServer {
                 }
             } catch (IOException e) {
                 Log.e(TAG, "socket @" + name + " failed, retry", e);
-                IOUtils.closeSilently(socket);
+                SeltranFileOps.closeSilently(socket);
                 SystemClock.sleep(1000);
             }
         }

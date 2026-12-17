@@ -8,9 +8,9 @@ public class CacheManager {
 
     private static final byte[] LABEL_LOCK = new byte[0];
 
-    private static ACache sLabelCache;
+    private static SeltranCache sLabelCache;
 
-    public static ACache getLabelCache(Context context) {
+    public static SeltranCache getLabelCache(Context context) {
         synchronized (LABEL_LOCK) {
             if (sLabelCache != null) {
                 return sLabelCache;
@@ -20,7 +20,7 @@ public class CacheManager {
                 appContext = context;
             }
 
-            sLabelCache = ACache.get(appContext, "labelCache");
+            sLabelCache = SeltranCache.open(appContext, "labelCache");
             return sLabelCache;
         }
     }
@@ -38,13 +38,13 @@ public class CacheManager {
         }
 
         String key = info.packageName;
-        ACache labelCache = getLabelCache(context);
+        SeltranCache labelCache = getLabelCache(context);
         synchronized (LABEL_LOCK) {
-            String label = labelCache.getAsString(key);
+            String label = labelCache.getString(key);
             if (label == null) {
 
                 String label1 = info.loadLabel(packageManager).toString();
-                labelCache.put(key, label1);
+                labelCache.putString(key, label1);
                 return label1;
             }
             return label;
