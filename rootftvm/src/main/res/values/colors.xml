@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+
+    <color name="textPrimary">#212121</color>
+
+    <color name="colorPrimary">#1f1f1f</color>
+    <color name="colorPrimaryDark">#111111</color>
+    <color name="colorPrimaryOpacity">#aa1f1f1f</color>
+    <color name="colorAccent">#1f1f1f</color>
+    <color name="ic_launcher_background">#F2EDE4</color>
+    <color name="tab_selected_text">#182A1F</color>
+    <color name="tab_unselected_text">#6B7A71</color>
+</resources>

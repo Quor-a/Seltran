@@ -503,6 +503,17 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
                             //    · 显示/收起悬浮宠物 → 设置 → 悬浮宠物与语音 01 总闸开关；
                             //    · 悬浮宠物设置 → 设置 → 悬浮宠物与语音（同一页，顶栏 ⋮ 不再重复开）。
                             DropdownMenuItem(
+                                // rootft 手机：SeltranVM（b102）完整 Android 虚拟机，作为 in-app
+                                // 入口嵌在主 App 里。点开走 ai.seltran.vm.Rootft.open()，
+                                // 惰性初始化 guest 目录 + socket 服务（不会污染主 App 启动链）。
+                                text = { Text("rootft 手机", fontSize = 14.sp) },
+                                onClick = {
+                                    moreMenuOpen = false
+                                    runCatching { ai.seltran.vm.Rootft.open(context) }
+                                },
+                                leadingIcon = { MenuIcon(Icons.Rounded.PhoneAndroid) },
+                            )
+                            DropdownMenuItem(
                                 text = { Text("终端", fontSize = 14.sp) },
                                 onClick = { moreMenuOpen = false; onOpenTerminal() },
                                 leadingIcon = { MenuIcon(Icons.Rounded.Terminal) },

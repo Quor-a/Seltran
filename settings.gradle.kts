@@ -22,3 +22,5 @@ rootProject.name = "Seltran"
 include(":app")
 include(":showerclient")
 include(":kaleidobox")
+// rootft 手机：SeltranVM b102 作为 library module 并入主 App（源码在 rootftvm/）。
+include(":rootftvm")

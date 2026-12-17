@@ -1,0 +1,152 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <string name="rootft_app_name">SeltranVM</string>
+
+    <string name="boot_failed">SeltranVMの起動がタイムアウトしました！</string>
+
+    <string name="about_btn">このアプリについて</string>
+
+    <string name="progress_dialog_title">少々お待ちください</string>
+
+
+    <string name="tips_never_show">再度表示しない</string>
+
+    <string name="menu_not_show_system">システムアプリを表示しない</string>
+
+    <string name="select_app_button">アプリをインポート</string>
+
+    <string name="create_app_no_apps">インポートできるアプリが見つかりません。SeltranVM にインストール済みアプリを表示する権限を許可してください。</string>
+
+    <string name="create_app_all_apps_added">すべての利用可能なアプリをインポートしました。</string>
+
+    <string name="select_app_app_not_found">指定されたパッケージが見つかりません。</string>
+
+    <string name="select_app_tips">作成するアプリを選択してください</string>
+
+    <string name="create_app_activity">アプリをインポート</string>
+
+    <string name="check_file_invlid_apk">APKファイルを解析できません</string>
+
+    <string name="check_file_create_self_tip">SeltranVM 自体のインポートはサポートされていません。</string>
+
+    <string name="import_app_from_file">アプリをAPKからインポート</string>
+
+    <string name="unsupported_for_32bit_app">32ビットアプリはサポートされていません。</string>
+
+    <string name="please_install_one_by_one">アプリを1つずつインストールしてください！</string>
+
+    <string name="install_success">インストールが成功しました！</string>
+
+    <string name="title_settings">設定</string>
+
+    <string name="settings_key_about">このアプリについて</string>
+
+    <string name="settings_key_import_app">アプリをインポート</string>
+
+    <string name="settings_import_summary">外部システムからアプリをインポート</string>
+
+    <string name="install_failed_reason">インストールに失敗しました: %1$s</string>
+
+    <string name="tips_for_android12">Android 12 以降で SeltranVM を実行しています。SeltranVM のバックグラウンド実行を許可してください。</string>
+
+    <string name="settings_key_sendlog">ログを送信</string>
+
+    <string name="settings_sendlog_summary">例外ログを開発者に共有</string>
+
+    <string name="sdcard_of_seltran">SeltranVMのSDカード</string>
+
+    <string name="confirm_for_android12" >SeltranVM のバックグラウンド実行が許可されていることを確認してください！</string>
+
+    <string name="i_confirm_it">確認する</string>
+
+    <string name="menu_not_show_32bit">32bit アプリを表示しない</string>
+
+    <string name="settings_key_replace_rom">ROMをインポート</string>
+
+    <string name="settings_replace_rom_summary">SeltranVM ROM パッケージ（.7z）をインポート/管理</string>
+
+    <string name="replace_rom_invalid">このROMは有効なROMではございません :(</string>
+
+    <string name="replace_rom_confirm_title">ROMの確認</string>
+
+    <string name="replace_rom_confirm_message">ROMの作者: %1$s\nROMのバージョン: %2$s\nROMの概要: %3$s\n\n 次の起動からROMが置き換えられます。</string>
+
+    <string name="settings_category_basic">基本</string>
+
+    <string name="settings_category_advanced">高度</string>
+
+    <string name="settings_category_other">その他</string>
+
+    <string name="settings_key_factory_reset">ファクトリーリセット</string>
+
+    <string name="settings_factory_reset_summary">インポート済み ROM を再展開（データは保持）</string>
+
+    <string name="factory_reset_confirm_message">ファクトリーリセットはインポート済み ROM を再展開します。データは保持されますが、システム設定はリセットされます。続行しますか？</string>
+
+    <string name="settings_key_manage_files">ファイルマネージャー</string>
+
+    <string name="settings_export_summary">ファイルをSeltranVMから(インポート/エクスポート)</string>
+
+    <string name="settings_key_shutdown">シャットダウン</string>
+
+    <string name="settings_key_reboot">再起動</string>
+    <string name="about_description">SeltranVM はオリジナルでソースからビルドされた Android 仮想マシン実行環境です。ゲストファームウェアは Android Open Source Project を基に構築されています。</string>
+    <string name="about_license_body">SeltranVM — Original implementation
+Android Open Source Project (guest runtime components) — Apache License 2.0
+AndroidX AppCompat / Core / Annotation — Apache License 2.0
+Apache Commons Compress — Apache License 2.0
+XZ for Java — Public Domain / 0BSD</string>
+    <string name="notices_title">オープンソースライセンス</string>
+    <string name="copy_right">Copyright © %1$d SeltranVM</string>
+    <string name="rom_import_required_title">SeltranVM ROM をインポート</string>
+    <string name="rom_import_required_message">Android システムイメージは APK と分離されました。起動前に SeltranVM ROM パッケージ（.7z）を選択してインポートしてください。</string>
+    <string name="select_rom_file">ROM ファイルを選択</string>
+    <string name="exit_app">終了</string>
+    <string name="importing_rom">ROM をインポート中…</string>
+    <string name="rom_import_failed">ROM のインポートまたは展開に失敗しました</string>
+
+    <string name="manager_subtitle">Android 通用カーネル GSI 仮想マシン</string>
+    <string name="manager_host_resources">ホストリソース</string>
+    <string name="manager_host_summary">どのようなROMを実行できるかを決める</string>
+    <string name="manager_status_good">状態良好</string>
+    <string name="manager_available_memory">空きメモリ</string>
+    <string name="manager_guest_budget">Guest 予算</string>
+    <string name="manager_workers">並列 Worker</string>
+    <string name="manager_expand_detail">仮想メモリと vCPU の詳細を表示</string>
+    <string name="manager_collapse_detail">仮想メモリと vCPU の詳細を隠す</string>
+    <string name="manager_detail_total">ホスト総メモリ：%1$s</string>
+    <string name="manager_detail_budget">Guest 予算：%1$s</string>
+    <string name="manager_detail_cpu">CPU：%1$s</string>
+    <string name="manager_search_hint">仮想マシンまたはイメージを検索</string>
+    <string name="manager_filter_all">すべて</string>
+    <string name="manager_filter_running">実行中</string>
+    <string name="manager_filter_paused">一時停止</string>
+    <string name="manager_filter_stopped">停止中</string>
+    <string name="manager_vm_count_zero">0 台の仮想マシン</string>
+    <string name="manager_vm_count_one">1 台の仮想マシン</string>
+    <string name="manager_vm_name_empty">SeltranVM ROM</string>
+    <string name="manager_vm_name_loaded">SeltranVM</string>
+    <string name="manager_vm_subtitle_empty">システムパッケージ未インポート</string>
+    <string name="manager_vm_subtitle_loaded">Android 8.1 · arm64</string>
+    <string name="manager_vm_subtitle_loaded_version">Android 8.1 · arm64 · %1$s</string>
+    <string name="manager_status_not_imported">未インポート</string>
+    <string name="manager_status_pending">起動待ち</string>
+    <string name="manager_status_deployed">停止中</string>
+    <string name="manager_status_booting">起動中</string>
+    <string name="manager_status_running">実行中</string>
+    <string name="manager_action_start">起動</string>
+    <string name="manager_action_import">ROM をインポート</string>
+    <string name="manager_action_detail">詳細 ›</string>
+    <string name="manager_empty_hint">このフィルターに一致する仮想マシンはありません</string>
+    <string name="manager_import_rom">ROM をインポート</string>
+    <string name="manager_rom_detail_title">ROM 情報</string>
+    <string name="manager_rom_not_imported">SeltranVM ROM はまだインポートされていません。</string>
+    <string name="manager_rom_detail_message">ROM 作者：%1$s\nROM バージョン：%2$s\nROM 情報：%3$s\nROM パッケージ：%4$s\n現在の状態：%5$s</string>
+    <string name="rom_imported_ready">ROM をインポートしました。「起動」をタップしてください。</string>
+    <string name="floating_ball_desc">クイック操作</string>
+    <string name="overlay_permission_tip">クイック操作ボールを使うには、SeltranVM の他のアプリの上に表示する権限を許可してください</string>
+    <string name="ball_action_home">ホームに戻る</string>
+    <string name="ball_action_manager">戻る</string>
+    <string name="manager_phone_title">携帯</string>
+</resources>

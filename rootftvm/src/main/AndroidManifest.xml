@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  rootft 手机（SeltranVM b102）作为 library module 并入 Seltran 主 App。
+  相对原独立 App 清单的改动：
+    1. 去掉 android:name=".SeltranApplication" —— 初始化改由主 App 的 SeltranApp 触发，
+       避免两个 Application 冲突。
+    2. 两个 provider 的 authorities 加 ".rootft" 前缀，避开主 App 的
+       ${applicationId}.fileprovider。
+    3. 去掉 LAUNCHER intent-filter —— rootft 手机从主 App 内部入口进入，不做桌面第二图标。
+    4. application 级属性用 tools:replace，听主 App 的（icon/theme/label 等）。
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!--
+      注意：不在此处声明 theme / allowBackup / icon / label —— 这些 application 级属性
+      由主 App（com.seltran）说了算，重复声明会导致 manifest 合并冲突。
+      VM 的 Activity 各自显式声明 AppCompat 主题（见下），不受主 App 非 AppCompat 主题影响。
+      largeHeap 主 App 没声明，保留：虚拟机需要大堆。
+    -->
+    <application
+        android:largeHeap="true">
+
+        <activity
+            android:name="ai.seltran.vm.Render2Activity"
+            android:theme="@style/Theme.SeltranVM.FullScreen"
+            android:label="@string/rootft_app_name"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|uiMode" />
+
+        <activity
+            android:name="ai.seltran.vm.ui.AboutActivity"
+            android:theme="@style/Theme.SeltranVM"
+            android:label="@string/about_btn"
+            android:screenOrientation="portrait" />
+
+        <activity
+            android:name="ai.seltran.vm.ui.SelectAppActivity"
+            android:theme="@style/Theme.SeltranVM"
+            android:label="@string/create_app_activity"
+            android:screenOrientation="portrait" />
+
+        <provider
+            android:name="ai.seltran.vm.RootftFileProvider"
+            android:authorities="${applicationId}.rootft.fileprovider"
+            android:grantUriPermissions="true"
+            android:exported="false">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/filepaths" />
+        </provider>
+
+        <provider
+            android:name="ai.seltran.vm.provider.SeltranDocumentsProvider"
+            android:authorities="${applicationId}.rootft.documents"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
+
+    </application>
+
+</manifest>

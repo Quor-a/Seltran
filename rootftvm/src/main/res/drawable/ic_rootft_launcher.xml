@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- rootft 手机的独立图标（避免与主 App 的 ic_launcher 资源名冲突）。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <path
+        android:fillColor="#0AA64A"
+        android:pathData="M24,4C13.4,4 5,12.4 5,23c0,4.6 1.6,8.8 4.2,12.2L7,44l8.8,-2.2C18.2,43.2 21,44 24,44c10.6,0 19,-8.4 19,-19S34.6,4 24,4z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M17,17h14v3H17zM17,23h14v3H17zM17,29h9v3h-9z" />
+</vector>

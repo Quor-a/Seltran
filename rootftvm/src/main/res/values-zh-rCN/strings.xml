@@ -1,0 +1,170 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <string name="rootft_app_name">SeltranVM</string>
+
+    <string name="boot_failed">SeltranVM启动超时！</string>
+
+    <string name="about_btn">关于</string>
+
+    <string name="progress_dialog_title">请等待</string>
+
+    <string name="tips_never_show">不再提示</string>
+
+    <string name="menu_not_show_system">不显示系统应用</string>
+
+    <string name="select_app_button">导入</string>
+
+    <string name="create_app_no_apps">未找到可导入的应用，请授予 SeltranVM 查看已安装应用的权限。</string>
+
+    <string name="create_app_all_apps_added">所有可用应用均已导入。</string>
+
+    <string name="select_app_app_not_found">未找到指定的应用，无法添加！</string>
+
+    <string name="select_app_tips">请选择要创建的应用</string>
+
+    <string name="create_app_activity">导入应用</string>
+
+    <string name="check_file_invlid_apk">安装包解析错误！</string>
+
+    <string name="check_file_create_self_tip">暂不支持导入 SeltranVM 自身。</string>
+
+    <string name="import_app_from_file">从APK文件导入</string>
+
+    <string name="unsupported_for_32bit_app">暂不支持 32 位应用。</string>
+
+    <string name="please_install_one_by_one">暂不支持同时安装多个应用！</string>
+
+    <string name="install_success">安装成功!</string>
+
+    <string name="title_settings">设置</string>
+
+    <string name="settings_key_about">关于</string>
+
+    <string name="settings_key_import_app">导入应用</string>
+
+    <string name="settings_import_summary">从外部系统中导入应用至SeltranVM</string>
+
+    <string name="install_failed_reason">安装失败: %1$s</string>
+
+    <string name="tips_for_android12">您正在 Android 12 及以上系统上运行 SeltranVM，请允许 SeltranVM 在后台运行，否则系统可能无法正常启动！</string>
+
+    <string name="settings_key_sendlog">发送日志</string>
+
+    <string name="settings_sendlog_summary">共享日志给开发者以定位问题</string>
+
+    <string name="sdcard_of_seltran">SeltranVM的 sdcard</string>
+
+    <string name="confirm_for_android12">请务必确认已允许 SeltranVM 在后台运行，否则系统可能无法启动！</string>
+
+    <string name="i_confirm_it">我已确认</string>
+
+    <string name="menu_not_show_32bit">不显示 32 位应用</string>
+
+    <string name="settings_key_replace_rom">导入固件</string>
+
+    <string name="settings_replace_rom_summary">导入或管理 SeltranVM固件系统包（.7z）</string>
+
+    <string name="replace_rom_invalid">您选择的文件不是SeltranVM固件</string>
+
+    <string name="replace_rom_confirm_title">固件信息确认</string>
+
+    <string name="replace_rom_confirm_message">固件作者：%1$s\n固件版本：%2$s\n固件信息：%3$s\n\n重启后生效，确认？</string>
+
+    <string name="settings_category_basic">基础</string>
+
+    <string name="settings_category_advanced">高级</string>
+
+    <string name="settings_category_other">其他</string>
+
+    <string name="settings_key_factory_reset">恢复出厂设置</string>
+
+    <string name="settings_factory_reset_summary">重新部署已导入的固件（用户数据会保留）</string>
+
+    <string name="factory_reset_confirm_message">恢复出厂设置将使用已导入的固件重新部署系统，用户数据会保留，系统设置会重置，是否继续？</string>
+
+    <string name="settings_key_manage_files">文件管理</string>
+
+    <string name="settings_export_summary">导入/导出SeltranVM内部文件</string>
+
+    <string name="settings_key_shutdown">关机</string>
+
+    <string name="settings_key_reboot">重启</string>
+    <string name="about_description">SeltranVM 是原创且由源码构建的 Android 虚拟机运行环境；客户机固件基于 Android Open Source Project 构建。</string>
+    <string name="about_license_body">SeltranVM — Original implementation
+Android Open Source Project (guest runtime components) — Apache License 2.0
+AndroidX AppCompat / Core / Annotation — Apache License 2.0
+Apache Commons Compress — Apache License 2.0
+XZ for Java — Public Domain / 0BSD</string>
+    <string name="notices_title">开源许可</string>
+    <string name="copy_right">Copyright © %1$d SeltranVM</string>
+    <string name="rom_import_required_title">导入 SeltranVM固件</string>
+    <string name="rom_import_required_message">安卓系统镜像已与 APK 分离。启动前请先选择并导入 SeltranVM固件系统包（.7z）。</string>
+    <string name="select_rom_file">选择固件文件</string>
+    <string name="exit_app">退出</string>
+    <string name="importing_rom">正在导入固件…</string>
+    <string name="rom_import_failed">固件导入或部署失败</string>
+
+    <string name="manager_subtitle">Android 通用内核 GSI 虚拟机</string>
+    <string name="manager_host_resources">宿主资源</string>
+    <string name="manager_host_summary">决定能跑什么样的固件</string>
+    <string name="manager_status_good">状态良好</string>
+    <string name="manager_available_memory">可用内存</string>
+    <string name="manager_guest_budget">Guest 预算</string>
+    <string name="manager_workers">并发 Worker</string>
+    <string name="manager_expand_detail">展开虚拟内存与 vCPU 明细</string>
+    <string name="manager_collapse_detail">收起虚拟内存与 vCPU 明细</string>
+    <string name="manager_detail_total">宿主总内存：%1$s</string>
+    <string name="manager_detail_budget">Guest 预算：%1$s</string>
+    <string name="manager_detail_cpu">CPU：%1$s</string>
+    <string name="manager_search_hint">搜索虚拟机或来源镜像</string>
+    <string name="manager_filter_all">全部</string>
+    <string name="manager_filter_running">运行中</string>
+    <string name="manager_filter_paused">已暂停</string>
+    <string name="manager_filter_stopped">未运行</string>
+    <string name="manager_vm_count_zero">0 个虚拟机</string>
+    <string name="manager_vm_count_one">1 个虚拟机</string>
+    <string name="manager_vm_name_empty">SeltranVM固件</string>
+    <string name="manager_vm_name_loaded">SeltranVM</string>
+    <string name="manager_vm_subtitle_empty">尚未导入系统包</string>
+    <string name="manager_vm_subtitle_loaded">Android 8.1 · arm64</string>
+    <string name="manager_vm_subtitle_loaded_version">Android 8.1 · arm64 · %1$s</string>
+    <string name="manager_status_not_imported">未导入</string>
+    <string name="manager_status_pending">待启动</string>
+    <string name="manager_status_deployed">未运行</string>
+    <string name="manager_status_booting">启动中</string>
+    <string name="manager_status_running">运行中</string>
+    <string name="manager_action_start">启动</string>
+    <string name="manager_action_import">导入固件</string>
+    <string name="manager_action_detail">详情 ›</string>
+    <string name="manager_empty_hint">当前筛选下暂无虚拟机</string>
+    <string name="manager_import_rom">导入固件</string>
+    <string name="manager_rom_detail_title">固件信息</string>
+    <string name="manager_rom_not_imported">尚未导入 SeltranVM固件。</string>
+    <string name="manager_rom_detail_message">固件作者：%1$s\n固件版本：%2$s\n固件信息：%3$s\n固件包：%4$s\n当前状态：%5$s</string>
+    <string name="rom_imported_ready">固件已导入，点击“启动”进入系统</string>
+    <string name="floating_ball_desc">快捷控制</string>
+    <string name="overlay_permission_tip">请允许 SeltranVM 显示在其他应用上层，以使用全局快捷漂浮球</string>
+    <string name="ball_action_home">返回桌面</string>
+    <string name="ball_action_manager">返回</string>
+    <string name="manager_menu">菜单</string>
+    <string name="manager_delete_rom">删除固件</string>
+    <string name="manager_fullscreen">全屏显示</string>
+    <string name="manager_tab_avatar">分身</string>
+    <string name="manager_tab_phone">手机</string>
+    <string name="manager_state_empty_title">尚未导入固件</string>
+    <string name="manager_state_empty_subtitle">导入 SeltranVM固件系统包（.7z）后即可启动</string>
+    <string name="manager_state_ready_title">固件已就绪</string>
+    <string name="manager_state_ready_subtitle">版本 %1$s · 点击启动进入虚拟机</string>
+    <string name="manager_state_ready_subtitle_generic">点击启动进入虚拟机</string>
+    <string name="manager_delete_confirm_title">删除固件</string>
+    <string name="manager_delete_confirm_message">将删除已导入的固件系统包和虚拟机数据（包括虚拟机内安装的应用与文件），无法恢复。确定删除？</string>
+    <string name="manager_delete_action">删除</string>
+    <string name="manager_delete_progress">正在删除固件…</string>
+    <string name="manager_delete_done">已删除固件，释放 %1$s</string>
+    <string name="manager_delete_failed">删除固件失败</string>
+    <string name="manager_fullscreen_need_rom">请先导入固件</string>
+    <string name="manager_deploying">正在部署固件…</string>
+    <string name="manager_send_log_failed">发送日志失败</string>
+    <string name="manager_phone_title">手机</string>
+</resources>

@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/floatingOverlayRoot"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <View
+        android:id="@+id/floatingScrim"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#14000000"
+        android:clickable="true"
+        android:focusable="true"
+        android:visibility="gone" />
+
+    <FrameLayout
+        android:id="@+id/floatingHandle"
+        android:layout_width="26dp"
+        android:layout_height="64dp"
+        android:layout_gravity="top|start"
+        android:background="@drawable/bg_floating_handle"
+        android:clickable="true"
+        android:contentDescription="@string/floating_ball_desc"
+        android:elevation="6dp"
+        android:focusable="true"
+        android:visibility="invisible">
+
+        <ImageView
+            android:id="@+id/floatingHandleArrow"
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:layout_gravity="center"
+            android:contentDescription="@string/floating_ball_desc"
+            android:src="@drawable/ic_chevron_left" />
+    </FrameLayout>
+
+    <LinearLayout
+        android:id="@+id/floatingBallContainer"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="14dp"
+        android:layout_marginBottom="96dp"
+        android:gravity="end"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <include layout="@layout/layout_floating_menu" />
+    </LinearLayout>
+</FrameLayout>

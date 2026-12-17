@@ -66,6 +66,13 @@ android {
         // 与 manifest 的 extractNativeLibs=true 配套：so 压缩进 APK、安装时解到 lib 目录。
         // 换来的是「任何设备/任何安装器都能 dlopen」——体积大 ~1MB，值得。
         jniLibs.useLegacyPackaging = true
+        // rootft 手机（SeltranVM）的 native 库保持字节原样：loader 是 PIE 可执行文件、
+        // 源码特意保留了符号表（历史设计），strip 后行为未验证，不冒险。
+        jniLibs.keepDebugSymbols += "**/libloader.so"
+        jniLibs.keepDebugSymbols += "**/libseltran.so"
+        jniLibs.keepDebugSymbols += "**/libselwrap.so"
+        jniLibs.keepDebugSymbols += "**/libselshim.so"
+        jniLibs.keepDebugSymbols += "**/libOpenglRender.so"
     }
 }
 
@@ -76,6 +83,8 @@ dependencies {
     // 后台虚拟屏：Seltran 的 Shower 客户端（app_process 服务 + AIDL + H.264 视频流）
     implementation(project(":showerclient"))
     implementation(project(":kaleidobox"))
+    // rootft 手机：SeltranVM（b102）完整引擎，作为 in-app 虚拟机入口。
+    implementation(project(":rootftvm"))
 
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.7.0")

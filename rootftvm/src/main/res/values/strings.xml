@@ -1,0 +1,171 @@
+<resources>
+
+    <string name="rootft_app_name">SeltranVM</string>
+
+    <string name="boot_failed">SeltranVM boot timeout!</string>
+
+    <string name="about_btn">About</string>
+
+
+    <string name="progress_dialog_title">Please wait</string>
+
+
+    <string name="tips_never_show">Don\'t show again</string>
+
+    <string name="menu_not_show_system">Don\'t show system apps</string>
+
+    <string name="select_app_button">Import App</string>
+
+    <string name="create_app_no_apps">No importable apps found. Grant SeltranVM permission to view installed apps.</string>
+
+    <string name="create_app_all_apps_added">All available apps have been imported.</string>
+
+    <string name="select_app_app_not_found">Can not found the specified package.</string>
+
+    <string name="select_app_tips">Please select app you want to create</string>
+
+    <string name="create_app_activity">Import App</string>
+
+    <string name="check_file_invlid_apk">Can not parse the APK file!</string>
+
+    <string name="check_file_create_self_tip">Importing SeltranVM itself is not supported.</string>
+
+    <string name="import_app_from_file">Import app from APK</string>
+
+    <string name="unsupported_for_32bit_app">32-bit apps are not supported.</string>
+
+    <string name="please_install_one_by_one">Please install app one by one!</string>
+
+    <string name="install_success">Install success!</string>
+
+    <string name="title_settings">Settings</string>
+
+    <string name="settings_key_about">About</string>
+
+    <string name="settings_key_import_app">Import App</string>
+
+    <string name="settings_import_summary">Import apps from outside system</string>
+
+    <string name="install_failed_reason">install failed: %1$s</string>
+
+    <string name="tips_for_android12">You are running on Android 12 or above, please allow SeltranVM to run in the background, otherwise the system may fail to boot.</string>
+
+    <string name="settings_key_sendlog">Send Log</string>
+
+    <string name="settings_sendlog_summary">Share the exception log to developer</string>
+
+    <string name="sdcard_of_seltran">sdcard of SeltranVM</string>
+
+    <string name="confirm_for_android12" >Make sure background running is allowed for SeltranVM, otherwise the system may fail to boot!</string>
+
+    <string name="i_confirm_it">I confirm it</string>
+
+    <string name="menu_not_show_32bit">Don\'t show 32bit apps</string>
+
+    <string name="settings_key_replace_rom">Import ROM</string>
+
+    <string name="settings_replace_rom_summary">Import or manage SeltranVM ROM packages (.7z)</string>
+
+    <string name="replace_rom_invalid">The ROM is not a valid ROM :(</string>
+
+    <string name="replace_rom_confirm_title">ROM confirm</string>
+
+    <string name="replace_rom_confirm_message">ROM author: %1$s\nROM version: %2$s\nROM desc: %3$s\n\n the ROM will be replaced in next boot.</string>
+
+    <string name="settings_category_basic">Basic</string>
+
+    <string name="settings_category_advanced">Advanced</string>
+
+    <string name="settings_category_other">Other</string>
+
+    <string name="settings_key_factory_reset">Factory Reset</string>
+
+    <string name="settings_factory_reset_summary">Redeploy the imported ROM (user data will be kept)</string>
+
+    <string name="factory_reset_confirm_message">Factory reset will redeploy the imported ROM. User data will be kept and system settings will be reset, continue?</string>
+
+    <string name="settings_key_manage_files">File Manager</string>
+
+    <string name="settings_export_summary">Import/Export files in SeltranVM</string>
+
+    <string name="settings_key_shutdown">Shutdown</string>
+
+    <string name="settings_key_reboot">Reboot</string>
+    <string name="about_description">SeltranVM is an original, source-built Android virtual machine runtime. Guest firmware is based on the Android Open Source Project.</string>
+    <string name="about_license_body">SeltranVM — Original implementation
+Android Open Source Project (guest runtime components) — Apache License 2.0
+AndroidX AppCompat / Core / Annotation — Apache License 2.0
+Apache Commons Compress — Apache License 2.0
+XZ for Java — Public Domain / 0BSD</string>
+    <string name="notices_title">Notices</string>
+    <string name="copy_right">Copyright © %1$d SeltranVM</string>
+    <string name="rom_import_required_title">Import SeltranVM ROM</string>
+    <string name="rom_import_required_message">The Android system image is distributed separately from the APK. Select a SeltranVM ROM package (.7z) to deploy before starting.</string>
+    <string name="select_rom_file">Select ROM file</string>
+    <string name="exit_app">Exit</string>
+    <string name="importing_rom">Importing ROM…</string>
+    <string name="rom_import_failed">ROM import or deployment failed</string>
+
+    <string name="manager_subtitle">Android GSI Virtual Machine Manager</string>
+    <string name="manager_host_resources">Host resources</string>
+    <string name="manager_host_summary">Determines what kind of ROM can run</string>
+    <string name="manager_status_good">All systems go</string>
+    <string name="manager_available_memory">Available memory</string>
+    <string name="manager_guest_budget">Guest budget</string>
+    <string name="manager_workers">Parallel workers</string>
+    <string name="manager_expand_detail">Show virtual memory &amp; vCPU details</string>
+    <string name="manager_collapse_detail">Hide virtual memory &amp; vCPU details</string>
+    <string name="manager_detail_total">Host memory total: %1$s</string>
+    <string name="manager_detail_budget">Guest budget: %1$s</string>
+    <string name="manager_detail_cpu">CPU: %1$s</string>
+    <string name="manager_search_hint">Search VMs or source images</string>
+    <string name="manager_filter_all">All</string>
+    <string name="manager_filter_running">Running</string>
+    <string name="manager_filter_paused">Paused</string>
+    <string name="manager_filter_stopped">Stopped</string>
+    <string name="manager_vm_count_zero">0 VMs</string>
+    <string name="manager_vm_count_one">1 VM</string>
+    <string name="manager_vm_name_empty">SeltranVM firmware</string>
+    <string name="manager_vm_name_loaded">SeltranVM</string>
+    <string name="manager_vm_subtitle_empty">No system package imported yet</string>
+    <string name="manager_vm_subtitle_loaded">Android 8.1 · arm64</string>
+    <string name="manager_vm_subtitle_loaded_version">Android 8.1 · arm64 · %1$s</string>
+    <string name="manager_status_not_imported">Not imported</string>
+    <string name="manager_status_pending">Ready to boot</string>
+    <string name="manager_status_deployed">Stopped</string>
+    <string name="manager_status_booting">Booting…</string>
+    <string name="manager_status_running">Running</string>
+    <string name="manager_action_start">Start</string>
+    <string name="manager_action_import">Import ROM</string>
+    <string name="manager_action_detail">Details ›</string>
+    <string name="manager_empty_hint">No virtual machines match this filter</string>
+    <string name="manager_import_rom">Import firmware</string>
+    <string name="manager_rom_detail_title">Firmware info</string>
+    <string name="manager_rom_not_imported">No SeltranVM firmware imported.</string>
+    <string name="manager_rom_detail_message">ROM author: %1$s\nROM version: %2$s\nROM info: %3$s\nROM package: %4$s\nStatus: %5$s</string>
+    <string name="rom_imported_ready">ROM imported. Tap Start to boot.</string>
+    <string name="floating_ball_desc">Quick controls</string>
+    <string name="overlay_permission_tip">Allow SeltranVM to display over other apps to use the floating quick-control ball</string>
+    <string name="ball_action_home">Back to Desktop</string>
+    <string name="ball_action_manager">Back</string>
+    <string name="manager_menu">Menu</string>
+    <string name="manager_delete_rom">Delete firmware</string>
+    <string name="manager_fullscreen">Full screen</string>
+    <string name="manager_tab_avatar">Avatar</string>
+    <string name="manager_tab_phone">Phone</string>
+    <string name="manager_state_empty_title">No firmware imported</string>
+    <string name="manager_state_empty_subtitle">Import a SeltranVM firmware package (.7z) to start</string>
+    <string name="manager_state_ready_title">Firmware ready</string>
+    <string name="manager_state_ready_subtitle">Version %1$s · Tap Start to enter the virtual phone</string>
+    <string name="manager_state_ready_subtitle_generic">Tap Start to enter the virtual phone</string>
+    <string name="manager_delete_confirm_title">Delete firmware</string>
+    <string name="manager_delete_confirm_message">This removes the imported firmware package and all virtual phone data (including apps and files inside the guest). It cannot be undone. Delete?</string>
+    <string name="manager_delete_action">Delete</string>
+    <string name="manager_delete_progress">Deleting firmware…</string>
+    <string name="manager_delete_done">Firmware deleted, freed %1$s</string>
+    <string name="manager_delete_failed">Failed to delete firmware</string>
+    <string name="manager_fullscreen_need_rom">Import firmware first</string>
+    <string name="manager_deploying">Deploying firmware…</string>
+    <string name="manager_send_log_failed">Failed to send logs</string>
+    <string name="manager_phone_title">Phone</string>
+</resources>

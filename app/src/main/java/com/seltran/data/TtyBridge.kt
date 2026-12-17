@@ -138,7 +138,10 @@ object TtyBridge {
         linkOne("libbash.so", "cy-bash")
         linkOne("libbash.so", "bash")
         linkOne("libproot.so", "proot")
-        linkOne("libloader.so", "loader")
+        // rootft 手机（SeltranVM）自带的 libloader.so 是本链的增强版（带 seccomp 凭据补丁），
+        // 两者不能同名共存。终端链改用独立副本 libcyloader.so（内容与旧 libloader.so 完全一致），
+        // VM 链独占 libloader.so，互不覆盖。
+        linkOne("libcyloader.so", "loader")
         linkOne("liblibtalloc.so.2.so", "libtalloc.so.2")
         linkOne("libsudo.so", "sudo")
     }
