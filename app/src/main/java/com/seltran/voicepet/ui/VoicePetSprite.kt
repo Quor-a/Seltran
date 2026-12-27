@@ -1,5 +1,8 @@
 package com.seltran.voicepet.ui
 
+import com.seltran.ui.theme.GlassLevel
+import com.seltran.ui.theme.frost
+
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -86,7 +89,7 @@ private fun PetBubbleCard(text: String, modifier: Modifier = Modifier, accent: C
     Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             modifier = Modifier
-                .background(Paper3, RoundedCornerShape(999.dp))
+                .frost(GlassLevel.Standard, 999.dp)
                 .border(0.6.dp, Line, RoundedCornerShape(999.dp))
                 .padding(horizontal = 11.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,
@@ -272,7 +275,7 @@ fun VoicePetStatusPill(text: String, modifier: Modifier = Modifier) {
     if (text.isBlank()) return
     Row(
         modifier = modifier
-            .background(Paper3, RoundedCornerShape(999.dp))
+            .frost(GlassLevel.Standard, 999.dp)
             .border(0.6.dp, Line, RoundedCornerShape(999.dp))
             .padding(horizontal = 9.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,

@@ -5,51 +5,58 @@
 ```
 app/src/main/java/com/seltran/
 ├── seltranbox/
-│   ├── SeltranBoxRuntime.kt    Rhino 引擎 + .sbox 打包/解包/执行 + 全局 API 注入
-│   ├── SeltranBoxNet.kt        OkHttp 完整 HTTP + Jsoup 抽取/爬取 + 完整 HAR
-│   └── SeltranBoxCapture.kt    本地代理（HTTP 转发 + CONNECT 隧道）+ HAR + 本地 CA
+│   ├── JsEngine.kt            JNI → libseltran_js.so（Rust seltran-js 无 GC 引擎）
+│   ├── SeltranBoxRuntime.kt   .sbox 打包/解包/执行 + 全局 API 注入 + 包内 require
+│   ├── SeltranBoxNet.kt       OkHttp 完整 HTTP + Jsoup 抽取/爬取 + 完整 HAR
+│   └── SeltranBoxCapture.kt   本地代理（HTTP 转发 + CONNECT 隧道）+ HAR + 本地 CA
 └── net/
-    └── SeltranBoxTools.kt      AI 工具门面：单工具 seltranbox，动作走 action
+    └── SeltranBoxTools.kt     AI 工具门面：单工具 seltranbox，动作走 action
 ```
 
 依赖（`app/build.gradle.kts`）：
 
 ```kotlin
-implementation("org.mozilla:rhino:1.7.14")    // 脚本引擎
-implementation("org.jsoup:jsoup:1.17.2")      // CSS 选择器 / 结构化抽取
-// OkHttp 4.12 与 org.json 项目原本就有
+implementation("org.jsoup:jsoup:1.17.2")       // CSS 选择器 / 结构化抽取
+implementation("com.squareup.okhttp3:okhttp:4.12.0")  // HTTP / 抓包代理
+// JS 引擎：rust/crates/seltran-js → scripts/build-rust-native.sh
+//   → app/src/main/jniLibs/arm64-v8a/libseltran_js.so（JNI com.seltran.seltranbox.JsEngine）
+// 原 org.mozilla:rhino 与工作流 WebView 均已移除
 ```
 
-> 选 Rhino 而不是 WebView：Auto.js 系（Auto.js / AutoX / AutoJs6 / hamibot）全部以 Rhino 为引擎，
-> 同步 IO、能直接反射调 Java、无跨域限制。WebView 方案（老 `JsSandbox.kt`）无法同步取响应，
-> 也拿不到完整请求控制权。
+> 选自研 `seltran-js` 而不是 Rhino/WebView：Rhino 值全在 JVM 堆、靠 ART GC 回收，
+> WebView 的 V8 同样有 GC；`seltran-js` 把 JS 值放在 Rust arena（下标引用），脚本结束整体释放，
+> 没有 GC 标记/清扫，也没有跨 JNI 的 Java 对象图。PC 侧宿主也用同一引擎。
 
 ---
 
-## 2. Rhino 引擎要点
+## 2. 引擎要点（`JsEngine.kt`）
 
 ```kotlin
-val cx = RhinoContext.enter()
-cx.optimizationLevel = -1            // 🔴 Android 上必须：禁用字节码生成
-runCatching { cx.languageVersion = RhinoContext.VERSION_ES6 }
-val scope = cx.initStandardObjects()
-ScriptableObject.putProperty(scope, "__native", RhinoContext.javaToJS(bridge, scope))
-cx.evaluateString(scope, PRELUDE, "prelude.js", 1, null)   // 注入全部全局对象
-cx.evaluateString(scope, mainFile.readText(), mainRel, 1, null)
-RhinoContext.exit()
+object JsEngine {
+    interface Host {
+        fun call(name: String, argsJson: String): String   // __native.call → JSON 字符串
+    }
+
+    data class Envelope(
+        val ok: Boolean, val hasValue: Boolean, val resultJson: String?,
+        val phase: String, val errorType: String, val errorMessage: String,
+        val timedOut: Boolean,
+    )
+
+    fun run(host: Host, prelude: String, code: String, filename: String, timeoutMs: Long = 0L): Envelope
+    fun info(): String
+}
 ```
 
-- **`optimizationLevel = -1`**：Rhino 的字节码优化在 Android 上不可用（会 `VerifyError`）。解释模式足够。
-- **不设 `ClassShutter`**：反射、`java.io.File`、`Runtime` 全部可达 —— 这就是 v2.0 的「无限制」。
-- **ES6** 语法（`const` / 箭头函数 / 模板串）由 `VERSION_ES6` 打开。
-- 超时：单线程池 + `Future.get(timeoutMs)`，超时标 `state=TIMEOUT, code=124`；
-  `timeoutMs=0`（默认）直接在调用线程跑，**不限时**。
-
-### 全局对象怎么注入
-
-Rhino 里 JS 调 Java 的 public 方法只走反射，为了让脚本写起来自然（`net.get(url, {headers})`），
-注入的是**一层 JS prelude**，它把每个 API 包成对象参数 → `JSON.stringify` → 调
-`__native.call(name, argsJson)` → `JSON.parse` 回来：
+- **`libseltran_js.so`**（arm64-v8a）由 `scripts/build-rust-native.sh` 从 `rust/crates/seltran-js` 构建，
+  每次改引擎源码后必须重跑该脚本，否则 APK 带旧二进制。
+- **无 GC**：值用 arena 下标；脚本结束整块释放。
+- **协作式超时**：`run()` 在守护线程执行 `nativeRun`，超过 `timeoutMs` 调 `nativeCancel(token)`；
+  引擎每 1024 条指令查一次取消标记并返回 Timeout 信封（不抛异常）。
+  `timeoutMs <= 0` 表示不限时。
+- **没有 ClassShutter / 反射白名单**：JS 可达能力完全由 prelude 注入的全局对象决定。
+- 注入的是**一层 JS prelude**：把每个 API 包成对象参数 → `JSON.stringify` → 调
+  `__native.call(name, argsJson)` → `JSON.parse` 回来：
 
 ```javascript
 var __SB = { _c: function (n, a) {
@@ -86,6 +93,7 @@ function require(p) {
 ```
 
 无白名单；端侧**没有** Node 内置模块（`fs` / `http` 不存在，用 `files.*` / `net.*` 代替）。
+PC 侧 Rust 宿主同样没有 Node 内置模块。
 
 ---
 
@@ -113,16 +121,16 @@ filesDir/seltranbox/
 
 ## 4. 与 PC 侧的差异
 
-| 能力 | PC（Node 引擎） | Android（Rhino） |
+| 能力 | PC（Rust 宿主 + seltran-js） | Android（JsEngine + Kotlin Bridge） |
 |---|---|---|
-| `require` | 任意 Node 内置 + 已装依赖 + 包内相对路径 | **仅包内相对路径** |
-| `fs` 原生模块 | 可用 | 无 → 用 `files.*` |
-| `net.*` / `crawler.*` | Python `requests` + BeautifulSoup | OkHttp + Jsoup（同名同参） |
-| `capture.start` | HTTP + CONNECT + **MITM 终止 TLS** | HTTP + CONNECT；HTTPS 明文靠脚本自捕获 |
+| `require` | 仅包内/绝对文件路径，无 Node 内置模块 | **仅包内相对路径** |
+| `fs` 原生模块 | 无 → 用 `files.*` | 无 → 用 `files.*` |
+| `net.*` / `crawler.*` | `reqwest` + `scraper` | OkHttp + Jsoup（同名同参） |
+| `capture.start` | HTTP 转发 + CONNECT 隧道；MITM TLS 终止暂未实现 | HTTP + CONNECT；HTTPS 明文靠脚本自捕获 |
 | `shell.exec` | 任意 shell（含 Windows cmd） | `/system/bin/sh`（app 沙箱权限；root 需脚本自己 `su -c`） |
 | `ui.*` / `input.*` / `screen.*` | 虚拟实现（原型） | 由 AccessibilityService / MediaProjection 支撑 |
-| 超时 | 进程组 SIGTERM→SIGKILL | 线程中断标记（Rhino 无法强杀解释中的脚本） |
-| 审计日志 | `logs/run.log` | 进程内 `stdout` 返回给调用方 |
+| 超时 | 引擎取消标记 + deadline，`state=FAILED code=124` | 引擎取消标记，返回 `timedOut=true` 信封 |
+| 审计日志 | `<work_dir>/runs/<runId>/logs/run.log` | 进程内 `stdout` 返回给调用方 |
 
 ---
 
@@ -186,16 +194,17 @@ val out = SeltranBoxTools.execute(ctx, "seltranbox",
 ```
 
 或直接问 AI：让模型调 `seltranbox` 的 `status` / `apis` / `list` 动作即可看到引擎状态。
+`status.engineProbe` 会跑一次 `libseltran_js.so` 自检（预期 `2:pong:json:6`）。
 
 常见问题：
 
 | 现象 | 原因 |
 |---|---|
-| `E_MAIN_MISSING` | `manifest.main` 指向的文件不在包里 |
+| `E_ENTRY_MISSING` | `manifest.main` 指向的文件不在包里 |
 | `E_MODULE_NOT_FOUND` | `require` 的路径不是包内相对路径（端侧无 Node 模块） |
 | 脚本里 `fs is not defined` | 端侧没有 Node `fs`，用 `files.*` |
-| `E_BIND` | 端口被占；`port:0` 自动选 |
-| 结果里 `state=TIMEOUT` | 传了 `timeoutMs` 且脚本没跑完；给 `0` 或调大 |
+| `E_BIND` | 端口被占；换端口或 `port:0` 自动选 |
+| 结果里 `state=TIMEOUT` / `timedOut=true` | 传了 `timeoutMs` 且脚本没跑完；给 `0` 或调大 |
 
 ---
 
@@ -210,3 +219,4 @@ val out = SeltranBoxTools.execute(ctx, "seltranbox",
 - [x] `capture.start/stop/status/entries/export/clear/ca`
 - [x] `shell` / `files.*`
 - [x] 所有 `net.*` 自动完整落 HAR（不脱敏不截断）
+- [x] `JsEngine.engineProbe` 通过（`libseltran_js.so` 已加载）

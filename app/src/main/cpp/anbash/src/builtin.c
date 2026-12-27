@@ -6,12 +6,14 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <fnmatch.h>
+#include <poll.h>
 #include <regex.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -34,7 +36,8 @@ static int bi_cd(Ctx *, char **), bi_pwd(Ctx *, char **), bi_echo(Ctx *, char **
        bi_getopts(Ctx *, char **),
        bi_printf(Ctx *, char **), bi_jobs_wrap(Ctx *, char **),
        bi_fg_wrap(Ctx *, char **), bi_bg_wrap(Ctx *, char **),
-       bi_sel(Ctx *, char **), bi_declare(Ctx *, char **), bi_expr(Ctx *, char **);
+       bi_sel(Ctx *, char **), bi_declare(Ctx *, char **), bi_expr(Ctx *, char **),
+       bi_mapfile(Ctx *, char **);
 
 static Bi BIS[] = {
     {"cd", bi_cd, "cd [dir] — 切换工作目录（~ / - 支持）"},
@@ -45,8 +48,10 @@ static Bi BIS[] = {
     {"declare", bi_declare, "declare [-A|-a|-i|-x|-r|-p] NAME[=VAL]… — 声明变量/数组"},
     {"typeset", bi_declare, "typeset — 同 declare"},
     {"unset", bi_unset, "unset NAME… — 删除变量或数组元素 unset 'a[i]'"},
-    {"set", bi_set, "set [-- args] — 显示变量或设置位置参数"},
-    {"read", bi_read, "read [-r] NAME... — 读一行到变量"},
+    {"set", bi_set, "set [-e|-u|-x] [-- args] / set -o [pipefail] — 选项与位置参数"},
+    {"read", bi_read, "read [-r] [-a ARR] [-n N] [-N N] [-d CH] [-u FD] [-p MSG] [NAME...] — 读一行/字段；无名字进 REPLY"},
+    {"mapfile", bi_mapfile, "mapfile [-t] [-n N] [-s N] [-O N] [-u FD] [-d CH] [ARRAY] — 按行读入数组（默认 MAPFILE）"},
+    {"readarray", bi_mapfile, "readarray — 同 mapfile"},
     {"test", bi_test, "test EXPR — 条件判断"},
     {"[", bi_test, "[ EXPR ] — 条件判断"},
     {":", bi_colon, ": [args] — 恒真、无副作用（while :; do 的占位）"},
@@ -344,8 +349,7 @@ static int bi_declare(Ctx *c, char **a) {
                 for (int k = c->fun_depth; k >= 0; k--) {
                     if (scope_get(&c->scopes[k], a[i])
                         || scope_arr_exists(&c->scopes[k], a[i])) {
-                        fprintf(stdout, "declare -- %s=%s\n", a[i],
-                                scope_get(&c->scopes[k], a[i]) ? scope_get(&c->scopes[k], a[i]) : "");
+                        scope_dump_var(&c->scopes[k], a[i], stdout);
                         found = 1; break;
                     }
                 }
@@ -414,16 +418,43 @@ static int bi_set(Ctx *c, char **a) {
         c->argc0 = strvec_len(v); c->argv0_owned = 1;
         return 0;
     }
-    /* ★ 第 15 轮：set -e / -u / +e / +u 真开关（不再是「忽略」）。 */
-    if (a[1] && (a[1][0] == '-' || a[1][0] == '+')
-        && a[1][1] && !a[1][2]) {
-        char sign = a[1][0], o = a[1][1];
-        if (o == 'e') { c->opt_errexit = (sign == '-'); return 0; }
-        if (o == 'u') { c->opt_nounset = (sign == '-'); return 0; }
-        /* 第 16 轮：set -x / +x —— 在命令真正执行前把展开结果打到 stderr。
-         * 写在这里而不是 parser 里：parser 看到的是未展开的 $VAR，跟踪不到真值。 */
-        if (o == 'x') { c->opt_xtrace = (sign == '-'); return 0; }
-        return 0;   /* 其余单字母选项仍按旧行为忽略，写在边界里 */
+    /* ★ set -o pipefail / set +o pipefail / set -o（列选项）。
+     * 旧实现只有单字母开关（-e/-u/-x），`set -o pipefail` 落进「忽略」分支，
+     * 之后 `false | true` 的 $? 还是 0 —— 管道失败被静默吞掉。 */
+    if (a[1] && (!strcmp(a[1], "-o") || !strcmp(a[1], "+o"))) {
+        int on = a[1][0] == '-';
+        if (!a[2]) {
+            printf("errexit        \t%s\n", c->opt_errexit ? "on" : "off");
+            printf("nounset        \t%s\n", c->opt_nounset ? "on" : "off");
+            printf("pipefail       \t%s\n", c->opt_pipefail ? "on" : "off");
+            printf("xtrace         \t%s\n", c->opt_xtrace ? "on" : "off");
+            return 0;
+        }
+        if (!strcmp(a[2], "pipefail")) c->opt_pipefail = on;
+        else if (!strcmp(a[2], "errexit")) c->opt_errexit = on;
+        else if (!strcmp(a[2], "nounset")) c->opt_nounset = on;
+        else if (!strcmp(a[2], "xtrace")) c->opt_xtrace = on;
+        else return 0;
+        return 0;
+    }
+    /* 选项簇：`set -e` / `set -eu` / `set -eo pipefail`（末尾 o 表示后面跟选项名） */
+    if (a[1] && (a[1][0] == '-' || a[1][0] == '+') && a[1][1]) {
+        char sign = a[1][0];
+        for (const char *q = a[1] + 1; *q; q++) {
+            char o = *q;
+            if (o == 'e') c->opt_errexit = (sign == '-');
+            else if (o == 'u') c->opt_nounset = (sign == '-');
+            else if (o == 'x') c->opt_xtrace = (sign == '-');
+            else if (o == 'o' && !q[1] && a[2]) {
+                int on = (sign == '-');
+                if (!strcmp(a[2], "pipefail")) c->opt_pipefail = on;
+                else if (!strcmp(a[2], "errexit")) c->opt_errexit = on;
+                else if (!strcmp(a[2], "nounset")) c->opt_nounset = on;
+                else if (!strcmp(a[2], "xtrace")) c->opt_xtrace = on;
+            }
+            /* 其余单字母选项仍按旧行为忽略，写在边界里 */
+        }
+        return 0;
     }
     for (Var *v = c->scopes[0].head; v; v = v->next)
         printf("%s=%s\n", v->name, v->val);
@@ -470,48 +501,263 @@ static char **split_ifs(const char *line, const char *ifs) {
     }
     return f;
 }
-static int bi_read(Ctx *c, char **a) {
-    int i = 1; int raw = 0;
-    if (a[i] && !strcmp(a[i], "-r")) { raw = 1; i++; }
-    (void)raw;
-    if (!a[i]) { fputs("anbash: read: variable name required\n", stderr); return 2; }
-    int nvars = strvec_len(a) - i;
-    size_t cap = 256, n = 0; char *buf = xmalloc(cap);
-    int ch;
-    while ((ch = fgetc(stdin)) != EOF) {
-        if (ch == '\n') break;
-        if (n + 2 > cap) { cap *= 2; buf = xrealloc(buf, cap); }
-        buf[n++] = (char)ch;
+/* 数组类内建（read -a / mapfile）写哪一层：最近的存在同名变量的局部层，否则全局。 */
+static Scope *target_scope(Ctx *c, const char *name) {
+    for (int i = c->fun_depth; i >= 1; i--)
+        if (scope_get(&c->scopes[i], name) || scope_arr_exists(&c->scopes[i], name))
+            return &c->scopes[i];
+    return &c->scopes[0];
+}
+/* 从 fd 逐字节读一行/一段（裸 read(2)：管道、exec 3<文件、read -r -u 3 都走它）。
+ *  - delim：分隔符（默认 '\n'），遇到即停且不放回结果
+ *  - nmax>0：读够 nmax 个字符就停（-n）；exact=1（-N）时不把 delim 当分隔符
+ *  - raw=0：反斜杠转义下一个字符（\ 后接换行 = 续行）；raw=1 原样
+ *  - timeout_ms>=0：整段读取的总时限（read -t），poll 等待，超时返回 3
+ * 返回 0=读到完整行/段、1=EOF 但读到了部分内容、2=EOF 且无内容、3=超时、-1=错误；
+ * *outp 由调用方 free。 */
+static int read_fd_piece(int fd, char delim, long nmax, int exact, int raw,
+                         long timeout_ms, char **outp) {
+    size_t cap = 128, n = 0; char *buf = xmalloc(cap);
+    long count = 0;
+    int got_delim = 0, eof = 0, timed_out = 0, cont = 0;
+    struct timespec dl = {0, 0};
+    *outp = NULL;
+    if (fd < 0) { free(buf); return -1; }
+    if (timeout_ms >= 0) {
+        clock_gettime(CLOCK_MONOTONIC, &dl);
+        dl.tv_sec += timeout_ms / 1000;
+        dl.tv_nsec += (timeout_ms % 1000) * 1000000L;
+        if (dl.tv_nsec >= 1000000000L) { dl.tv_sec++; dl.tv_nsec -= 1000000000L; }
     }
-    buf[n] = 0;
-    if (ch == EOF && n == 0) { free(buf); return 1; }
-    const char *ifs = ctx_var_get(c, "IFS");       /* 前缀 IFS=";" 在此已生效 */
-    char **fields = split_ifs(buf, ifs);
-    int nf = strvec_len(fields);
-    for (int k = 0; k < nvars; k++) {
-        if (k < nvars - 1) {
-            /* 前 n-1 个变量各取一个字段，缺的给空串 */
-            const char *v = (k < nf) ? fields[k] : "";
-            ctx_var_set(c, a[i + k], v, -1);
-        } else {
-            /* 最后一个变量吃剩余字段，用 IFS 首字符拼回（bash 约定） */
-            char sep = (ifs && *ifs) ? ifs[0] : ' ';
-            size_t total = 0;
-            for (int j = k; j < nf; j++) total += strlen(fields[j]) + 1;
-            char *rest = xmalloc(total + 1);
-            size_t m = 0;
-            for (int j = k; j < nf; j++) {
-                if (j > k) rest[m++] = sep;
-                size_t l = strlen(fields[j]);
-                memcpy(rest + m, fields[j], l); m += l;
+    for (;;) {
+        /* -n/-N 按字符计：一个 UTF-8 多字节字符的续字节要读完整再停 */
+        if (nmax > 0 && count >= nmax && cont == 0) break;
+        if (timeout_ms >= 0) {
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            long rem = (dl.tv_sec - now.tv_sec) * 1000
+                     + (dl.tv_nsec - now.tv_nsec) / 1000000;
+            if (rem < 0) rem = 0;
+            struct pollfd pf = { fd, POLLIN, 0 };
+            int pr = poll(&pf, 1, (int)rem);
+            if (pr == 0) { timed_out = 1; break; }
+            if (pr < 0 && errno != EINTR) { eof = 1; break; }
+            /* 数据可读（含 EOF/HUP）→ 交给下面的 read 判定 */
+        }
+        char ch;
+        ssize_t r = read(fd, &ch, 1);
+        if (r < 0) { if (errno == EINTR) continue; eof = 1; break; }
+        if (r == 0) { eof = 1; break; }
+        if (!exact && ch == delim) { got_delim = 1; break; }
+        if (!raw && ch == '\\') {
+            char nxt;
+            ssize_t r2 = read(fd, &nxt, 1);
+            if (r2 < 0) { if (errno == EINTR) continue; eof = 1; break; }
+            if (r2 == 0) { eof = 1; break; }
+            if (nxt == '\n') continue;              /* 行继续：这一对都吃掉 */
+            ch = nxt;
+        }
+        if (n + 2 > cap) { cap *= 2; buf = xrealloc(buf, cap); }
+        buf[n++] = ch;
+        if (nmax > 0) {
+            if (cont > 0) {
+                cont--;                                  /* 多字节字符的续字节不计数 */
+            } else {
+                unsigned char uc = (unsigned char)ch;
+                count++;
+                if ((uc & 0xE0) == 0xC0) cont = 1;
+                else if ((uc & 0xF0) == 0xE0) cont = 2;
+                else if ((uc & 0xF8) == 0xF0) cont = 3;
             }
-            rest[m] = 0;
-            ctx_var_set(c, a[i + k], rest, -1);
-            free(rest);
         }
     }
-    strvec_free(fields);
+    buf[n] = 0;
+    if (timed_out) { free(buf); return 3; }
+    if (eof && n == 0 && !got_delim) { free(buf); return 2; }
+    *outp = buf;
+    return (eof && !got_delim && cont == 0 && !(nmax > 0 && count >= nmax)) ? 1 : 0;
+}
+/* read 给具名变量按 IFS 赋值（bash 语义）：
+ *  - 先去掉行首/行尾的 IFS 空白；
+ *  - 前 n-1 个变量各取一个字段；字段后的分隔：跳过 IFS 空白，若紧跟一个
+ *    非空白 IFS 分隔符也吃掉再跳过其后的空白；
+ *  - 最后一个变量收下剩余整段（保留内部空格与分隔符，`read a b <<< "x  y  z"`
+ *    的 b 是 "y  z" 不是 "y z"）；
+ *  - 行提前扫完时，其余变量置空串。 */
+static void assign_read_vars(Ctx *c, const char *buf, const char *ifs,
+                             char **names, int nvars) {
+    if (!ifs) ifs = " \t\n";
+    int isws[256]; memset(isws, 0, sizeof(isws));
+    for (const unsigned char *q = (const unsigned char *)ifs; *q; q++)
+        isws[*q] = (*q == ' ' || *q == '\t' || *q == '\n') ? 1 : 2;
+    const char *p = buf, *end = buf + strlen(buf);
+    while (p < end && isws[(unsigned char)*p] == 1) p++;
+    while (end > p && isws[(unsigned char)end[-1]] == 1) end--;
+    for (int k = 0; k < nvars; k++) {
+        if (p >= end) { ctx_var_set(c, names[k], "", -1); continue; }
+        if (k == nvars - 1) {
+            size_t l = (size_t)(end - p);
+            char *v = xmalloc(l + 1); memcpy(v, p, l); v[l] = 0;
+            ctx_var_set(c, names[k], v, -1); free(v);
+            break;
+        }
+        const char *s = p;
+        while (p < end && !isws[(unsigned char)*p]) p++;
+        size_t l = (size_t)(p - s);
+        char *v = xmalloc(l + 1); memcpy(v, s, l); v[l] = 0;
+        ctx_var_set(c, names[k], v, -1); free(v);
+        if (p >= end) continue;
+        if (isws[(unsigned char)*p] == 1) {
+            while (p < end && isws[(unsigned char)*p] == 1) p++;
+            if (p < end && isws[(unsigned char)*p] == 2) {
+                p++;
+                while (p < end && isws[(unsigned char)*p] == 1) p++;
+            }
+        } else {
+            p++;
+            while (p < end && isws[(unsigned char)*p] == 1) p++;
+        }
+    }
+}
+static int bi_read(Ctx *c, char **a) {
+    int raw = 0, fd = 0, i = 1, opts_done = 0;
+    long nmax = 0, timeout_ms = -1; int exact = 0;
+    char delim = '\n';
+    const char *arrname = NULL, *prompt = NULL;
+    while (a[i] && !opts_done && a[i][0] == '-' && a[i][1]) {
+        if (!strcmp(a[i], "--")) { i++; break; }
+        const char *q = a[i] + 1;
+        while (*q) {
+            char o = *q++;
+            if (o == 'r') { raw = 1; continue; }
+            if (o == 's') continue;                /* 静音：本实现不回显，接受该开关 */
+            if (o != 'a' && o != 'n' && o != 'N' && o != 'd' && o != 'u'
+                && o != 'p' && o != 't') {
+                fprintf(stderr, "anbash: read: 不支持 -%c\n", o);
+                return 2;
+            }
+            const char *val;
+            if (*q) { val = q; q += strlen(q); }
+            else if (a[i + 1]) { val = a[++i]; }
+            else { fprintf(stderr, "anbash: read: -%c 需要参数\n", o); return 2; }
+            if (o == 'a') arrname = val;
+            else if (o == 'n' || o == 'N') { nmax = strtol(val, NULL, 10); exact = (o == 'N'); }
+            else if (o == 'd') delim = val[0];     /* -d '' → NUL 分隔 */
+            else if (o == 'u') fd = (int)strtol(val, NULL, 10);
+            else if (o == 'p') prompt = val;
+            else if (o == 't') {
+                double sec = strtod(val, NULL);
+                timeout_ms = sec <= 0 ? 0 : (long)(sec * 1000.0 + 0.5);
+            }
+        }
+        i++;
+    }
+    (void)opts_done;
+    if (prompt) { fputs(prompt, stderr); fflush(stderr); }
+    /* 没给变量名 → 整行（去掉分隔符，不做 IFS 拆分）进 REPLY（bash 语义） */
+    int nvars = 0;
+    while (a[i + nvars]) nvars++;
+    int to_reply = (!arrname && nvars == 0);
+    char *buf = NULL;
+    int rr = read_fd_piece(fd, delim, nmax, exact, raw, timeout_ms, &buf);
+    if (rr < 0) { if (buf) free(buf); return 1; }
+    if (rr == 2 || rr == 3) {                       /* EOF 无内容 / -t 超时：变量置空 */
+        if (arrname) {
+            scope_set_arr(target_scope(c, arrname), arrname, NULL, 0);
+        } else if (nvars) {
+            for (int k = 0; k < nvars; k++) ctx_var_set(c, a[i + k], "", -1);
+        } else ctx_var_set(c, "REPLY", "", -1);
+        return rr == 3 ? 142 : 1;                   /* bash 超时退出码 >128（142） */
+    }
+    int incomplete = (rr == 1);                     /* EOF 前没吃满一行：值照赋，返回 1 */
+    const char *ifs = ctx_var_get(c, "IFS");        /* 前缀 IFS=";" 在此已生效 */
+    if (arrname) {
+        char **fields = split_ifs(buf, ifs);
+        int nf = strvec_len(fields);
+        /* bash：行尾的分隔符不额外造一个空元素（":a::b:" → 4 个）；
+         * split_ifs 对非空白 IFS 的收尾会给一个空字段，这里去掉那一个。 */
+        size_t blen = strlen(buf);
+        if (nf > 0 && fields[nf - 1][0] == 0 && blen > 0 && ifs && *ifs
+            && strchr(ifs, buf[blen - 1])) {
+            fields[nf - 1][0] = 0;      /* 留指针给 strvec_free，不能先 free（会二次释放） */
+            nf--;
+        }
+        scope_set_arr(target_scope(c, arrname), arrname, fields, nf);
+        strvec_free(fields);
+    } else if (to_reply) {
+        ctx_var_set(c, "REPLY", buf, -1);
+    } else {
+        assign_read_vars(c, buf, ifs, a + i, nvars);
+    }
     free(buf);
+    return incomplete ? 1 : 0;
+}
+/* mapfile / readarray [-t] [-n count] [-O origin] [-s skip] [-u fd] [-d delim] [ARRAY]
+ * 默认数组名 MAPFILE；-t 去掉行尾分隔符；-n 最多读 count 行；-s 跳过前 skip 行；
+ * -O 从下标 origin 起存；-u 指定输入 fd；-d 指定行分隔符。
+ * 旧实现没有这个内建：设备上 mapfile 找不到 → 掉进引擎桥 → 挂到 20s 超时（rc 124）。 */
+static int bi_mapfile(Ctx *c, char **a) {
+    int strip = 0, fd = 0, skip = 0, count = -1, origin = 0, i = 1;
+    char delim = '\n';
+    const char *arr = "MAPFILE";
+    while (a[i] && a[i][0] == '-' && a[i][1]) {
+        if (!strcmp(a[i], "--")) { i++; break; }
+        const char *q = a[i] + 1;
+        while (*q) {
+            char o = *q++;
+            if (o == 't') { strip = 1; continue; }
+            if (o != 'n' && o != 's' && o != 'O' && o != 'u' && o != 'd') {
+                fprintf(stderr, "anbash: mapfile: 不支持 -%c\n", o);
+                return 2;
+            }
+            const char *val;
+            if (*q) { val = q; q += strlen(q); }
+            else if (a[i + 1]) { val = a[++i]; }
+            else { fprintf(stderr, "anbash: mapfile: -%c 需要参数\n", o); return 2; }
+            if (o == 'n') count = (int)strtol(val, NULL, 10);
+            else if (o == 's') skip = (int)strtol(val, NULL, 10);
+            else if (o == 'O') origin = (int)strtol(val, NULL, 10);
+            else if (o == 'u') fd = (int)strtol(val, NULL, 10);
+            else if (o == 'd') delim = val[0];
+        }
+        i++;
+    }
+    if (a[i]) arr = a[i];
+    if (count == 0) count = -1;      /* bash：-n 0 表示不限制（读全部行） */
+    if (origin < 0) origin = 0;
+    char **vals = strvec_new();
+    int skipped = 0;
+    for (;;) {
+        if (count >= 0 && strvec_len(vals) >= count) break;
+        size_t cap = 128, n = 0; char *buf = xmalloc(cap);
+        int saw = 0; char ch;
+        for (;;) {
+            ssize_t r = read(fd, &ch, 1);
+            if (r < 0) { if (errno == EINTR) continue; break; }
+            if (r == 0) break;
+            saw = 1;
+            if (n + 2 > cap) { cap *= 2; buf = xrealloc(buf, cap); }
+            buf[n++] = ch;
+            if (ch == delim) break;
+        }
+        buf[n] = 0;
+        if (!saw) { free(buf); break; }
+        if (skipped < skip) { skipped++; free(buf); continue; }
+        if (strip && n && buf[n - 1] == delim) buf[--n] = 0;
+        strvec_push(&vals, buf);
+    }
+    int nv = strvec_len(vals);
+    Scope *sc = target_scope(c, arr);
+    if (origin == 0) {
+        if (nv == 0) scope_set_arr(sc, arr, NULL, 0);
+        else scope_set_arr(sc, arr, vals, nv);
+    } else {
+        /* -O origin：从 origin 起覆盖写，原有 [0..origin-1] 及尾部元素保留
+         * （与 bash 实测一致：a=(x y z w); mapfile -t -O 1 a <<< $'p\nq' → x p q w） */
+        if (!scope_arr_exists(sc, arr)) scope_set_arr(sc, arr, NULL, 0);
+        for (int k = 0; k < nv; k++) scope_arr_set_at(sc, arr, origin + k, vals[k]);
+    }
+    strvec_free(vals);
     return 0;
 }
 static int bi_test(Ctx *c, char **a) {
@@ -770,16 +1016,35 @@ static int bi_colon(Ctx *c, char **a) { (void)c; (void)a; return 0; }
  * 因为 APK 里跑的多是「粘过来的一段脚本」，为这个报错没有收益。
  */
 static int bi_local(Ctx *c, char **a) {
-    for (int i = 1; a[i]; i++) {
-        char *eq = strchr(a[i], '=');
-        if (eq) {
-            char save = *eq;
-            *eq = 0;
-            scope_set(&c->scopes[c->fun_depth], a[i], eq + 1, 0);
-            *eq = save;
-        } else {
-            scope_set(&c->scopes[c->fun_depth], a[i], "", 0);
+    int i = 1, optA = 0, opta = 0, mask = 0;
+    /* 支持 local -a arr / local -A map / local -i n / local -x v（与 declare 同套选项） */
+    for (; a[i] && a[i][0] == '-' && a[i][1]; i++) {
+        if (!strcmp(a[i], "--")) { i++; break; }
+        for (const char *q = a[i] + 1; *q; q++) {
+            switch (*q) {
+            case 'A': optA = 1; break;
+            case 'a': opta = 1; break;
+            case 'i': mask |= 4; break;
+            case 'x': mask |= 1; break;
+            case 'r': mask |= 2; break;
+            default: break;
+            }
         }
+    }
+    Scope *cur = &c->scopes[c->fun_depth];
+    for (; a[i]; i++) {
+        char *eq = strchr(a[i], '=');
+        char *name = eq ? xmalloc((size_t)(eq - a[i]) + 1) : xstrdup(a[i]);
+        if (eq) { memcpy(name, a[i], (size_t)(eq - a[i])); name[eq - a[i]] = 0; }
+        if (optA) scope_arr_make_assoc(cur, name);
+        else if (opta && !scope_arr_exists(cur, name)) scope_set_arr(cur, name, NULL, 0);
+        if (mask) scope_set_attr(cur, name, mask, mask);
+        if (eq) {
+            scope_set(cur, name, eq + 1, 0);
+        } else if (!optA && !opta && !scope_get(cur, name)) {
+            scope_set(cur, name, "", 0);
+        }
+        free(name);
     }
     return 0;
 }

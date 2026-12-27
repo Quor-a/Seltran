@@ -1,0 +1,31 @@
+[package]
+name = "seltranbox-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "seltranbox"
+path = "src/main.rs"
+
+[lib]
+name = "seltranbox_runtime"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+hmac = "0.12"
+hex = "0.4"
+base64 = "0.22"
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+regex = "1"
+scraper = "0.29"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "gzip", "brotli", "deflate", "native-tls"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+tungstenite = { version = "0.24", default-features = false, features = ["native-tls", "handshake"] }
+seltran-js = { path = "../seltran-js" }

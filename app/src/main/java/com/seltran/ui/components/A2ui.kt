@@ -1,5 +1,10 @@
 package com.seltran.ui.components
 
+import com.seltran.ui.theme.frost
+import com.seltran.ui.theme.GlassLevel
+
+import com.seltran.ui.theme.GlassDivider
+
 import com.seltran.ui.components.pressableOn
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -78,7 +83,7 @@ private fun Surface_(s: A2uiParser.Surface, id: String, onAction: (String, org.j
         "Button" -> ButtonOf(c, dm, onAction)
         "Image" -> ImageOf(c, dm)
         "Icon" -> IconOf(c, dm)
-        "Divider", "Separator" -> androidx.compose.material3.HorizontalDivider(color = Line2, modifier = Modifier.padding(vertical = 6.dp))
+        "Divider", "Separator" -> GlassDivider(color = Line2, modifier = Modifier.padding(vertical = 6.dp))
         "TextField", "Input" -> TextFieldOf(c, dm)
         "CheckBox", "Checkbox" -> CheckBoxOf(c, dm)
         "Switch", "Toggle" -> SwitchOf(c, dm)
@@ -134,7 +139,7 @@ private fun TextFieldOf(c: org.json.JSONObject, dm: org.json.JSONObject) {
             onValueChange = { text = it; if (path.isNotBlank()) dm.putAtPath(path, it) },
             textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, color = Ink),
             decorationBox = { inner ->
-                Box(Modifier.fillMaxWidth().background(Color(0xFFE4E6E9), RoundedCornerShape(8.dp)).border(0.4.dp, Line2, RoundedCornerShape(8.dp)).padding(10.dp)) {
+                Box(Modifier.fillMaxWidth().frost(GlassLevel.Sunken, 8.dp).border(0.4.dp, Line2, RoundedCornerShape(8.dp)).padding(10.dp)) {
                     if (text.isBlank() && hint.isNotBlank()) Text(hint, fontSize = 12.sp, color = Ink4)
                     inner()
                 }
@@ -150,7 +155,7 @@ private fun CheckBoxOf(c: org.json.JSONObject, dm: org.json.JSONObject) {
     val path = c.optJSONObject("value")?.optString("@path") ?: ""
     var checked by remember(path) { mutableStateOf(if (path.isNotBlank()) dm.optAsBool(path) else c.optBoolean("value", false)) }
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.pressableOn { checked = !checked; if (path.isNotBlank()) dm.putAtPath(path, checked) }) {
-        androidx.compose.material3.Checkbox(checked = checked, onCheckedChange = { checked = it; if (path.isNotBlank()) dm.putAtPath(path, it) })
+        GlassCheckbox(checked = checked, onCheckedChange = { checked = it; if (path.isNotBlank()) dm.putAtPath(path, it) })
         Text(label, fontSize = 14.sp, color = Ink)
     }
 }
@@ -169,7 +174,7 @@ private fun SwitchOf(c: org.json.JSONObject, dm: org.json.JSONObject) {
             .padding(vertical = 2.dp),
     ) {
         Text(label, fontSize = 14.sp, color = Ink, modifier = Modifier.weight(1f))
-        androidx.compose.material3.Switch(checked = on, onCheckedChange = {
+        GlassSwitch(checked = on, onCheckedChange = {
             on = it; if (path.isNotBlank()) dm.putAtPath(path, it)
         })
     }
@@ -192,7 +197,7 @@ private fun SliderOf(c: org.json.JSONObject, dm: org.json.JSONObject) {
             if (label.isNotBlank()) Text(label, fontSize = 12.sp, color = Ink3, modifier = Modifier.weight(1f))
             Text(if (v % 1f == 0f) v.toInt().toString() else String.format("%.1f", v), fontSize = 12.sp, color = Ink3)
         }
-        androidx.compose.material3.Slider(
+        GlassSlider(
             value = v,
             onValueChange = { nv -> v = nv; if (path.isNotBlank()) dm.putAtPath(path, nv) },
             valueRange = min..max,
@@ -258,7 +263,7 @@ private fun TabsOf(s: A2uiParser.Surface, c: org.json.JSONObject, dm: org.json.J
                     fontSize = 13.sp,
                     color = if (i == sel) AccentInk else Ink3,
                     fontWeight = if (i == sel) FontWeight.SemiBold else FontWeight.Normal,
-                    modifier = Modifier.pressableOn { sel = i }.background(if (i == sel) AccentSoft else Color(0xFFF2F3F5), RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.pressableOn { sel = i }.frost(GlassLevel.Standard, 8.dp, base = AccentSoft, baseAlpha = if (i == sel) 0.9f else 0f).padding(horizontal = 12.dp, vertical = 6.dp),
                 )
             }
         }
@@ -278,7 +283,7 @@ private fun ProgressOf(c: org.json.JSONObject, dm: org.json.JSONObject) {
     val v = ((if (path.isNotBlank()) dm.optAsNum(path) else c.optDouble("value", 0.0)) / (c.optDouble("max", 100.0))).toFloat().coerceIn(0f, 1f)
     Column {
         if (c.optString("label").isNotBlank()) Text(c.optString("label"), fontSize = 12.sp, color = Ink3)
-        Box(Modifier.fillMaxWidth().height(6.dp).background(Paper3, RoundedCornerShape(3.dp))) {
+        Box(Modifier.fillMaxWidth().height(6.dp).frost(GlassLevel.Sunken, 3.dp)) {
             Box(Modifier.fillMaxWidth(v).height(6.dp).background(Accent, RoundedCornerShape(3.dp)))
         }
     }
@@ -296,7 +301,7 @@ private fun SelectOf(c: org.json.JSONObject, dm: org.json.JSONObject) {
                 Text(
                     o, fontSize = 12.sp,
                     color = if (i == sel) AccentInk else Ink2,
-                    modifier = Modifier.pressableOn { sel = i }.background(if (i == sel) AccentSoft else Color(0xFFF2F3F5), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 5.dp),
+                    modifier = Modifier.pressableOn { sel = i }.frost(GlassLevel.Standard, 8.dp, base = AccentSoft, baseAlpha = if (i == sel) 0.9f else 0f).padding(horizontal = 10.dp, vertical = 5.dp),
                 )
             }
         }
@@ -413,8 +418,10 @@ private fun ButtonOf(c: org.json.JSONObject, dm: org.json.JSONObject, onAction: 
     val action = c.optJSONObject("action") ?: org.json.JSONObject()
     androidx.compose.material3.Surface(
         shape = RoundedCornerShape(12.dp),
-        color = AccentInk,
-        modifier = Modifier.padding(vertical = 4.dp).pressableOn { onAction(label, action) },
+        color = Color.Transparent,
+        modifier = Modifier.padding(vertical = 4.dp)
+            .frost(GlassLevel.Standard, 12.dp, base = AccentInk, baseAlpha = 0.92f)
+            .pressableOn { onAction(label, action) },
     ) {
         Text(label, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Paper,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp))
@@ -452,7 +459,7 @@ private fun ImageOf(c: org.json.JSONObject, dm: org.json.JSONObject) {
     } else if (failed) {
         Text("图片加载失败", fontSize = 11.sp, color = Ink4)
     } else {
-        Box(Modifier.fillMaxWidth().height(120.dp).background(Paper3, RoundedCornerShape(12.dp)),
+        Box(Modifier.fillMaxWidth().height(120.dp).frost(GlassLevel.Standard, 12.dp),
             contentAlignment = Alignment.Center) { Text("加载中…", fontSize = 11.sp, color = Ink4) }
     }
 }

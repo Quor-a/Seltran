@@ -572,6 +572,18 @@ class ChatViewModel(
         }
     }
 
+    /** 当前生效的灵魂卡：优先当前对话绑定，否则全局激活。与 ChatScreen.currentSoul 同源。 */
+    fun currentActiveSoul(): com.seltran.data.SoulCard? {
+        val id = current?.soulId?.takeIf { it.isNotBlank() } ?: activeSoulId
+        return souls.firstOrNull { it.id == id }
+    }
+
+    /** 只更新当前灵魂卡的人格内核（完整 Soul），其余字段原样保留。 */
+    fun updateCurrentSoulText(text: String) {
+        val card = currentActiveSoul() ?: return
+        saveSoul(card.copy(soul = text, soulUpdatedAt = System.currentTimeMillis()))
+    }
+
     fun deleteSoul(id: String) {
         viewModelScope.launch {
             soulRepo.delete(id)
@@ -1377,6 +1389,28 @@ class ChatViewModel(
 
         internal fun attachHub(vm: ChatViewModel) {
             hubRef = java.lang.ref.WeakReference(vm)
+        }
+
+        /**
+         * 进程级唯一实例（唤醒助手对接对话框用）。
+         *
+         * 主界面与唤醒助手共用同一个引擎实例 → 语音里说的话、AI 的回复直接写进当前对话，
+         * 主对话框打开就能看到同一段记录并接着打字聊，不是两套会话两套历史。
+         * 不挂 Activity 的 ViewModelStore：界面销毁（或被系统回收）时不会把它 clear 掉，
+         * 语音与对话框的关联不会因为 Activity 重建而断开。
+         */
+        @Volatile
+        private var sharedRef: ChatViewModel? = null
+
+        fun shared(context: android.content.Context): ChatViewModel {
+            sharedRef?.let { return it }
+            synchronized(this) {
+                sharedRef?.let { return it }
+                val app = context.applicationContext
+                val vm = ChatViewModel(app, SettingsStore(app), ChatStore(app))
+                sharedRef = vm
+                return vm
+            }
         }
 
         /** 未指定任何人格时的兜底身份（能力基线会另附其后）。 */

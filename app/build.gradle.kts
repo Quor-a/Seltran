@@ -12,8 +12,8 @@ android {
         applicationId = "com.seltran"
         minSdk = 26
         targetSdk = 34
-        versionCode = 86
-        versionName = "1.0.2"
+        versionCode = 87
+        versionName = "1.0.3"
         // 构建指纹：终端/自检里直接可见，杜绝"装的到底是不是新包"的版本错位问题。
         // 优先取构建命令注入的 -PBUILD_COMMIT=<远端HEAD>（发布包必须带，与 GitHub main 一一对应）；
         // 没注入时退回本地 git（开发期）。
@@ -25,13 +25,10 @@ android {
             } catch (_: Exception) { "unknown" }
         val _ts = System.currentTimeMillis()
         buildConfigField("String", "BUILD_STAMP", "\"build-$_ts commit-$_gitShort\"")
-        // 真 PTY（forkpty）：静态 busybox 直接挂在 PTY 上，不需要 proot。
-        externalNativeBuild {
-            cmake {
-                cppFlags += ""
-                arguments += "-DANDROID_STL=none"
-            }
-        }
+        // 真 PTY（forkpty）等 native 库全部由 Rust 工程预编译进 jniLibs：
+        //   libpty.so / libseltran_pty.so ← rust/（scripts/build-rust-native.sh）
+        // 不再走 CMake / externalNativeBuild；abiFilters 仍需保留 —— 它同时过滤
+        // 依赖 AAR 自带的 x86/x86_64/armeabi-v7a .so，否则 APK 白胖 ~2.5MB。
         ndk { abiFilters += "arm64-v8a" }
     }
 
@@ -54,9 +51,6 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-    }
-    externalNativeBuild {
-        cmake { path = file("src/main/cpp/CMakeLists.txt") }
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true; buildConfig = true }
@@ -96,24 +90,10 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.squareup.okhttp3:okhttp-sse:4.12.0")
-    // SeltranBox 脚本匣引擎：Rhino 跑 .sbox 里的 JavaScript，Jsoup 做 CSS/结构化抽取。
-    //
-    // ⚠️ 版本不能随便往回调/往前跳，这里踩过坑（v1.9.73 修）：
-    //   rhino 1.7.14 的 `JavaMembers` 在**类初始化阶段**直接引用
-    //   `javax.lang.model.SourceVersion.latestSupported()`（Java SE 的 java.compiler 模块），
-    //   Android Dex 里根本没有这个类 —— 常量池是直接 Methodref，不是 Class.forName，
-    //   所以连 try/catch 都兜不住，一进 `Context.enter()` 就
-    //   `NoClassDefFoundError: Failed resolution of: Ljavax/lang/model/SourceVersion`，
-    //   紧接着 `JavaMembers` 一起挂。表现就是「连 console.log('hi') 都跑不起来」，
-    //   而报错信息看起来又跟脚本毫无关系。
-    //   实测三个版本（拆 jar 逐类扫描 + JVM 跑真实 prelude）：
-    //     1.7.13 → 无 javax.lang.model，但**模板字符串不插值**（`${x}` 原样输出），ES6 残缺
-    //     1.7.14 → 有 javax.lang.model 直接引用 ❌ Android 必崩
-    //     1.7.15 → 已移除该引用 ✅，且保留模板字符串；唯一的 jdk11 分支只用
-    //              Proxy/Method/InvocationTargetException，Android 全都支持
-    //   所以锁 1.7.15：既修掉根因，又不牺牲 ES6。升级前务必先跑
-    //   `SeltranBoxRuntime.engineProbe()` 自检，别再让 JDK-only API 混进来。
-    implementation("org.mozilla:rhino:1.7.15")
+    // SeltranBox 脚本匣引擎：JS 由自研无 GC Rust 引擎 seltran-js 执行
+    // （rust/crates/seltran-js → scripts/build-rust-native.sh 产出 jniLibs/arm64-v8a/libseltran_js.so，
+    //  JNI 入口 com.seltran.seltranbox.JsEngine；原 org.mozilla:rhino 与工作流 WebView 均已移除）。
+    // Jsoup 仍负责 crawler 的 CSS 选择器与结构化抽取。
     implementation("org.jsoup:jsoup:1.17.2")
     // 无线调试 ADB（TLS 导出密钥）+ 密钥/证书生成 + SAF 工作区
     implementation("org.conscrypt:conscrypt-android:2.5.2")
@@ -140,3 +120,25 @@ android {
         abortOnError = false
     }
 }
+
+// ── Rust 原生库（libpty / libseltran_pty）───────────────────────────────
+// 每次构建前调 scripts/build-rust-native.sh：Cargo 增量编译（Rust 2024 +
+// rustc stable 1.101 + jni 0.22.5 + libc 0.2.192），产物直接落到
+// app/src/main/jniLibs/arm64-v8a/，杜绝旧 .so 混进 APK。
+val buildRustNative by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Build Rust PTY libraries for arm64-v8a"
+    workingDir = rootProject.projectDir
+    val bash = listOf(
+        System.getenv("GIT_BASH"),
+        "C:/Program Files/Git/bin/bash.exe",
+        "C:/Program Files/Git/usr/bin/bash.exe",
+        "/bin/bash",
+        "/usr/bin/bash",
+    ).filterNotNull().firstOrNull { File(it).isFile } ?: "bash"
+    commandLine(bash, "scripts/build-rust-native.sh")
+    outputs.upToDateWhen { false }
+}
+tasks.named("preBuild") { dependsOn(buildRustNative) }
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }
+    .configureEach { dependsOn(buildRustNative) }

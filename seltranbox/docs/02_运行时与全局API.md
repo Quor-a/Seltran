@@ -3,26 +3,26 @@
 ## 1. 一次执行的完整链路
 
 ```
-cli.py run pkg.sbox
-  └─ SeltranBoxHost.run()
+seltranbox run pkg.sbox
+  └─ SeltranBoxHost.run() / Execution.run()            rust/crates/seltranbox-runtime/src/seltranbox.rs
       └─ Execution.prepare()
-          ├─ packer.unpack()                    解包到 runs/<runId>/pkg
+          ├─ packer::unpack()                    解包到 runs/<runId>/pkg
           ├─ validate_manifest()                只校验「JSON 对象 + 入口存在」
           ├─ 补默认 manifest / 全能力授予
           ├─ 写 runs/<runId>/context.json       注入给脚本的上下文
           ├─ 建 runs/<runId>/out/               产物目录（脚本可直接写）
-          └─ registry.write_record()            process.json（ps/stop/logs 用）
-      └─ engines.get_engine("javascript").launch()
-          └─ node __bootstrap__.js
-              └─ prelude.js bootstrap(runDir)
-                  ├─ 读 context.json
-                  ├─ bridge.init(ctx)
-                  ├─ installModuleHook()        任意 require 放行
-                  ├─ installGlobals()           无条件注入全部全局对象
-                  └─ require(mainAbs)           跑你的脚本
+          └─ registry::write_record()           process.json（ps/stop/logs 用）
+      └─ seltran_js::run(Some(PRELUDE), code, mainRel, &mut RuntimeHost, cancelled)
+          ├─ prelude.js 执行 bootstrap
+          │   ├─ __SB._c('ctx.info') 读上下文
+          │   ├─ 注入 console/log/$sb/net/crawler/capture/shell/files/storage/…
+          │   └─ require 包内模块
+          ├─ 执行入口脚本 main.js
+          └─ 落 state.json / 跑 hooks.onError|onStop / 写审计
 ```
 
-执行结束：`state ∈ {EXITED, FAILED, STOPPED, TIMEOUT, DRY_RUN}`，`code` 为退出码，
+执行结束：`state ∈ {EXITED, FAILED, STOPPED, DRY_RUN}`，`code` 为退出码（`$sb.exit(n)` 生效；
+异常为 1，超时为 124 且 `state=FAILED`、审计字段 `timedOut=true`），
 `apiCalls` 为脚本调了多少次宿主 API。
 
 ---
@@ -66,9 +66,9 @@ cli.py run pkg.sbox
 | `storage` | `get` `set` `remove` `keys` | 运行期内 KV（落 `state.json`） |
 | `app` | `openUrl` `launch` `launchPackage` `currentPackage` | Android 上真实拉起 Intent |
 | `device` | `info` | 型号 / SDK / 屏幕 |
-| `require` | `require(relPath)` | 包内任意文件；PC 侧额外放行 Node 内置模块 |
+| `require` | `require(relPath)` | 包内任意文件；PC 侧无 Node 内置模块 |
 
-### 3.2 PC 侧（Node 引擎）额外
+### 3.2 PC 侧（Rust 宿主）额外
 
 | 对象 | 方法 |
 |---|---|
@@ -87,16 +87,20 @@ cli.py run pkg.sbox
 
 ## 4. 桥协议（脚本 ↔ 宿主）
 
-PC 侧同步 RPC：prelude 里每个全局方法最终都调到 `bridge.call(api, args)`。
-需要真实网络/Shell 的操作（`net.*` / `crawler.*` / `capture.*` / `shell.exec`）通过
-`execFileSync(python, netcli.py)` 把 `{op, args, ctx}` 发给宿主，回来一行 JSON：
+PC 侧同步回调：prelude 里每个全局方法最终都调到 `__native.call(name, argsJson)`。
+PC 侧由 `seltran-js` 的 `Host` 实现 `RuntimeHost`（`seltranbox.rs`）处理：
+`ctx.info / log.emit / lifecycle.stop / sleep / module.readText / har.summary / capture.ca / net.download`
+由宿主内建，其余转发 `apis::dispatch(api, args, ctx, state, context, runDir)`；
+`net.*` / `crawler.*` / `capture.*` / `shell.exec` 再走 `netcli::dispatch(op, args, ctx)`。
+返回一行 JSON：
 
 ```json
-{ "ok": true, "result": { … } }
+{ "ok": true, "result": { … }, "elapsedMs": 0 }
 { "ok": false, "error": { "code": "E_NETWORK", "message": "…" } }
 ```
 
-约束：`timeout: 0`（不限时）、`maxBuffer: 512MB`（不截断）。
+prelude 的 `__SB._c` 解包信封：失败返回 `null`，成功返回 `result`。
+无缓冲上限裁剪。
 
 Android 侧同一语义：`__native.call(name, argsJson)` 由 Kotlin `Bridge` 处理，
 返回 JSON 字符串，prelude 里 `JSON.parse` 成对象。
@@ -111,8 +115,8 @@ Android 侧同一语义：`__native.call(name, argsJson)` 由 Kotlin `Bridge` �
 { "hooks": { "onStop": "hooks/onStop.js", "onError": "hooks/onError.js" } }
 ```
 
-- `onStop`：`SIGTERM` / `$sb.stop()` / 正常结束时调用（之后刷盘日志）
-- `onError`：未捕获异常 / promise rejection 时调用，接收 `__seltranPayload = {message, name}`
+- `onStop`：主脚本执行结束后调用（正常结束、`$sb.exit`、脚本异常都会跑；超时强停不跑）
+- `onError`：主脚本未捕获异常时调用，先于 `onStop`；钩子内可读 `__seltranPayload = {message, name}`
 
 ```javascript
 // hooks/onStop.js
@@ -127,9 +131,9 @@ files.write('out/lastRun.txt', new Date().toISOString())
 | 场景 | 行为 |
 |---|---|
 | `limits.timeoutMs = 0`（默认） | **不限时**，跑到脚本自己结束 |
-| 指定 `timeoutMs` / `--timeout` | 到点 `SIGTERM` 进程组 → 2s 后 `SIGKILL` 兜底，`state=TIMEOUT, code=124` |
-| `seltranbox stop <runId>` | `SIGTERM` → 等 `--grace` 秒 → `SIGKILL`，`state=STOPPED` |
-| Android 侧 `timeoutMs > 0` | 单线程池 + `Future.get(timeout)`，超时标 `TIMEOUT` |
+| 指定 `timeoutMs` / `--timeout` | 到点引擎取消执行，`code=124`、`state=FAILED`、`stderr` 含 `[超时]` |
+| `seltranbox stop <runId>` | 进程组 SIGTERM → 等 `--grace` 秒 → SIGKILL，记录 `state=STOPPED` |
+| Android 侧 `timeoutMs > 0` | 引擎取消标记，超时返回错误 |
 
 超时是**工程兜底**（防异常脚本把宿主挂死），不是能力限制。
 
@@ -147,10 +151,10 @@ files.write('out/lastRun.txt', new Date().toISOString())
 │   ├── context.json
 │   ├── state.json              kv / actions / apiCalls / nodes
 │   └── process.json            pid / pgid / state / 时间戳
-├── ai/<sessionId>/             AI 工具会话（scripts / out / ca）
+├── ai-sessions/<sessionId>/     AI 工具会话（out / ca）
 ├── netcli/<ts>-<rand>/         离线 net 命令的工作目录
 ├── schedules.json
-└── ai/<sid>/out/capture.har    HAR 落盘（PC）
+└── ai-sessions/<sid>/out/capture.har    HAR 落盘（PC）
 ```
 
 Android 侧：
@@ -178,8 +182,8 @@ filesDir/seltranbox/
 ```
 
 ```bash
-python cli.py logs <runId> --tail 50
-python cli.py logs <runId> --level WARN
+seltranbox logs <runId> --tail 50
+seltranbox logs <runId> --level WARN
 ```
 
 Android 侧脚本日志进 `stdout`（`run` 返回值里），工具调用结果直接回给模型。
@@ -189,7 +193,7 @@ Android 侧脚本日志进 `stdout`（`run` 返回值里），工具调用结果
 ## 9. 写脚本时最容易踩的三件事
 
 1. **写文件前不用 mkdir**：`runDir/out` 与 `pkg/out` 在 `prepare()` 已建好，
-   `files.write('out/a.txt', …)` 直接可用；Node 原生 `fs` 写 `process.env.SEL_RUN_DIR + '/out/x'` 也行。
-2. **相对路径有两套基准**：`files.*` 相对 **包根**（`pkg/`），无前缀时写操作落 `runs/<runId>/out/`。
+   `files.write('out/a.txt', …)` 直接可用。
+2. **相对路径有两套基准**：`files.*` 相对 **包根**（`pkg/`），无前缀时写操作落 `pkg/` 对应路径。
    绝对路径永远直达。
 3. **`net.http` 默认不超时**：不想等给 `timeoutMs`；`verifySsl:false` 才能过自签证书。

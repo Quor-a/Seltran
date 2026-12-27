@@ -28,7 +28,7 @@ import java.io.File
  *  · 完整抓包：本地代理 + CONNECT 隧道 + 完整 HAR（请求/响应头与正文不脱敏不截断）+ CA
  *  · Shell / 文件读写删列 / 存储
  *
- * 真正的实现在 `com.seltran.seltranbox`（Rhino 引擎 + OkHttp + Jsoup），这里只是薄门面。
+ * 真正的实现在 `com.seltran.seltranbox`（自研无 GC Rust JS 引擎 seltran-js + OkHttp + Jsoup），这里只是薄门面。
  */
 object SeltranBoxTools {
 
@@ -70,10 +70,10 @@ object SeltranBoxTools {
                         "\n" +
                         "【结果判读（重要，别瞎试）】ok=true 才算脚本跑成功。ok=false 时先看 error.where：" +
                         "engine=引擎/依赖故障（改脚本一点用没有，先调 status 看 engineProbe.ok，" +
-                        "它同时给出 phase 与缺的类名）；script=脚本自身报错（按 error.message 与 stdout 里 " +
+                        "它同时给出 phase 与 type/message）；script=脚本自身报错（按 error.message 与 stdout 里 " +
                         "[fatal] [脚本] 那行改）；timeout=超时（调大 timeoutMs 或把步骤拆小）。" +
                         "engineProbe.actual 正常为 \"2:pong:json:6\"（一条表达式同时自证算术、" +
-                        "JavaMembers 反射、JSON 全局三条链路）。\n" +
+                        "JNI 回调、JSON 全局、乘法四条链路）。\n" +
                         "\n" +
                         "【脚本 API 契约｜照这个写，别按平常用 JS 的直觉猜】\n" +
                         "1) 所有 API 返回**包封对象**，不是裸值：net.get(u)={status,body,headers,bytes}；" +
@@ -87,7 +87,7 @@ object SeltranBoxTools {
                         "4) 结果怎么拿：入口脚本**最后一个表达式的值**会回传到 result（exec 与 run 都有）；" +
                         "要落文件就 files.write('x.json', ...)，相对路径写进 out/，run 结束时 out 字段回传全文。" +
                         "两者都没给时返回里会带一句 hint 告诉你缺什么。\n" +
-                        "5) 同一作用域**不能重复 const/let**（Rhino ES6 会报 redeclaration）：换名，或用 var。\n" +
+                        "5) 同一作用域**不能重复 const/let**（会报 redeclaration）：换名，或用 var。\n" +
                         "6) require 只加载包内其它文件，如 require('lib/a.js')；require 入口自身会抛 " +
                         "E_REQUIRE_SELF（旧版是静默把整个脚本重跑一遍，日志和副作用出现两遍）。\n" +
                         "7) pack 的源目录参数是 src（别名 dir/path/source 也认），值是 write 返回的 dir；" +
@@ -395,7 +395,7 @@ object SeltranBoxTools {
     /**
      * 引擎自检结果（缓存 30s）。
      *
-     * 为什么要缓存：`status` 是高频调用（模型经常连着查），而自检要起一次 Rhino 上下文。
+     * 为什么要缓存：`status` 是高频调用（模型经常连着查），而自检要起一次 JS 引擎线程。
      * 正常情况下它只要几十毫秒，但引擎真挂死时要等 6s 超时 —— 缓存让「连续问」只付一次代价，
      * 同时 30s 后又会重新测，不会把一次性的故障当成永久结论。
      */

@@ -1,5 +1,13 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.theme.GlassLevel
+import com.seltran.ui.theme.frost
+import com.seltran.ui.components.tapSurface
+
+import com.seltran.ui.theme.GlassDivider
+import com.seltran.ui.components.GlassTextButton
+import com.seltran.ui.components.GlassTextField
+
 import com.seltran.ui.theme.FrostCard
 import com.seltran.ui.components.pressableOn
 import androidx.compose.animation.AnimatedVisibility
@@ -10,7 +18,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.CircularProgressIndicator
+import com.seltran.ui.components.GlassSpinner
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -114,7 +122,7 @@ fun FunctionalModelScreen(
                             "不单独指定就跟随主模型。",
                         fontSize = 12.sp, color = Ink2, lineHeight = 18.sp,
                     )
-                    HorizontalDivider(Modifier.padding(vertical = 10.dp), color = Line)
+                    GlassDivider(Modifier.padding(vertical = 10.dp), color = Line)
                     Row(
                         Modifier.fillMaxWidth().pressableOn { onOpenModelConfig() },
                         verticalAlignment = Alignment.CenterVertically,
@@ -171,16 +179,14 @@ fun FunctionalModelScreen(
         // ── ③ 底部：全部恢复默认 + 保存提示（对齐 上游）──
         item {
             Spacer(Modifier.height(4.dp))
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = Card,
-                border = BorderStroke(0.4.dp, Line2),
-                onClick = {
-                    repo.resetAll()
-                    bindings = repo.load()
-                    savedHint = true
-                },
+            Box(
+                modifier = Modifier.fillMaxWidth()
+                    .frost(GlassLevel.Standard, 12.dp)
+                    .tapSurface({
+                        repo.resetAll()
+                        bindings = repo.load()
+                        savedHint = true
+                    }, scale = 0.98f, layer = 0.04f)
             ) {
                 Text(
                     "全部恢复为跟随主模型", fontSize = 13.sp, color = Ink2,
@@ -283,10 +289,10 @@ private fun FunctionConfigCard(
                 Spacer(Modifier.height(10.dp))
 
                 // 当前配置行
-                Surface(
-                    modifier = Modifier.fillMaxWidth().pressableOn { expanded = !expanded },
-                    shape = RoundedCornerShape(8.dp),
-                    color = Paper2,
+                Box(
+                    modifier = Modifier.fillMaxWidth()
+                        .frost(GlassLevel.Standard, 8.dp)
+                        .pressableOn { expanded = !expanded },
                 ) {
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 11.dp, vertical = 9.dp),
@@ -316,12 +322,11 @@ private fun FunctionConfigCard(
                             }
                         }
                         // 测试按钮（对齐 上游：真发一次请求，不是只看有没有填）
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = Paper2,
-                            border = BorderStroke(0.4.dp, Line2),
-                            onClick = {
-                                if (testing) return@Surface
+                        Box(
+                            Modifier
+                                .frost(GlassLevel.Standard, 8.dp)
+                                .tapSurface(onClick = {
+                                if (testing) return@tapSurface
                                 testing = true
                                 testResult = null
                                 scope.launch {
@@ -335,14 +340,14 @@ private fun FunctionConfigCard(
                                     )
                                     testing = false
                                 }
-                            },
+                                }, scale = 0.94f, layer = 0.04f)
                         ) {
                             Row(
                                 Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 if (testing) {
-                                    CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = Accent)
+                                    GlassSpinner(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = Accent)
                                     Spacer(Modifier.width(5.dp))
                                 }
                                 Text("测试", fontSize = 11.5.sp, color = Ink2)
@@ -396,7 +401,7 @@ private fun FunctionConfigCard(
                     )
                     if (showCustom) {
                         Spacer(Modifier.height(6.dp))
-                        OutlinedTextField(
+                        GlassTextField(
                             value = cUrl, onValueChange = { cUrl = it },
                             label = { Text("Base URL", fontSize = 11.sp) },
                             singleLine = true,
@@ -404,24 +409,24 @@ private fun FunctionConfigCard(
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Spacer(Modifier.height(6.dp))
-                        OutlinedTextField(
+                        GlassTextField(
                             value = cKey, onValueChange = { cKey = it },
                             label = { Text("API Key", fontSize = 11.sp) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Spacer(Modifier.height(6.dp))
-                        OutlinedTextField(
+                        GlassTextField(
                             value = cModel, onValueChange = { cModel = it },
                             label = { Text("模型名", fontSize = 11.sp) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            TextButton(onClick = {
+                            GlassTextButton(onClick = {
                                 if (cUrl.isBlank() || cKey.isBlank() || cModel.isBlank()) {
                                     testResult = false to "三项都要填"
-                                    return@TextButton
+                                    return@GlassTextButton
                                 }
                                 onSelect(
                                     SeltranFunctionModelBinding(
@@ -439,7 +444,7 @@ private fun FunctionConfigCard(
                 }
             }
 
-            HorizontalDivider(color = Line.copy(alpha = 0.6f))
+            GlassDivider(color = Line.copy(alpha = 0.6f))
         }
     }
 }
@@ -451,12 +456,13 @@ private fun SelectRow(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-        shape = RoundedCornerShape(8.dp),
-        color = if (selected) AccentSoft else Paper2,
-        border = BorderStroke(0.4.dp, if (selected) Accent.copy(alpha = 0.4f) else Line),
-        onClick = onClick,
+    Box(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)
+            .frost(
+                GlassLevel.Standard, 8.dp,
+                base = AccentSoft, baseAlpha = if (selected) 0.9f else 0f,
+            )
+            .tapSurface(onClick, scale = 0.97f, layer = 0.04f),
     ) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),

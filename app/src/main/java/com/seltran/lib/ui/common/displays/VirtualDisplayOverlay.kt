@@ -1,5 +1,7 @@
 package com.seltran.lib.ui.common.displays
 
+import com.seltran.ui.components.GlassIconButton
+
 import android.content.Context
 import android.graphics.PixelFormat
 import android.os.Build
@@ -786,7 +788,7 @@ class VirtualDisplayOverlay private constructor(private val context: Context, pr
                                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
                                         // Minimize (映射到贴边，类似最小化到侧边)
-                                        IconButton(
+                                        GlassIconButton(
                                             onClick = {
                                                 toggleFullScreen()
                                                 snapToEdge()
@@ -800,7 +802,7 @@ class VirtualDisplayOverlay private constructor(private val context: Context, pr
                                             SeltranIcon(imageVector = TI.Minimize, tint = Color.White, size = 18.dp)
                                         }
                                         // Restore (退出全屏)
-                                        IconButton(
+                                        GlassIconButton(
                                             onClick = { toggleFullScreen() },
                                             modifier = Modifier.size(32.dp),
                                             colors = IconButtonDefaults.iconButtonColors(
@@ -811,7 +813,7 @@ class VirtualDisplayOverlay private constructor(private val context: Context, pr
                                             SeltranIcon(imageVector = TI.FullscreenExit, tint = Color.White, size = 18.dp)
                                         }
                                         // Close
-                                        IconButton(
+                                        GlassIconButton(
                                             onClick = { hide(cancelAutomation = true) },
                                             modifier = Modifier.size(32.dp),
                                             colors = IconButtonDefaults.iconButtonColors(
@@ -836,13 +838,13 @@ class VirtualDisplayOverlay private constructor(private val context: Context, pr
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        IconButton(onClick = { snapToEdge() }) {
+                                        GlassIconButton(onClick = { snapToEdge() }) {
                                             SeltranIcon(imageVector = TI.Minimize, size = 32.dp)
                                         }
-                                        IconButton(onClick = { toggleFullScreen() }) {
+                                        GlassIconButton(onClick = { toggleFullScreen() }) {
                                             SeltranIcon(imageVector = TI.Fullscreen, size = 32.dp)
                                         }
-                                        IconButton(onClick = { hide(cancelAutomation = true) }) {
+                                        GlassIconButton(onClick = { hide(cancelAutomation = true) }) {
                                             SeltranIcon(imageVector = TI.Close, size = 32.dp)
                                         }
                                     }
@@ -1031,7 +1033,7 @@ class VirtualDisplayOverlay private constructor(private val context: Context, pr
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
-                                        IconButton(
+                                        GlassIconButton(
                                             onClick = {
                                                 toggleFullScreen()
                                                 snapToEdge()
@@ -1044,7 +1046,7 @@ class VirtualDisplayOverlay private constructor(private val context: Context, pr
                                         ) {
                                             SeltranIcon(imageVector = TI.Minimize, tint = Color.White, size = 18.dp)
                                         }
-                                        IconButton(
+                                        GlassIconButton(
                                             onClick = { toggleFullScreen() },
                                             modifier = Modifier.size(32.dp),
                                             colors = IconButtonDefaults.iconButtonColors(
@@ -1054,7 +1056,7 @@ class VirtualDisplayOverlay private constructor(private val context: Context, pr
                                         ) {
                                             SeltranIcon(imageVector = TI.FullscreenExit, tint = Color.White, size = 18.dp)
                                         }
-                                        IconButton(
+                                        GlassIconButton(
                                             onClick = { hide(cancelAutomation = true) },
                                             modifier = Modifier.size(32.dp),
                                             colors = IconButtonDefaults.iconButtonColors(
@@ -1080,7 +1082,7 @@ class VirtualDisplayOverlay private constructor(private val context: Context, pr
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
-                                        IconButton(
+                                        GlassIconButton(
                                             onClick = { snapToEdge() },
                                             modifier = Modifier.size(32.dp),
                                             colors = IconButtonDefaults.iconButtonColors(
@@ -1090,7 +1092,7 @@ class VirtualDisplayOverlay private constructor(private val context: Context, pr
                                         ) {
                                             SeltranIcon(imageVector = TI.Minimize, tint = Color.White, size = 18.dp)
                                         }
-                                        IconButton(
+                                        GlassIconButton(
                                             onClick = { toggleFullScreen() },
                                             modifier = Modifier.size(32.dp),
                                             colors = IconButtonDefaults.iconButtonColors(
@@ -1100,7 +1102,7 @@ class VirtualDisplayOverlay private constructor(private val context: Context, pr
                                         ) {
                                             SeltranIcon(imageVector = TI.Fullscreen, tint = Color.White, size = 18.dp)
                                         }
-                                        IconButton(
+                                        GlassIconButton(
                                             onClick = { hide(cancelAutomation = true) },
                                             modifier = Modifier.size(32.dp),
                                             colors = IconButtonDefaults.iconButtonColors(
@@ -1124,13 +1126,13 @@ class VirtualDisplayOverlay private constructor(private val context: Context, pr
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        IconButton(onClick = { snapToEdge() }) {
+                                        GlassIconButton(onClick = { snapToEdge() }) {
                                             SeltranIcon(imageVector = TI.Minimize, size = 32.dp)
                                         }
-                                        IconButton(onClick = { toggleFullScreen() }) {
+                                        GlassIconButton(onClick = { toggleFullScreen() }) {
                                             SeltranIcon(imageVector = TI.Fullscreen, size = 32.dp)
                                         }
-                                        IconButton(onClick = { hide(cancelAutomation = true) }) {
+                                        GlassIconButton(onClick = { hide(cancelAutomation = true) }) {
                                             SeltranIcon(imageVector = TI.Close, size = 32.dp)
                                         }
                                     }
@@ -1171,10 +1173,10 @@ class VirtualDisplayOverlay private constructor(private val context: Context, pr
                     SeltranText(text = "$currentStep/$totalSteps", type = SeltranType.title)
                 }
                 // 垂直排列：上面是暂停/继续，下面是退出任务的 X
-                IconButton(onClick = { onTogglePauseResume(!isPaused) }) {
+                GlassIconButton(onClick = { onTogglePauseResume(!isPaused) }) {
                     SeltranIcon(imageVector = if (isPaused) TI.PlayArrow else TI.Pause, tint = MaterialTheme.colorScheme.onSurface, size = 18.dp)
                 }
-                IconButton(onClick = onExit) {
+                GlassIconButton(onClick = onExit) {
                     SeltranIcon(imageVector = TI.Close, tint = MaterialTheme.colorScheme.onSurface, size = 18.dp)
                 }
             }

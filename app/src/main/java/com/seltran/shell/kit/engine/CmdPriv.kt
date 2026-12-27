@@ -255,6 +255,9 @@ object CmdPriv {
      */
     private fun joinArgs(argv: Array<String>): String = argv.joinToString(" ") { t ->
         if (t.isEmpty()) "''"
+        // 裸 && 是逻辑与操作符，交给真 sh 解析，让 `exec id && echo X` 这类复合命令直接可用；
+        // 被引号包住的 `&&`（如 `exec sh -c 'id && echo X'`）是含空格的整 token，仍走下方引号分支。
+        else if (t == "&&") "&&"
         else if (t.any { it.isWhitespace() || it in "'\"$`\\|&;<>()*?[]{}~!#" }) {
             "'" + t.replace("'", "'\\''") + "'"
         } else t

@@ -27,6 +27,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.ShaderBrush
@@ -186,22 +187,7 @@ private fun rememberGrainBrush(): ShaderBrush {
  * 用 drawWithContent 而不是叠一个 Box，既不多建图层，也不会拦截触摸。
  */
 @Composable
-fun Modifier.frostGrain(strength: Float = 1f): Modifier {
-    val brush = rememberGrainBrush()
-    return this.drawWithContent {
-        drawContent()
-        drawRect(brush, alpha = strength)
-        // ── 第二层：同一张砂面**放大 3.1 倍**再叠一遍（半强度）──
-        // 🔴 这是"朦胧"的最后一块拼图。单层贴图的起伏尺度只有几百 px，
-        //    整屏看过去仍然是一块"均匀的灰" —— 均匀就是纸，不均匀才是玻璃。
-        //    放大后叠上去，等于在整块大玻璃上又出现一层"这块厚、那块薄"的起伏，
-        //    尺度到了屏幕的 1/3，眼睛才会觉得"隔着什么东西看"。
-        //    注意颗粒本身是伪随机纹理，放大不会变糊，只是把细节变成了宏观的厚薄。
-        withTransform({ scale(3.1f, 3.1f, center) }) {
-            drawRect(brush, alpha = strength * 0.22f)
-        }
-    }
-}
+fun Modifier.frostGrain(strength: Float = 1f): Modifier = this
 
 /**
  * 页面底：**一块灰磨砂**。
@@ -219,7 +205,7 @@ fun Modifier.frostGrain(strength: Float = 1f): Modifier {
  * 灰还是那个"看到了又感觉看不到"的浅灰。
  * 用 drawBehind 画在最底层，不占布局、不吃触控，所有页面零改动。
  */
-private fun Modifier.ambientLightField(): Modifier = this.drawBehind {
+fun Modifier.ambientLightField(): Modifier = this.drawBehind {
     val w = size.width
     val h = size.height
     // 🔴 2026-12-12：真机截图显示 alpha 0.24 把背景画成粉/土黄大色块，
@@ -227,10 +213,10 @@ private fun Modifier.ambientLightField(): Modifier = this.drawBehind {
     // 现在压到 0.03~0.05 —— 只在浅灰里留一丝几乎读不出的暖意，绝不成斑。
     data class Pole(val fx: Float, val fy: Float, val tint: Color, val alpha: Float)
     val poles = listOf(
-        Pole(0.16f, 0.18f, Color(0xFFD9A05F), 0.045f),  // 暖杏 · 左上
-        Pole(0.86f, 0.24f, Color(0xFF7FC9AC), 0.028f),  // 薄荷 · 右上
-        Pole(0.48f, 0.88f, Color(0xFFC98455), 0.040f),  // 陶土 · 下中
-        Pole(0.90f, 0.80f, Color(0xFFA79BC7), 0.022f),  // 淡薰衣草 · 右下
+        Pole(0.16f, 0.18f, Color(0xFFFFFFFF), 0.030f),  // 中性白 · 左上
+        Pole(0.86f, 0.24f, Color(0xFFFFFFFF), 0.022f),  // 中性白 · 右上
+        Pole(0.48f, 0.88f, Color(0xFFCFCFCF), 0.026f),  // 中性灰 · 下中
+        Pole(0.90f, 0.80f, Color(0xFFC8C8C8), 0.018f),  // 中性灰 · 右下
     )
     poles.forEachIndexed { i, pole ->
         val (fx, fy, tint, alpha) = pole
@@ -259,7 +245,7 @@ private fun Modifier.ambientLightField(): Modifier = this.drawBehind {
  *
  * alpha 全部 ≤0.07：再高一档就会在浅雾灰上糊成白雾，正文对比度下降。
  */
-private fun Modifier.glassSheen(): Modifier = this.drawWithContent {
+fun Modifier.glassSheen(): Modifier = this.drawWithContent {
     drawContent()
     val w = size.width
     val h = size.height
@@ -286,23 +272,136 @@ private fun Modifier.glassSheen(): Modifier = this.drawWithContent {
     // ③ 底缘厚度：下沿磨砂更厚，压一点点暗
     drawRect(
         Brush.verticalGradient(
-            colors = listOf(Color.Transparent, Color(0xFF2A2E33).copy(alpha = 0.045f)),
+            colors = listOf(Color.Transparent, Color(0xFF333333).copy(alpha = 0.045f)),
             startY = h * 0.84f,
             endY = h,
         ),
     )
 }
 
+/**
+ * 液态玻璃背景 —— 整屏就是**一整块干净、通透、有厚度的液态玻璃**。
+ *
+ * 走过的弯路（都否掉了）：
+ *  - 六团彩色 →「太花里胡哨」；
+ *  - 冷白近白光场 →「太白、纯白感、没有液态玻璃感」；
+ *  - 弧形折射带 + 凸透镜泡 + 亮环 →「不是乱七八糟背景，是液态玻璃」。
+ *
+ * 根因：一直把背景当成"画一幅有光影图案的壁纸"。液态玻璃不是图案，
+ * 也不是纯色渐变，而是**一整块玻璃材质本身**——它的识别特征是：
+ *  1. 通透的冷玻璃底色（不接近纯白，能读出玻璃的冷调与厚度）
+ *  2. 单一大尺度受光穹顶 + 单一收暗 → 一整块微微隆起的玻璃曲面
+ *  3. 沿屏幕内缘一圈连续的玻璃切边高光（左上亮、右下收）——
+ *     "这是一整块磨制玻璃"的关键，不是装饰花纹
+ *
+ * 与卡片的 frost 是同一种材质：背景是大尺度的一整块，卡片是浮在其上的小块。
+ * 全程 drawBehind，不占布局、不吃触控；只在尺寸变化时绘制。
+ */
+fun Modifier.liquidWallpaper(): Modifier = this.drawBehind {
+    val w = size.width
+    val h = size.height
+    val diag = kotlin.math.hypot(w, h)
+    val tr = Color.Transparent
+
+    // 白色液态玻璃底：极浅冷白/银白，只留白度层次，不引入彩色（与 AGSL 同源）。
+    // 🔴 2026-12-27（用户「删除空白让他透到对话框内容区」「我要的是透」）：
+    //    输入区虚空透明，透出来的正是这一层。旧版底色从 #F5F5F5 一路压到 #E4E4E4，
+    //    再叠加右下 #C7C7C7 收暗 → 屏幕底部（输入框位置）落到 ~225 灰，比上方
+    //    251 白的消息卡片暗一截，读成「输入框外/内挂着一块灰空白、没透到内容区」。
+    //    把底色整体提到与内容区一致的浅白、收暗大幅减弱，输入框透出的就是一片
+    //    连续浅白，与对话框内容区浑然一体，只剩 composerFrame 那一圈细线勾出边缘。
+    drawRect(
+        Brush.linearGradient(
+            colors = listOf(
+                Color(0xFFFCFCFC),
+                Color(0xFFFAFAFA),
+                Color(0xFFF8F8F8),
+            ),
+            start = Offset(0f, 0f),
+            end = Offset(w * 0.85f, h),
+        ),
+    )
+    // 🔴 2026-12-27（用户「你要改的是通知栏那个白背景不是通知栏下面」）：
+    //    顶缘受光是**整块玻璃自身**的一部分，不是单独给状态栏贴一块白板。
+    //    从 #FCFCFC 全宽连续、向下自然淡入玻璃本体（高度约 16% 屏高，远大于状态栏），
+    //    承托深色系统图标、状态栏与内容区是同一块连续的面，绝无"通知栏白条"接缝。
+    drawRect(
+        Brush.verticalGradient(
+            colors = listOf(
+                Color(0xFFFCFCFC),
+                Color(0xFFFCFCFC).copy(alpha = 0.96f),
+                Color(0xFFFAFAFA).copy(alpha = 0.72f),
+                Color(0xFFF8F8F8).copy(alpha = 0f),
+            ),
+            startY = 0f,
+            endY = h * 0.16f,
+        ),
+    )
+    // 左上受光穹顶（纯白）+ 右下极淡冷灰收暗（与 AGSL bgColor() 同源体积感参数）
+    drawRect(
+        Brush.radialGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.45f),
+                Color.White.copy(alpha = 0.18f),
+                tr,
+            ),
+            center = Offset(w * 0.20f, h * 0.14f),
+            radius = diag * 0.78f,
+            tileMode = TileMode.Clamp,
+        ),
+    )
+    // 右下收暗大幅减弱：旧版 0.28/0.08 的 #C7C7C7 正好压在输入框（屏幕底部）上，
+    //    把输入区透出的浅白又拽回 ~225 灰、造出「空白带」。减弱到几乎不可察，
+    //    保留一丝玻璃厚度感即可，不再让底部发灰、保证输入区透到内容区连续浅白。
+    drawRect(
+        Brush.radialGradient(
+            colors = listOf(
+                Color(0xFFE0E0E0).copy(alpha = 0.09f),
+                Color(0xFFE0E0E0).copy(alpha = 0.03f),
+                tr,
+            ),
+            center = Offset(w * 0.84f, h * 0.90f),
+            radius = diag * 0.72f,
+            tileMode = TileMode.Clamp,
+        ),
+    )
+    // 屏幕内缘一圈玻璃切边亮棱（左上亮、右下收）
+    val rim = 2.dp.toPx()
+    val corner = 28.dp.toPx()
+    val rimW = 2.5.dp.toPx()
+    drawRoundRect(
+        brush = Brush.linearGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.22f),
+                Color.White.copy(alpha = 0.09f),
+                Color(0xFFC7C7C7).copy(alpha = 0.06f),
+            ),
+            start = Offset(0f, 0f),
+            end = Offset(w, h),
+        ),
+        topLeft = Offset(rim, rim),
+        size = Size((w - rim * 2f).coerceAtLeast(0f), (h - rim * 2f).coerceAtLeast(0f)),
+        cornerRadius = CornerRadius(corner),
+        style = Stroke(rimW),
+    )
+}
+
 @Composable
 fun AppBackdrop(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
+    // 液态玻璃底：与所有组件的 AGSL 折射严格同源的同一套背景公式。
+    // 不再叠加 glassSheen 等额外层，保证背景与组件逐像素一致、不分层。
     Box(
         modifier
             .fillMaxSize()
-            .background(Paper)
-            .ambientLightField()
-            .glassSheen()
-            .frostGrain(1f),
-    ) { content() }
+            .liquidWallpaper(),
+    ) {
+        content()
+        // 🔴 2026-12-27（用户「你要改的是通知栏那个白背景不是通知栏下面」）：
+        //    原来这里盖了一块「精确等于 statusTop 高」的独立白板，下沿一结束就跌到下方
+        //    Paper(#ECEDEF) → 读成"贴上去的一条通知栏白背景"。整块删掉，改由
+        //    liquidWallpaper() 自身顶缘那段连续受光高光承托深色系统图标：状态栏不再是
+        //    单独一块，而是与整块玻璃浑然一体、零接缝，一次覆盖全 App 所有页面。
+    }
 }
 
 
@@ -337,109 +436,84 @@ fun Modifier.frost(
     base: Color = Paper2,
     baseAlpha: Float = 0f,
     liquid: Boolean = true,
-): Modifier = this.drawBehind {
-    val r = CornerRadius(radius.toPx(), radius.toPx())
-    val fill = if (baseAlpha > 0f) lerp(level.solid, base, baseAlpha) else level.solid
+): Modifier = this.glassSurface(
+    level = level,
+    radius = radius,
+    base = base,
+    baseAlpha = baseAlpha,
+    liquid = liquid,
+) {
+    // 回退绘制（API<33 / 着色器不可用 / liquid=false）：半透明冷玻璃，与背景同色系。
+    // 圆角夹到短边一半以内（胶囊/圆钮传 999dp）。
+    val rv = radius.toPx().coerceIn(0f, size.minDimension / 2f)
+    val r = CornerRadius(rv, rv)
+    // 本体 = 奶白高遮蔽玻璃（GlassLevel.solid 已是 85~92% 白）
+    val fill = if (baseAlpha > 0f) lerp(level.solid, base, baseAlpha.coerceIn(0f, 1f)) else level.solid
     val raised = level != GlassLevel.Sunken
+    val w = size.width
+    val h = size.height
+    val full = Size(w, h)
 
-    // ── ① 同色焦散底影：让这块玻璃**离开桌面** ────────────────────
-    // 不用 BlurMaskFilter（硬件加速画布上被静默忽略，退化成硬边），
-    // 画 6 圈逐层外扩、逐层变淡的圆角矩形，累积出来就是柔和边缘。
+    // 1) 投影：极柔的冷灰柔影，只给玻璃一点厚度，不抠出白板卡片
     if (level.shadowAlpha > 0f) {
-        val steps = 6
-        val maxOut = 7.dp.toPx()
+        val steps = 4
+        val maxOut = 10.dp.toPx()
         val dy = 2.dp.toPx()
         for (i in steps downTo 1) {
             val out = maxOut * i / steps
             drawRoundRect(
-                // 同色焦散底影（规则 2）：影子里透一抹暖陶土，不用死灰
-                color = Color(0xFF8A6A54).copy(alpha = level.shadowAlpha * 0.46f * (1f - (i - 1) / steps.toFloat())),
-                topLeft = Offset(-out, -out + dy),
-                size = Size(size.width + out * 2f, size.height + out * 2f),
-                cornerRadius = CornerRadius(r.x + out),
+                color = Color(0xFF9A9A9A).copy(alpha = level.shadowAlpha * 0.22f * (1f - (i - 1) / steps.toFloat())),
+                topLeft = Offset(-out * 0.4f, -out * 0.2f + dy),
+                size = Size(w + out * 0.8f, h + out),
+                cornerRadius = CornerRadius(r.x + out * 0.6f),
             )
         }
-        // 紧贴底缘的一圈接触影：让玻璃"坐"在桌上而不是悬着
+    }
+
+    // 2) 玻璃本体：奶白，遮住下层文字，只透出底色的冷暖与明暗
+    drawRoundRect(color = fill, cornerRadius = r, size = full)
+
+    if (liquid) {
+        // 3) 厚度方向：上受光略亮、下缘略沉（整块柔和渐变，不是条纹）
         drawRoundRect(
-            color = Color(0xFF6B4F3C).copy(alpha = level.shadowAlpha * 0.30f),
-            topLeft = Offset(0f, dy * 0.75f),
-            size = Size(size.width, size.height),
+            brush = Brush.verticalGradient(
+                0f to Color.White.copy(alpha = if (raised) 0.16f else 0.08f),
+                0.42f to Color.Transparent,
+                0.80f to Color.Transparent,
+                1f to Color(0xFF888888).copy(alpha = if (raised) 0.045f else 0.03f),
+            ),
+            size = full,
             cornerRadius = r,
         )
-    }
-
-    // ── ② 面本身：实体色 ──────────────────────────────────────────
-    drawRoundRect(color = fill, cornerRadius = r, size = Size(size.width, size.height))
-
-    if (liquid && raised) {
-        val inset = 1.2.dp.toPx()
-        val ir = CornerRadius((r.x - inset).coerceAtLeast(0f))
-        val innerSize = Size(
-            (size.width - inset * 2f).coerceAtLeast(0f),
-            (size.height - inset * 2f).coerceAtLeast(0f),
-        )
-        // ②a 内部折射带：顶部 42% 的白色渐变（透镜上表面受光）
-        drawRoundRect(
-            brush = Brush.verticalGradient(
-                colors = listOf(Color.White.copy(alpha = 0.115f), Color.White.copy(alpha = 0.02f), Color.Transparent),
-                startY = inset,
-                endY = size.height * 0.42f,
-            ),
-            topLeft = Offset(inset, inset),
-            size = innerSize,
-            cornerRadius = ir,
-        )
-        // ②b 底缘回折光：玻璃下沿最厚，会把光折回来一点
-        drawRoundRect(
-            brush = Brush.verticalGradient(
-                colors = listOf(Color.Transparent, Color.White.copy(alpha = 0.055f)),
-                startY = size.height * 0.84f,
-                endY = size.height - inset,
-            ),
-            topLeft = Offset(inset, inset),
-            size = innerSize,
-            cornerRadius = ir,
-        )
-    }
-
-    // ── ②c 顶左 1.5px 镜面亮棱 + 左上角折光弧 ────────────────────
-    if (raised) {
-        val bevelW = 1.5.dp.toPx()
-        drawLine(
-            color = Color.White.copy(alpha = 0.78f),
-            start = Offset(r.x * 0.42f, bevelW / 2f),
-            end = Offset(size.width - r.x * 0.42f, bevelW / 2f),
-            strokeWidth = bevelW,
-        )
-        drawLine(
-            color = Color.White.copy(alpha = 0.46f),
-            start = Offset(bevelW / 2f, r.y * 0.42f),
-            end = Offset(bevelW / 2f, size.height - r.y * 0.42f),
-            strokeWidth = bevelW,
-        )
-        // 左上角 45° 折光：只在圆角半径够大时画，小 tip 上会变成脏点
-        if (r.x > 6.dp.toPx()) {
-            drawLine(
-                color = Color.White.copy(alpha = 0.55f),
-                start = Offset(r.x * 0.16f, r.y * 0.92f),
-                end = Offset(r.x * 0.92f, r.y * 0.16f),
-                strokeWidth = 1.2.dp.toPx(),
+        if (raised) {
+            // 4) 内缘柔光：沿圆角轮廓的一圈极淡受光（左上亮、右下弱），不是硬白线
+            val rimW = 1.dp.toPx()
+            val inset = rimW * 0.5f
+            drawRoundRect(
+                brush = Brush.linearGradient(
+                    0f to Color.White.copy(alpha = 0.20f),
+                    0.30f to Color.White.copy(alpha = 0.04f),
+                    0.62f to Color.White.copy(alpha = 0.01f),
+                    1f to Color.White.copy(alpha = 0.07f),
+                    start = Offset(0f, 0f),
+                    end = Offset(w, h),
+                ),
+                topLeft = Offset(inset, inset),
+                size = Size((w - inset * 2f).coerceAtLeast(0f), (h - inset * 2f).coerceAtLeast(0f)),
+                cornerRadius = CornerRadius((r.x - inset).coerceAtLeast(0f)),
+                style = Stroke(rimW),
             )
         }
     }
 
-    // ── ③ 边缘厚度：4 圈递减的极淡暗色 ────────────────────────────
-    val rim = Color(0xFF2A2E33)
-    for (i in 4 downTo 1) {
-        val w = 1.1.dp.toPx() * i
-        drawRoundRect(
-            color = rim.copy(alpha = 0.030f * (1f - (i - 1) / 4f)),
-            cornerRadius = CornerRadius((r.x - w / 2f).coerceAtLeast(0f)),
-            topLeft = Offset(w / 2f, w / 2f),
-            size = Size((size.width - w).coerceAtLeast(0f), (size.height - w).coerceAtLeast(0f)),
-            style = Stroke(w),
-        )
-    }
+    // 5) 收口：0.5dp 极淡暗边，只给轮廓一点厚度，不是描边装饰
+    drawRoundRect(
+        color = Color(0xFF666666).copy(alpha = 0.035f),
+        topLeft = Offset(0.25f, 0.25f),
+        size = Size((w - 0.5f).coerceAtLeast(0f), (h - 0.5f).coerceAtLeast(0f)),
+        cornerRadius = r,
+        style = Stroke(0.5.dp.toPx()),
+    )
 }
 
 /** 语义别名：新代码写 `liquidGlass` 更清楚，行为与 [frost] 完全一致。 */
@@ -500,21 +574,35 @@ fun FrostCard(
     )
 }
 
-/** 磨砂细线：**暗线**。磨砂面上的分隔像砂轮划痕（凹进去），亮线才有"贴片边缘"的错觉。 */
+/**
+ * 磨砂细线：**暗线**。磨砂面上的分隔像砂轮划痕（凹进去），亮线才有"贴片边缘"的错觉。
+ *
+ * `color` 传入具体颜色时直接用它（兼容旧 `GlassDivider(color = Line)` 调用点）；
+ * 不传则是两端渐隐的暗刻线 —— 两端硬切的一根灰线在圆角玻璃面上会读成表格边框。
+ */
 @Composable
-fun GlassDivider(modifier: Modifier = Modifier, startPadding: Dp = 0.dp) {
+fun GlassDivider(
+    modifier: Modifier = Modifier,
+    startPadding: Dp = 0.dp,
+    color: Color = Color.Unspecified,
+    thickness: Dp = 0.7.dp,
+) {
     Box(
         modifier
             .fillMaxWidth()
             .padding(start = startPadding)
-            .height(0.7.dp)
+            .height(thickness)
             .background(
-                Brush.horizontalGradient(
-                    0f to Color.Transparent,
-                    0.06f to Color(0x33000000),
-                    0.94f to Color(0x33000000),
-                    1f to Color.Transparent,
-                )
+                if (color == Color.Unspecified) {
+                    Brush.horizontalGradient(
+                        0f to Color.Transparent,
+                        0.06f to Color(0x33000000),
+                        0.94f to Color(0x33000000),
+                        1f to Color.Transparent,
+                    )
+                } else {
+                    SolidColor(color)
+                }
             ),
     )
 }
@@ -566,43 +654,127 @@ fun Modifier.glassPress(
 // 对话框 / 弹层：全 App 统一走这里
 // ════════════════════════════════════════════════════════════════
 
+// ════════════════════════════════════════════════════════════════
+// 系统栏统一：白底 + 深色图标（主窗口与所有 Dialog 窗口都走这里）
+// ════════════════════════════════════════════════════════════════
+
+/** 状态栏 / 导航栏统一底色：与 liquidWallpaper 顶缘受光高光同源。 */
+const val BAR_WHITE = 0xFFFCFCFC.toInt()
+
+/** 沿 Context 链找到承载当前 view 的 Activity（Dialog 的 context 是包了一层的 ContextThemeWrapper）。 */
+private fun hostActivityWindow(ctx: android.content.Context?): android.view.Window? {
+    var c = ctx
+    var guard = 0
+    while (c != null && guard++ < 16) {
+        val act = c as? android.app.Activity
+        if (act != null) return runCatching { act.window }.getOrNull()
+        c = (c as? android.content.ContextWrapper)?.baseContext
+    }
+    return null
+}
+
 /**
- * 把**全屏 Dialog 的系统栏**对齐到当前材质。
+ * 把一个窗口的状态栏 / 导航栏统一成「白底 + 深色图标」。
  *
- * 🔴 这是"上面一条黑带"的根因：Dialog 有自己的 window，系统栏颜色走的是
- * `Theme.Material.Dialog` 的默认值（黑），Activity 那边设的透明状态栏对它无效。
- * 于是全屏覆盖层（设置 / 记忆库 / 灵魂卡）一打开，状态栏就变成纯黑，
- * 而内容区是浅雾灰 —— 顶上一条黑、下面一片灰，看起来既脏又像"底下还有个黑底"。
+ * @param barArgb 状态栏/导航栏底色。edge-to-edge 的主窗口传 TRANSPARENT（内容自己铺到系统栏下面）。
+ */
+fun applyLightSystemBars(
+    window: android.view.Window?,
+    barArgb: Int = BAR_WHITE,
+) {
+    if (window == null) return
+    runCatching {
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+        window.setDimAmount(0f)
+        @Suppress("DEPRECATION")
+        window.statusBarColor = barArgb
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = barArgb
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            @Suppress("DEPRECATION")
+            window.isStatusBarContrastEnforced = false
+            @Suppress("DEPRECATION")
+            window.isNavigationBarContrastEnforced = false
+        }
+        // 旧通道兜底：部分 ROM 只认 decorView 上这套 flag（只做 or，不动已有 flag）
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = window.decorView.systemUiVisibility or
+            android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
+            android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        // 新通道最后下发：API 30+ 上 setSystemUiVisibility 会反向同步 appearance
+        androidx.core.view.WindowCompat
+            .getInsetsController(window, window.decorView)
+            .apply {
+                isAppearanceLightStatusBars = true
+                isAppearanceLightNavigationBars = true
+            }
+    }
+}
+
+/** 在给定 view 自身及其 parent 链上找 Compose Dialog 的 window。 */
+private fun findDialogWindow(view: android.view.View): android.view.Window? {
+    val self = view as? DialogWindowProvider
+    if (self != null) return self.window
+    var p: android.view.ViewParent? = view.parent
+    var guard = 0
+    while (p != null && guard++ < 24) {
+        val provider = p as? DialogWindowProvider
+        if (provider != null) return provider.window
+        p = p.parent
+    }
+    return null
+}
+
+/**
+ * 把**独立 Dialog 窗口（除主聊天界面/侧边栏以外的所有界面）**的通知栏**背景**统一成白色。
  *
- * 处理：window 背景透明、状态栏/导航栏取当前页面色、系统图标转深色。
- * 调用点在每个全屏 `Dialog` 的内容最外层（只能在那里拿到真实的 window）。
+ * 🔴 2026-12-27（用户「通知栏图标不是 app 能改的，是通知栏背景」）：
+ *    只管背景，不碰系统图标（图标由系统绘制，不下发任何 isAppearanceLightStatusBars /
+ *    systemUiVisibility 标志）。要做的只有三件事：
+ *    ① `statusBarColor` / `navigationBarColor` 设为不透明白 `BAR_WHITE`，让通知栏那块
+ *       背景本身就是白的（不再透出底层、也不依赖 edge-to-edge 透出主窗口顶缘）；
+ *    ② `clearFlags(FLAG_DIM_BEHIND)` + `setDimAmount(0f)`：Compose `DialogWrapper` 继承
+ *       `ComponentDialog` 自带 dim 遮罩，会把白色状态栏压暗成 #656565，必须连 flag 一起清；
+ *    ③ `isStatusBarContrastEnforced=false`：关掉系统在白底上自动垫的 #ECEDEF 对比度灰底板。
+ *    主窗口（对话框 + 侧边栏）没有 dim flag、走 MainActivity 那套，保持不变。
+ *    调用点在每个独立 `Dialog` 的内容最外层。
  */
 @Composable
 fun DialogWindowTheme(
-    barColor: Color = Paper,
-    lightIcons: Boolean = true,
+    barColor: Color = Color.Transparent,
+    @Suppress("UNUSED_PARAMETER") lightIcons: Boolean = true,
 ) {
     val view = androidx.compose.ui.platform.LocalView.current
     val argb = barColor.toArgb()
-    SideEffect {
+    fun tuneDialogWindow(window: android.view.Window) {
         runCatching {
-            val window = (view.parent as? DialogWindowProvider)?.window
-                ?: (view.parent?.parent as? DialogWindowProvider)?.window
-                ?: return@runCatching
             window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(argb))
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            window.setDimAmount(0f)
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+            // 通知栏背景 = 不透明白，与 liquidWallpaper 顶缘同源
             @Suppress("DEPRECATION")
-            window.statusBarColor = barColor.copy(alpha = 0f).toArgb()
+            window.statusBarColor = BAR_WHITE
             @Suppress("DEPRECATION")
-            window.navigationBarColor = barColor.copy(alpha = 0f).toArgb()
+            window.navigationBarColor = BAR_WHITE
             if (android.os.Build.VERSION.SDK_INT >= 29) {
+                @Suppress("DEPRECATION")
+                window.isStatusBarContrastEnforced = false
                 @Suppress("DEPRECATION")
                 window.isNavigationBarContrastEnforced = false
             }
-            androidx.core.view.WindowInsetsControllerCompat(window, window.decorView).apply {
-                isAppearanceLightStatusBars = lightIcons
-                isAppearanceLightNavigationBars = lightIcons
-            }
         }
+    }
+    SideEffect {
+        findDialogWindow(view)?.let { tuneDialogWindow(it) }
+    }
+    // Dialog 显示过程中框架会再改一次窗口 flag，组合完成后补两遍确保落到最终态
+    LaunchedEffect(Unit) {
+        val dialogWindow = findDialogWindow(view) ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(16)
+        tuneDialogWindow(dialogWindow)
+        kotlinx.coroutines.delay(80)
+        tuneDialogWindow(dialogWindow)
     }
 }
 
@@ -628,16 +800,27 @@ fun GlassAlertDialog(
     widthMax: Dp = 400.dp,
 ) {
     var shown by remember { mutableStateOf(false) }
+    // 退场也要有动画：旧版点"取消/确定"后对话框是"啪"地消失。
+    // 这里先把内容缩回并淡出（160ms），动画走完才真正 onDismissRequest 让调用方摘掉弹窗。
+    var closing by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { shown = true }
     val p by animateFloatAsState(
-        targetValue = if (shown) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
+        targetValue = if (shown && !closing) 1f else 0f,
+        animationSpec = if (closing) Motion.leave else Motion.riseIn,
         label = "glassDialog",
     )
+    LaunchedEffect(closing) {
+        if (closing) {
+            kotlinx.coroutines.delay(180)
+            onDismissRequest()
+        }
+    }
     Dialog(
-        onDismissRequest = onDismissRequest,
+        onDismissRequest = { if (!closing) closing = true },
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        // 对话框 window 背景透明：小弹窗也透出下层页面（液态玻璃）
+        DialogWindowTheme(barColor = Color.Transparent)
         Box(
             Modifier.fillMaxSize().imePadding().padding(horizontal = 24.dp),
             contentAlignment = Alignment.Center,
@@ -649,9 +832,11 @@ fun GlassAlertDialog(
                     .widthIn(max = widthMax)
                     .graphicsLayer {
                         alpha = p
-                        scaleX = 0.94f + 0.06f * p
-                        scaleY = 0.94f + 0.06f * p
-                        translationY = (1f - p) * 40f
+                        // 进场从 0.94 弹到 1（[Motion.riseIn] 略过冲）；退场缩到 0.97 收走
+                        val s = if (closing) 1f - 0.03f * (1f - p) else 0.94f + 0.06f * p
+                        scaleX = s
+                        scaleY = s
+                        translationY = if (closing) 0f else (1f - p) * 40f
                     }
                     .clip(RoundedCornerShape(12.dp))
                     .frost(GlassLevel.Raised, 12.dp, baseAlpha = 0.08f)
@@ -740,15 +925,27 @@ fun GlassSheet(
         // 都不会再撞边。
         dragHandle = {},
     ) {
-        val topShape = RoundedCornerShape(topStart = Radius.sheet, topEnd = Radius.sheet)
-        Column(
+        // 2026-12-27：底部弹层改成**悬浮圆角玻璃**——左右各留 12dp、底部留 10dp、
+        // 大屏上限 520dp 居中、四角同半径 24dp。旧版贴满屏宽，3 行内容也铺成一整块横板，
+        // 真机截图被否「界面太宽」。内容高度由调用方控制（不要再写 fillMaxHeight(0.88f)）。
+        val sheetShape = RoundedCornerShape(Radius.sheet)
+        Box(
             Modifier
                 .fillMaxWidth()
-                .clip(topShape)
-                .frost(GlassLevel.Raised, Radius.sheet, baseAlpha = 0.10f)
+                .padding(horizontal = 12.dp)
+                .padding(bottom = 10.dp),
+            contentAlignment = Alignment.BottomCenter,
+        ) {
+        Column(
+            Modifier
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+                .clip(sheetShape)
+                .frost(GlassLevel.Raised, Radius.sheet)
                 .frostGrain(0.85f),
         ) {
-            // 拖拽把手：画在玻璃里，颜色降到 38%（旧 55% 像一道划痕）
+            // 拖拽把手：画在玻璃里，上亮下暗的细条 —— 像玻璃上磨出的一道凹槽，
+            // 而不是一条平涂的灰线（旧 38% 平涂在浅灰上像一道划痕）
             Box(
                 Modifier.fillMaxWidth().padding(top = 9.dp, bottom = 1.dp),
                 contentAlignment = Alignment.Center,
@@ -758,13 +955,18 @@ fun GlassSheet(
                         .width(34.dp)
                         .height(3.5.dp)
                         .clip(CircleShape)
-                        .background(Ink4.copy(alpha = 0.38f))
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Ink4.copy(alpha = 0.46f), Ink4.copy(alpha = 0.26f)),
+                            ),
+                        ),
                 )
             }
             Column(
                 Modifier.fillMaxWidth().padding(top = 14.dp),
                 content = content,
             )
+        }
         }
     }
 }

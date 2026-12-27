@@ -1,5 +1,8 @@
 package com.seltran.browser
 
+import com.seltran.ui.theme.GlassLevel
+import com.seltran.ui.theme.frost
+
 import android.view.ViewGroup
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -309,9 +312,8 @@ private fun MiniShell(
                 with(density) { cur.width.toDp() },
                 with(density) { cur.height.toDp() },
             )
-            .shadow(14.dp, shape)
             .clip(shape)
-            .background(Paper2)
+            .frost(GlassLevel.Raised, 14.dp)
             .border(0.5.dp, Line, shape),
     ) {
         // ── 标题条 ──
@@ -319,7 +321,7 @@ private fun MiniShell(
             Modifier
                 .fillMaxWidth()
                 .height(with(density) { titleH.toDp() })
-                .background(Paper3)
+                .frost(GlassLevel.Standard, 14.dp)
                 .pointerInput(Unit) {
                     detectDragGestures(
                         onDragStart = { BrowserHub.dragging = true },
@@ -391,7 +393,7 @@ private fun MiniShell(
             Modifier
                 .fillMaxWidth()
                 .height(with(density) { barH.toDp() })
-                .background(Paper3)
+                .frost(GlassLevel.Standard, 14.dp)
                 .padding(start = 3.dp, end = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -490,9 +492,8 @@ private fun BubbleBall(
         Modifier
             .offset { IntOffset((x - r).roundToInt(), (y - r).roundToInt()) }
             .size(with(density) { (r * 2).toDp() })
-            .shadow(12.dp, CircleShape)
             .clip(CircleShape)
-            .background(Paper3)
+            .frost(GlassLevel.Raised, 999.dp)
             .border(0.5.dp, Line, CircleShape)
             .pointerInput(Unit) {
                 detectTapGestures(onTap = { onOpen() })

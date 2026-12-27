@@ -9,7 +9,15 @@ package com.seltran.ui.screens
  * 视觉为Seltran原创暖纸×墨×陶土橙。
  */
 
+import com.seltran.ui.theme.GlassLevel
+import com.seltran.ui.theme.frost
+
+import com.seltran.ui.components.GlassIconButton
+import com.seltran.ui.components.GlassTextButton
+import com.seltran.ui.components.GlassTextField
+
 import com.seltran.ui.components.pressableOn
+import com.seltran.ui.components.pressable
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -63,6 +71,7 @@ import com.seltran.ui.theme.Paper3
 import com.seltran.ui.theme.frostGrain
 import kotlinx.coroutines.launch
 import com.seltran.ui.theme.GlassAlertDialog
+import com.seltran.ui.theme.liquidWallpaper
 
 /* ==================== 记忆库（全屏） ==================== */
 
@@ -104,7 +113,7 @@ fun MemoryDialog(
         //    用户看到的就是"很多东西都是透明"。磨砂感来自颗粒，不来自"看得见后面"。
         com.seltran.ui.theme.DialogWindowTheme()
         Surface(
-            Modifier.fillMaxSize().background(Paper).frostGrain(1f),
+            Modifier.fillMaxSize().liquidWallpaper(),
             color = Color.Transparent,
         ) {
             Column(Modifier.fillMaxSize()) {
@@ -115,15 +124,15 @@ fun MemoryDialog(
                             Text("记忆库", fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, fontSize = 22.sp)
                         }
                     },
-                    navigationIcon = { IconButton(onClick = onDismiss) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", tint = Ink2) } },
+                    navigationIcon = { GlassIconButton(onClick = onDismiss) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", tint = Ink2) } },
                     actions = {
-                        IconButton(onClick = { exportLauncher.launch("seltran_memory_export.json") }) { Icon(Icons.Rounded.FileDownload, "导出", tint = Ink2) }
-                        IconButton(onClick = { importLauncher.launch(arrayOf("application/json", "text/plain")) }) { Icon(Icons.Rounded.FileUpload, "导入", tint = Ink2) }
-                        IconButton(onClick = { showAdd = true }) { Icon(Icons.Rounded.Add, "新增", tint = Ink2) }
+                        GlassIconButton(onClick = { exportLauncher.launch("seltran_memory_export.json") }) { Icon(Icons.Rounded.FileDownload, "导出", tint = Ink2) }
+                        GlassIconButton(onClick = { importLauncher.launch(arrayOf("application/json", "text/plain")) }) { Icon(Icons.Rounded.FileUpload, "导入", tint = Ink2) }
+                        GlassIconButton(onClick = { showAdd = true }) { Icon(Icons.Rounded.Add, "新增", tint = Ink2) }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
                 )
-                OutlinedTextField(
+                GlassTextField(
                     query, { query = it },
                     placeholder = { Text("搜索记忆", fontSize = 13.sp, color = Ink4) },
                     leadingIcon = { Icon(Icons.Rounded.Search, null, Modifier.size(18.dp), tint = Ink4) },
@@ -158,7 +167,7 @@ fun MemoryDialog(
                                     }
                                     if (meta.isNotEmpty()) Text(meta.joinToString(" · "), fontSize = 11.sp, color = Ink4)
                                 }
-                                IconButton(onClick = { scope.launch { repo.delete(e.id) }; reload() }) {
+                                GlassIconButton(onClick = { scope.launch { repo.delete(e.id) }; reload() }) {
                                     Icon(Icons.Rounded.Delete, "删除", tint = Accent)
                                 }
                             }
@@ -205,7 +214,7 @@ fun MemoryEditDialog(
             Column {
                 listOf("标题（可选）" to title, "内容" to content, "分组（可选）" to group, "标签（逗号分隔）" to tags).forEach { (label, value) ->
                     Text(label, fontSize = 12.sp, color = Ink4, modifier = Modifier.padding(top = 8.dp, bottom = 3.dp))
-                    OutlinedTextField(
+                    GlassTextField(
                         value = value,
                         onValueChange = {
                             when (label) {
@@ -223,7 +232,7 @@ fun MemoryEditDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = {
+            GlassTextButton(onClick = {
                 if (content.isNotBlank()) {
                     onConfirm(initial.copy(
                         title = title.trim(), content = content.trim(), group = group.trim(),
@@ -233,7 +242,7 @@ fun MemoryEditDialog(
                 }
             }) { Text("保存", color = Accent) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = Ink2) } },
+        dismissButton = { GlassTextButton(onClick = onDismiss) { Text("取消", color = Ink2) } },
     )
 }
 
@@ -268,7 +277,7 @@ fun TagManageScreen(
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         com.seltran.ui.theme.DialogWindowTheme()
         Surface(
-            Modifier.fillMaxSize().background(Paper).frostGrain(1f),
+            Modifier.fillMaxSize().liquidWallpaper(),
             color = Color.Transparent,
         ) {
             Column(Modifier.fillMaxSize()) {
@@ -279,9 +288,9 @@ fun TagManageScreen(
                             Text("标签管理", fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, fontSize = 22.sp)
                         }
                     },
-                    navigationIcon = { IconButton(onClick = onDismiss) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", tint = Ink2) } },
+                    navigationIcon = { GlassIconButton(onClick = onDismiss) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", tint = Ink2) } },
                     actions = {
-                        IconButton(onClick = { showCreate = true }) { Icon(Icons.Rounded.Add, "新建标签", tint = Accent) }
+                        GlassIconButton(onClick = { showCreate = true }) { Icon(Icons.Rounded.Add, "新建标签", tint = Accent) }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
                 )
@@ -354,23 +363,20 @@ private fun TagManageCard(
     onDelete: () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    Card(
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = Paper3),
-        modifier = Modifier.fillMaxWidth(),
+    Column(
+        modifier = Modifier.fillMaxWidth().frost(GlassLevel.Standard, 12.dp),
     ) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                AssistChip(
-                    onClick = { expanded = !expanded },
-                    label = { Text(tag.name, fontSize = 13.sp, color = Ink) },
-                    shape = RoundedCornerShape(8.dp),
-                    colors = AssistChipDefaults.assistChipColors(containerColor = AccentSoft),
-                    trailingIcon = {
-                        Text(if (expanded) "收起" else "编辑", fontSize = 10.5.sp, color = Ink3,
-                            modifier = Modifier.padding(end = 4.dp))
-                    },
-                )
+                Row(
+                    Modifier.frost(GlassLevel.Standard, 8.dp, base = AccentSoft, baseAlpha = 0.9f)
+                        .pressable({ expanded = !expanded }, scale = 0.95f)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(tag.name, fontSize = 13.sp, color = Ink)
+                    Text(if (expanded) " 收起" else " 编辑", fontSize = 10.5.sp, color = Ink3)
+                }
                 if (tag.description.isNotBlank()) {
                     Text(
                         tag.description, fontSize = 11.sp, color = Ink4,
@@ -380,7 +386,7 @@ private fun TagManageCard(
                 } else {
                     Spacer(Modifier.weight(1f))
                 }
-                IconButton(onClick = { onToggleSelect(tag.name) }, modifier = Modifier.size(32.dp)) {
+                GlassIconButton(onClick = { onToggleSelect(tag.name) }, modifier = Modifier.size(32.dp)) {
                     Icon(
                         if (selected) Icons.Rounded.Check else Icons.Rounded.Add,
                         if (selected) "已加入当前灵魂卡" else "加入当前灵魂卡",
@@ -388,7 +394,7 @@ private fun TagManageCard(
                         tint = if (selected) Accent else Ink3,
                     )
                 }
-                IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
+                GlassIconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
                     Icon(Icons.Rounded.Delete, "删除", Modifier.size(18.dp), tint = Err)
                 }
             }
@@ -418,7 +424,7 @@ private fun TagEditFields(tag: SoulTag, onSave: (SoulTag) -> Unit) {
         SoulTagField("JSON 配置（进提示词，高级用法）", json, { json = it },
             "如：{\"tone\":\"playful\"}  留空即可", minLines = 2)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(
+            GlassTextButton(
                 onClick = {
                     val n = name.trim()
                     if (n.isNotEmpty()) onSave(SoulTag(n, desc.trim(), hint.trim(), json.trim()))
@@ -439,7 +445,7 @@ private fun TagEditDialog(
     val base = initial ?: SoulTag("")
     Dialog(onDismissRequest = onDismiss) {
         Surface(shape = RoundedCornerShape(24.dp), color = Color.Transparent) {
-            Box(Modifier.background(Paper).frostGrain(1f)) {
+            Box(Modifier.frost(GlassLevel.Raised, 24.dp).frostGrain(0.85f)) {
                 Column(
                     Modifier.widthIn(max = 420.dp).heightIn(max = 560.dp)
                         .verticalScroll(rememberScrollState()).padding(20.dp),
@@ -447,7 +453,7 @@ private fun TagEditDialog(
                     Text(if (initial == null) "新建标签" else "编辑标签", fontFamily = FontFamily.Serif,
                         fontWeight = FontWeight.SemiBold, fontSize = 18.sp, color = Ink)
                     TagEditFields(tag = base, onSave = onSave)
-                    TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) {
+                    GlassTextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) {
                         Text("取消", color = Ink2)
                     }
                 }
@@ -468,7 +474,7 @@ private fun SoulTagField(
 ) {
     Column(Modifier.fillMaxWidth()) {
         Text(label, fontSize = 11.sp, color = Ink4, modifier = Modifier.padding(bottom = 3.dp))
-        OutlinedTextField(
+        GlassTextField(
             value = value,
             onValueChange = onValue,
             placeholder = { Text(placeholder, fontSize = 12.5.sp, color = Ink4) },

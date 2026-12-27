@@ -1,0 +1,17 @@
+[package]
+name = "seltran-pty"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "seltran_pty"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni.workspace = true
+libc.workspace = true
+
+[dev-dependencies]
+libc.workspace = true

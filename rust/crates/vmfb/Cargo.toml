@@ -1,0 +1,15 @@
+[package]
+name = "vmfb"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "vmfb"
+path = "src/main.rs"
+
+[dependencies]
+# 纯 Rust 后端（miniz_oxide），无 C、无 GC
+flate2 = "1.1.11"
+libc.workspace = true

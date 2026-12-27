@@ -24,16 +24,27 @@ class KeepAliveService : Service() {
         const val CH_ALERT_ID = "seltran_alert"
         private const val NOTIF_ID = 1001
         private var wakeLock: PowerManager.WakeLock? = null
-        private var running = false
+
+        /** 服务是否在运行（唤醒守护用它判断要不要补拉）。 */
+        @Volatile
+        var isRunning = false
+            private set
+        @Volatile
+        private var wantStop = false
 
         fun start(ctx: Context) {
-            if (running) return
-            running = true
-            ctx.startForegroundService(Intent(ctx, KeepAliveService::class.java))
+            if (isRunning) return
+            wantStop = false
+            runCatching {
+                val app = ctx.applicationContext
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) app.startForegroundService(Intent(app, KeepAliveService::class.java))
+                else app.startService(Intent(app, KeepAliveService::class.java))
+            }
         }
 
         fun stop(ctx: Context) {
-            running = false
+            wantStop = true
+            isRunning = false
             ctx.stopService(Intent(ctx, KeepAliveService::class.java))
         }
 
@@ -78,7 +89,8 @@ class KeepAliveService : Service() {
             .setSmallIcon(applicationInfo.icon)
             .setOngoing(true)
             .build()
-        startForeground(NOTIF_ID, n)
+        runCatching { startForeground(NOTIF_ID, n) }
+        isRunning = true
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "seltran:keepalive").apply {
             setReferenceCounted(false)
@@ -86,11 +98,33 @@ class KeepAliveService : Service() {
         }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        isRunning = true
+        return START_STICKY
+    }
+
+    /** 用户从最近任务划掉 Seltran：安排一次延迟重启，退出软件后仍保持后台常驻。 */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (!wantStop) {
+            runCatching { com.seltran.wake.WakeRestartReceiver.schedule(applicationContext, 1200L) }
+            runCatching {
+                if (com.seltran.wake.WakePrefs.enabled(applicationContext) &&
+                    com.seltran.wake.WakePrefs.guardEnabled(applicationContext)
+                ) {
+                    com.seltran.wake.WakeGuardService.start(applicationContext)
+                }
+            }
+        }
+        super.onTaskRemoved(rootIntent)
+    }
 
     override fun onDestroy() {
-        running = false
+        isRunning = false
         wakeLock?.release(); wakeLock = null
+        // 不是用户主动关的（被系统回收/划掉）：安排重启
+        if (!wantStop) {
+            runCatching { com.seltran.wake.WakeRestartReceiver.schedule(applicationContext, 1500L) }
+        }
         super.onDestroy()
     }
 

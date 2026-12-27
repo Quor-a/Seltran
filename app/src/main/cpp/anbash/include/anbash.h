@@ -55,6 +55,7 @@ void   scope_arr_make_assoc(Scope *s, const char *name);
 void   scope_map_set(Scope *s, const char *name, const char *key, const char *val);
 const char *scope_map_get(Scope *s, const char *name, const char *key);
 void   scope_map_unset(Scope *s, const char *name, const char *key);
+void   scope_map_clear(Scope *s, const char *name);   /* 清空关联数组但保留 -A 属性 */
 char **scope_map_keys(Scope *s, const char *name, int *n);   /* 调用方 strvec_free */
 int    scope_arr_is_assoc(Scope *s, const char *name);
 int    scope_arr_exists(Scope *s, const char *name);   /* 变量存在且是索引/关联数组 */
@@ -64,6 +65,8 @@ int    scope_set_attr(Scope *s, const char *name, int flags, int mask);
 int    scope_get_attr(Scope *s, const char *name);
 /* 打印作用域内所有变量（declare -p），out 为 FILE*（anbash.h 已含 stdio） */
 void   scope_dump(Scope *s, FILE *out);
+/* 打印单个变量（declare -p NAME），带 -A/-a/-x/-i/-r 属性与数组内容 */
+void   scope_dump_var(Scope *s, const char *name, FILE *out);
 
 /* 全局执行上下文 */
 typedef struct {
@@ -73,10 +76,12 @@ typedef struct {
     pid_t    shell_pid;
     int      interactive;
     int      exit_requested;
-    /* 第 15 轮：set -e / -u 与「条件上下文」豁免。
+    /* 第 27 轮：set -e / -u 与「条件上下文」豁免。
      * in_cond > 0 时（if / while / until 的条件）不触发 errexit，
      * 与 bash 一致；N_ANDOR 的子节点不经过 N_LIST 循环，天然豁免。 */
     int      opt_errexit, opt_nounset, opt_xtrace, in_cond, nounset_hit;
+    int      opt_pipefail;   /* set -o pipefail：管道取最右非 0 状态 */
+    int      arith_err;      /* 最近一次 eval_arith 的错误：0 无 / 2 除以零 */
     /* 第 16 轮：trap。索引 0 = EXIT，其余按 signo。
      * 信号处理函数**只置 pending_sig**；真正的 trap 命令在 N_LIST 的安全点执行 ——
      * 在信号上下文里跑 run_source 会踩到不可重入的 malloc / stdio。 */
@@ -177,10 +182,14 @@ struct Node {
     Node   **children;      /* 依 kind 而定 */
     int      nchild, ccap;
     int      background;    /* N_LIST/N_ANDOR/N_PIPE/N_CMD */
-    int      arrassign;     /* N_ASSIGN：name=(a b c) 的数组赋值形态 */
-    int      op;            /* N_ANDOR: 0 && 1 || ; N_WHILE: 0 while 1 until */
+    int      arrassign;     /* N_ASSIGN：name=(a b c) 的数组赋值形态；op=1 表示 += 追加 */
+    int      op;            /* N_ANDOR: 0 && 1 || ; N_WHILE: 0 while 1 until ; N_ASSIGN arrassign: 1 append */
     char    *name;          /* N_FUNC / N_FOR 变量 / N_CASE 主语（已展开模板） */
     Words    patterns;      /* N_CASE 每个 clause 的模式，与 children 一一对应 */
+    /* N_CMD 里的声明类复合数组赋值：declare -A m=(...) / local a=(...) */
+    char    *arr_name;      /* 数组变量名；NULL = 本命令没有 */
+    Words    arr_words;     /* 括号内元素（执行期展开） */
+    int      arr_append;    /* 1 = NAME+=(...) 追加 */
 };
 
 Node  *parse_source(const char *src);   /* 完整脚本/一行，返回 N_LIST */

@@ -406,7 +406,7 @@ class KaleidoRuntime private constructor(
 
     // ---------------- 供 AI 使用的工具描述 ----------------
 
-    /** 生成 OpenAI/Anthropic 兼容的 function schema，直接喂给模型。 */
+    /** 生成 OpenAI 兼容的 function schema，直接喂给模型。 */
     fun toolSchemas(limit: Int = 128): List<Map<String, Any?>> =
         registry.allEnabled().flatMap { rec ->
             rec.manifest.units.map { u ->

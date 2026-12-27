@@ -214,8 +214,8 @@ object SttRecorder {
         return rec
     }
 
-    /** 把 PCM 16bit little-endian 裸流写成标准 WAV 文件。 */
-    private fun writeWav(pcm: ByteArray, out: File) {
+    /** 把 PCM 16bit little-endian 裸流写成标准 WAV 文件（16k / 单声道 / 16bit，与录音侧一致）。 */
+    fun writeWav(pcm: ByteArray, out: File) {
         val totalLen = pcm.size + 36
         FileOutputStream(out).use { os ->
             os.write("RIFF".toByteArray())

@@ -1,5 +1,8 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.theme.frost
+import com.seltran.ui.theme.GlassLevel
+
 import com.seltran.ui.components.pressableOn
 import android.content.Context
 import androidx.compose.animation.AnimatedContent
@@ -72,7 +75,7 @@ import java.util.concurrent.TimeUnit
  * 它有三个致命问题：
  *   ① 只有 off 与 low/high 会往请求里写字段，选「思考」什么都不发；
  *   ② 只写 `enable_thinking` 与 `reasoning_effort` 两种 —— 20+ 家厂商里
- *      智谱 / 豆包 / Kimi / Claude / OpenRouter 的真实参数一个都没发；
+ *      智谱 / 豆包 / Kimi / OpenRouter 的真实参数一个都没发；
  *   ③ 用户点完**没有任何反馈**：不支持就是静默忽略，用户除了"好像没区别"
  *      得不到任何信息 —— 这就是"假实现"的观感来源。
  *
@@ -170,8 +173,7 @@ fun ThinkingSheet(vm: ChatViewModel, context: Context, onDismiss: () -> Unit) {
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Paper3)
-                    .border(0.4.dp, Line, RoundedCornerShape(12.dp))
+                    .frost(GlassLevel.Sunken, 12.dp)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
             ) {
                 if (spec.wirePreview.isBlank()) {
@@ -422,8 +424,7 @@ private fun LevelSegmented(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(Paper3)
-            .border(0.4.dp, Line, RoundedCornerShape(12.dp))
+            .frost(GlassLevel.Sunken, 12.dp)
             .padding(3.dp),
     ) {
         val w = maxWidth
@@ -507,8 +508,7 @@ private fun ProbeSection(
         Box(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(if (probing) Paper3 else AccentSoft)
+                .frost(GlassLevel.Standard, 12.dp, base = AccentSoft, baseAlpha = if (probing) 0f else 0.9f)
                 .border(0.4.dp, if (probing) Line else Accent.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
                 .pressable({ onProbe() }, context, enabled = !probing)
                 .padding(vertical = 11.dp),
@@ -577,8 +577,7 @@ private fun ForceDialectRow(cfg: ModelConfig, context: Context, onChange: (Strin
                     Modifier
                         .weight(1f)
                         .height(42.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (on) AccentSoft else Paper3)
+                        .frost(GlassLevel.Standard, 8.dp, base = AccentSoft, baseAlpha = if (on) 0.9f else 0f)
                         .then(
                             if (on) Modifier.border(
                                 0.5.dp, Accent.copy(alpha = 0.22f), RoundedCornerShape(8.dp)
@@ -602,7 +601,7 @@ private fun ForceDialectRow(cfg: ModelConfig, context: Context, onChange: (Strin
                         )
                     }
                     Column(
-                        Modifier.fillMaxHeight().padding(start = 10.dp, end = 14.dp),
+                        Modifier.fillMaxHeight().padding(horizontal = 12.dp),
                         verticalArrangement = Arrangement.Center,
                     ) {
                         Text(
@@ -647,7 +646,7 @@ private fun CustomJsonField(value: String, context: Context, onApply: (String) -
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
-                .background(Paper3)
+                .frost(GlassLevel.Sunken, 8.dp)
                 .border(
                     1.dp,
                     when {
@@ -702,8 +701,7 @@ private fun CustomJsonField(value: String, context: Context, onApply: (String) -
                 Spacer(Modifier.width(8.dp))
                 Box(
                     Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (valid) Accent else Paper3)
+                        .frost(GlassLevel.Standard, 8.dp, base = Accent, baseAlpha = if (valid) 0.94f else 0f)
                         .pressable(
                             {
                                 if (valid) {

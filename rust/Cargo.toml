@@ -1,0 +1,20 @@
+[workspace]
+resolver = "3"
+members = ["crates/pty", "crates/seltran-pty", "crates/vmfb", "crates/seltran-js", "crates/seltranbox-runtime"]
+
+[workspace.package]
+version = "1.0.2"
+edition = "2024"
+rust-version = "1.85"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+# 最新稳定版本（2026-12 索引核对）：jni 0.22.5（2026-12-15 发布）/ libc 0.2.192
+jni = "0.22.5"
+libc = "0.2.192"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

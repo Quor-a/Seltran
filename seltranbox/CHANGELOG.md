@@ -83,3 +83,31 @@ aapt2 dump badging                               → com.seltran versionCode=72 
   脚本自身的 HTTPS 已完整明文入 HAR，第三方 App 的 HTTPS 只记 CONNECT 元数据。
 - Android 端 `ui.*` / `input.*` / `screen.*` 仍走 PC 侧同名的虚拟实现，未接 Accessibility/MediaProjection。
 - `examples/` 里的 6 个示例包仍是 v1.3 内容（api 名兼容，能直接跑）。
+
+---
+
+## v2.0 · Rust 无 GC 运行时迁移 — 2026-12-27
+
+PC 侧宿主整体从 Python + Node.js 重写为 Rust 无 GC（新 crate `rust/crates/seltranbox-runtime`，
+JS 引擎复用 `rust/crates/seltran-js`），旧运行时**直接删除**：
+
+- 删除 `seltranbox/runtime/*.py`（19 文件 4810 行）、`runtime/js/*.js`（Node 引擎 507 行）、
+  `runtime/aitools/`、`runtime/tests/`、`runtime/__pycache__`、`seltranbox/requirements.txt`。
+- 新增 `rust/crates/seltranbox-runtime`（`bin seltranbox`）：cli / seltranbox / openmode /
+  packer / signing / netservice / capabilities / netcli / apis / registry / scheduler /
+  debug_server / aitools（spec + dispatch + server）/ prelude.js / util。
+- 无 GC：运行时状态全用 `serde_json::Value`，JS 值全在 `seltran-js` arena 堆，脚本结束整体释放。
+- 保留全部 15 个顶层 CLI 命令、55 个 AI 工具、MCP stdio / HTTP 服务器、打包签名、
+  HTTP/爬虫/HAR/抓包代理/Shell/CA/调度/调试桥。
+- `scripts/start_ai.sh` 改为调用 Rust 二进制（先找 release/debug，找不到自动 `cargo build --release`）；
+  `mcp-config.example.json`、README 与 6 篇 docs 同步更新。
+- 生命周期钩子（`hooks.onStop/onError`）接入宿主：异常先跑 onError 再跑 onStop；
+  `$sb.exit(code)` 正确反映到 `code` 与 `state`（非 0 → FAILED）。
+- 调试桥 `POST /run` 非 dryRun 已接入真实执行（后台线程跑 `Execution`）。
+- 验收：`cargo test -p seltranbox-runtime` 42 项全过；`seltranbox run` hello 示例通过；
+  `new/pack/verify/run/exec/net/ai/schedule` 冒烟通过；钩子 / 退出码 / 请求 HTTPS 实测通过。
+
+已知差异（不影响主链路）：MITM HTTPS 解密未实现（`E_MITM_UNSUPPORTED` / `mitmSupported:false`）；
+CA 改用 Ed25519（旧 RSA `ca.key` 返回 `E_CRYPTO`）；`wss://` + `verifySsl:false` 不支持；
+部分 BeautifulSoup 专有选择器不支持；HTTP 多值头合并、跨主机重定向不自动带 Authorization；
+`apis` JSON 键字典序输出；`ai test` 提示改用 `cargo test -p seltranbox-runtime`。

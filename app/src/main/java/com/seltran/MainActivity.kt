@@ -225,19 +225,13 @@ class MainActivity : ComponentActivity() {
         //    TopAppBar / Scaffold 各自会吃掉系统栏 inset，所以内容不会被顶到条下面。
         runCatching {
             androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
-            @Suppress("DEPRECATION")
-            window.statusBarColor = android.graphics.Color.TRANSPARENT
-            @Suppress("DEPRECATION")
-            window.navigationBarColor = android.graphics.Color.TRANSPARENT
-            if (android.os.Build.VERSION.SDK_INT >= 29) {
-                @Suppress("DEPRECATION")
-                window.isNavigationBarContrastEnforced = false
-            }
-            androidx.core.view.WindowInsetsControllerCompat(window, window.decorView).apply {
-                // 浅雾灰底 → 系统图标必须用深色，否则浅字浅底看不见
-                isAppearanceLightStatusBars = true
-                isAppearanceLightNavigationBars = true
-            }
+            // 🔴 2026-12-27（用户「这个是老bug了之前搞液态玻璃就出现过」+ 状态栏背景两张图）：
+            //    主窗口若把 statusBarColor 设成 TRANSPARENT，MIUI/HyperOS 会给右侧系统图标簇
+            //    垫一块 #ECEDEF 圆角灰底板（x574–1067 / y12–118，左侧时间却是白底）——
+            //    这块底板就是"搞液态玻璃时出现过的老 bug"。改成不透明白 BAR_WHITE(#FCFCFC)，
+            //    与 liquidWallpaper() 顶缘受光高光逐像素同色，状态栏与内容仍是一整片连续玻璃、
+            //    无接缝，而系统看到不透明白底便不再垫灰板。图标外观一行不动。
+            com.seltran.ui.theme.applyLightSystemBars(window, com.seltran.ui.theme.BAR_WHITE)
         }
         // 内置浏览器的证书仓库与网络设置：进程启动即加载，AI 工具调用时不必等界面打开。
         // BrowserHost 挂 Activity 是因为"系统证书选择器 / 文件选择"必须有它，工具跑在 app 上下文里拿不到。
@@ -303,6 +297,12 @@ class MainActivity : ComponentActivity() {
                             com.seltran.browser.BrowserHub.fullRequest = false
                             if (backStack.last() != Route.BROWSER) push(Route.BROWSER)
                         }
+                        // 唤醒浮层里点「展开到对话框」：把路由栈退回根页（对话框），
+                        // 语音那段对话已经在共享的 ChatViewModel 当前对话里。
+                        if (com.seltran.wake.WakeNav.openChat) {
+                            com.seltran.wake.WakeNav.openChat = false
+                            while (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
+                        }
                         kotlinx.coroutines.delay(180)
                     }
                 }
@@ -317,7 +317,9 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                val vm: ChatViewModel = viewModel(factory = ChatViewModelFactory(appContext, settings, chats))
+                // 共享引擎：主界面与唤醒助手（语音浮层）用同一个 ChatViewModel，
+                // 语音说的话直接写进当前对话，对话框里能接着看、接着打字。
+                val vm: ChatViewModel = remember { ChatViewModel.shared(appContext) }
                 com.seltran.data.LinuxBridge.init(appContext)
                 // 对话框「搜索来源」（网页搜索 / 内置浏览器 / 不搜索）的持久化状态
                 com.seltran.data.SearchSource.init(appContext)

@@ -1,0 +1,18 @@
+; exec_demo.ukl — 解释器「内核」里的 UK_EXEC: 从内存文件系统加载并解释另一段程序
+; .file 的第三参数是另一个 .ukl 程序的文本 (\n 为换行)
+.file "/data/data/com.demo/stage2.ukl" "u:object_r:app_data_file:s0" ".str m \"stage2: loaded by UK_EXEC, now running on the interpreted kernel\\n\"\nloadi r0, 1\nloadi r1, @m\nloadi r2, 0\nloadi r8, 64\nsyscall\nhalt 3\n"
+.str path "/data/data/com.demo/stage2.ukl"
+.str s1 "stage1: calling UK_EXEC(1033)\n"
+main:
+  loadi r1, @s1
+  call puts
+  loadi r0, @path
+  loadi r8, 1033          ; UK_EXEC
+  syscall
+  halt 9                  ; 正常不应到达: EXEC 会整体替换程序
+puts:
+  loadi r0, 1
+  loadi r2, 0
+  loadi r8, 64
+  syscall
+  ret

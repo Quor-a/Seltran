@@ -1,7 +1,16 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.theme.GlassLevel
+import com.seltran.ui.theme.frost
+
+import com.seltran.ui.components.GlassButton
+import com.seltran.ui.theme.GlassDivider
+import com.seltran.ui.components.GlassOutlinedButton
+import com.seltran.ui.components.GlassTextButton
+
 import com.seltran.ui.theme.FrostCard
 import com.seltran.ui.components.pressableOn
+import com.seltran.ui.components.GlassCheckbox
 import com.seltran.ui.components.pressable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -110,6 +119,7 @@ fun AppSettingsSheet(
         "vscreen" -> "后台虚拟屏"
         "plugins" -> "插件"
         "voicepet" -> "悬浮宠物与语音"
+        "wake" -> "唤醒助手"
         "voicesvc" -> "语音服务"
         "voicetts" -> "语音合成"
         "voicestt" -> "语音识别"
@@ -147,7 +157,7 @@ fun AppSettingsSheet(
             label = "settingsAppear",
         )
         Surface(
-            Modifier.fillMaxSize().background(Paper).frostGrain(1f)
+            Modifier.fillMaxSize().liquidWallpaper()
                 .graphicsLayer { alpha = appear; translationY = (1f - appear) * 20f },
             color = Color.Transparent,
         ) {
@@ -156,27 +166,23 @@ fun AppSettingsSheet(
                 // 模型配置 / 外观与对话 是自带顶栏的整页，外壳不再叠一层（否则返回层级会乱）
                 if (layer != "model" && layer != "prefs") {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        // 🔴 2026-12-27（用户「设置界这个完成删除，设置字也删除，设置这个位置改成返回按钮」）：
+                        //    主页不再显示「设置」标题与「完成」，左侧「设置」位改成 ← 返回按钮
+                        //    （点击回对话页 / 关闭设置层）；子页沿用原有 ← + 标题。
+                        // 旧版是 M3 IconButton：48dp 热区 + 涟漪，落在磨砂面上是一圈脏灰。
+                        // 换成统一的按压面（变暗 + 微内收），36dp 已满足触控（外层还有 8dp 间距）。
+                        Box(
+                            Modifier.size(36.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                // 栈里只有一层（主页）时，← 等同于「关掉设置回对话页」。
+                                .tapSurface({ if (!goBackOnce()) onClose() }, scale = 0.92f),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", Modifier.size(20.dp), tint = Ink2)
+                        }
                         if (layer != "main") {
-                            // 旧版是 M3 IconButton：48dp 热区 + 涟漪，落在磨砂面上是一圈脏灰。
-                            // 换成统一的按压面（变暗 + 微内收），36dp 已满足触控（外层还有 8dp 间距）。
-                            Box(
-                                Modifier.size(36.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    // 栈里只有一层（= 从 ⋮ 菜单直达）时，← 等同于「回对话页」，
-                                    // 否则按钮是死的：点下去既退不了层也关不掉。
-                                    .tapSurface({ if (!goBackOnce()) onClose() }, scale = 0.92f),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", Modifier.size(20.dp), tint = Ink2)
-                            }
                             Spacer(Modifier.width(4.dp))
                             Text(title, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, color = Ink, modifier = Modifier.weight(1f))
-                        } else {
-                            Text(
-                                "设置", fontWeight = FontWeight.SemiBold, fontSize = 19.sp, color = Ink,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(onClick = onClose) { Text("完成", color = AccentInk) }
                         }
                     }
                 }
@@ -207,6 +213,8 @@ fun AppSettingsSheet(
                             SettingNavRow("子代理管理", "后台任务、独立灵魂注入副本") { stack.add("subagents") }
                             SettingDivider()
                             SettingNavRow("悬浮宠物与语音", "悬浮宠物、语音识别、朗读与形象") { stack.add("voicepet") }
+                            SettingDivider()
+                            SettingNavRow("唤醒助手", "喊系统语音助手时在底部弹出 Seltran 唤醒浮层，对话接入当前对话框") { stack.add("wake") }
                             SettingDivider()
                             SettingNavRow("主动能力", "事件钩子、后台长任务（短信 / 通知 / 位置 / 电量 / 网络 / 应用）") { stack.add("hooks") }
                             SettingDivider()
@@ -259,6 +267,9 @@ fun AppSettingsSheet(
                         onOpenTts = { stack.add("voicetts") },
                         onOpenStt = { stack.add("voicestt") },
                         onOpenVoiceSettings = { stack.add("voicecfg") },
+                    )
+                    "wake" -> com.seltran.wake.WakeSettingsContent(
+                        onOpenAccessibility = { stack.add("syscap") },
                     )
                     "voicetts" -> com.seltran.voicepet.ui.VoiceTtsContent(
                         onOpenProviderConfig = { stack.add("voicettscfg") },
@@ -397,13 +408,13 @@ private fun ConnectorContent(context: android.content.Context, onClose: () -> Un
                             value = draft,
                             onValueChange = { draft = it },
                             textStyle = androidx.compose.ui.text.TextStyle(fontSize = 12.sp, color = Ink, fontFamily = FontFamily.Monospace),
-                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp).background(Color(0xFFE4E6E9), RoundedCornerShape(8.dp)).border(0.4.dp, Line2, RoundedCornerShape(8.dp)).padding(10.dp).height(140.dp),
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp).frost(GlassLevel.Sunken, 8.dp).border(0.4.dp, Line2, RoundedCornerShape(8.dp)).padding(10.dp).height(140.dp),
                         )
                         if (addErr.isNotBlank()) Text(addErr, fontSize = 12.sp, color = Err, modifier = Modifier.padding(top = 6.dp))
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
                             Text("取消", fontSize = 13.sp, color = Ink3, modifier = Modifier.pressableOn { showAdd = false; addErr = "" }.padding(8.dp))
                             Spacer(Modifier.width(8.dp))
-                            TextButton(onClick = {
+                            GlassTextButton(onClick = {
                                 val err = com.seltran.net.ConnectorManager.addCustom(context, draft)
                                 if (err == null) { showAdd = false; addErr = ""; tick++ } else addErr = err
                             }) { Text("保存", color = AccentInk) }
@@ -416,7 +427,7 @@ private fun ConnectorContent(context: android.content.Context, onClose: () -> Un
                     radius = 12.dp, 
                 ) {
                     Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(38.dp).background(AccentSoft, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(38.dp).frost(GlassLevel.Standard, 12.dp, base = AccentSoft, baseAlpha = 0.9f), contentAlignment = Alignment.Center) {
                             Text("＋", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = AccentInk)
                         }
                         Spacer(Modifier.width(12.dp))
@@ -486,7 +497,7 @@ private fun ConnectorDetail(context: android.content.Context, p: com.seltran.net
 
         if (p.oauth != null) {
             // ---- OAuth：授权登录即用 ----
-            androidx.compose.material3.Button(
+            GlassButton(
                 onClick = { startOauth() },
                 enabled = flow == null,
                 modifier = Modifier.fillMaxWidth().height(46.dp),
@@ -502,7 +513,7 @@ private fun ConnectorDetail(context: android.content.Context, p: com.seltran.net
             KeyForm(context, p, cur, onSaved = { tick++ })
         }
         Spacer(Modifier.height(10.dp))
-        HorizontalDivider(color = Line2)
+        GlassDivider(color = Line2)
 
         // 工具清单（逐工具勾选暴露）
         Text("暴露给 AI 的工具", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Ink, modifier = Modifier.padding(vertical = 8.dp))
@@ -511,7 +522,7 @@ private fun ConnectorDetail(context: android.content.Context, p: com.seltran.net
             val full = "conn_${p.id}_${t.name}"
             val on = ready && !cur.disabledTools.contains(full)
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Checkbox(checked = on, onCheckedChange = {
+                GlassCheckbox(checked = on, onCheckedChange = {
                     com.seltran.net.ConnectorManager.toggleTool(context, p.id, full, !it); tick++
                 }, enabled = ready)
                 Column(Modifier.weight(1f)) {
@@ -529,11 +540,11 @@ private fun ConnectorDetail(context: android.content.Context, p: com.seltran.net
             GlassAlertDialog(
                 onDismissRequest = { flow = null; flowStatus = "" },
                 confirmButton = {
-                    TextButton(onClick = {
+                    GlassTextButton(onClick = {
                         runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(df.verificationUri)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
                     }) { Text("打开授权页", color = AccentInk) }
                 },
-                dismissButton = { TextButton(onClick = { flow = null; flowStatus = "" }) { Text("取消", color = Ink3) } },
+                dismissButton = { GlassTextButton(onClick = { flow = null; flowStatus = "" }) { Text("取消", color = Ink3) } },
                 title = { Text("${p.name} 授权登录", fontSize = 16.sp) },
                 text = {
                     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -562,7 +573,7 @@ private fun KeyForm(context: android.content.Context, p: com.seltran.net.Connect
             onValueChange = { draft[f.key] = it; draft = draft.toMutableMap() },
             textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, color = Ink),
             decorationBox = { inner ->
-                Box(Modifier.fillMaxWidth().background(Color(0xFFE4E6E9), RoundedCornerShape(8.dp)).border(0.4.dp, Line2, RoundedCornerShape(8.dp)).padding(10.dp)) {
+                Box(Modifier.fillMaxWidth().frost(GlassLevel.Sunken, 8.dp).border(0.4.dp, Line2, RoundedCornerShape(8.dp)).padding(10.dp)) {
                     if ((draft[f.key] ?: f.def).isBlank()) Text(f.placeholder, fontSize = 12.sp, color = Ink4)
                     inner()
                 }
@@ -571,7 +582,7 @@ private fun KeyForm(context: android.content.Context, p: com.seltran.net.Connect
         )
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-        TextButton(onClick = {
+        GlassTextButton(onClick = {
             val clean = draft.filterValues { it.isNotBlank() }
             // 🔴 v1.9.40：旧代码 `enabled = clean.isNotEmpty()` —— 免登录连接器（Jina 这类
             //    没有必填凭据的）clean 恒为空 → enabled 恒为 false → 连接器永远不可用，
@@ -677,17 +688,17 @@ private fun McpContent(context: android.content.Context) {
                                 fontSize = 11.sp, color = Ink3, maxLines = 1,
                             )
                         }
-                        TextButton(onClick = { refresh(c) }) { Text("连接", fontSize = 13.sp, color = AccentInk) }
-                        TextButton(onClick = { editing = c }) { Text("编辑", fontSize = 13.sp, color = AccentInk) }
-                        TextButton(onClick = { com.seltran.net.McpManager.delete(context, c.id); tick++ }) {
+                        GlassTextButton(onClick = { refresh(c) }) { Text("连接", fontSize = 13.sp, color = AccentInk) }
+                        GlassTextButton(onClick = { editing = c }) { Text("编辑", fontSize = 13.sp, color = AccentInk) }
+                        GlassTextButton(onClick = { com.seltran.net.McpManager.delete(context, c.id); tick++ }) {
                             Text("删除", fontSize = 13.sp, color = Err)
                         }
                     }
                     if (expanded && toolCount > 0) {
                         Spacer(Modifier.height(8.dp))
-                        HorizontalDivider(color = Line2)
+                        GlassDivider(color = Line2)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            TextButton(onClick = { com.seltran.net.McpManager.upsert(context, c.copy(enabled = !c.enabled)); tick++ }) {
+                            GlassTextButton(onClick = { com.seltran.net.McpManager.upsert(context, c.copy(enabled = !c.enabled)); tick++ }) {
                                 Text(if (c.enabled) "停用全部" else "启用", fontSize = 13.sp, color = Ink3)
                             }
                         }
@@ -709,7 +720,7 @@ private fun McpContent(context: android.content.Context) {
                         tools.forEach { (full, name, desc) ->
                             val on = c.enabled && !c.disabledTools.contains(full)
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                Checkbox(checked = on, onCheckedChange = {
+                                GlassCheckbox(checked = on, onCheckedChange = {
                                     if (!c.enabled) com.seltran.net.McpManager.upsert(context, c.copy(enabled = true))
                                     com.seltran.net.McpManager.toggleTool(context, c.id, full, !it); tick++
                                 })
@@ -768,7 +779,7 @@ internal fun McpField(label: String, value: String, onChange: (String) -> Unit) 
         onValueChange = onChange,
         textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, color = Ink),
         decorationBox = { inner ->
-            Box(Modifier.fillMaxWidth().background(Color(0xFFE4E6E9), RoundedCornerShape(8.dp)).padding(10.dp)) { inner() }
+            Box(Modifier.fillMaxWidth().frost(GlassLevel.Sunken, 8.dp).padding(10.dp)) { inner() }
         },
         modifier = Modifier.fillMaxWidth(),
     )
@@ -794,7 +805,7 @@ internal fun OutlinedField(label: String, value: String, onValue: (String) -> Un
         value = value, onValueChange = onValue,
         textStyle = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, color = Ink),
         modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
-            .background(Color(0xFFE4E6E9), RoundedCornerShape(8.dp))
+            .frost(GlassLevel.Sunken, 8.dp)
             .border(0.4.dp, Line2, RoundedCornerShape(8.dp)).padding(10.dp),
     )
 }
@@ -926,7 +937,7 @@ private fun WirelessAdbSection(context: android.content.Context) {
                     busy = false; tick++
                 }
             }
-            OutlinedButton(
+            GlassOutlinedButton(
                 onClick = {
                     busy = true
                     scope.launch {
@@ -1026,7 +1037,7 @@ private fun WirelessAdbSection(context: android.content.Context) {
                 trailing = "展开", initiallyExpanded = false,
             ) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-                    TextButton(enabled = !busy, onClick = {
+                    GlassTextButton(enabled = !busy, onClick = {
                         busy = true
                         scope.launch {
                             val (pairing, connect) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -1044,7 +1055,7 @@ private fun WirelessAdbSection(context: android.content.Context) {
                     OutlinedField("配对地址（留空 = 本机）", pairHost) { pairHost = it }
                     OutlinedField("配对端口", pairPort) { pairPort = it }
                     OutlinedField("6 位配对码", code) { code = it }
-                    TextButton(enabled = !busy && pairPort.isNotBlank() && code.length == 6, onClick = {
+                    GlassTextButton(enabled = !busy && pairPort.isNotBlank() && code.length == 6, onClick = {
                         busy = true
                         scope.launch {
                             msg = com.seltran.net.AdbManager.pair(context, pairHost.trim(), pairPort.trim().toIntOrNull() ?: 0, code.trim())
@@ -1055,14 +1066,14 @@ private fun WirelessAdbSection(context: android.content.Context) {
                     OutlinedField("连接地址", connHost) { connHost = it }
                     OutlinedField("连接端口", connPort) { connPort = it }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        TextButton(enabled = !busy, onClick = {
+                        GlassTextButton(enabled = !busy, onClick = {
                             busy = true
                             scope.launch {
                                 msg = com.seltran.net.AdbManager.autoConnect(context, connHost.ifBlank { null })
                                 busy = false; tick++
                             }
                         }) { Text("扫描并连接", color = AccentInk) }
-                        TextButton(enabled = !busy && connHost.isNotBlank() && connPort.isNotBlank(), onClick = {
+                        GlassTextButton(enabled = !busy && connHost.isNotBlank() && connPort.isNotBlank(), onClick = {
                             busy = true
                             scope.launch {
                                 msg = com.seltran.net.AdbManager.connect(context, connHost.trim(), connPort.trim().toIntOrNull() ?: 0)
@@ -1070,7 +1081,7 @@ private fun WirelessAdbSection(context: android.content.Context) {
                             }
                         }) { Text("按填写地址连接", color = AccentInk) }
                     }
-                    TextButton(enabled = !busy, onClick = {
+                    GlassTextButton(enabled = !busy, onClick = {
                         busy = true
                         scope.launch {
                             msg = com.seltran.net.PrivilegedShell.exec("echo ok uid=$(id -u) rel=$(getprop ro.build.version.release)")
@@ -1095,18 +1106,18 @@ private fun WirelessAdbSection(context: android.content.Context) {
                     OutlinedField("对方 IP", remoteHost) { remoteHost = it }
                     OutlinedField("对方连接端口", remotePort) { remotePort = it }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        TextButton(enabled = !busy && remoteHost.isNotBlank() && remotePort.isNotBlank(), onClick = {
+                        GlassTextButton(enabled = !busy && remoteHost.isNotBlank() && remotePort.isNotBlank(), onClick = {
                             busy = true
                             scope.launch {
                                 remoteMsg = com.seltran.net.AdbRemote.connect(context, remoteHost.trim(), remotePort.trim().toIntOrNull() ?: 0)
                                 busy = false
                             }
                         }) { Text("连接对方", color = AccentInk) }
-                        TextButton(enabled = !busy && remoteHost.isNotBlank(), onClick = {
+                        GlassTextButton(enabled = !busy && remoteHost.isNotBlank(), onClick = {
                             busy = true
                             scope.launch { remoteMsg = com.seltran.net.AdbRemote.shell(remoteCmd); busy = false }
                         }) { Text("执行", color = AccentInk) }
-                        TextButton(onClick = {
+                        GlassTextButton(onClick = {
                             com.seltran.net.AdbRemote.disconnect(); remoteMsg = "已断开全部远程设备"
                         }) { Text("断开", color = Ink4) }
                     }
@@ -1180,10 +1191,9 @@ private fun VirtualScreenSection() {
                 }
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp), color = Accent,
+                    GlassButton(
                         onClick = {
-                            if (busy) return@Surface
+                            if (busy) return@GlassButton
                             busy = true
                             scope.launch {
                                 msg = runCatching {
@@ -1203,12 +1213,10 @@ private fun VirtualScreenSection() {
                         Text(
                             if (busy) "…" else if (displayId == null) "创建" else "重建",
                             fontSize = 13.sp, color = OnAccent,
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
                         )
                     }
                     if (displayId != null) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp), color = Paper2,
+                        GlassOutlinedButton(
                             onClick = {
                                 com.seltran.shower.ShowerScreen.destroy(context)
                                 msg = "已销毁"
@@ -1216,25 +1224,16 @@ private fun VirtualScreenSection() {
                                 refreshState()
                             },
                         ) {
-                            Text(
-                                "销毁", fontSize = 13.sp, color = Ink,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
-                            )
+                            Text("销毁", fontSize = 13.sp, color = Ink)
                         }
-                        Surface(
-                            shape = RoundedCornerShape(12.dp), color = Paper2,
-                            onClick = { showPicker = true },
-                        ) {
-                            Text(
-                                "拉应用", fontSize = 13.sp, color = Ink,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
-                            )
+                        GlassOutlinedButton(onClick = { showPicker = true }) {
+                            Text("拉应用", fontSize = 13.sp, color = Ink)
                         }
                     }
                 }
                 if (displayId != null) {
                     Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        TextButton(
+                        GlassTextButton(
                             onClick = {
                                 scope.launch {
                                     runCatching {
@@ -1249,7 +1248,7 @@ private fun VirtualScreenSection() {
                                 }
                             },
                         ) { Text("取一帧", fontSize = 12.sp, color = AccentInk) }
-                        TextButton(
+                        GlassTextButton(
                             onClick = {
                                 runCatching {
                                     com.seltran.lib.ui.common.displays.VirtualDisplayOverlay
@@ -1282,7 +1281,7 @@ private fun VirtualScreenSection() {
         }
 
         Row {
-            TextButton(
+            GlassTextButton(
                 onClick = {
                     scope.launch {
                         logText = com.seltran.shower.ShowerScreen.logTail()
@@ -1323,7 +1322,7 @@ private fun VirtualScreenSection() {
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showPicker = false }) { Text("关闭") }
+                GlassTextButton(onClick = { showPicker = false }) { Text("关闭") }
             },
         )
     }
@@ -1344,14 +1343,14 @@ private fun VirtualScreenSection() {
             },
             confirmButton = {
                 Row {
-                    TextButton(
+                    GlassTextButton(
                         onClick = {
                             scope.launch {
                                 logText = com.seltran.shower.ShowerScreen.logTail()
                             }
                         },
                     ) { Text("刷新") }
-                    TextButton(onClick = { showLog = false }) { Text("关闭") }
+                    GlassTextButton(onClick = { showLog = false }) { Text("关闭") }
                 }
             },
         )
@@ -1427,17 +1426,17 @@ private fun UsbAdbSection(context: android.content.Context) {
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(enabled = !busy, onClick = {
+            GlassTextButton(enabled = !busy, onClick = {
                 busy = true
                 scope.launch { refresh(); busy = false }
             }) { Text("重新扫描", color = AccentInk) }
-            TextButton(enabled = !busy, onClick = {
+            GlassTextButton(enabled = !busy, onClick = {
                 scope.launch {
                     com.seltran.net.UsbAdbManager.requestPermission(context, targets.firstOrNull { it.match != com.seltran.net.UsbAdbManager.Match.NONE }?.deviceId ?: -1)
                     msg = "已发起 USB 授权：在系统弹窗点「允许」，授权后会自动连接。"
                 }
             }) { Text("授权并连接", color = AccentInk) }
-            TextButton(enabled = !busy, onClick = {
+            GlassTextButton(enabled = !busy, onClick = {
                 val text = buildString {
                     appendLine("Seltran USB 直连自检")
                     diag?.let { x ->
@@ -1497,7 +1496,10 @@ private fun UsbAdbSection(context: android.content.Context) {
         // ── 已连接：控制台 ──
         if (isConn) {
             Spacer(Modifier.height(10.dp))
-            Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = AccentSoft) {
+            Surface(
+                Modifier.fillMaxWidth().frost(GlassLevel.Standard, 12.dp, base = AccentSoft, baseAlpha = 0.9f),
+                shape = RoundedCornerShape(12.dp), color = Color.Transparent,
+            ) {
                 Column(Modifier.padding(12.dp)) {
                     Text("● 正在控制：" + connLabel,
                         fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Ink)
@@ -1507,14 +1509,14 @@ private fun UsbAdbSection(context: android.content.Context) {
             Spacer(Modifier.height(8.dp))
             OutlinedField("要在这台设备上执行的命令", cmd) { cmd = it }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(enabled = !busy, onClick = {
+                GlassTextButton(enabled = !busy, onClick = {
                     busy = true
                     scope.launch {
                         out = kotlinx.coroutines.withContext(io) { com.seltran.net.UsbAdbManager.shell(cmd) }
                         busy = false
                     }
                 }) { Text("执行", color = AccentInk) }
-                TextButton(enabled = !busy, onClick = {
+                GlassTextButton(enabled = !busy, onClick = {
                     busy = true
                     scope.launch {
                         out = kotlinx.coroutines.withContext(io) {
@@ -1525,7 +1527,7 @@ private fun UsbAdbSection(context: android.content.Context) {
                         busy = false
                     }
                 }) { Text("查电量/型号/系统", color = AccentInk) }
-                TextButton(onClick = {
+                GlassTextButton(onClick = {
                     com.seltran.net.UsbAdbManager.close(); out = ""; msg = "已断开"; isConn = false
                 }) { Text("断开", color = Ink4) }
             }
@@ -1542,7 +1544,7 @@ private fun UsbAdbSection(context: android.content.Context) {
             Text(msg, fontSize = 12.sp, color = Ink2, lineHeight = 17.sp, modifier = Modifier.padding(top = 8.dp))
         }
         Spacer(Modifier.height(12.dp))
-        HorizontalDivider(color = Line2)
+        GlassDivider(color = Line2)
         Text(
             "也可以直接对 AI 说：「用数据线连的那台设备打开计算器」「查一下被连接设备的电量」——" +
                 "对应工具 adb_shell 的 devices / usb_connect / usb_shell。",
@@ -1632,7 +1634,7 @@ internal fun PluginsContent(context: android.content.Context, embedded: Boolean 
                     Text(
                         "$active 启用", fontSize = 10.sp, color = Ink3,
                         modifier = Modifier
-                            .background(Card, RoundedCornerShape(8.dp))
+                            .frost(GlassLevel.Standard, 8.dp)
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                     Spacer(Modifier.width(4.dp))
@@ -1744,12 +1746,12 @@ internal fun PluginsContent(context: android.content.Context, embedded: Boolean 
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 14.dp)
-                            .background(Paper3, RoundedCornerShape(8.dp))
+                            .frost(GlassLevel.Standard, 8.dp)
                             .padding(10.dp),
                     )
                     Spacer(Modifier.height(8.dp))
                     Row(Modifier.padding(horizontal = 14.dp)) {
-                        OutlinedButton(
+                        GlassOutlinedButton(
                             onClick = {
                                 clipboard?.setPrimaryClip(
                                     android.content.ClipData.newPlainText(
@@ -1838,7 +1840,7 @@ private fun PluginRow(
             Column(
                 Modifier.fillMaxWidth()
                     .padding(start = 14.dp, end = 14.dp, bottom = 10.dp)
-                    .background(Paper3, RoundedCornerShape(8.dp))
+                    .frost(GlassLevel.Standard, 8.dp)
                     .padding(10.dp),
             ) {
                 Text(p.pkg, fontSize = 10.sp, color = Ink4, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
@@ -1920,7 +1922,7 @@ private fun AdbStep(no: String, title: String, action: String, onClick: () -> Un
         Spacer(Modifier.width(12.dp))
         Text(title, fontSize = 13.sp, color = Ink, modifier = Modifier.weight(1f))
         Text(action, fontSize = 11.sp, color = AccentInk,
-            modifier = Modifier.background(AccentSoft, RoundedCornerShape(8.dp))
+            modifier = Modifier.frost(GlassLevel.Standard, 8.dp, base = AccentSoft, baseAlpha = 0.9f)
                 .padding(horizontal = 8.dp, vertical = 3.dp))
     }
 }
@@ -1957,7 +1959,7 @@ private fun InfoRow(label: String, value: String) {
  *    不再各自去猜 onSurfaceVariant 是哪个灰。
  */
 @Composable
-private fun TextButton(
+private fun GlassTextButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,

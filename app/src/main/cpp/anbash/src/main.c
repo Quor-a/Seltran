@@ -61,6 +61,18 @@ static char *read_file(const char *path) {
     return b;
 }
 
+static void print_help(void) {
+    printf("anbash %s — 安卓原生 shell（原创 C11 实现，非 GNU bash 移植/兼容层）\n\n"
+           "用法：\n"
+           "  anbash -c <脚本> [名字 [参数...]]   执行一段脚本（$0/$1… 取后面的参数）\n"
+           "  anbash <脚本文件> [参数...]          执行脚本文件\n"
+           "  anbash                             交互式 shell；或从 stdin 读整段脚本\n"
+           "  anbash --version                   打印版本\n"
+           "  anbash --help | -h                 本帮助\n\n"
+           "内建命令：\n", ANBASH_VERSION);
+    builtin_list(stdout);
+}
+
 /* 退出前跑 EXIT trap。和其它 trap 一样在安全点执行，不在信号上下文里跑。 */
 static int finish(int s) {
     if (CTX.traps[0] && *CTX.traps[0]) {
@@ -80,7 +92,11 @@ int main(int argc, char **argv) {
     int status = 0;
 
     /* -c 'command' [name [args...]] */
-    if (argc > 2 && !strcmp(argv[1], "-c")) {
+    if (argc > 1 && !strcmp(argv[1], "-c")) {
+        if (argc <= 2) {
+            fprintf(stderr, "anbash: -c 需要一个脚本参数\n");
+            return 2;
+        }
         CTX.argv0 = ANBASH_ARGV0; CTX.argc0 = 1;
         char *src = xstrdup(argv[2]);
         if (argc > 3) { CTX.argv0 = argv + 3; CTX.argc0 = argc - 3; }
@@ -88,9 +104,21 @@ int main(int argc, char **argv) {
         free(src);
         return finish(status);
     }
-    if (argc > 1 && !strcmp(argv[1], "--version")) {
+    if (argc > 1 && (!strcmp(argv[1], "--version") || !strcmp(argv[1], "-V"))) {
         printf("%s %s (Android native shell, own implementation)\n", ANBASH_NAME, ANBASH_VERSION);
         return 0;
+    }
+    /* 🔴 2026-12-26：--help / -h 以前落到「读 stdin」分支 —— 从终端跑时 stdin 是 tty
+     * 不关，直接挂死在等输入（外部 20s 超时强杀 124）。未知选项同样明确报错退出。 */
+    if (argc > 1 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h")
+                     || !strcmp(argv[1], "-?"))) {
+        print_help();
+        return 0;
+    }
+    if (argc > 1 && argv[1][0] == '-' && argv[1][1] && strcmp(argv[1], "-")) {
+        fprintf(stderr, "anbash: %s: 未知选项（可用：-c <脚本> / <脚本文件> / --version / --help）\n",
+                argv[1]);
+        return 2;
     }
 
     /* 脚本文件 */

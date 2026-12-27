@@ -4,8 +4,9 @@
 作用域划分见 `LICENSE-SCOPE.md`；协议全文见 `LICENSES/`。
 应用内同一份清单在「设置 → 关于 Seltran → 开源许可」里逐项可查（两处由同一份数据派生）。
 
-对应版本：Seltran **v1.0.0**（versionCode 84）。清单本身是逐项审计的结论（审计时版本为 1.9.79 系列），
-此后 `1.9.80 → 1.0.0` 未新增或移除任何第三方构件，因此内容原样保留、无需重新核对。
+对应版本：Seltran **v1.0.2**（versionCode 86）。清单是逐项审计的结论：Gradle 依赖与 assets 沿用
+v1.9.79 的核对结果；v1.0.1 → v1.0.2 期间新增的 Rust 原生库、android-ukernel 与宿主执行器见 §3.5，
+并已移除 Rhino JavaScript 引擎（改由自研 Rust `seltran-js` 承担）。
 
 ---
 
@@ -67,8 +68,7 @@
 | Shizuku API / Provider / AIDL（RikkaApps） | 13.1.5 | Apache-2.0 |
 | tabler-icons-android（DevSrSouza compose-icons） | 1.1.1 | MIT（`LICENSES/MIT.txt`） |
 | Bouncy Castle bcprov / bcpkix | 1.70 | Bouncy Castle License（`LICENSES/Bouncy-Castle.txt`） |
-| Rhino JavaScript 引擎（Mozilla） | 1.7.15 | MPL-2.0 |
-| jsoup | 1.17.2 | MIT |
+| jsoup（HTML 解析 / CSS 选择器） | 1.17.2 | MIT |
 | Apache POI / poi-ooxml / poi-ooxml-lite | 5.2.5 | Apache-2.0 |
 | Apache XMLBeans | 5.2.0 | Apache-2.0 |
 | Apache Commons io / compress / codec / math3 / collections4 | 2.15.0 · 1.25.0 · 1.16.0 · 3.6.1 · 4.4 | Apache-2.0 |
@@ -77,12 +77,9 @@
 | StAX API（JSR-173，`javax.xml.stream`） | 1.0.1 | Apache-2.0 |
 
 义务：保留版权与许可证声明（Apache-2.0 §4），不得使用上游商标暗示背书。
-MPL-2.0（Rhino）：对其**文件**的修改须以 MPL 公开；本项目未改动 Rhino 源码。
 
-> **Rhino 版本注释（踩过的坑）**：rhino 1.7.14 的 `JavaMembers` 在类初始化阶段直接引用
-> `javax.lang.model.SourceVersion`（Java SE 的 `java.compiler`），Android Dex 无此类，且常量池是
-> 直接 Methodref，`try/catch` 兜不住 —— 任何脚本一进 `Context.enter()` 就
-> `NoClassDefFoundError`。1.7.13 虽无该引用但模板字符串不插值。故锁 1.7.15。
+> **Rhino 已整体移除**：原 `org.mozilla:rhino` 1.7.15（MPL-2.0）依赖已删除，APK 内不再含 Rhino 类，
+> 脚本匣 / 工作流的 JS 执行改由自研 Rust 无 GC 引擎 `seltran-js`（`libseltran_js.so`）承担，见 §3.5。
 
 ---
 
@@ -111,6 +108,56 @@ MPL-2.0（Rhino）：对其**文件**的修改须以 MPL 公开；本项目未�
 
 ---
 
+## 3.5 原生库（`app/src/main/jniLibs/arm64-v8a/`，JNI 同进程或独立可执行文件）
+
+> 这一节是 v1.0.1 → v1.0.2 期间补齐的逐项审计：拆开 release APK 对 `lib/arm64-v8a/*.so`
+> 逐个读 ELF 头（`e_type`）、字符串与符号，再与 `Cargo.lock`、`scripts/build-rust-native.sh`、
+> `scripts/build-anbash-android.sh`、`scripts/build-ukernel-android.sh` 交叉核对。
+
+| 文件 | 内容 / 身份 | 协议 | 来源 |
+|---|---|---|---|
+| `libseltran_js.so` | 自研 Rust 无 GC JS 引擎 `seltran-js`（`JsEngine`，脚本匣 / 工作流 / JsSandbox） | GPL-3.0-or-later（本项目） | `rust/crates/seltran-js` |
+| `libseltran_pty.so`、`libpty.so` | 自研 Rust PTY / 终端层（`seltran-pty`、`pty`） | GPL-3.0-or-later（本项目） | `rust/crates/seltran-pty`、`rust/crates/pty` |
+| `libukernel.so` | 自研 `android-ukernel` 用户态解释器 + 内核（静态 ET_EXEC，纯标准 C99，无第三方库链接；仅由 `ukernel.c` / `uk_arm64.c` / `uk_arm64_asm.c` / `arm64_tls_align.s` 编译） | **GPL-3.0-or-later，全部原创代码版权与许可归 Seltran** | `app/src/main/cpp/ukernel`；见下方「第三方参考边界」 |
+| `libanbash.so` | 自研原创 C11 shell（`bash` 命令入口） | GPL-3.0-or-later（本项目） | `app/src/main/cpp/anbash` |
+| `libfdosprobe.so` | 自研 C++ 设备探测（clang + libc++） | GPL-3.0-or-later（本项目） | `app/src/main/cpp/` |
+| `libbash.so` | GNU Bash **5.2.37(1)**，Android 原生 bionic 版（宿主侧执行器；与 §4 的 guest bash 5.3.9 是两份不同构建） | **GPL-3.0-or-later** | https://ftp.gnu.org/gnu/bash/ |
+| `libbusybox.so` | BusyBox **v1.36.1-osm0sis**（静态可执行文件，约 140 个 applet 软链） | **GPL-2.0-or-later** | https://busybox.net/downloads/ |
+| `libc++_shared.so` | LLVM libc++ / libc++abi（Android NDK r19） | **Apache-2.0 with LLVM Exception** | https://github.com/llvm/llvm-project |
+| `libproot.so`、`libloader.so`、`libmoexec.so` | PRoot 工具链（无 root 用户态 chroot 与 execve 桥） | **GPL-2.0-or-later** | https://github.com/termux/proot |
+| `liblibtalloc.so.2.so` | Samba talloc（PRoot 的分层内存分配依赖） | **LGPL-3.0** | https://gitlab.com/samba-team/samba |
+
+**静态链接进进包 Rust `.so` 的 crate（依 `rust/Cargo.lock`）**：
+
+| crate | 版本 | 协议 | 进哪个 .so |
+|---|---|---|---|
+| `jni` / `jni-sys` | 0.22.5 / 0.4.1 | MIT OR Apache-2.0 | 全部三个 Rust `.so` |
+| `libc` | 0.2.192 | MIT OR Apache-2.0 | `libpty.so`、`libseltran_pty.so` |
+| `regex` / `regex-automata` / `regex-syntax` | 1.13.2 / 0.4.19 / 0.8.12 | MIT OR Apache-2.0 | `libseltran_js.so` |
+| `aho-corasick` | 1.1.5 | Unlicense OR MIT | `libseltran_js.so` |
+| `memchr` | 2.8.4 | Unlicense OR MIT | `libseltran_js.so` |
+
+> `rust/crates/seltranbox-runtime`（PC/服务端宿主，依赖 serde / reqwest / scraper / chrono 等）
+> 由 `scripts/build-rust-native.sh` 以 `--workspace --exclude seltranbox-runtime` 排除，**不进 Android APK**。
+> `libsudo.so` 仅 2 字节 `$@` 占位脚本，不含第三方代码。
+
+### ukernel 的第三方参考边界（逐项核查结论）
+
+`libukernel.so` 由 `src/ukernel.c`、`src/uk_arm64.c`、`src/uk_arm64_asm.c`、`tools/arm64_tls_align.s`
+经 NDK clang `-static` 编译，静态链接的只有 NDK 的 bionic libc / scudo 运行时，**不链接任何第三方库**；
+全部原创代码的版权与许可证归 **Seltran**（GPL-3.0-or-later，与主体一致）。源码中出现的外部名称
+均为**公开规范与事实数据的参考**，不是复制第三方受版权保护的代码，因此不产生随包分发的第三方协议义务：
+
+| 参考对象 | 性质 | 用途 / 边界 |
+|---|---|---|
+| Arm DDI 0487 / 0602 架构参考手册 | 架构规范（事实性指令编码） | 按各指令页 Operation 伪代码实现位图与语义 |
+| AOSP `platform/system/sepolicy`（`access_vectors`、`security_classes`、TE 规则形态、版本常量） | 事实性 class / 权限名清单（片段快照，部分为推定；见 `upstream/README.md`） | 仅用于编译期校验与 12 代版本画像；非全量仓库副本，未复制源码 |
+| FIPS-197 / FIPS 180-4、GB/T 32907 | 标准算法常量（AES S-box、SHA、SM3/SM4） | 标准与数学校验常量，公有领域算法定义 |
+| LLVM MC 黄金编码、GNU as、QEMU `target/arm/tcg/crypto_helper.c`（Linaro, LGPL） | 对拍参考实现 | 仅作编码/语义差分校验，独立重写，未复制其源码 |
+| Android NDK 官方 `jni.h` 与 bionic / scudo | 构建工具链 | 仅编译期链接；`tools/jni_stubs/jni.h` 为自写最小桩，不进 APK |
+
+---
+
 ## 4. 独立运行时（`app/src/main/assets/linux_env/`，聚合分发）
 
 > 这些是以**独立可执行文件 / 根文件系统镜像**形式随 APK 分发的第三方程序，与本应用代码不链接、
@@ -135,6 +182,7 @@ GPL 二进制分发义务：提供或指明对应源码的获取方式（上表�
 |---|---|---|
 | 内置宠物形象「大肥鱼」（dsh-pet） | 悬浮宠物默认形象，经抽帧 / 缩放对齐 / spritesheet 合成 | **CC BY-NC-SA 4.0**（形象）/ MIT（代码）。作者 PC2005-cloud；原型「溟月」设计 上善无形；DeepSeek 版设计 ZipZipPipe。**不得商用**，衍生须署名并同协议共享：https://github.com/PC2005-cloud/dsh-pet |
 | `assets/connector_icons/**` | 第三方服务品牌图标（连接器列表显示） | 商标与图形版权归各厂商；**仅作标识用途**，不随本项目授权，不得单独再分发 |
+| `assets/seltranshell/api.idx`、`api.meta` | Android API 索引（132,572 条唯一 API 的五层签名归属与 API 24-36 区间），由 `scripts/build-seltranshell-index.py` 从 `MERGED_API.csv.gz` 生成 | AOSP 官方 API 元数据（Apache-2.0） |
 | `assets/connectors/*.json`、`app/src/main/java/com/seltran/data/skills/*.kt` | 连接器端点清单、技能实现 | 本项目原创，GPL-3.0-or-later |
 | 应用图标 / 启动图 / 视觉体系（浅雾灰单色磨砂） | 本项目原创设计 | 本项目原创，GPL-3.0-or-later；「Seltran」名称为保留商标 |
 

@@ -1,5 +1,8 @@
 package com.seltran.voicepet.ui
 
+import com.seltran.ui.components.GlassTextButton
+import com.seltran.ui.components.GlassTextField
+
 import com.seltran.ui.components.pressableOn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -39,6 +42,7 @@ import com.seltran.ui.components.SettingSwitchRow
 import com.seltran.ui.components.SettingsCard
 import com.seltran.ui.components.SettingsGroupTitle
 import com.seltran.ui.components.SettingsHint
+import com.seltran.ui.theme.GlassAlertDialog
 import com.seltran.ui.theme.Ink
 import com.seltran.ui.theme.Ink2
 import com.seltran.ui.theme.Ink3
@@ -263,12 +267,12 @@ fun VoiceSttContent() {
     if (endpointDialog) {
         var eUrl by remember { mutableStateOf(url) }
         var eKey by remember { mutableStateOf(key) }
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { endpointDialog = false },
             title = { Text("云端端点", fontSize = 16.sp) },
             text = {
                 Column {
-                    OutlinedTextField(
+                    GlassTextField(
                         value = eUrl, onValueChange = { eUrl = it },
                         label = { Text("地址", fontSize = 12.sp) },
                         placeholder = { Text("https://api.openai.com/v1", fontSize = 12.sp) },
@@ -276,7 +280,7 @@ fun VoiceSttContent() {
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
+                    GlassTextField(
                         value = eKey, onValueChange = { eKey = it },
                         label = { Text("密钥", fontSize = 12.sp) },
                         singleLine = true, textStyle = TextStyle(fontSize = 13.sp),
@@ -290,7 +294,7 @@ fun VoiceSttContent() {
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
+                GlassTextButton(onClick = {
                     url = eUrl.trim(); key = eKey.trim()
                     VoiceServiceCfg.setStt(ctx, VoiceServiceCfg.Endpoint(followMain, url, key, model))
                     endpointDialog = false
@@ -300,7 +304,7 @@ fun VoiceSttContent() {
     }
 
     if (modelDialog) {
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { modelDialog = false },
             title = { Text("转写模型", fontSize = 16.sp) },
             text = {
@@ -333,13 +337,13 @@ fun VoiceSttContent() {
                     }
                     Spacer(Modifier.height(8.dp))
                     var manual by remember { mutableStateOf(model) }
-                    OutlinedTextField(
+                    GlassTextField(
                         value = manual, onValueChange = { manual = it },
                         label = { Text("手填模型名", fontSize = 12.sp) },
                         singleLine = true, textStyle = TextStyle(fontSize = 13.sp),
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    TextButton(onClick = {
+                    GlassTextButton(onClick = {
                         model = manual.trim().ifBlank { VoiceServiceCfg.DEFAULT_STT_MODEL }
                         VoiceServiceCfg.setStt(ctx, VoiceServiceCfg.Endpoint(followMain, url, key, model))
                         modelDialog = false
@@ -347,13 +351,13 @@ fun VoiceSttContent() {
                 }
             },
             confirmButton = {
-                TextButton(onClick = { modelDialog = false }) { Text("关闭") }
+                GlassTextButton(onClick = { modelDialog = false }) { Text("关闭") }
             },
         )
     }
 
     if (langDialog) {
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { langDialog = false },
             title = { Text("识别语言", fontSize = 16.sp) },
             text = {
@@ -380,7 +384,7 @@ fun VoiceSttContent() {
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { langDialog = false }) { Text("关闭") } },
+            confirmButton = { GlassTextButton(onClick = { langDialog = false }) { Text("关闭") } },
         )
     }
 }

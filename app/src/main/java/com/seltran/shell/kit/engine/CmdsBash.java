@@ -40,10 +40,12 @@ public final class CmdsBash {
                  + "bash help                   内建命令表\n"
                  + "bash selapi <子命令>         在 shell 里查 API 索引（等价于 api 命令）\n"
                  + "\n"
-                 + "已实现: 变量/参数修饰(${V#p}/${V%p}/${V/p/r})、$(...)、$((算术))、\n"
-                 + "        glob、if/for/while/until/case、函数、管道、重定向、后台作业、\n"
-                 + "        set -e/-u/-x、内建含 selapi/rga（cd/echo/printf/test/eval/source/jobs/\n"
-                 + "        getprop/setprop/...；bash help 看全部）\n"
+                 + "已实现: 变量/参数修饰(${V#p}/${V%p}/${V/p/r}、${x-d}/${x:-d}/${x+d}/${x?e})、\n"
+                 + "        $(...)、$((算术))、索引数组/关联数组(declare -a/-A、a+=(...) 追加、\n"
+                 + "        ${m[$k]} 下标展开)、glob、if/for/while/until/case、函数、管道、重定向、\n"
+                 + "        后台作业、set -e/-u/-x、嵌套 bash -c（设备上没有 bash 也走自执行）、\n"
+                 + "        内建含 selapi/rga（cd/echo/printf/test/eval/source/jobs/getprop/setprop/...；\n"
+                 + "        bash help 看全部）\n"
                  + "已实现: trap EXIT/INT/TERM/HUP/QUIT/USR1/USR2（信号只置标志，\n"
                  + "        命令在安全点执行）、here-doc <<（基础形式，正文可含 $VAR）。\n"
                  + "here-doc 限制: 结束符后只能跟换行；不支持 <<- 去 tab、\n"
@@ -85,6 +87,12 @@ public final class CmdsBash {
             }
             if (first.equals("help") && argv.length == 1) {
                 AnbashRunner.Result r = AnbashRunner.exec(ctx, listOf(bin(ctx), "-c", "help"));
+                return r.ok() ? r.out : ("✘ " + r.err + r.out);
+            }
+            if (first.equals("--help") || first.equals("-h") || first.equals("-?")) {
+                // 旧实现把 "--help" 当脚本名扔进 `-c`（报 command not found）；
+                // 现在直接问 anbash 自己的 --help（用法 + 内建表），与原生执行一致。
+                AnbashRunner.Result r = AnbashRunner.exec(ctx, listOf(bin(ctx), "--help"));
                 return r.ok() ? r.out : ("✘ " + r.err + r.out);
             }
 

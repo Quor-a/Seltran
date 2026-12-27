@@ -1,7 +1,15 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.theme.frost
+import com.seltran.ui.theme.GlassLevel
+
+import com.seltran.ui.components.GlassButton
+import com.seltran.ui.theme.GlassDivider
+import com.seltran.ui.components.GlassTextButton
+
 import com.seltran.ui.theme.FrostCard
 import com.seltran.ui.components.pressableOn
+import com.seltran.ui.components.GlassCheckbox
 import com.seltran.ui.components.pressable
 import android.content.Context
 import android.net.Uri
@@ -123,7 +131,7 @@ private fun InstalledSkills(ctx: Context, onOpen: (SkillManager.Skill) -> Unit) 
                         if (s.desc.isNotBlank()) Text(s.desc, fontSize = 11.sp, color = Ink3, maxLines = 2)
                         if (s.hasScripts) Text("含脚本 ${s.scripts.size} 个", fontSize = 10.sp, color = AccentInk)
                     }
-                    Checkbox(checked = s.enabled, onCheckedChange = { SkillManager.setEnabled(ctx, s.id, it); tick++ })
+                    GlassCheckbox(checked = s.enabled, onCheckedChange = { SkillManager.setEnabled(ctx, s.id, it); tick++ })
                 }
             }
         }
@@ -149,7 +157,7 @@ private fun SkillDetail(ctx: Context, skill: SkillManager.Skill, onBack: () -> U
         )
         if (s.desc.isNotBlank()) Text(s.desc, fontSize = 12.sp, color = Ink3, modifier = Modifier.padding(top = 4.dp))
         Spacer(Modifier.height(8.dp))
-        HorizontalDivider(color = Line2)
+        GlassDivider(color = Line2)
         Spacer(Modifier.height(10.dp))
         // SKILL.md 完整文档：标题 / 列表 / 表格 / 代码块 / 引用 / 图片 全走 Markdown 排版
         MarkdownText(s.body)
@@ -160,12 +168,12 @@ private fun SkillDetail(ctx: Context, skill: SkillManager.Skill, onBack: () -> U
         }
         Spacer(Modifier.height(20.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            androidx.compose.material3.Button(onClick = {
+            GlassButton(onClick = {
                 SkillManager.setEnabled(ctx, s.id, !s.enabled); tick++
             }) { Text(if (s.enabled) "停用" else "启用") }
-            androidx.compose.material3.Button(
+            GlassButton(
                 onClick = { SkillManager.delete(ctx, s.id); onBack() },
-                colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = Err, contentColor = Color.White),
+                containerColor = Err, contentColor = Color.White,
             ) { Text("卸载") }
         }
         Spacer(Modifier.height(24.dp))
@@ -215,7 +223,7 @@ private fun MarketTab(ctx: Context, onAddSource: () -> Unit) {
                                 )
                                 Text(src.url, fontSize = 10.sp, color = Ink4, maxLines = 1)
                             }
-                            TextButton(onClick = {
+                            GlassTextButton(onClick = {
                                 busy = true
                                 status = "正在拉取 ${src.name}…"
                                 scope.launch {
@@ -260,7 +268,7 @@ private fun MarketTab(ctx: Context, onAddSource: () -> Unit) {
                             }
                             if (e.id in installedIds) {
                                 Text("已安装", fontSize = 11.sp, color = Ok, modifier = Modifier.padding(horizontal = 10.dp))
-                            } else TextButton(enabled = !busy, onClick = {
+                            } else GlassTextButton(enabled = !busy, onClick = {
                                 busy = true; status = "安装 ${e.displayName}…"
                                 scope.launch {
                                     val r = runCatching { withContext(Dispatchers.IO) { SkillMarket.install(ctx, e) } }
@@ -298,7 +306,7 @@ private fun AddSourceForm(ctx: Context, onDone: () -> Unit) {
         OutlinedField("镜像名称", name) { name = it }
         OutlinedField("索引 URL（https://…）", url) { url = it }
         if (err.isNotBlank()) Text(err, fontSize = 12.sp, color = Err, modifier = Modifier.padding(top = 6.dp))
-        TextButton(onClick = {
+        GlassTextButton(onClick = {
             val e = SkillMarket.addSource(ctx, name, url)
             if (e == null) onDone() else err = e
         }) { Text("保存镜像", color = AccentInk) }
@@ -366,12 +374,13 @@ private fun ImportTab(ctx: Context, scope: CoroutineScope) {
 @Composable
 private fun ImportCard(title: String, desc: String, onClick: () -> Unit) {
     Surface(
-        shape = RoundedCornerShape(12.dp), color = Paper2,
-        border = BorderStroke(0.4.dp, Line2),
-        modifier = Modifier.fillMaxWidth().pressable(onClick),
+        shape = RoundedCornerShape(12.dp), color = Color.Transparent,
+        modifier = Modifier.fillMaxWidth()
+            .frost(GlassLevel.Standard, 12.dp)
+            .pressable(onClick),
     ) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(38.dp).background(AccentSoft, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(38.dp).frost(GlassLevel.Standard, 12.dp, base = AccentSoft, baseAlpha = 0.9f), contentAlignment = Alignment.Center) {
                 Text("↓", fontSize = 18.sp, color = AccentInk)
             }
             Spacer(Modifier.width(12.dp))

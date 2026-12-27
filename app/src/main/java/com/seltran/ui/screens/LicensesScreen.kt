@@ -1,5 +1,11 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.theme.frost
+
+import com.seltran.ui.theme.GlassLevel
+
+import com.seltran.ui.components.GlassTextButton
+
 import com.seltran.ui.theme.FrostCard
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -59,6 +65,7 @@ import com.seltran.ui.theme.Line
 import com.seltran.ui.theme.Paper2
 import com.seltran.ui.theme.Paper3
 import com.seltran.ui.theme.frostGrain
+import com.seltran.ui.theme.liquidWallpaper
 
 /* ════════════════════════════════════════════════════════════════════════════
  * 开源许可 —— 数据模型
@@ -67,7 +74,7 @@ import com.seltran.ui.theme.frostGrain
  * 的折叠卡，用户看到的是「Apache-2.0 / MIT / GPL-2.0 / …」这种法律层的东西，
  * 但真正想回答的问题是「这个 App 里到底装了谁的东西、装在哪」。
  *
- * 所以主线改成**按存在形态分区**（运行库 / 内置网页库 / 独立运行时 / 素材 / 仅测试），
+ * 所以主线改成**按存在形态分区**（运行库 / 内置网页库 / 原生库 / 独立运行时 / 素材 / 仅测试），
  * 每行再带各自的许可证。协议义务在同一行就看得见，不必先建一张法律分类表。
  * ════════════════════════════════════════════════════════════════════════════ */
 
@@ -76,15 +83,17 @@ import com.seltran.ui.theme.frostGrain
  *
  * - [Dex]   编译进 dex，与应用同进程加载（宽松协议为主，需保留声明）
  * - [Web]   assets 里的离线 JS / 字体，WebView 里跑，不参与 dex
- * - [Linux] 独立进程 / 独立可执行文件，属聚合分发（GPL 系列在这里）
- * - [Asset] 形象、品牌图标，走的是著作权与商标，不是代码许可
+ * - [Native] jniLibs/arm64-v8a 下的 .so：JNI 同进程加载，或独立静态可执行文件
+ * - [Linux] assets/linux_env/ 的独立进程 / 根文件系统，属聚合分发（GPL 系列在这里）
+ * - [Asset] 形象、品牌图标、数据索引，走的是著作权与商标，不是代码许可
  * - [Test]  只在 JVM 单测里，不进 release APK
  */
 internal enum class LibKind(val title: String, val hint: String) {
     Dex("运行库", "编译进 dex，与应用同进程加载"),
     Web("内置网页库", "assets 里的离线脚本与字体，WebView 内运行"),
-    Linux("独立运行时", "独立进程，属聚合分发"),
-    Asset("素材", "形象与品牌标识，走著作权与商标"),
+    Native("原生库", "jniLibs/arm64-v8a 下的 .so，JNI 加载或独立可执行文件"),
+    Linux("独立运行时", "assets/linux_env/ 的独立进程与根文件系统，属聚合分发"),
+    Asset("素材", "形象、品牌标识与数据索引，走著作权与商标"),
     Test("仅测试", "只在 JVM 单测里，不进 APK"),
 }
 
@@ -187,13 +196,6 @@ internal fun licenseCatalog(): LicenseCatalog {
         LibLic("tabler-icons-android（compose-icons）", "1.1.1", "MIT"),
         LibLic("Bouncy Castle bcprov / bcpkix", "1.70", "Bouncy Castle License"),
         LibLic(
-            "Rhino JavaScript 引擎（Mozilla）", "1.7.15", "MPL-2.0",
-            note = "脚本匣的 JS 引擎。1.7.14 的 JavaMembers 在类初始化阶段直接引用 " +
-                "javax.lang.model.SourceVersion（Java SE 的 java.compiler），Dex 里没有这个类，" +
-                "且常量池是直接 Methodref，try/catch 兜不住 —— 任何脚本一进 Context.enter() 就崩。" +
-                "1.7.15 已移除该引用。升级前先跑 SeltranBoxRuntime.engineProbe()。",
-        ),
-        LibLic(
             "jsoup（HTML 解析 / CSS 选择器）", "1.17.2", "MIT",
             note = "脚本匣 crawler 的核心：select / text / table 都走它。",
         ),
@@ -258,6 +260,61 @@ internal fun licenseCatalog(): LicenseCatalog {
                 "EPL 与 GPL 不兼容，故以**独立 jar 随包分发、运行时反射调用**的方式使用，不与主体链接。",
         ),
 
+        // ── 原生库：jniLibs/arm64-v8a，JNI 同进程或独立可执行文件 ──────────
+        LibLic(
+            "seltran-js（自研 Rust 无 GC JS 引擎）", "1.0.2", "GPL-3.0", kind = LibKind.Native,
+            note = "libseltran_js.so（JNI JsEngine，脚本匣 / 工作流 / JsSandbox 用）。" +
+                "静态链接的 Rust crate：regex 1.13.2 / regex-automata 0.4.19 / regex-syntax 0.8.12 / " +
+                "aho-corasick 1.1.5 / memchr 2.8.4（MIT OR Apache-2.0、Unlicense OR MIT），" +
+                "jni 0.22.5 / jni-sys 0.4.1（MIT OR Apache-2.0）。源码见 rust/crates/seltran-js。",
+        ),
+        LibLic(
+            "seltran-pty / pty（自研 Rust PTY 层）", "1.0.2", "GPL-3.0", kind = LibKind.Native,
+            note = "libseltran_pty.so、libpty.so（终端宿主 / PTY 桥，shell 服务端 uid=2000 用）。" +
+                "静态链接 jni 0.22.5 / libc 0.2.192（MIT OR Apache-2.0）。源码见 rust/crates/。",
+        ),
+        LibLic(
+            "android-ukernel（自研用户态解释器 + 内核）", "", "GPL-3.0", kind = LibKind.Native,
+            note = "libukernel.so（静态 ET_EXEC，.ukl 字节码 VM + AArch64 A64 机器码解释器 + " +
+                "Linux arm64 syscall 子集 + SELinux UKP 策略，纯标准 C99，无第三方库链接）。" +
+                "全部原创代码版权与许可归 Seltran（GPL-3.0-or-later，与主体一致）。" +
+                "仅参考公开规范与事实数据：Arm DDI 0487/0602 指令编码、AOSP system/sepolicy 的 " +
+                "class/权限名与版本常量、FIPS-197/180-4 与 GB/T 32907 标准算法常量；" +
+                "LLVM MC 黄金编码与 QEMU crypto_helper.c 仅作对拍校验，未复制其源码。" +
+                "源码见 app/src/main/cpp/ukernel，assets/ukernel/ 为策略与示例。",
+        ),
+        LibLic(
+            "GNU Bash（宿主执行器）", "5.2.37(1)", "GPL-3.0", kind = LibKind.Native,
+            note = "libbash.so，clang 编的 Android 原生 bionic 版，TtyBridge 宿主侧执行 common.sh 等用；" +
+                "与 assets/linux_env/bash-5.3.9-r1.apk（guest 内 /bin/bash）是两份不同构建。" +
+                "源码：ftp.gnu.org/gnu/bash/",
+        ),
+        LibLic(
+            "BusyBox（宿主 applet 集合）", "1.36.1-osm0sis", "GPL-2.0", kind = LibKind.Native,
+            note = "libbusybox.so，静态可执行文件；createBusyboxSymlinks() 按真实 applet 名表软链约 140 个命令。" +
+                "源码：busybox.net/downloads/",
+        ),
+        LibLic(
+            "LLVM libc++ / libc++abi（Android NDK）", "NDK r19", "Apache-2.0 with LLVM Exception",
+            kind = LibKind.Native,
+            note = "libc++_shared.so，C++ 原生库（libfdosprobe.so 等）运行时依赖。" +
+                "源码：github.com/llvm/llvm-project",
+        ),
+        LibLic(
+            "PRoot 工具链（libproot / loader / moexec）", "", "GPL-2.0", kind = LibKind.Native,
+            note = "libproot.so、libloader.so、libmoexec.so，无 root 用户态 chroot 与 execve 桥。" +
+                "源码：github.com/termux/proot",
+        ),
+        LibLic(
+            "Samba talloc", "", "LGPL-3.0", kind = LibKind.Native,
+            note = "liblibtalloc.so.2.so，PRoot 工具链的分层内存分配依赖。源码：gitlab.com/samba-team/samba",
+        ),
+        LibLic(
+            "anbash / fdosprobe（自研原生层）", "", "GPL-3.0", kind = LibKind.Native,
+            note = "libanbash.so（原创 C11 shell，bash 命令入口）与 libfdosprobe.so（C++ 设备探测，" +
+                "链 libc++_shared.so）。均属本项目自有代码，随主体授权。",
+        ),
+
         // ── 独立运行时：Linux 用户空间（聚合分发） ─────────────────────────
         LibLic(
             "GNU Bash", "5.3.9", "GPL-3.0", kind = LibKind.Linux,
@@ -302,6 +359,13 @@ internal fun licenseCatalog(): LicenseCatalog {
             note = "assets/connector_icons/*.png 为各服务方的品牌标识，仅用于标识所对接的服务，" +
                 "不随本项目授权，不得单独再分发或用于暗示背书。",
         ),
+        LibLic(
+            "Android API 索引（seltranshell/api.idx）", "", "Apache-2.0（AOSP 元数据）",
+            kind = LibKind.Asset,
+            note = "assets/seltranshell/api.idx + api.meta，132,572 条唯一 API 的五层签名归属与 API 24-36 区间；" +
+                "由 scripts/build-seltranshell-index.py 从 Seltranshell extra/merge/MERGED_API.csv.gz " +
+                "生成，底层为 AOSP 官方 API 清单元数据。",
+        ),
 
         // ── 仅测试 ────────────────────────────────────────────────────────
         LibLic("JUnit", "4.13.2", "EPL-1.0", kind = LibKind.Test),
@@ -316,7 +380,7 @@ internal fun licenseCatalog(): LicenseCatalog {
         "应用代码、构建脚本、技能与连接器数据" to "GPL-3.0",
         "showerclient 虚拟屏模块" to "Apache-2.0",
         "文档与说明" to "CC BY 4.0",
-        "内嵌 Linux 二进制（bash / proot / Alpine）" to "各自原协议",
+        "内嵌 Linux 二进制与原生库（bash / busybox / proot / Alpine / Rust .so / ukernel）" to "各自原协议",
         "名称与图标" to "保留权利",
     )
     return LicenseCatalog(libs, selfScopes)
@@ -330,13 +394,14 @@ internal fun licenseCatalog(): LicenseCatalog {
  * ════════════════════════════════════════════════════════════════════════════ */
 
 private enum class LicFamily {
-    Apache, Mit, Mpl, Epl2, Epl1, Json, Bouncy, Gpl3, Gpl2,
-    CcByNc, CcBy, X11, Bsd2, Bsd3, Ofl, Trademark, Other,
+    Apache, ApacheLlvm, Mit, Mpl, Epl2, Epl1, Json, Bouncy,
+    Gpl3, Gpl2, Lgpl3, CcByNc, CcBy, X11, Bsd2, Bsd3, Ofl, Trademark, Other,
 }
 
 private fun licFamilyOf(lic: String): LicFamily = when {
+    lic.startsWith("Apache-2.0 with LLVM") -> LicFamily.ApacheLlvm
     lic.startsWith("Apache") -> LicFamily.Apache
-    lic.startsWith("MIT") -> LicFamily.Mit
+    lic.startsWith("MIT") || lic.startsWith("Unlicense") -> LicFamily.Mit
     lic.startsWith("MPL") -> LicFamily.Mpl
     lic.startsWith("EPL-2") -> LicFamily.Epl2
     lic.startsWith("EPL") -> LicFamily.Epl1
@@ -344,6 +409,7 @@ private fun licFamilyOf(lic: String): LicFamily = when {
     lic.startsWith("Bouncy") -> LicFamily.Bouncy
     lic.startsWith("GPL-3") -> LicFamily.Gpl3
     lic.startsWith("GPL-2") -> LicFamily.Gpl2
+    lic.startsWith("LGPL") -> LicFamily.Lgpl3
     lic.startsWith("CC BY-NC") -> LicFamily.CcByNc
     lic.startsWith("CC BY") -> LicFamily.CcBy
     lic.startsWith("X11") -> LicFamily.X11
@@ -360,6 +426,10 @@ private fun licenseFull(lic: String): String = when (licFamilyOf(lic)) {
         "允许商用、修改、再分发，并附专利授权。\n" +
             "义务：保留版权声明与许可证文本，标注你修改过哪些文件。\n" +
             "不提供任何担保。\n全文：apache.org/licenses/LICENSE-2.0"
+    LicFamily.ApacheLlvm ->
+        "Apache-2.0 加 LLVM 例外：允许静态链接进二进制并随包分发，不必开放**使用它的程序**的源码。\n" +
+            "义务：保留版权声明与许可证文本（含 LLVM Exception）。\n" +
+            "全文：llvm.org/docs/LICENSE.txt"
     LicFamily.Mit ->
         "允许任意使用、修改、分发、商用。\n" +
             "义务只有一条：保留原始版权声明与许可声明。\n不提供担保。"
@@ -387,6 +457,10 @@ private fun licenseFull(lic: String): String = when (licFamilyOf(lic)) {
         "强 copyleft（第 2 版）：分发二进制须提供对应源码。\n" +
             "本项目内为 PRoot / BusyBox 等独立可执行文件，属聚合分发。\n" +
             "全文：gnu.org/licenses/old-licenses/gpl-2.0.html"
+    LicFamily.Lgpl3 ->
+        "弱 copyleft（LGPL-3.0）：允许动态链接进闭源程序；对该**库本身**的修改须以 LGPL 公开。\n" +
+            "本项目内为 talloc 等原生库，不修改其源码。\n" +
+            "全文：gnu.org/licenses/lgpl-3.0.html"
     LicFamily.CcByNc ->
         "署名—非商业性使用—相同方式共享。\n" +
             "可用于个人与非商业场景，**不得商用**；改编须以同一协议发布并署名原作者。\n" +
@@ -552,7 +626,7 @@ fun LicensesContent(context: Context) {
             ) { openUrl("https://github.com/Quor-a/Seltran/blob/main/THIRD-PARTY-NOTICES.md") }
             SettingDivider()
             SettingNavRow(
-                "协议全文", "LICENSES/ 目录（Apache-2.0 / GPL / MPL / MIT …）",
+                "协议全文", "LICENSES/ 目录（Apache-2.0 / GPL / LGPL / MIT / X11 …）",
             ) { openUrl("https://github.com/Quor-a/Seltran/tree/main/LICENSES") }
             SettingDivider()
             SettingNavRow(
@@ -686,7 +760,7 @@ private fun KindBlock(
 private fun LibRow(lib: LibLic, onClick: () -> Unit) {
     Column(
         Modifier.fillMaxWidth().pressable(onClick, scale = 0.99f)
-            .padding(start = 24.dp, end = 14.dp, top = 9.dp, bottom = 9.dp),
+            .padding(horizontal = 14.dp, vertical = 9.dp),
     ) {
         Text(
             lib.name, fontSize = 12.sp, color = Ink2, lineHeight = 17.sp,
@@ -717,7 +791,7 @@ private fun LicPill(text: String) {
         text, fontSize = 10.sp, color = AccentInk, lineHeight = 14.sp,
         modifier = Modifier
             .widthIn(max = 232.dp)
-            .background(AccentSoft, RoundedCornerShape(8.dp))
+            .frost(GlassLevel.Standard, 8.dp, base = AccentSoft, baseAlpha = 0.9f)
             .padding(horizontal = 7.dp, vertical = 2.dp),
     )
 }
@@ -735,7 +809,7 @@ private fun LicenseDetailDialog(d: LibLic, clipboard: ClipboardManager?, onClose
         FrostCard(
             radius = 16.dp,
             
-            modifier = Modifier.frostGrain(1f),
+            modifier = Modifier,
         ) {
             Column(Modifier.fillMaxWidth().padding(20.dp)) {
                 Text(d.name, fontSize = 15.sp, color = Ink, fontWeight = FontWeight.SemiBold)
@@ -763,7 +837,7 @@ private fun LicenseDetailDialog(d: LibLic, clipboard: ClipboardManager?, onClose
 
                 Spacer(Modifier.height(14.dp))
                 Column(
-                    Modifier.fillMaxWidth().background(Paper2, RoundedCornerShape(8.dp))
+                    Modifier.fillMaxWidth().frost(GlassLevel.Sunken, 8.dp)
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                 ) {
                     Text("许可证要求", fontSize = 10.sp, color = Ink4, letterSpacing = 0.4.sp)
@@ -777,7 +851,7 @@ private fun LicenseDetailDialog(d: LibLic, clipboard: ClipboardManager?, onClose
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(onClick = {
+                    GlassTextButton(onClick = {
                         val line = buildString {
                             append(d.name)
                             if (d.version.isNotBlank()) append(" ${d.version}")
@@ -787,7 +861,7 @@ private fun LicenseDetailDialog(d: LibLic, clipboard: ClipboardManager?, onClose
                         clipboard?.setPrimaryClip(ClipData.newPlainText("license", line))
                     }) { Text("复制", fontSize = 13.sp, color = AccentInk) }
                     Spacer(Modifier.width(6.dp))
-                    TextButton(onClick = onClose) {
+                    GlassTextButton(onClick = onClose) {
                         Text("关闭", fontSize = 13.sp, color = AccentInk, fontWeight = FontWeight.Medium)
                     }
                 }

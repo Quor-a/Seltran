@@ -5,12 +5,9 @@ import android.content.Intent
 import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
-import org.mozilla.javascript.Context as RhinoContext
-import org.mozilla.javascript.ScriptableObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
@@ -19,8 +16,8 @@ import java.util.zip.ZipOutputStream
 /**
  * SeltranBox 端侧运行时：`.sbox` 固定脚本包（自写 → 打包 → 运行）。
  *
- * 引擎用 Rhino（Auto.js 同源方案），脚本语言 JavaScript。
- * 包格式与 PC 侧 `runtime/` 完全一致：
+ * 引擎用自研无 GC Rust JS 引擎 seltran-js（`libseltran_js.so`，见 [JsEngine]），脚本语言 JavaScript。
+ * 包格式与 PC 侧 Rust 宿主（`rust/crates/seltranbox-runtime`）完全一致：
  *   .sbox = ZIP，根目录含 manifest.json，入口由 manifest.main 指定（默认 main.js）。
  *
  * **零闸门**：manifest 只要「是 JSON 对象 + 有入口」，其余字段缺失自动补；
@@ -41,17 +38,16 @@ object SeltranBoxRuntime {
     const val SCHEMA = "seltranbox/3"
 
     /** 引擎标识（对外的 `status.engine`）。 */
-    const val ENGINE_NAME = "rhino"
+    const val ENGINE_NAME = "rust-seltran-js"
 
     /**
-     * 引擎版本 —— 必须与 `app/build.gradle.kts` 里的 `org.mozilla:rhino` 保持一致。
+     * 引擎版本 —— 与 `rust/crates/seltran-js/src/lib.rs` 的 `nativeInfo()` 保持一致。
      *
-     * 这个常量不是装饰：1.7.14 的 `JavaMembers` 直接引用 Java SE 的
-     * `javax.lang.model.SourceVersion`，在 Android 上会 `Failed resolution` 崩在
-     * `Context.enter()`，且因为常量池是直接引用、`try/catch` 兜不住。
-     * 以后动依赖必须同步改这里，并用 [engineProbe] 自检。
+     * 旧 Rhino 依赖已整体移除（不再有 `org.mozilla:rhino`，也没有 ART GC 承载 JS 值）；
+     * 引擎实现为 `rust/crates/seltran-js`（arena 堆，无 GC），由 `scripts/build-rust-native.sh`
+     * 编成 `libseltran_js.so` 打进 APK。改动版本时同步这里并用 [engineProbe] 自检。
      */
-    const val ENGINE_VERSION = "1.7.15"
+    const val ENGINE_VERSION = "1.0.0"
 
     fun root(ctx: Context): File = File(ctx.filesDir, "seltranbox").apply { mkdirs() }
     fun packagesDir(ctx: Context): File = File(root(ctx), "packages").apply { mkdirs() }
@@ -253,69 +249,55 @@ object SeltranBoxRuntime {
     // 引擎自检
     // ------------------------------------------------------------------ //
 
-    /** 供 [engineProbe] 反射用的最小对象：只验证 JavaMembers 能正常解析方法。 */
-    class Probe {
-        fun ping(): String = "pong"
+    /** [engineProbe] 的宿主桩：只验证 JNI 回调链（JS `__native.call` → Kotlin → JSON 返回）。 */
+    private object ProbeHost : JsEngine.Host {
+        override fun call(name: String, argsJson: String): String =
+            if (name == "probe.ping") "{\"ok\":true,\"value\":\"pong\"}"
+            else SeltranBoxNet.err("E_UNKNOWN_API", "未知 API：$name").toString()
     }
 
     /**
-     * 引擎自检：**只验证「Rhino 能不能在这台设备上起来」，不跑任何用户脚本**。
-     *
-     * 为什么单独做一条：用户看到的报错是 `Failed resolution of: Ljavax/lang/model/SourceVersion`，
-     * 字面上跟脚本毫无关系，可它其实是引擎缺类。有了这条自检，`status` 就能直接回答
-     * 「引擎本身活着吗、缺哪个类、该改哪」，而不是让人拿一段空脚本反复试。
+     * 引擎自检：**只验证「seltran-js 能不能在这台设备上起来、JNI 桥通不通」，不跑任何用户脚本**。
      *
      * 覆盖四段最容易崩的路径：
-     *  1. `Context.enter()` —— 静态初始化（1.7.14 就是死在这）；
-     *  2. `initStandardObjects()` —— 全局对象表；
-     *  3. `javaToJS` + 属性/方法反射（JavaMembers）；
-     *  4. `evaluateString` —— 解释器本身。
+     *  1. `System.loadLibrary("seltran_js")` —— 原生库加载（arm64-v8a / 符号齐全）；
+     *  2. JNI `nativeRun` 入口 + 全局引用；
+     *  3. `__native.call` 回调 Kotlin [ProbeHost]（跨 JNI 字符串往返）；
+     *  4. 解释器本身 + `JSON` 全局 + 字符串/算术语义。
      *
-     * 跑在独立线程并限时 6s：引擎若挂死，这里也不能把调用方拖住。
+     * 排障与旧 Rhino 自检一致：`status.engineProbe` 直接给 phase / message / hint。
      */
     fun engineProbe(): JSONObject {
         val t0 = System.currentTimeMillis()
+        val expect = "2:pong:json:6"
         var phase = "enter"
         var actual: String? = null
-        var err: Throwable? = null
-
-        val th = Thread({
-            var cx: RhinoContext? = null
-            try {
-                cx = RhinoContext.enter()
-                cx.optimizationLevel = -1
-                runCatching { cx.languageVersion = RhinoContext.VERSION_ES6 }
-                phase = "init"
-                val scope = cx.initStandardObjects()
-                phase = "bridge"
-                ScriptableObject.putProperty(scope, "__probe", RhinoContext.javaToJS(Probe(), scope))
-                phase = "eval"
-                // 探针表达式只用「结果确定的原语」自证，绝不拿 typeof 去比对写死的类型名。
-                // 🔴 旧探针是 `(1+1)+':'+r+':'+typeof JSON.stringify`，预期却写成 "2:pong:string" —
-                //    真机上 typeof JSON.stringify 返回 "function"，于是自检恒报 ok:false，
-                //    而实测所有功能正常。用户看到「自检失败」只会去怀疑引擎，白白排查一轮。
-                //    现在每个片段都印证一件 prelude 依赖的事：算术、JavaMembers 反射、JSON 全局。
-                val v = cx.evaluateString(
-                    scope,
-                    "var r = __probe.ping();" +
-                        "var sj = JSON.stringify({a: 1}) === '{\"a\":1}';" +
-                        "(1 + 1) + ':' + r + ':' + (sj ? 'json' : 'nojson') + ':' + (2 * 3);",
-                    "probe.js", 1, null,
-                )
-                actual = RhinoContext.toString(v)
-            } catch (e: Throwable) {
-                err = e
-            } finally {
-                runCatching { RhinoContext.exit() }
+        var errType: String = ""
+        var errMsg: String = ""
+        var timedOut = false
+        try {
+            phase = "prelude"
+            // 探针表达式只用「结果确定的原语」自证，绝不拿 typeof 去比对写死的类型名：
+            // 算术、JNI 回调、JSON 全局、乘法四条链路各给一个字符。
+            val probePrelude = "var __probe = { ping: function () { " +
+                "return JSON.parse(__native.call('probe.ping', '{}')).value; } };"
+            val expr = "var r = __probe.ping();" +
+                "var sj = JSON.stringify({a: 1}) === '{\"a\":1}';" +
+                "(1 + 1) + ':' + r + ':' + (sj ? 'json' : 'nojson') + ':' + (2 * 3);"
+            val env = JsEngine.run(ProbeHost, probePrelude, expr, "probe.js", 6_000)
+            phase = env.phase.ifBlank { "script" }
+            timedOut = env.timedOut
+            if (env.ok) {
+                actual = env.resultText() ?: ""
+            } else {
+                errType = env.errorType
+                errMsg = env.errorMessage
             }
-        }, "seltranbox-probe")
-        th.isDaemon = true
-        th.start()
-        th.join(6_000)
-
-        val e = err
-        val expect = "2:pong:json:6"
-        val ok = e == null && actual == expect
+        } catch (e: Throwable) {
+            errType = e.javaClass.name
+            errMsg = brief(e)
+        }
+        val ok = !timedOut && errMsg.isEmpty() && actual == expect
         return JSONObject().put("ok", ok)
             .put("engine", ENGINE_NAME)
             .put("version", ENGINE_VERSION)
@@ -326,32 +308,27 @@ object SeltranBoxRuntime {
             .apply {
                 if (!ok) {
                     when {
-                        e != null -> put("error", JSONObject()
-                            .put("code", if (e is NoClassDefFoundError || e is ClassNotFoundException) {
-                                "E_ENGINE_MISSING_CLASS"
-                            } else "E_ENGINE_BOOT")
-                            .put("type", e.javaClass.name)
-                            .put("message", brief(e))
-                            .put("hint", hintFor(e)))
-                        actual != null -> put("error", JSONObject()
-                            .put("code", "E_ENGINE_UNEXPECTED")
-                            .put("message", "自检输出与预期不符：$actual")
-                            .put("hint", "解释器能跑但基础语义不对，检查 Rhino 版本是否被裁剪过"))
-                        else -> put("error", JSONObject()
+                        timedOut -> put("error", JSONObject()
                             .put("code", "E_ENGINE_HANG")
                             .put("message", "引擎 6s 内无响应（疑似死循环或线程阻塞）")
-                            .put("hint", "换一台设备/架构复测；若是常年挂死，考虑改用 QuickJS"))
+                            .put("hint", hintFor("Timeout")))
+                        errMsg.isNotEmpty() -> put("error", JSONObject()
+                            .put("code", if (errType.contains("UnsatisfiedLink") || errType.contains("LinkageError")) {
+                                "E_ENGINE_MISSING_LIB"
+                            } else "E_ENGINE_BOOT")
+                            .put("type", errType)
+                            .put("message", errMsg)
+                            .put("hint", hintFor("$errType $errMsg")))
+                        else -> put("error", JSONObject()
+                            .put("code", "E_ENGINE_UNEXPECTED")
+                            .put("message", "自检输出与预期不符：${actual ?: ""}")
+                            .put("hint", "解释器能跑但基础语义不对；重新执行 scripts/build-rust-native.sh 并确认 APK 内 libseltran_js.so 与代码同批"))
                     }
                 }
             }
     }
 
-    /**
-     * 把异常压成一行并带上**最深根因**。
-     *
-     * Rhino/ART 的 `NoClassDefFoundError` 顶层消息常常只有一句 "Failed resolution of: ..."，
-     * 真正缺什么在 cause 链末端，所以这里一直往 cause 走到底再取。
-     */
+    /** 把异常压成一行并带上**最深根因**（JNI/类加载异常的顶层消息常常只有一句 "Failed resolution"。 */
     private fun brief(e: Throwable): String {
         var cur: Throwable? = e
         var last: Throwable = e
@@ -364,19 +341,13 @@ object SeltranBoxRuntime {
         return "${last.javaClass.simpleName}: ${msg.take(280)}"
     }
 
-    /** 把「缺 Java SE 类」这类报错翻译成一句可执行的建议。 */
-    private fun hintFor(e: Throwable): String {
-        val text = (e.message ?: "") + " " + brief(e)
-        return when {
-            text.contains("javax.lang.model") || text.contains("javax/lang/model") ->
-                "Rhino 引用了 Java SE 的 java.compiler 模块（Android 没有）。1.7.14 有这个问题，" +
-                    "请确认依赖是 org.mozilla:rhino:1.7.15（见 app/build.gradle.kts 注释）"
-            text.contains("javax.xml") ->
-                "JDK 专有的 javax.xml.* 被触发（多来自 E4X 的 XML()）。脚本里不要用 E4X，改用 crawler.text"
-            text.contains("JavaMembers") ->
-                "JavaMembers 反射初始化失败，通常与上面的缺类同因；先把 Rhino 版本对齐到 1.7.15"
-            else -> "这是引擎侧失败，与脚本内容无关；跑 seltranbox status 看 engineProbe 的 phase 定位"
-        }
+    /** 把引擎侧失败翻译成一句可执行的建议。 */
+    private fun hintFor(text: String): String = when {
+        text.contains("UnsatisfiedLink") || text.contains("seltran_js") ->
+            "原生引擎库 libseltran_js.so 没加载上：确认安装的是完整 arm64-v8a APK（scripts/build-rust-native.sh 产出）"
+        text.contains("Timeout") ->
+            "引擎 6s 内被中断：检查设备是否异常繁忙，或换一台设备复测"
+        else -> "这是引擎侧失败，与脚本内容无关；跑 seltranbox status 看 engineProbe 的 phase/message 定位"
     }
 
     fun exec(ctx: Context, a: JSONObject): JSONObject {
@@ -443,28 +414,40 @@ object SeltranBoxRuntime {
         val t0 = System.currentTimeMillis()
         val timeoutMs = a.optLong("timeoutMs", 0)
 
+        var timedOut = false
         val work = Runnable {
-            var cx: RhinoContext? = null
             // 分阶段打点：出问题时能立刻判断「引擎没起来」还是「脚本写错了」。
-            // 以前三者共用一句 [fatal]，模型只能看到一句和脚本无关的报错，根本没法定位。
             bridge.phase = "enter"
             try {
-                cx = RhinoContext.enter()
-                cx.optimizationLevel = -1          // Android 上禁用字节码生成（ART 不能 defineClass）
-                runCatching { cx.languageVersion = RhinoContext.VERSION_ES6 }
-                bridge.phase = "init"
-                val scope = cx.initStandardObjects()
                 bridge.phase = "bridge"
-                ScriptableObject.putProperty(scope, "__native",
-                    RhinoContext.javaToJS(bridge, scope))
-                bridge.phase = "prelude"
-                cx.evaluateString(scope, PRELUDE, "prelude.js", 1, null)
-                bridge.phase = "script"
-                // 接住入口脚本的返回值：`exec` 场景下这就是唯一的「返回结果」通道。
-                val ret = cx.evaluateString(scope, mainFile.readText(), mainRel, 1, null)
-                bridge.captureResult(cx, scope, ret)
-                bridge.state = "EXITED"
-                bridge.code = 0
+                // 宿主回调走 Bridge（与旧 Rhino 的 JavaMembers 反射等价，这里是显式 JNI 回调）
+                val host = object : JsEngine.Host {
+                    override fun call(name: String, argsJson: String): String = bridge.call(name, argsJson)
+                }
+                val env = JsEngine.run(host, PRELUDE, mainFile.readText(), mainRel, timeoutMs)
+                bridge.phase = env.phase.ifBlank { "script" }
+                timedOut = env.timedOut
+                if (env.ok) {
+                    // 接住入口脚本的返回值：`exec` 场景下这就是唯一的「返回结果」通道。
+                    var rj = env.resultJson
+                    if (rj != null && rj.length > 262_144) {
+                        rj = rj.take(262_144)
+                        bridge.resultTruncated = true
+                    }
+                    bridge.resultJson = rj
+                    bridge.state = "EXITED"
+                    bridge.code = 0
+                } else {
+                    bridge.state = if (env.timedOut) "TIMEOUT" else "FAILED"
+                    bridge.code = if (env.timedOut) 124 else 1
+                    bridge.fatalType = env.errorType
+                    bridge.fatalMessage = env.errorMessage.ifBlank {
+                        if (env.timedOut) "脚本超时" else "脚本未正常结束"
+                    }
+                    logs.append("[fatal]")
+                        .append(if (env.timedOut) " [超时]" else if (bridge.enginePhase) " [引擎]" else " [脚本]")
+                        .append(' ').append(bridge.fatalMessage).append('\n')
+                }
             } catch (e: Throwable) {
                 bridge.state = "FAILED"
                 bridge.code = 1
@@ -472,28 +455,9 @@ object SeltranBoxRuntime {
                 bridge.fatalMessage = brief(e)
                 logs.append("[fatal]").append(if (bridge.enginePhase) " [引擎]" else " [脚本]")
                     .append(' ').append(bridge.fatalMessage).append('\n')
-            } finally {
-                runCatching { RhinoContext.exit() }
             }
         }
-
-        var timedOut = false
-        if (timeoutMs > 0) {
-            val ex = Executors.newSingleThreadExecutor { r -> Thread(r, "seltranbox-run").apply { isDaemon = true } }
-            val f = ex.submit(work)
-            try {
-                f.get(timeoutMs, TimeUnit.MILLISECONDS)
-            } catch (e: Throwable) {
-                timedOut = true
-                bridge.state = "TIMEOUT"
-                bridge.code = 124
-                f.cancel(true)
-            } finally {
-                ex.shutdownNow()
-            }
-        } else {
-            work.run()
-        }
+        work.run()
 
         // 产物回读
         val outFiles = JSONObject()
@@ -542,7 +506,8 @@ object SeltranBoxRuntime {
             val engineSide = bridge.enginePhase
             val code = when {
                 timedOut -> "E_TIMEOUT"
-                engineSide && bridge.fatalType?.contains("NoClassDefFound") == true -> "E_ENGINE_MISSING_CLASS"
+                engineSide && (bridge.fatalType?.contains("UnsatisfiedLink") == true ||
+                    bridge.fatalType?.contains("LinkageError") == true) -> "E_ENGINE_MISSING_LIB"
                 engineSide -> "E_ENGINE_BOOT"
                 else -> "E_SCRIPT"
             }
@@ -558,7 +523,7 @@ object SeltranBoxRuntime {
                 })
                 .put("hint", when {
                     timedOut -> "把耗时步骤拆小，或调大 timeoutMs（0 = 不限时）"
-                    engineSide -> "这是引擎启动失败，与脚本内容无关：检查 org.mozilla:rhino 版本是否引用了 Android 没有的 Java SE 类，并跑 seltranbox status 的 engineProbe 自检"
+                    engineSide -> "这是引擎启动失败，与脚本内容无关：确认 APK 含 arm64-v8a 的 libseltran_js.so，并跑 seltranbox status 的 engineProbe 自检（phase/message 已给出位置）"
                     else -> "看 stdout 里的 [fatal] [脚本] 行定位出错语句"
                 }))
         }
@@ -568,7 +533,7 @@ object SeltranBoxRuntime {
     // ------------------------------------------------------------------ //
     // 脚本 ↔ 宿主 桥
     // ------------------------------------------------------------------ //
-    /** 暴露给 Rhino 的对象：方法名必须是 public，Rhino 反射调用。 */
+    /** 宿主桥：JS 侧 `__native.call(name, argsJson)` 经 JNI 回调到这里（`call` 必须是 public）。 */
     class Bridge(
         val ctx: Context,
         val pkgDir: File,
@@ -582,7 +547,7 @@ object SeltranBoxRuntime {
         var code: Int = 0
         var apiCalls: Int = 0
 
-        /** 当前执行阶段：enter / init / bridge / prelude / script。 */
+        /** 当前执行阶段：enter / bridge / prelude / script（prelude 及更早都算引擎侧）。 */
         var phase: String = "enter"
 
         /** 致命异常的类型与一行根因（由 [brief] 压平）。 */
@@ -594,36 +559,18 @@ object SeltranBoxRuntime {
          *
          * 为什么必须回传：`exec` 只跑一段代码，用户没法 return，也没有 out/ 目录概念，
          * 于是结果只能靠 console.log 或额外写文件 —— 实测反馈就是「脚本跑成功了，
-         * 但 out 是空的，结果得靠日志」。Rhino 的 `evaluateString` 本来就把最后一个
+         * 但 out 是空的，结果得靠日志」。引擎 `run()` 的 result 本来就把最后一个
          * 表达式的值给了我们，以前直接丢掉了。现在两种模式都带 `result`。
          */
         var resultJson: String? = null
         var resultTruncated: Boolean = false
 
-        /** 把 Rhino 的返回值转成 JSON 文本（对象/数组/原语都覆盖）。 */
-        fun captureResult(cx: RhinoContext, scope: org.mozilla.javascript.Scriptable, v: Any?) {
-            if (v == null || v is org.mozilla.javascript.Undefined) return
-            val json = runCatching {
-                ScriptableObject.putProperty(scope, "__SB_RET", v)
-                RhinoContext.toString(
-                    cx.evaluateString(scope, "JSON.stringify(__SB_RET)", "result.js", 1, null),
-                )
-            }.getOrNull()
-            if (json.isNullOrBlank() || json == "undefined" || json == "null") return
-            if (json.length > 262_144) {
-                resultJson = json.take(262_144)
-                resultTruncated = true
-            } else {
-                resultJson = json
-            }
-        }
-
         /**
          * 失败是否发生在「引擎侧」。
          *
-         * 判据是阶段：只有 `script` 阶段才是脚本自己的错；`enter/init/bridge/prelude`
-         * 任一阶段失败都意味着引擎或运行时本身起不来（比如 Rhino 引用了 Android 没有的
-         * Java SE 类），这时改脚本一点用都没有 —— 调用方必须能分辨这两者。
+         * 判据是阶段：只有 `script` 阶段才是脚本自己的错；`enter/bridge/prelude`
+         * 任一阶段失败都意味着引擎或运行时本身起不来，这时改脚本一点用都没有
+         * —— 调用方必须能分辨这两者。
          */
         val enginePhase: Boolean get() = phase != "script"
 
@@ -698,7 +645,7 @@ object SeltranBoxRuntime {
                         .put("model", android.os.Build.MODEL)
                         .put("brand", android.os.Build.BRAND)
                         .put("sdk", android.os.Build.VERSION.SDK_INT)
-                        .put("runtime", "rhino")
+                        .put("runtime", ENGINE_NAME)
                         .put("unrestricted", true).toString()
                     name == "lifecycle.stop" -> {
                         state = "STOPPED"

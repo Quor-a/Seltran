@@ -1,5 +1,8 @@
 package com.seltran.ui.components
 
+import com.seltran.ui.theme.GlassLevel
+import com.seltran.ui.theme.frost
+
 import com.seltran.ui.components.pressableOn
 import com.seltran.ui.components.pressable
 import androidx.compose.foundation.background
@@ -118,12 +121,12 @@ fun VisualPopupHost(
             Column(
                 widthMod
                     .clip(RoundedCornerShape(16.dp))
-                    .background(Paper3)
+                    .frost(GlassLevel.Raised, 16.dp)
                     .border(0.5.dp, Line, RoundedCornerShape(16.dp)),
             ) {
                 // 顶栏
                 Row(
-                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 14.dp, bottom = 6.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val icon = popup.emoji.ifBlank { popup.icon }
@@ -278,8 +281,8 @@ private fun PopupButtonBox(
         modifier
             .clip(RoundedCornerShape(12.dp))
             .then(
-                if (solid) Modifier.background(bg)
-                else Modifier.background(Paper3)
+                if (solid) Modifier.frost(GlassLevel.Standard, 12.dp, base = bg, baseAlpha = 1f)
+                else Modifier.frost(GlassLevel.Standard, 12.dp)
                     .border(0.5.dp, Ink.copy(alpha = 0.16f), RoundedCornerShape(12.dp)),
             )
             .pressable(onClick)
@@ -312,7 +315,7 @@ private fun PopupInputField(
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
-                .background(Paper2)
+                .frost(GlassLevel.Sunken, 8.dp)
                 .border(0.5.dp, Ink.copy(alpha = 0.10f), RoundedCornerShape(8.dp))
                 .padding(horizontal = 10.dp, vertical = 9.dp),
         ) {
@@ -384,7 +387,7 @@ private fun PopupImage(url: String) {
         )
         failed -> Text("图片无法加载", fontSize = 11.sp, color = Ink4, modifier = Modifier.padding(vertical = 6.dp))
         else -> Box(
-            Modifier.fillMaxWidth().height(120.dp).background(Paper2, RoundedCornerShape(12.dp)),
+            Modifier.fillMaxWidth().height(120.dp).frost(GlassLevel.Sunken, 12.dp),
             contentAlignment = Alignment.Center,
         ) { Text("图片加载中…", fontSize = 11.sp, color = Ink4) }
     }
@@ -408,8 +411,7 @@ fun VisualEntryCard(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(Paper3)
-            .border(0.5.dp, Line, RoundedCornerShape(12.dp))
+            .frost(GlassLevel.Standard, 12.dp)
             .pressable(onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -524,11 +526,11 @@ fun VisualAskHost(
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
-                    .background(Paper3)
+                    .frost(GlassLevel.Raised, 16.dp)
                     .border(0.5.dp, Line, RoundedCornerShape(16.dp)),
             ) {
                 Row(
-                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 14.dp, bottom = 8.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (ask.emoji.isNotBlank()) {
@@ -566,8 +568,8 @@ fun VisualAskHost(
                                 .padding(bottom = 6.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .then(
-                                    if (i == 0) Modifier.background(Accent)
-                                    else Modifier.background(Paper2)
+                                    if (i == 0) Modifier.frost(GlassLevel.Standard, 12.dp, base = Accent, baseAlpha = 0.92f)
+                                    else Modifier.frost(GlassLevel.Sunken, 12.dp)
                                         .border(0.5.dp, Ink.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
                                 )
                                 .pressableOn { onAnswer(opt) }
@@ -590,7 +592,7 @@ fun VisualAskHost(
                             Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(Paper2)
+                                .frost(GlassLevel.Sunken, 8.dp)
                                 .border(0.5.dp, Ink.copy(alpha = 0.10f), RoundedCornerShape(8.dp))
                                 .padding(horizontal = 10.dp, vertical = 9.dp),
                         ) {
@@ -612,8 +614,7 @@ fun VisualAskHost(
                         ) {
                             Box(
                                 Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (custom.isBlank()) Paper2 else Accent)
+                                    .frost(GlassLevel.Standard, 8.dp, base = Accent, baseAlpha = if (custom.isBlank()) 0f else 0.94f)
                                     .pressableOn(enabled = custom.isNotBlank()) { onAnswer(custom.trim()) }
                                     .padding(horizontal = 14.dp, vertical = 8.dp),
                             ) {

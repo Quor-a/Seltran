@@ -1,5 +1,8 @@
 package com.seltran.voicepet.ui
 
+import com.seltran.ui.components.GlassTextButton
+import com.seltran.ui.components.GlassTextField
+
 import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -51,6 +54,7 @@ import com.seltran.ui.components.SettingsGroupTitle
 import com.seltran.ui.components.SettingsHint
 import com.seltran.ui.components.SettingsPrimaryButton
 import com.seltran.ui.components.pressable
+import com.seltran.ui.theme.GlassAlertDialog
 import com.seltran.ui.theme.Err
 import com.seltran.ui.theme.Ink
 import com.seltran.ui.theme.Ink2
@@ -69,6 +73,9 @@ import com.seltran.voicepet.core.TtsProviderDef
 import com.seltran.voicepet.core.TtsProviderPrefs
 import com.seltran.voicepet.core.TtsProviders
 import kotlinx.coroutines.launch
+import com.seltran.ui.theme.frost
+import com.seltran.ui.theme.GlassLevel
+import com.seltran.ui.theme.AccentSoft
 
 /**
  * 云端 TTS 服务商配置页 —— 原样对齐旧版的结构：
@@ -199,7 +206,7 @@ fun VoiceTtsProviderContent() {
             SettingsCard {
                 Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
                     def.fields.forEach { f ->
-                        OutlinedTextField(
+                        GlassTextField(
                             value = cfg.fields[f.key] ?: "",
                             onValueChange = { v ->
                                 cfg = cfg.copy(fields = cfg.fields.toMutableMap().apply { put(f.key, v) })
@@ -231,7 +238,7 @@ fun VoiceTtsProviderContent() {
             }
             if (def.voiceFreeText) {
                 Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
-                    OutlinedTextField(
+                    GlassTextField(
                         value = cfg.voice,
                         onValueChange = { cfg = cfg.copy(voice = it) },
                         label = { Text("voice id", fontSize = 12.sp) },
@@ -352,7 +359,7 @@ fun VoiceTtsProviderContent() {
         SettingsGroupTitle("试听文本")
         SettingsCard {
             Column(Modifier.padding(14.dp)) {
-                OutlinedTextField(
+                GlassTextField(
                     value = cfg.preview,
                     onValueChange = { cfg = cfg.copy(preview = it) },
                     minLines = 2,
@@ -406,7 +413,7 @@ fun VoiceTtsProviderContent() {
 
     // ── 对话框：预置音色 ──
     if (voiceDialog) {
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { voiceDialog = false },
             title = { Text("${def.name} · 音色", fontSize = 16.sp) },
             text = {
@@ -431,13 +438,13 @@ fun VoiceTtsProviderContent() {
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { voiceDialog = false }) { Text("关闭") } },
+            confirmButton = { GlassTextButton(onClick = { voiceDialog = false }) { Text("关闭") } },
         )
     }
 
     // ── 对话框：输出格式 ──
     if (formatDialog) {
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { formatDialog = false },
             title = { Text("输出格式", fontSize = 16.sp) },
             text = {
@@ -450,7 +457,7 @@ fun VoiceTtsProviderContent() {
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { formatDialog = false }) { Text("关闭") } },
+            confirmButton = { GlassTextButton(onClick = { formatDialog = false }) { Text("关闭") } },
         )
     }
 
@@ -459,7 +466,7 @@ fun VoiceTtsProviderContent() {
         var newTag by remember { mutableStateOf("") }
         val pool = if (def.providerTags.isNotEmpty()) def.providerTags
         else CloudTtsCatalog.ALL_EMOTION_TAGS
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { tagDialog = false },
             title = { Text("风格标签", fontSize = 16.sp) },
             text = {
@@ -513,7 +520,7 @@ fun VoiceTtsProviderContent() {
                     }
                     Spacer(Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
+                        GlassTextField(
                             value = newTag,
                             onValueChange = { newTag = it },
                             label = { Text("自定义标签", fontSize = 11.sp) },
@@ -537,7 +544,7 @@ fun VoiceTtsProviderContent() {
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { tagDialog = false }) { Text("完成") } },
+            confirmButton = { GlassTextButton(onClick = { tagDialog = false }) { Text("完成") } },
         )
     }
 
@@ -569,12 +576,12 @@ private fun AddCustomVoiceDialog(
         if (uri != null) cloneUri = uri.toString()
     }
 
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("新增自定义音色", fontSize = 16.sp) },
         text = {
             Column(Modifier.height(380.dp).verticalScroll(rememberScrollState())) {
-                OutlinedTextField(
+                GlassTextField(
                     value = name, onValueChange = { name = it },
                     label = { Text("音色名称", fontSize = 12.sp) },
                     singleLine = true, textStyle = TextStyle(fontSize = 13.sp),
@@ -592,7 +599,7 @@ private fun AddCustomVoiceDialog(
                 }
                 Spacer(Modifier.height(8.dp))
                 if (type == "design") {
-                    OutlinedTextField(
+                    GlassTextField(
                         value = designText, onValueChange = { designText = it },
                         label = { Text("音色描述", fontSize = 12.sp) },
                         placeholder = { Text("如：低沉温柔的男声，语速偏慢", fontSize = 11.sp) },
@@ -600,7 +607,7 @@ private fun AddCustomVoiceDialog(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 } else {
-                    OutlinedTextField(
+                    GlassTextField(
                         value = cloneUri, onValueChange = { cloneUri = it },
                         label = { Text("音频样本 URI", fontSize = 12.sp) },
                         placeholder = { Text("content:// 或 https:// 直链", fontSize = 11.sp) },
@@ -623,7 +630,7 @@ private fun AddCustomVoiceDialog(
                         )
                     }
                     Spacer(Modifier.height(6.dp))
-                    OutlinedTextField(
+                    GlassTextField(
                         value = cloneText, onValueChange = { cloneText = it },
                         label = { Text("样本旁白文本（部分服务商必填）", fontSize = 12.sp) },
                         minLines = 2, maxLines = 3, textStyle = TextStyle(fontSize = 12.sp),
@@ -638,7 +645,7 @@ private fun AddCustomVoiceDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            GlassTextButton(
                 enabled = name.isNotBlank() && (if (type == "design") designText.isNotBlank() else cloneUri.isNotBlank()),
                 onClick = {
                     onAdd(
@@ -654,7 +661,7 @@ private fun AddCustomVoiceDialog(
                 },
             ) { Text("添加") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        dismissButton = { GlassTextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
 
@@ -662,8 +669,7 @@ private fun AddCustomVoiceDialog(
 private fun TypeChip(selected: Boolean, text: String, onClick: () -> Unit) {
     Box(
         Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) Paper3 else Paper2)
+            .frost(GlassLevel.Standard, 8.dp, base = AccentSoft, baseAlpha = if (selected) 0.9f else 0f)
             .pressable(onClick, scale = 0.96f)
             .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {

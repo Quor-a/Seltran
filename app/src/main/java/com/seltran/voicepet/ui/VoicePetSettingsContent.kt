@@ -1,5 +1,11 @@
 package com.seltran.voicepet.ui
 
+import com.seltran.ui.theme.frost
+import com.seltran.ui.theme.GlassLevel
+
+import com.seltran.ui.components.GlassTextButton
+import com.seltran.ui.components.GlassTextField
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -44,7 +50,9 @@ import com.seltran.ui.components.SettingsCard
 import com.seltran.ui.components.SettingsGroupTitle
 import com.seltran.ui.components.SettingsHint
 import com.seltran.ui.components.SettingsSegTabs
+import com.seltran.ui.components.GlassSlider
 import com.seltran.ui.components.pressable
+import com.seltran.ui.theme.GlassAlertDialog
 import com.seltran.ui.theme.Err
 import com.seltran.ui.theme.Ink
 import com.seltran.ui.theme.Ink2
@@ -187,7 +195,7 @@ fun VoicePetSettingsContent(
                     "宠物大小：${(scaleLocal * 100).toInt()}%",
                     fontSize = 13.sp, color = Ink,
                 )
-                Slider(
+                GlassSlider(
                     value = scaleLocal,
                     onValueChange = { scaleLocal = it },
                     onValueChangeFinished = {
@@ -197,7 +205,7 @@ fun VoicePetSettingsContent(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text("动作间隔：${intervalLocal.toInt()} 秒", fontSize = 13.sp, color = Ink)
-                Slider(
+                GlassSlider(
                     value = intervalLocal,
                     onValueChange = { intervalLocal = it },
                     onValueChangeFinished = {
@@ -319,12 +327,12 @@ private fun AddInteractionDialog(context: Context, onDismiss: () -> Unit) {
     var animPicker by remember { mutableStateOf(false) }
     val anims = VoicePetState.animationNames
 
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("新增互动动作", fontSize = 16.sp) },
         text = {
             Column(Modifier.height(360.dp).verticalScroll(rememberScrollState())) {
-                OutlinedTextField(
+                GlassTextField(
                     value = label, onValueChange = { label = it },
                     label = { Text("触发词", fontSize = 12.sp) },
                     placeholder = { Text("如：讲个笑话", fontSize = 12.sp) },
@@ -332,7 +340,7 @@ private fun AddInteractionDialog(context: Context, onDismiss: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
+                GlassTextField(
                     value = prompt, onValueChange = { prompt = it },
                     label = { Text("提示语（发给 AI）", fontSize = 12.sp) },
                     placeholder = { Text("留空则把触发词直接发给 AI", fontSize = 12.sp) },
@@ -342,7 +350,7 @@ private fun AddInteractionDialog(context: Context, onDismiss: () -> Unit) {
                 Spacer(Modifier.height(10.dp))
                 Row(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                        .background(Paper2)
+                        .frost(GlassLevel.Sunken, 12.dp)
                         .pressable({ animPicker = !animPicker })
                         .padding(horizontal = 12.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -397,7 +405,7 @@ private fun AddInteractionDialog(context: Context, onDismiss: () -> Unit) {
             }
         },
         confirmButton = {
-            TextButton(
+            GlassTextButton(
                 enabled = label.isNotBlank(),
                 onClick = {
                     scope.launch {
@@ -416,7 +424,7 @@ private fun AddInteractionDialog(context: Context, onDismiss: () -> Unit) {
                 },
             ) { Text("添加") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        dismissButton = { GlassTextButton(onClick = onDismiss) { Text("取消") } },
     )
 }
 

@@ -11,6 +11,8 @@ package com.seltran.ui.screens
  * 用户不用等 20 分钟才知道到底通没通。
  */
 
+import com.seltran.ui.components.GlassTextButton
+
 import com.seltran.ui.theme.FrostCard
 import com.seltran.ui.components.pressableOn
 import androidx.compose.foundation.background
@@ -25,7 +27,7 @@ import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Timer
-import androidx.compose.material3.CircularProgressIndicator
+import com.seltran.ui.components.GlassSpinner
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -91,7 +93,7 @@ fun ProactiveSettingsSheet(onDismiss: () -> Unit) {
                         fontSize = 11.sp, color = Ink3, modifier = Modifier.padding(top = 2.dp),
                     )
                 }
-                TextButton(onClick = onDismiss) { Text("完成", fontSize = 13.sp, color = AccentInk) }
+                GlassTextButton(onClick = onDismiss) { Text("完成", fontSize = 13.sp, color = AccentInk) }
             }
 
             ProactiveDivider()
@@ -102,7 +104,7 @@ fun ProactiveSettingsSheet(onDismiss: () -> Unit) {
                     if (card != null && !card.proactiveMode) {
                         Box(
                             Modifier
-                                .background(AccentSoft, RoundedCornerShape(8.dp))
+                                .frost(GlassLevel.Standard, 8.dp, base = AccentSoft, baseAlpha = 0.9f)
                                 .pressableOn {
                                     scope.launch {
                                         runCatching {
@@ -223,7 +225,7 @@ fun ProactiveSettingsSheet(onDismiss: () -> Unit) {
             Spacer(Modifier.height(12.dp))
             Row(
                 Modifier.fillMaxWidth()
-                    .background(AccentSoft, RoundedCornerShape(12.dp))
+                    .frost(GlassLevel.Standard, 12.dp, base = AccentSoft, baseAlpha = 0.9f)
                     .pressableOn(enabled = !busy) {
                         busy = true
                         result = ""
@@ -239,7 +241,7 @@ fun ProactiveSettingsSheet(onDismiss: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (busy) {
-                    CircularProgressIndicator(
+                    GlassSpinner(
                         Modifier.size(14.dp),
                         strokeWidth = 1.8.dp,
                         color = AccentInk,
@@ -357,7 +359,7 @@ private fun ChipRow(options: List<Pair<Int, String>>, selected: Int, onPick: (In
 private fun HourStepper(label: String, hour: Int, onChange: (Int) -> Unit) {
     Row(
         Modifier
-            .background(Paper2, RoundedCornerShape(12.dp))
+            .frost(GlassLevel.Sunken, 12.dp)
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

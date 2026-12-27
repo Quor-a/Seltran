@@ -1,5 +1,8 @@
 package com.seltran.ui.components
 
+import com.seltran.ui.theme.frost
+import com.seltran.ui.theme.GlassLevel
+
 import com.seltran.ui.components.pressableOn
 import android.graphics.Color as AColor
 import androidx.compose.foundation.background
@@ -60,7 +63,7 @@ fun VisualCardView(
         modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(Paper3)
+            .frost(GlassLevel.Raised, 16.dp)
             .border(0.5.dp, Line, RoundedCornerShape(16.dp)),
     ) {
         if (card.title.isNotBlank() || card.subtitle.isNotBlank() || card.emoji.isNotBlank()) {

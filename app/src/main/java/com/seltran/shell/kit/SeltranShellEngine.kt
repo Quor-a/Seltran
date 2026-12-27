@@ -104,6 +104,26 @@ object SeltranShellEngine {
     private val initLock = Any()
 
     /**
+     * 引擎桥（anbash 回来调引擎命令）专用的独立 Shell 与锁。
+     *
+     * 不能复用主引擎锁：anbash 只能由 SeltranShell 的 `bash` 命令拉起（CmdsBash），
+     * 此时主锁正被外层 `bash` 命令持有，外层在等 anbash 退出；桥线程再去
+     * `lock.tryLock(100s)` = 互等死锁，anbash 被 20s 强杀（真机现象：
+     * `bash -c 'app info'` / `hub` 直接挂到超时）。
+     * 独立 Shell 实例有自己的锁和状态，构造后与主终端互不阻塞。
+     */
+    private val bridgeLock = java.util.concurrent.locks.ReentrantLock()
+
+    @Volatile
+    private var bridgeShell: Shell? = null
+
+    @Volatile
+    private var bridgeInitError: String? = null
+
+    /** 桥内等锁上限：压在 anbash 的 20s 执行超时内，宁可快速报忙也不让整条命令被强杀。 */
+    private const val BRIDGE_LOCK_WAIT_MS = 8_000L
+
+    /**
      * 等锁最多多久。
      *
      * 必须**大于**单条命令的最长超时（重型服务 90 秒，见 PipeTransact.timeoutFor），
@@ -166,6 +186,97 @@ object SeltranShellEngine {
      *    等不到就直接返回「上一条还没结束」，界面能自己恢复，用户也能重试。
      */
     fun runLine(line: String): RunResult = runLineTimed(line, LOCK_WAIT_MS)
+
+    /** 拿到引擎桥专用 Shell（首次调用构造；失败原因记在 [bridgeInitError]）。 */
+    private fun ensureBridge(): Shell? {
+        bridgeShell?.let { return it }
+        val ctx = appCtx ?: run {
+            bridgeInitError = "未注入 Context（App 未完成启动初始化）"
+            return null
+        }
+        return synchronized(initLock) {
+            bridgeShell?.let { return it }
+            try {
+                val s = Shell(ctx, true)
+                bridgeShell = s
+                bridgeInitError = null
+                s
+            } catch (t: Throwable) {
+                bridgeInitError = "${t.javaClass.simpleName}: ${t.message}"
+                Log.e(TAG, "引擎桥 Shell 初始化失败", t)
+                null
+            }
+        }
+    }
+
+    /**
+     * 引擎桥入口：anbash 里找不到的本地命令（`app` / `hub` / `capability` …）
+     * 经 [com.seltran.shell.kit.SeltranEngineBridge] 转到这里执行。
+     *
+     * 与 [runLine] 的差别只有执行主体：用独立 Shell + 独立锁，避免外层 `bash`
+     * 命令持有主锁时互等死锁。判 ok 的规则与 [runLine] 完全一致。
+     */
+    fun runBridgeLine(line: String): RunResult {
+        val s = ensureBridge() ?: return RunResult(
+            false,
+            "SeltranShell 初始化失败：${bridgeInitError ?: "未知原因"}",
+        )
+        val acquired = try {
+            bridgeLock.tryLock(BRIDGE_LOCK_WAIT_MS, TimeUnit.MILLISECONDS)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+        if (!acquired) {
+            return RunResult(
+                false,
+                "✘ 引擎桥忙（已等 ${BRIDGE_LOCK_WAIT_MS / 1000} 秒）：另一条经桥执行的命令还没结束",
+            )
+        }
+        return try {
+            val raw = s.exec(line)
+            val text = raw?.trimEnd().orEmpty()
+            val failed = text.startsWith("✘") || text.startsWith("未知命令")
+            RunResult(!failed, text.ifBlank { "（无输出）" })
+        } catch (t: Throwable) {
+            Log.e(TAG, "桥执行失败: $line", t)
+            RunResult(false, "✘ ${t.javaClass.simpleName}: ${t.message}")
+        } finally {
+            bridgeLock.unlock()
+        }
+    }
+
+    /**
+     * 统一执行入口：让 SeltranShell 同时是「系统接口 shell」与「ADB shell 终端」。
+     *
+     * 分流规则（融合模式下）：
+     *   · 首词命中内置命令表或别名 → 走进程内 AIDL 引擎（无需任何通道，权限边界清晰）；
+     *   · 其余任何标准 shell 命令（ls / pm / logcat / sh -c / python3 …）→ 走提权通道
+     *     以 shell(2000) / root 身份执行，管道/重定向/多行由真 sh 自己处理。
+     *   · 无可用通道时如实说明，并提示系统接口命令仍可用。
+     *
+     * [forceAdbShell] = true 时整行一律走 ADB shell（纯 ADB shell 终端模式）。
+     */
+    fun runUnified(line: String, forceAdbShell: Boolean = false): RunResult {
+        val c = line.trim()
+        if (c.isEmpty()) return RunResult(true, "")
+        val head = c.split(Regex("\\s+"), limit = 2)[0].lowercase()
+        val s = ensure()
+        val isBuiltin = s != null && (s.find(head) != null || s.aliases().containsKey(head))
+        if (!forceAdbShell && isBuiltin) return runLine(line)
+        // ADB shell 分支超时由通道控制（execTagged），不套进程内 blockedReason
+        val r = com.seltran.shell.ShellPrivilege.exec(c)
+        return if (r.ok) {
+            RunResult(true, r.output.ifBlank { "(无输出)" })
+        } else {
+            RunResult(
+                false,
+                "✘ ADB shell 未执行：$c\n${r.output}\n" +
+                    "  提示：若没有可用提权通道，可在顶栏「通道」条点授权 Shizuku / 补授权限；" +
+                    "系统接口命令（sysinfo / settings / service / dumpsys …）不依赖通道，可直接用。",
+            )
+        }
+    }
 
     private fun runLineTimed(line: String, lockWaitMs: Long): RunResult {
         val s = ensure() ?: return RunResult(
@@ -297,6 +408,24 @@ object SeltranShellEngine {
         val s = ensure() ?: return emptyList()
         return s.commands().values.map { it.name() to it.desc() }
     }
+
+    /** CLI 补全结果 */
+    data class Completion(val start: Int, val end: Int, val prefix: String, val candidates: List<String>)
+
+    /** 对整行做上下文感知补全（命令名 / 子命令 / 管道过滤器 / 别名 / help 参数）。 */
+    fun complete(line: String): Completion {
+        val s = ensure() ?: return Completion(0, line.length, line, emptyList())
+        return try {
+            val r = s.complete(line)
+            Completion(r.start, r.end, r.prefix, r.candidates)
+        } catch (t: Throwable) {
+            Completion(0, line.length, line, emptyList())
+        }
+    }
+
+    /** 补全后把候选填入一整行 */
+    fun applyCompletion(line: String, c: Completion, pick: String): String =
+        line.substring(0, c.start) + pick + line.substring(c.end.coerceAtMost(line.length))
 
     /** 单条命令的完整用法。 */
     fun helpFor(name: String): String {
@@ -534,6 +663,36 @@ object SeltranShellEngine {
             append("`bash -c '<脚本>'` 跑一段；它自己解析语法，不是 bash/mksh 的移植或包装。")
             append("需要 apk/npm/pip 那种生态请用终端（Alpine+proot）；只跑一段 shell 逻辑用 bash 更快。")
             append("它要求 Android 9+（依赖 bionic 的 glob(3)），低版本会明确告诉你原因。")
+            append("\n- **shell 环境与离线手册**（6 条交互式 CLI 命令）：`env [前缀]` 列持久化 shell 变量、")
+            append("`export KEY=VALUE` 写入并持久化（重启 App 仍在）、`unset KEY...` 删除、`which <命令>` 定位内置命令")
+            append("并给一句话用法（`which -a` 列全部）、`man [命令]` 看分类手册（不带命令名列全表）、")
+            append("`jobs` 看 watch/propwatch 后台任务。忘参数先 `man <命令>` / `which <名字>`，不必靠猜。")
+            append("\n- **SeltranShell 融合 ADB shell**：SeltranShell 页顶栏可在「融合 / ADB」间切换。")
+            append("融合模式下内置命令与别名走进程内引擎，其余标准 shell 命令自动借特权通道")
+            append("（Shizuku / root / 无线 ADB / USB ADB）以 shell(2000) 执行；ADB 模式强制全部走该通道。")
+            append("命令里带管道 / 重定向 / `&&` 等 shell 元字符时，交给 `exec sh -c '<整条命令>'` 由真 sh 解析。")
+            append("\n- **终端（Alpine + proot）内置 `sel` / `seltranshell` CLI**：两个同名脚本是通往 SeltranShell 引擎的桥，")
+            append("`sel <命令...>` 把整行 base64url 编码后走 127.0.0.1 本地 HTTP 桥 `/exec` 交给 App 进程内引擎执行，")
+            append("延迟约 26ms。它**不是** Alpine 本地命令：`sel bash -c` 跑的是 App 侧 anbash，")
+            append("`sel exec` 走 shell(2000) 特权通道，`sel ukernel` 走 App 侧 ukernel；Alpine 的 cwd/env 不传递。")
+            append("业务错误回 HTTP 400 使 `sel` 退出码为 1，可用 `$?` 判成败；复杂嵌套引号把整条命令作单个参数")
+            append("`sel \"...\"` 或 `sel \"exec sh -c '...'\"` 以避开 `$*` 拼接的引号边界；输出已补尾换行。")
+            append("终端支持多会话（各自存档输出/历史/草稿，底层单 PTY，切换会重建 PTY 终止前台进程但输出不丢）。")
+            append("在 Alpine 脚本里可用 for / 管道 / 命令替换批量编排 `sel settings/exec/dumpsys/pm/content`，")
+            append("把 Linux 工具链（jq/python/grep）与 Android 系统能力混合起来用。")
+            append("\n- **`ukernel` 是用户态「解释器 + 内核」**（android-ukernel，免 root / 免刷机 / 免内核模块）：")
+            append("`ukernel profiles` 看 Android 8.0(API 26)~17(API 37) 的 12 代内核/GKI/sepolicy/policyvers 画像；")
+            append("`ukernel run [--api N] [--permissive] <程序.ukl>` 跑 .ukl 字节码 VM（用户态 Linux arm64 syscall")
+            append("仿真 + SELinux AVC 策略决策 + type=1400 审计）；`ukernel run --arm64 [--arm64-dis|--arm64-trace]")
+            append("<程序.s|.elf>` 用标准 AArch64 (A64) 机器码解释器跑（可 `--arm64-emit out.bin` 导出 raw 编码）；")
+            append("`--arm64-bin --arm64-entry 0x..` 装载 raw；`ukernel examples` 列内置示例；`ukernel selftest` 自检；")
+            append("`ukernel policy [API]` 看策略文件。它**不是**真机内核：回答「某代 Android 上这条 SELinux 访问会不会被拦 /")
+            append("这个 syscall 返回什么 errno」用它；查这台真机现在的状态仍用 sysprop/dumpsys/service 等命令。")
+            append("`ukernel exec '<shell 脚本>'` 或 `ukernel exec -f <脚本文件>` 是完整 shell 执行器（anbash，cwd=/workspace）：")
+            append("支持 2>&1 / 管道 / for 循环 / 批量回归 / 退出码统计 / 工具链组合，脚本里可直接调 ukernel run 与全部 SeltranShell 命令；")
+            append("注入 UKERNEL_HOME/UKERNEL_EXAMPLES/UKERNEL_POLICIES/WORKSPACE 变量。run/exec 都认终端 /workspace 路径，")
+            append("`--arm64-emit /workspace/out.bin` 导出的镜像终端立刻可见 —— /workspace 是两端的文件交汇点。")
+            append("终端里也内置同一个 ukernel（/usr/local/bin/ukernel，策略与示例在 /usr/local/share/ukernel，同样支持 exec）。")
             append("\n- 🔴 **记不清命令名、或不确定该用哪条命令时，先 `rga <功能关键词>`，不要靠猜。**")
             append("猜错名字就是白跑一轮（本项目真实踩过多次）。rga 按相关度在所有语料里找：")
             append("命令表（名字 + 功能描述）、系统提示词本身、45 个权限面归因、anbash 源码面、命令历史；")

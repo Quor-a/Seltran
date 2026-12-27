@@ -2,10 +2,25 @@
 
 package com.seltran.ui.screens
 
+import com.seltran.ui.components.GlassButton
+import com.seltran.ui.components.GlassIconButton
+import com.seltran.ui.components.GlassTextButton
+import com.seltran.ui.components.GlassTextField
+import com.seltran.ui.components.LiquidGlassStage
+import com.seltran.ui.components.rememberLiquidGlassStage
+
+import com.seltran.ui.components.GlassMenu
+import com.seltran.ui.components.GlassMenuItem
+import com.seltran.ui.theme.Card
 import com.seltran.ui.theme.FrostCard
 import androidx.compose.ui.draw.drawBehind
 import com.seltran.ui.components.ComposerPill
 import com.seltran.ui.components.ComposerKey
+import com.seltran.ui.components.composerFrame
+import com.seltran.ui.components.LiquidGlassIcon
+import com.seltran.ui.components.LiquidSettingsIcon
+import com.seltran.ui.components.LiquidConvertIcon
+import com.seltran.ui.components.GlassToast
 import com.seltran.ui.components.pressableOn
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.verticalScroll
@@ -37,7 +52,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AttachFile
@@ -104,6 +121,7 @@ import com.seltran.ui.components.VisualAskHost
 import com.seltran.ui.components.VisualPopupHost
 import com.seltran.ui.components.SeltranMark
 import com.seltran.ui.components.hapticTick
+import com.seltran.ui.components.tapSurface
 import com.seltran.ui.components.pressable
 import com.seltran.ui.components.dropletPress
 import com.seltran.ui.theme.*
@@ -162,6 +180,10 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
     //    输入框选字）一旦消费，父层就拿不到未消费的变化，天然不会误触发。
     // ══════════════════════════════════════════════════════════════════
     val door = remember { Animatable(0f) }
+    // 液态玻璃舞台（2026-12-27）：整页是底层，提示条（toast）是顶层镜片。
+    // 只有 toast 出现时才挂 AGSL 离屏着色器（无镜片时零开销、画面与旧版逐像素一致）；
+    // toast 的玻璃本体不再是「灰底 + 白棱」，而是把背后谈话内容真实折弯的折射玻璃。
+    val glassStage = rememberLiquidGlassStage(mergePx = 44f)
     // Animatable.value 本身就是 State：组合里读它会订阅，门一动这里就重组。
     val doorProgress = door.value
     val scope = rememberCoroutineScope()
@@ -333,7 +355,12 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
                 }
             }
         }
-        Box(Modifier.fillMaxSize().then(doorDrag)) {
+        // 液态玻璃舞台：底层 = 整个对话页（谈话内容 / 门板 / 输入区），
+        // 顶层 = 提示条（toast）镜片。三层分离：底层被折射，顶层文字与按钮不被折射。
+        LiquidGlassStage(
+            state = glassStage,
+            modifier = Modifier.fillMaxSize().then(doorDrag),
+            background = {
         Row(Modifier.fillMaxSize()) {
             if (doorProgress > 0.001f) {
             // ── 第二张牌（里层）：侧边栏 ──
@@ -343,9 +370,9 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
                 Modifier.width(doorWidth).fillMaxHeight()
                     .padding(start = 8.dp, top = 8.dp, bottom = 8.dp)
                     .clip(RoundedCornerShape(24.dp))
-                    // 门板 = 一块磨砂玻璃面（不是"背景上贴的色板"）
-                    .frost(GlassLevel.Standard, 0.dp)
-                    .frostGrain(0.9f)
+                    // 🔴 2026-12-27（用户「设置和转换后面的一整层白色删除，自己和历史对话一层背景」）：
+                    //    删掉门板这整层高遮蔽奶白（frost Standard 92% 白）。侧边栏不再单独铺一层白，
+                    //    设置/转换圆钮与历史对话列表共用底层 AppBackdrop 浅白液态背景，连成一层。
             ) {
                 // 🔴 侧边栏只有一层：**对话列表**。半开 / 全开都是它，
                 //    全开只是把门推得更宽（看得更全），不换任何别的内容。
@@ -367,13 +394,22 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
                     onDeleteAll = { vm.deleteAllConversations() },
                     onClose = { closeDrawer() },
                     onOpenSettings = { openSettingsLayer(null) },
-                    // 三项都先收门再出弹窗/选择器：否则确认框背后压着一整块门板，
-                    // 关掉之后还得再手动收一次。
-                    onRename = {
-                        closeDrawer()
-                        renameText = vm.current?.title ?: ""
-                        renaming = true
+                    onOpenTerminal = onOpenTerminal,
+                    onOpenSeltranShell = onOpenSeltranShell,
+                    onOpenBrowser = onOpenBrowser,
+                    // 「转换」整栏里的原下拉菜单功能：直达设置子页 / 脚本匣 / 各页面
+                    onOpenFeature = { key ->
+                        when (key) {
+                            "mcp", "connectors", "skills", "adb" -> openSettingsLayer(key)
+                            "box" -> boxOpen = true
+                            "schedule" -> onOpenSchedule()
+                            "workflow" -> onOpenWorkflow()
+                            "kaleido" -> onOpenKaleido()
+                            "official" -> onOpenOfficial()
+                        }
                     },
+                    // 两项都先收门再出弹窗/选择器：否则确认框背后压着一整块门板，
+                    // 关掉之后还得再手动收一次。重命名已移到 ⋮ 菜单。
                     onExport = { closeDrawer(); doExport() },
                     onClear = { closeDrawer(); confirmClear = true },
                 )
@@ -387,7 +423,7 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
         Box(
             Modifier.weight(1f).fillMaxHeight()
                 .padding(start = cardInset, top = cardInset, bottom = cardInset, end = cardInset)
-                .shadow(if (doorProgress > 0.001f) 14.dp else 0.dp, RoundedCornerShape(cardRadius))
+                .shadow(if (doorProgress > 0.001f) 6.dp else 0.dp, RoundedCornerShape(cardRadius), ambientColor = Color(0x128A8A8A), spotColor = Color(0x128A8A8A))
                 .clip(RoundedCornerShape(cardRadius))
                 .background(if (doorProgress > 0.001f) Paper else Color.Transparent)
         ) {
@@ -404,200 +440,135 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
         //    键盘上方凭空多出一条 48dp 的空隙。取最大值才是对的。
         //    ime 这条 insets 能收到，靠的正是 ① 里的 edge-to-edge（窗口不再被裁，系统改发 inset）。
         contentWindowInsets = WindowInsets.safeDrawing,
-        topBar = {
-            TopAppBar(
-                title = {
-                    // 🔴 2026-12-13（用户：「打开侧边栏按钮缺少物理反馈与动效交互，位置不正有点别扭」）
-                    //    开关不再挂在 navigationIcon 槽位里。那个槽位宽是**死的 48dp**：
-                    //    图标居中在槽内、标题从槽右侧开始 → 两者之间永久空出 ~26dp；
-                    //    而标题是两行，视觉上就是「一枚方形按钮孤零零飘在左边，标题缩在右边」。
-                    //    现在开关与标题同在一根 Row：40dp 圆盘 + 8dp + 标题两行，
-                    //    整块用 CenterVertically 对齐，间距只由那 8dp 决定。
-                    //    按压/开合的物理反馈与动效见 PanelToggleButton。
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        PanelToggleButton(
-                            open = doorProgress > 0.06f,
-                            onToggle = { toggleDrawer() },
-                        )
-                        // 卡片被门挤窄时整块标题收掉：窄卡片里标题会把侧栏开关顶出去。
-                        if (!narrowCard) {
-                            Spacer(Modifier.width(8.dp))
-                            Column(Modifier.widthIn(max = 200.dp)) {
-                                // 单行省略：会话标题可能很长（旧版多行标题把整个顶栏撑乱）
-                                Text(
-                                    vm.current?.title?.takeIf { it.isNotBlank() && it != "null" } ?: "新对话",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontFamily = androidx.compose.ui.text.font.FontFamily.Serif,
-                                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    vm.config.model.ifBlank { "未配置模型" },
-                                    style = MaterialTheme.typography.labelSmall, fontSize = 10.sp,
-                                    color = Ink4, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                },
-                actions = {
-                    // 🔴 顶栏 ⋮ 下拉菜单：**保留**（上一版误删，用户明确要求恢复）。
-                    //    侧边栏只管对话列表，能力入口一律走这个菜单，两边不再重复。
-                    val menuOpen = moreMenuOpen
-                    Box {
-                        IconButton(onClick = { moreMenuOpen = true }) {
-                            Icon(Icons.Rounded.MoreVert, "更多", tint = Ink2)
-                        }
-                        DropdownMenu(
-                            expanded = menuOpen,
-                            onDismissRequest = { moreMenuOpen = false },
-                            // 🔴 横屏矮屏（~440dp）菜单 7 项从顶栏展开会超出屏幕、看不到后半段；
-                            //    限高到可用高的 80% 并让内部滚动，MCP→SeltranShell 全部可达。
-                            modifier = Modifier.heightIn(max = 380.dp),
-                        ) {
-                            // 🔴 这张菜单 = 「一步直达」。只放进"打开某个页面"的入口，
-                            //    不放任何"改当前对话"的动作（重命名 / 导出分享 / 清空 在左侧抽屉里）。
-                            //    MCP 服务 / 连接器 / Skills / 插件 / ADB 调试 原来埋在
-                            //    设置 → 能力 里，要点三层才到；这几个是高频能力入口，提到这里。
-                            //    每一项都靠 settingsLayer 让设置页"直接开到那一层"，
-                            //    返回仍然先回设置主页再退出，不会一按就被甩出整个设置。
-                            val openLayer: (String) -> Unit = { l ->
-                                moreMenuOpen = false
-                                openSettingsLayer(l)
-                            }
-                            // 🔴 图标按「这个东西实际是什么」选，不按形状凑：
-                            //    MCP 服务 = 一堆服务进程 → Dns（机架）；连接器 = 对外接入的链子
-                            //    → Link；Skills = 一块块可装的能力 → Widgets；插件 = 拼图 → Extension；
-                            //    ADB = 调试桥 → BugReport。旧版给 MCP 用了天线（Router）、
-                            //    给连接器用了地球（Public），一个像路由器一个像浏览器，语义全跑偏。
-                            DropdownMenuItem(
-                                text = { Text("MCP 服务", fontSize = 14.sp) },
-                                onClick = { openLayer("mcp") },
-                                leadingIcon = { MenuIcon(Icons.Rounded.Dns) },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("连接器", fontSize = 14.sp) },
-                                onClick = { openLayer("connectors") },
-                                leadingIcon = { MenuIcon(Icons.Rounded.Link) },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Skills", fontSize = 14.sp) },
-                                onClick = { openLayer("skills") },
-                                leadingIcon = { MenuIcon(Icons.Rounded.Widgets) },
-                            )
-                            DropdownMenuItem(
-                                // 脚本匣（SeltranBox）：AI 用 seltranbox 工具写的脚本、以及你自己
-                                // 导入/手写的 .sbox 都落在这里。之前引擎通了但**人看不到**任何东西。
-                                text = { Text("脚本匣", fontSize = 14.sp) },
-                                onClick = { moreMenuOpen = false; boxOpen = true },
-                                leadingIcon = { MenuIcon(Icons.Rounded.Code) },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("ADB 调试", fontSize = 14.sp) },
-                                onClick = { openLayer("adb") },
-                                leadingIcon = { MenuIcon(Icons.Rounded.BugReport) },
-                            )
-                            // 🔴 共享记忆 / 显示（收起）悬浮宠物 / 悬浮宠物设置 三项已从本菜单移除
-                            //    （2026-12-07 用户裁定：别处都已有按钮，菜单里再放一遍是重复）：
-                            //    · 共享记忆 → 灵魂注入弹层「记忆库」（MemoryDialog loadAll 本就列出
-                            //      全部条目，共享层条目同样可见可管）；
-                            //    · 显示/收起悬浮宠物 → 设置 → 悬浮宠物与语音 01 总闸开关；
-                            //    · 悬浮宠物设置 → 设置 → 悬浮宠物与语音（同一页，顶栏 ⋮ 不再重复开）。
-                            DropdownMenuItem(
-                                text = { Text("终端", fontSize = 14.sp) },
-                                onClick = { moreMenuOpen = false; onOpenTerminal() },
-                                leadingIcon = { MenuIcon(Icons.Rounded.Terminal) },
-                            )
-                            DropdownMenuItem(
-                                // 内置浏览器：与"终端里的 w3m/curl"完全无关，是真正的图形内核
-                                // 浏览器（系统 WebView），AI 也能通过 browser 工具驱动它。
-                                text = { Text("浏览器", fontSize = 14.sp) },
-                                onClick = { moreMenuOpen = false; onOpenBrowser() },
-                                leadingIcon = { MenuIcon(Icons.Rounded.Language) },
-                            )
-                            DropdownMenuItem(
-                                // 定时任务：到点提醒 + 到点让 AI 干活（schedule_task 工具的界面入口）
-                                text = { Text("定时任务", fontSize = 14.sp) },
-                                onClick = { moreMenuOpen = false; onOpenSchedule() },
-                                leadingIcon = { MenuIcon(Icons.Rounded.Alarm) },
-                            )
-                            DropdownMenuItem(
-                                // 工作流：多节点图（wf_create / wf_trigger 的界面入口）
-                                text = { Text("工作流", fontSize = 14.sp) },
-                                onClick = { moreMenuOpen = false; onOpenWorkflow() },
-                                leadingIcon = { MenuIcon(Icons.Rounded.Schema) },
-                            )
-                            DropdownMenuItem(
-                                // 工具箱：工具包运行器（KaleidoBox）。插件 = 一个 App，
-                                // 装进来的工具包既能在这一页打开用，也作为 AI 工具被直接调用。
-                                text = { Text("工具箱", fontSize = 14.sp) },
-                                onClick = { moreMenuOpen = false; onOpenKaleido() },
-                                leadingIcon = { MenuIcon(Icons.Rounded.Widgets) },
-                            )
-                            DropdownMenuItem(
-                                // 插件：装进 Seltran 里的**完整软件** —— 同签名、自带图标与界面，
-                                // 界面由 Seltran 的宿主 Activity 整块承载（不是"无 UI 的工具插件"）。
-                                // 同一页的「普通插件」是另一条通道：任意签名、系统安装器装进手机。
-                                // 🔴 2026-12-13 用户裁定：名字就叫「插件」，不叫"官方插件/官方插件桌面"。
-                                text = { Text("插件", fontSize = 14.sp) },
-                                onClick = { moreMenuOpen = false; onOpenOfficial() },
-                                leadingIcon = { MenuIcon(Icons.Rounded.Extension) },
-                            )
-                            DropdownMenuItem(
-                                // 与「终端」并列但语义不同：终端是 Alpine 文件环境，
-                                // SeltranShell 是进程内直调系统接口 → 芯片图标（直接摸硬件接口）。
-                                // 🔴 旧版这里是两个 emoji（⌨ / ⚙）：emoji 是彩色字形，
-                                //    在单色线性图标中间会显得"混进了两个贴纸"，也跟字号无关地飘。
-                                text = { Text("SeltranShell", fontSize = 14.sp) },
-                                onClick = { moreMenuOpen = false; onOpenSeltranShell() },
-                                leadingIcon = { MenuIcon(Icons.Rounded.Memory) },
-                            )
-                        }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
-            )
-        }
     ) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize()) {
-            // 顶端同理：第一行消息从雾里升起，而不是被顶栏切掉 —— 上下两头都对上"朦胧"。
-            // 🔴 展开长文时消息区收起（height 0，**不能用 weight(0f)**——Compose 的 weight 必须 > 0，
-            //    会抛 IllegalArgumentException 直接崩），由下方输入区 weight(1f) 吃满整块 —— 与
-            //    Agora composer-expanded 的 flex 行为一致：输入框才是主角，按钮留在底部。
-            Box(if (composerExpanded) Modifier.height(0.dp) else Modifier.weight(1f)) {
-                ChatArea(vm, Modifier.fillMaxSize(), onEdit = { editing = it; editText = it.content })
-                Box(
-                    Modifier.fillMaxWidth().height(26.dp)
-                        .align(Alignment.TopCenter)
-                        .background(
-                            Brush.verticalGradient(
-                                0f to Paper,
-                                1f to Color.Transparent,
+        Box(Modifier.fillMaxSize()) {
+            // 🔴 2026-12-27（用户「我要的是真正的透看到内容」「删除空白让他透到对话框内容区」）：
+            //    旧版 Column 把内容区(weight 1f)和输入框上下切开，输入框那一块底下只有
+            //    AppBackdrop 背景壁纸、没有消息 —— 所以无论怎么调底色都不可能「看到内容」。
+            //    改成 Box 叠加：内容区铺满整个可用高度（一路延伸到屏幕底部），输入框悬浮叠加
+            //    在内容之上，虚空透明（composerFrame 只勾一圈细线+柔影），透过输入框直接看到
+            //    底下滚动的消息卡片与文字。这才是真正的「透到内容区」。
+            Box(Modifier.padding(pad).fillMaxSize()) {
+                if (!composerExpanded) {
+                    ChatArea(vm, Modifier.fillMaxSize(), onEdit = { editing = it; editText = it.content })
+                    // 顶缘柔和渐隐（2026-12-27）：贴近通知栏处与 BAR_WHITE 状态栏同源、
+                    // 纯白不显示内容，向下逐段过渡到完全透明、露出滚动内容 —— 内容不会硬顶到
+                    // 通知栏，而是柔和地从白里浮现。顶栏圆钮 / ⋮ 在本 Box 之外绘制，不受遮罩影响。
+                    Box(
+                        Modifier.fillMaxWidth().height(96.dp)
+                            .align(Alignment.TopCenter)
+                            .background(
+                                Brush.verticalGradient(
+                                    0f to Color(BAR_WHITE).copy(alpha = 1f),
+                                    0.16f to Color(BAR_WHITE).copy(alpha = 0.96f),
+                                    0.40f to Color(BAR_WHITE).copy(alpha = 0.66f),
+                                    0.68f to Color(BAR_WHITE).copy(alpha = 0.24f),
+                                    1f to Color.Transparent,
+                                )
                             )
-                        )
-                )
+                    )
+                }
+                // 展开长文态：输入区吃满整块（ComposerBar 内部 fillMaxHeight 接住），消息区让位。
+                // 收起态：输入区按内容高度贴底悬浮叠加，不占内容区高度、不把内容顶开。
+                Box(
+                    Modifier.then(
+                        if (composerExpanded) Modifier.fillMaxSize()
+                        else Modifier.align(Alignment.BottomCenter)
+                    )
+                ) {
+                    ComposerBar(
+                        vm,
+                        onOpenModelConfig = { openSettingsLayer("model") },
+                        narrow = narrowCard,
+                        expanded = composerExpanded,
+                        onExpandedChange = { composerExpanded = it },
+                    )
+                }
             }
-            // 🔴 30dp 渐隐已删（2026-12-07 用户裁定：「我要的是输入框上面没有空白」）。
-            //    旧版这条渐隐让最后一行消息淡进雾里、视觉上在输入框上方留了 30dp 空白带，
-            //    用户红圈标出的正是这一块 —— 现在消息列表直接贴到输入框，不留空白。
-            // 🔴 展开态按 Agora 的 composer-expanded：输入框覆在消息区之上（从顶栏下方铺到底），
-            //    消息区保持原样在底下，不被挤压、不消失。
-            // 展开态：输入区拿 weight(1f) 吃满整块（ComposerBar 内部 fillMaxHeight 接住）；
-            // 收起态：不占权重，按内容高度贴底。
-            Box(if (composerExpanded) Modifier.weight(1f) else Modifier) {
-                ComposerBar(
-                    vm,
-                    onOpenModelConfig = { openSettingsLayer("model") },
-                    narrow = narrowCard,
-                    expanded = composerExpanded,
-                    onExpandedChange = { composerExpanded = it },
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopStart)
+                    .padding(start = 12.dp, end = 12.dp, top = pad.calculateTopPadding() + 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PanelToggleButton(
+                    open = doorProgress > 0.06f,
+                    onToggle = { toggleDrawer() },
                 )
+                val menuOpen = moreMenuOpen
+                Box {
+                    GlassIconButton(onClick = { moreMenuOpen = true }) {
+                        Icon(Icons.Rounded.MoreVert, "更多", tint = Ink2)
+                    }
+                    GlassMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { moreMenuOpen = false },
+                        // 🔴 横屏矮屏（~440dp）菜单 7 项从顶栏展开会超出屏幕、看不到后半段；
+                        //    限高到可用高的 80% 并让内部滚动，MCP→SeltranShell 全部可达。
+                        modifier = Modifier.heightIn(max = 380.dp),
+                    ) {
+                        // 🔴 2026-12-27（用户「下拉菜单保留终端和浏览器以及Seltranshell」
+                        //    「重命名放到下拉菜单」）：三个页面入口 + 从抽屉移上来的「重命名」。
+                        //    MCP / 连接器 / Skills / 脚本匣 / ADB / 定时任务 / 工作流 / 工具箱 / 插件
+                        //    全部移除（设置里都能进，不再重复摊开）。
+                        GlassMenuItem(
+                            text = { Text("终端", fontSize = 14.sp) },
+                            onClick = { moreMenuOpen = false; onOpenTerminal() },
+                            leadingIcon = { MenuIcon(Icons.Rounded.Terminal) },
+                        )
+                        GlassMenuItem(
+                            // 内置浏览器：与"终端里的 w3m/curl"完全无关，是真正的图形内核
+                            // 浏览器（系统 WebView），AI 也能通过 browser 工具驱动它。
+                            text = { Text("浏览器", fontSize = 14.sp) },
+                            onClick = { moreMenuOpen = false; onOpenBrowser() },
+                            leadingIcon = { MenuIcon(Icons.Rounded.Language) },
+                        )
+                        GlassMenuItem(
+                            // 与「终端」并列但语义不同：终端是 Alpine 文件环境，
+                            // SeltranShell 是进程内直调系统接口 → 芯片图标（直接摸硬件接口）。
+                            text = { Text("SeltranShell", fontSize = 14.sp) },
+                            onClick = { moreMenuOpen = false; onOpenSeltranShell() },
+                            leadingIcon = { MenuIcon(Icons.Rounded.Memory) },
+                        )
+                        // 🔴 2026-12-27（「重命名放到下拉菜单」）：从抽屉三按钮行移入 ⋮ 菜单，
+                        //    无当前对话时禁用；点开与抽屉原逻辑同一套重命名弹窗。
+                        GlassMenuItem(
+                            text = { Text("重命名", fontSize = 14.sp) },
+                            enabled = vm.current != null,
+                            onClick = {
+                                moreMenuOpen = false
+                                renameText = vm.current?.title ?: ""
+                                renaming = true
+                            },
+                            leadingIcon = { MenuIcon(Icons.Rounded.Edit) },
+                        )
+                    }
+                }
             }
         }
-    }
     }   // Scaffold
         }   // Box(weight(1f)) —— 右侧对话区，被门板挤小
-        }   // Row（门板 + 对话并排）
-        }   // Box（手势挂在这一层）
+        }   // Row（门板 + 对话并排——右侧对话区被门板挤小）
+            },   // background —— 底层：整页都是会被镜片真实折射的内容
+            foreground = {
+                // 顶层：磨砂玻璃提示条（自带进场弹簧 + 掠光 + 退场动画与 2.2s 计时）。
+                // 走真·液态玻璃：玻璃本体由舞台 AGSL 渲染 —— 把背后谈话内容折弯 + 色散 + 高光，
+                // 不再用灰底 + 亮棱（旧版那条"白线"的同类画法）。
+                vm.toast.collectAsState().value?.let { msg ->
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                        GlassToast(
+                            text = msg,
+                            onDone = { vm.toastShown() },
+                            modifier = Modifier.padding(bottom = 108.dp),
+                            glassStage = glassStage,
+                        )
+                    }
+                }
+            },
+        )
+        }   // BoxWithConstraints（液态玻璃舞台挂在它里面：整页底图 / toast 镜片）
 
     if (confirmClear) {
         GlassAlertDialog(
@@ -605,9 +576,9 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
             title = { Text("清空当前对话") },
             text = { Text("将删除当前对话的全部消息，对话本身保留。确定继续？") },
             confirmButton = {
-                TextButton(onClick = { vm.clearCurrent(); confirmClear = false }) { Text("清空", color = Err) }
+                GlassTextButton(onClick = { vm.clearCurrent(); confirmClear = false }) { Text("清空", color = Err) }
             },
-            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消", color = Ink2) } }
+            dismissButton = { GlassTextButton(onClick = { confirmClear = false }) { Text("取消", color = Ink2) } }
         )
     }
 
@@ -616,18 +587,18 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
             onDismissRequest = { editing = null },
             title = { Text("编辑消息") },
             text = {
-                OutlinedTextField(
+                GlassTextField(
                     value = editText, onValueChange = { editText = it },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp),
                     textStyle = MaterialTheme.typography.bodyMedium
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                GlassTextButton(onClick = {
                     vm.editAndResend(m, editText.trim()); editing = null
                 }) { Text("重发", color = AccentInk) }
             },
-            dismissButton = { TextButton(onClick = { editing = null }) { Text("取消", color = Ink2) } }
+            dismissButton = { GlassTextButton(onClick = { editing = null }) { Text("取消", color = Ink2) } }
         )
     }
 
@@ -636,19 +607,19 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
             onDismissRequest = { renaming = false },
             title = { Text("重命名对话") },
             text = {
-                OutlinedTextField(
+                GlassTextField(
                     value = renameText, onValueChange = { renameText = it },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true, textStyle = MaterialTheme.typography.bodyMedium
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
+                GlassTextButton(onClick = {
                     vm.current?.let { vm.renameConversation(it.id, renameText.trim()) }
                     renaming = false
                 }) { Text("保存", color = AccentInk) }
             },
-            dismissButton = { TextButton(onClick = { renaming = false }) { Text("取消", color = Ink2) } }
+            dismissButton = { GlassTextButton(onClick = { renaming = false }) { Text("取消", color = Ink2) } }
         )
     }
 
@@ -679,14 +650,14 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
+                GlassTextButton(onClick = {
                     phoneDialog = false
                     vm.markPhoneAsked()
                     permLauncher.launch(com.seltran.net.PhoneTools.allPermissions.toTypedArray())
                 }) { Text("授权并启用", color = AccentInk) }
             },
             dismissButton = {
-                TextButton(onClick = { phoneDialog = false; vm.markPhoneAsked() }) { Text("暂不", color = Ink2) }
+                GlassTextButton(onClick = { phoneDialog = false; vm.markPhoneAsked() }) { Text("暂不", color = Ink2) }
             }
         )
     }
@@ -738,8 +709,11 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
             config = vm.config,
             onClose = {
                 showAppSettings = false
-                // 从 ⋮ 菜单进来的 → 回到对话页并把菜单重新摊开；从侧栏齿轮进来的 → 就停在对话页
-                if (settingsLayer != null) moreMenuOpen = true
+                // 🔴 2026-12-27（用户「移到侧边栏转换后返回到转换不再是下拉菜单」）：
+                //    旧版 `if (settingsLayer != null) moreMenuOpen = true` 是 ⋮ 菜单时代的残留 ——
+                //    ⋮ 菜单现在只剩 终端/浏览器/SeltranShell，设置子页全在侧栏「转换」里。
+                //    从「转换」进设置子页时门保持打开、convertMode 保持 true，关闭即回到「转换」，
+                //    绝不再弹 ⋮ 下拉菜单。
                 settingsLayer = null
             },
             startLayer = settingsLayer,
@@ -805,34 +779,16 @@ fun ChatScreen(vm: ChatViewModel, onOpenSettings: () -> Unit, onOpenPrefs: () ->
         )
     }
 
-    vm.toast.collectAsState().value?.let { msg ->
-        LaunchedEffect(msg) {
-            kotlinx.coroutines.delay(2200)
-            vm.toastShown()
-        }
-        // 简易 toast 条
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
-            Box(
-                Modifier.padding(bottom = 96.dp)
-                    .clip(RoundedCornerShape(50))
-                    .frost(GlassLevel.Raised, 12.dp, baseAlpha = 0.08f)
-            ) {
-                Text(msg, color = Ink, style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp))
-            }
-        }
-    }
 }   // BoxWithConstraints + ChatScreen
 
 
 
 @Composable
 private fun ModelChip(config: com.seltran.data.ModelConfig, onClick: () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(50),
-        color = Card,
-        border = androidx.compose.foundation.BorderStroke(0.4.dp, Color.White.copy(alpha = 0.045f)),
-        onClick = onClick
+    Box(
+        Modifier
+            .frost(GlassLevel.Standard, 999.dp)
+            .tapSurface(onClick, scale = 0.95f, layer = 0.04f, radius = 999.dp)
     ) {
         Row(
             Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
@@ -863,13 +819,21 @@ private fun ConversationDrawer(
     onDeleteAll: () -> Unit,
     onClose: () -> Unit,
     onOpenSettings: () -> Unit = {},
-    onRename: () -> Unit = {},
+    onOpenTerminal: () -> Unit = {},
+    onOpenSeltranShell: () -> Unit = {},
+    onOpenBrowser: () -> Unit = {},
+    // 「转换」整栏里的原下拉菜单功能：mcp / connectors / skills / box / adb / schedule / workflow / kaleido / official
+    onOpenFeature: (String) -> Unit = {},
     onExport: () -> Unit = {},
     onClear: () -> Unit = {},
 ) {
     // 交互结构完整移植 上游 HistoryDrawer：标题行(对话+清空全部+关闭) →
-    // 一行两芯片(新对话+灵魂注入) → 搜索框 → 分组标题+会话行(两行文本, 右侧时间+每行删除) → 确认框
+    // 一行两芯片(新对话+灵魂注入) → 三按钮(搜索对话/导出/清空) → 展开式搜索框 →
+    // 分组标题+会话行(两行文本, 右侧时间+每行删除) → 确认框
     var searchQuery by remember { mutableStateOf("") }
+    // 🔴 2026-12-27（「重命名放到下拉菜单，搜索对话发到重命名原来的位置」）：
+    //    常驻搜索条删除，搜索对话做成三按钮行第一格，点一下才展开输入框，再点收起。
+    var searchExpanded by remember { mutableStateOf(false) }
     var pendingDeleteId by remember { mutableStateOf<Long?>(null) }
     var showDeleteAllConfirm by remember { mutableStateOf(false) }
     // 🔴 宽度自适应：门板宽度随手势变化（半开约 187dp / 全开约 223dp，窄屏更小）。
@@ -882,6 +846,14 @@ private fun ConversationDrawer(
     //    被截成「灵魂.」，这就是"全部展开还有不兼容问题"。并排要放下
     //    「图标 18 + 间距 10 + 4 字 52 + 内距 24」×2 + 间距 10 + 外距 32 ≈ 246dp，
     //    所以阈值提到 250dp：手机全开永远走上下排（文字完整），平板/横屏宽栏仍可并排。
+    // 🔴 2026-12-27（用户「转换当然是显示在整个侧边栏」）：侧边栏顶部「设置」后面
+    //    的「转换」按钮不再弹下拉菜单，而是把整扇侧边栏切成功能选择视图（终端 /
+    //    SeltranShell / 浏览器），再点一次切回对话列表。
+    var convertMode by remember { mutableStateOf(false) }
+    // 顶部让出状态栏高度：门板顶部只留 8dp，状态栏兼容遮罩（AppBackdrop 最上层，
+    // 高 statusTop）会把「对话」标题上半截压白 —— 与右侧悬浮按钮 pad.calculateTopPadding()
+    // 同源，把标题行顶部推到状态栏下方，标题完整可读、不与系统图标打架。
+    val doorStatusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     BoxWithConstraints(Modifier.fillMaxHeight().fillMaxWidth()) {
     val narrow = maxWidth < 250.dp
     Column(
@@ -893,20 +865,75 @@ private fun ConversationDrawer(
     ) {
         Row(
             Modifier.fillMaxWidth().padding(
-                if (compact) androidx.compose.foundation.layout.PaddingValues(12.dp, 8.dp, 12.dp, 4.dp)
-                else androidx.compose.foundation.layout.PaddingValues(16.dp, 16.dp, 16.dp, 8.dp)
+                if (compact) androidx.compose.foundation.layout.PaddingValues(12.dp, 8.dp + doorStatusTop, 12.dp, 4.dp)
+                else androidx.compose.foundation.layout.PaddingValues(16.dp, 12.dp + doorStatusTop, 16.dp, 8.dp)
             ),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("对话", fontSize = if (compact) 16.sp else 18.sp, fontWeight = FontWeight.SemiBold, color = Ink, maxLines = 1)
-            Spacer(Modifier.weight(1f))
-            IconButton(onClick = { showDeleteAllConfirm = true }, Modifier.size(if (compact) 32.dp else 36.dp)) {
-                Icon(Icons.Filled.Delete, "清空全部", Modifier.size(20.dp), tint = Err)
+            // 🔴 2026-12-27（用户「转换里面这个转换字自己删」）：转换视图不再显示「转换」标题，
+            //    只保留右侧清空 / 关闭按钮；对话列表视图照常显示「对话」。
+            if (!convertMode) {
+                Text(
+                    "对话",
+                    fontSize = if (compact) 16.sp else 18.sp, fontWeight = FontWeight.SemiBold, color = Ink, maxLines = 1)
             }
-            IconButton(onClick = onClose, Modifier.size(if (compact) 32.dp else 36.dp)) {
-                Icon(Icons.Filled.Close, "关闭", Modifier.size(20.dp), tint = Ink)
+            // 🔴 2026-12-27（用户「重命名放到下拉菜单，然后搜索对话发到重命名原来的位置」）：
+            //    标题后的圆形搜索钮移除，搜索对话改放到底部三按钮行第一格（原「重命名」位）。
+            Spacer(Modifier.weight(1f))
+            // 旧版这里是 Icons.Filled.Delete + tint=Err（20dp 实心红块），在纯白灰阶里
+            // 像一块抠图没擦干净的红色贴纸（用户截图实锤）。改成中性灰阶线性图标，
+            // 与整扇玻璃同源；清空全部功能保留，不误删。
+            GlassIconButton(onClick = { showDeleteAllConfirm = true }, Modifier.size(if (compact) 32.dp else 36.dp)) {
+                Icon(Icons.Rounded.DeleteOutline, "清空全部", Modifier.size(19.dp), tint = Ink3)
+            }
+            GlassIconButton(onClick = onClose, Modifier.size(if (compact) 32.dp else 36.dp)) {
+                Icon(Icons.Filled.Close, "关闭", Modifier.size(19.dp), tint = Ink)
             }
         }
+        if (convertMode) {
+            // 🔴「转换」整栏视图（2026-12-27 用户「终端，浏览器，Seltranshell不要加到转换」
+            //    「下拉菜单功能全部到那里」）：只放原 ⋮ 下拉菜单的全部功能（MCP/连接器/
+            //    Skills/脚本匣/ADB/定时任务/工作流/工具箱/插件），不含终端/浏览器/SeltranShell
+            //    （那三项只在 ⋮ 菜单里）。可滚动，再点底部「转换」切回对话列表。
+            val convertScroll = rememberScrollState()
+            Column(
+                Modifier.weight(1f).fillMaxWidth().verticalScroll(convertScroll)
+                    .padding(horizontal = if (compact) 12.dp else 16.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 9.dp),
+            ) {
+                Text("全部功能", fontSize = 11.sp, color = Ink4,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 2.dp))
+                val featureEntries: List<Triple<String, androidx.compose.ui.graphics.vector.ImageVector, String>> = listOf(
+                    Triple("MCP 服务", Icons.Rounded.Dns, "mcp"),
+                    Triple("连接器", Icons.Rounded.Link, "connectors"),
+                    Triple("Skills", Icons.Rounded.Widgets, "skills"),
+                    Triple("脚本匣", Icons.Rounded.Code, "box"),
+                    Triple("ADB 调试", Icons.Rounded.BugReport, "adb"),
+                    Triple("定时任务", Icons.Rounded.Alarm, "schedule"),
+                    Triple("工作流", Icons.Rounded.Schema, "workflow"),
+                    Triple("工具箱", Icons.Rounded.Widgets, "kaleido"),
+                    Triple("插件", Icons.Rounded.Extension, "official"),
+                )
+                featureEntries.forEach { (label, icon, key) ->
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                            .frost(GlassLevel.Sunken, 12.dp)
+                            // 🔴 2026-12-27：点「转换」里的功能项**不收门、不清 convertMode** ——
+                            //    设置子页 / 脚本匣是盖在侧栏之上的浮层，关闭后门还在、convertMode 仍为 true，
+                            //    返回自然落回「转换」整栏，而不是退到对话页或 ⋮ 下拉菜单。
+                            .pressable({ onOpenFeature(key) }, scale = 0.98f)
+                            .padding(horizontal = 12.dp, vertical = if (compact) 9.dp else 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        MenuIcon(icon)
+                        Spacer(Modifier.width(12.dp))
+                        Text(label, fontSize = 13.5.sp, color = Ink, maxLines = 1)
+                        Spacer(Modifier.weight(1f))
+                        Icon(Icons.Rounded.ArrowForward, null, Modifier.size(15.dp), tint = Ink4)
+                    }
+                }
+            }
+        } else {
         // 统计条：对话数 + 当前灵魂，一眼看到侧栏状态
         // 🔴 横屏紧凑模式下整条隐藏（省 ~30dp）：用户要的是「能看到对话列表 + 设置按钮」，
         //    统计信息是锦上添花，不能挤掉真正要用的东西。
@@ -918,7 +945,10 @@ private fun ConversationDrawer(
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             if (activeSoulName != null) {
                 Spacer(Modifier.width(6.dp))
-                Surface(shape = RoundedCornerShape(24.dp), color = AccentSoft) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp), color = Color.Transparent,
+                    modifier = Modifier.frost(GlassLevel.Standard, 999.dp, base = AccentSoft, baseAlpha = 0.88f),
+                ) {
                     Text("灵魂 · $activeSoulName", fontSize = 10.sp, color = AccentInk,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.widthIn(max = 96.dp).padding(horizontal = 8.dp, vertical = 3.dp))
@@ -930,43 +960,45 @@ private fun ConversationDrawer(
             // 横屏紧凑：块间距 12→6dp，省出空间给对话列表与设置按钮
             verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 12.dp)
         ) {
-            // 🔴 窄宽度下两芯片改成上下排：并排时每个只有 ~70dp，装不下「图标 + 三个字」。
-            //    上下排每行吃满宽度，文字恢复横排，点击区也更大。
-            val chipPadV = if (compact) 7.dp else 12.dp
+            // 🔴 2026-12-27（用户「给没有完全展开的形态新创对话/灵魂注入做适配，
+            //    比如小点然后显示完整」）：半开窄门板（narrow）时图标、间距、内距、字号同步
+            //    收紧一档，让「新对话」「灵魂注入」在 ~82dp 的芯片里完整横排显示，
+            //    不再被截成「新…」「灵魂…」；全开宽栏恢复舒适尺寸。
+            val chipPadV = if (compact) 7.dp else if (narrow) 9.dp else 11.dp
+            val chipPadH = if (narrow) 4.dp else 8.dp
+            val chipGap = if (narrow) 3.dp else 5.dp
+            val chipIconNew = if (narrow) 12.dp else 15.dp
+            val chipIconSoul = if (narrow) 12.dp else 14.dp
+            val chipFontNew = if (narrow) 11.sp else 13.sp
+            val chipFontSoul = if (narrow) 10.5.sp else 12.5.sp
             val newChatChip: @Composable () -> Unit = {
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(AccentSoft)
-                        .pressable(onNew).padding(horizontal = 12.dp, vertical = chipPadV),
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                        .frost(GlassLevel.Standard, 12.dp, base = AccentSoft, baseAlpha = 0.9f)
+                        .pressable(onNew).padding(horizontal = chipPadH, vertical = chipPadV),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Filled.Edit, null, Modifier.size(18.dp), tint = Accent)
-                    Spacer(Modifier.width(10.dp))
-                    Text("新对话", fontSize = 14.sp, color = AccentInk, fontWeight = FontWeight.SemiBold,
+                    Icon(Icons.Filled.Edit, null, Modifier.size(chipIconNew), tint = Accent)
+                    Spacer(Modifier.width(chipGap))
+                    Text("新对话", fontSize = chipFontNew, color = AccentInk, fontWeight = FontWeight.SemiBold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             val soulChip: @Composable () -> Unit = {
                 Row(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                        .background(Paper2).pressable(onSoul).padding(horizontal = 12.dp, vertical = chipPadV),
+                        .frost(GlassLevel.Sunken, 12.dp).pressable(onSoul).padding(horizontal = chipPadH, vertical = chipPadV),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Filled.AutoAwesome, null, Modifier.size(15.dp), tint = Ink2)
-                    Spacer(Modifier.width(8.dp))
-                    Text("灵魂注入", fontSize = 13.sp, color = Ink, fontWeight = FontWeight.Medium,
+                    Icon(Icons.Filled.AutoAwesome, null, Modifier.size(chipIconSoul), tint = Ink2)
+                    Spacer(Modifier.width(chipGap))
+                    Text("灵魂注入", fontSize = chipFontSoul, color = Ink, fontWeight = FontWeight.Medium,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            if (narrow) {
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 8.dp)) {
-                    newChatChip()
-                    soulChip()
-                }
-            } else {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(Modifier.weight(1f)) { newChatChip() }
-                    Box(Modifier.weight(1f)) { soulChip() }
-                }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (narrow) 4.dp else 6.dp)) {
+                Box(Modifier.weight(1f)) { newChatChip() }
+                Box(Modifier.weight(1f)) { soulChip() }
             }
             // ── 当前对话（重命名 / 导出分享 / 清空）──
             // 这三项原先在顶栏 ⋮ 里，和「终端 / SeltranShell」两个页面入口挤在同一张菜单：
@@ -974,34 +1006,32 @@ private fun ConversationDrawer(
             // 对话级操作归对话列表管，所以整组搬进抽屉，做成等宽三块（图标在上、文字在下）。
             // 无当前对话 → 重命名禁用；当前对话没消息 → 导出 / 清空禁用（导出只会拿到空串）。
             Column(verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 8.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("当前对话", fontSize = 11.sp, color = Ink4, maxLines = 1)
-                    Spacer(Modifier.width(8.dp))
-                    // 把名字摆出来：否则点「清空」时不知道清的是哪一条
-                    // 🔴 weight(1f) 而不是固定 widthIn：窄侧栏里这一行要能自己让出空间，
-                    //    固定 168dp 上限在 187dp 的门板里会把「当前对话」四个字挤掉。
-                    Text(
-                        currentTitle?.takeIf { it.isNotBlank() && it != "null" } ?: "新对话",
-                        fontSize = 11.sp, color = Ink3, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.End,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                // 🔴 2026-12-27（用户「删除我截图的这个当前对话」）：删掉「当前对话 + 当前标题」那一行，
+                //    只留下面重命名 / 导出分享 / 清空三个操作按钮。
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DrawerAction("重命名", Icons.Rounded.Edit, enabled = currentId != null, compact = compact, onClick = onRename)
+                    // 🔴 2026-12-27（「重命名放到下拉菜单，搜索对话发到重命名原来的位置」）：
+                    //    第一格由「重命名」改为「搜索对话」；点一下展开/收起搜索框，展开态高亮。
+                    DrawerAction("搜索", Icons.Rounded.Search, compact = compact,
+                        active = searchExpanded,
+                        shortLabel = if (narrow) "搜索" else "搜索对话",
+                        onClick = { searchExpanded = !searchExpanded })
                     DrawerAction("导出分享", Icons.Rounded.Share, enabled = currentHasMessages, compact = compact,
                         shortLabel = if (narrow) "导出" else "导出分享", onClick = onExport)
                     DrawerAction("清空", Icons.Rounded.DeleteOutline, enabled = currentHasMessages, danger = true, compact = compact, onClick = onClear)
                 }
             }
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text("搜索对话标题", fontSize = 13.sp, maxLines = 1) },
-                singleLine = true,
-                textStyle = androidx.compose.ui.text.TextStyle(fontSize = if (compact) 13.sp else 14.sp),
-                modifier = Modifier.fillMaxWidth().height(if (compact) 48.dp else 56.dp),
-            )
+            // 🔴 2026-12-27（「搜索对话发到重命名原来的位置」）：常驻搜索条删除，
+            //    点三按钮行第一格「搜索对话」才展开输入，收起时清空搜索词恢复全部对话。
+            if (searchExpanded) {
+                GlassTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("搜索对话标题", fontSize = 13.sp, maxLines = 1) },
+                    singleLine = true,
+                    textStyle = androidx.compose.ui.text.TextStyle(fontSize = if (compact) 13.sp else 14.sp),
+                    modifier = Modifier.fillMaxWidth().height(if (compact) 48.dp else 56.dp),
+                )
+            }
         }
         Spacer(Modifier.height(if (compact) 2.dp else 8.dp))
         // 🔴 LazyColumn：旧 Column+verticalScroll 无复用，会话多时全部 item 一次性组合
@@ -1034,7 +1064,10 @@ private fun ConversationDrawer(
                 val active = c.id == currentId
                 Row(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                        .background(if (active) AccentSoft else Paper2)
+                        .then(
+                            if (active) Modifier.frost(GlassLevel.Standard, 12.dp, base = AccentSoft, baseAlpha = 0.9f)
+                            else Modifier.frost(GlassLevel.Sunken, 12.dp)
+                        )
                         .pressable({ onPick(c.id) }, scale = 0.98f)
                         .padding(12.dp, 10.dp)
                 ) {
@@ -1053,7 +1086,7 @@ private fun ConversationDrawer(
                     //    会把会话标题整列挤窄，标题只剩一两个字。
                     Text(relTime(c.updated), fontSize = 11.sp, color = Ink4,
                         maxLines = 1, modifier = Modifier.padding(start = 8.dp))
-                    IconButton(onClick = { pendingDeleteId = c.id }, Modifier.size(32.dp)) {
+                    GlassIconButton(onClick = { pendingDeleteId = c.id }, Modifier.size(32.dp)) {
                         Icon(Icons.Filled.Delete, "删除", Modifier.size(18.dp), tint = Ink4)
                     }
                 }
@@ -1067,23 +1100,44 @@ private fun ConversationDrawer(
                 }
             }
         }
+        }   // else —— 对话列表
 
-        // 底部固定一行「设置」：半开（对话列表）这一档就必须能直接进设置，
-        // 不能只有全开的能力侧栏才有（用户：「设置按钮在全部打开侧边栏才看到的有问题」）。
-        // 列表已经 weight(1f) 吃掉剩余高度，这一行永远贴在底边，不会被会话列表顶出屏幕。
+        // 底部固定「设置」「转换」**同一排**（用户「是放后面不是下面，一排」）：
+        //   「转换」在「设置」后面（右边），两枚等宽并排，半开档也一眼可见。
+        //   🔴 不再上下两行：上一版竖排被用户否决，明确要"放后面、一排"。
+        //   「转换」toggle 整栏功能选择视图，不再弹任何下拉菜单。
+        val bottomPad = if (compact) androidx.compose.foundation.layout.PaddingValues(10.dp, 4.dp, 8.dp, 8.dp)
+        else androidx.compose.foundation.layout.PaddingValues(12.dp, 6.dp, 12.dp, 12.dp)
+        // 🔴 2026-12-27（用户 13:35「你看你搞的和别人搞的，你这个是不是要放大镜去看」）：
+        //    前两版把图标本身做成玻璃管，白底上要么糊成两团、要么灰扑扑小得要放大镜。
+        //    照参考图复刻：圆形奶白玻璃凸起按钮（顶缘亮棱 + 柔影，即"投影线"）+
+        //    放大到 36dp 的清晰近黑大图标，一眼看清。两枚等宽并排，点击热区即圆钮本身。
+        // 🔴 2026-12-27（用户「转换按钮，设置按钮小点，小百分之30，注意他那个白底也要小点」）：
+        //    圆钮整体（含奶白圆底 + 灰轮廓）缩小 30%，图标按 fillMaxSize(0.52f) 同比缩小。
+        val btnSize = if (compact) 41.dp else 46.dp
         Row(
-            Modifier.fillMaxWidth().padding(
-                if (compact) androidx.compose.foundation.layout.PaddingValues(10.dp, 4.dp, 8.dp, 8.dp)
-                else androidx.compose.foundation.layout.PaddingValues(12.dp, 6.dp, 12.dp, 12.dp)
-            )
-                .clip(RoundedCornerShape(12.dp))
-                .pressable(onOpenSettings, scale = 0.98f)
-                .padding(horizontal = 10.dp, vertical = if (compact) 5.dp else 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            Modifier.fillMaxWidth().padding(bottomPad),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(Icons.Rounded.Settings, "设置", Modifier.size(20.dp), tint = Ink2)
-            Spacer(Modifier.width(10.dp))
-            Text("设置", fontSize = 14.sp, color = Ink, fontWeight = FontWeight.Medium, maxLines = 1)
+            Box(
+                Modifier.weight(1f).height(btnSize + 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                LiquidGlassIcon(
+                    LiquidSettingsIcon, "设置",
+                    Modifier.size(btnSize).pressable(onOpenSettings, scale = 0.96f, circle = true),
+                )
+            }
+            Box(
+                Modifier.weight(1f).height(btnSize + 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                LiquidGlassIcon(
+                    LiquidConvertIcon, "转换",
+                    Modifier.size(btnSize).pressable({ convertMode = !convertMode }, scale = 0.96f, circle = true),
+                    active = convertMode,
+                )
+            }
         }
     }
     }   // BoxWithConstraints（宽度自适应）
@@ -1094,12 +1148,12 @@ private fun ConversationDrawer(
             title = { Text("删除对话") },
             text = { Text("确定删除这条对话？删除后不可恢复。") },
             confirmButton = {
-                TextButton(onClick = { onDelete(pendingDeleteId!!); pendingDeleteId = null }) {
+                GlassTextButton(onClick = { onDelete(pendingDeleteId!!); pendingDeleteId = null }) {
                     Text("删除", color = Err)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteId = null }) { Text("取消", color = Ink2) }
+                GlassTextButton(onClick = { pendingDeleteId = null }) { Text("取消", color = Ink2) }
             }
         )
     }
@@ -1109,12 +1163,12 @@ private fun ConversationDrawer(
             title = { Text("清空全部对话") },
             text = { Text("确定删除全部对话记录？此操作不可恢复。") },
             confirmButton = {
-                TextButton(onClick = { onDeleteAll(); showDeleteAllConfirm = false }) {
+                GlassTextButton(onClick = { onDeleteAll(); showDeleteAllConfirm = false }) {
                     Text("清空", color = Err)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteAllConfirm = false }) { Text("取消", color = Ink2) }
+                GlassTextButton(onClick = { showDeleteAllConfirm = false }) { Text("取消", color = Ink2) }
             }
         )
     }
@@ -1135,6 +1189,8 @@ private fun RowScope.DrawerAction(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     enabled: Boolean = true,
     danger: Boolean = false,
+    // 展开态高亮（如「搜索对话」点开后）
+    active: Boolean = false,
     // 横屏紧凑：操作卡垂直内距 9→5dp，省 ~8dp/行
     compact: Boolean = false,
     shortLabel: String = label,
@@ -1143,12 +1199,16 @@ private fun RowScope.DrawerAction(
     val tint = when {
         !enabled -> Ink4.copy(alpha = 0.5f)
         danger -> Err
+        active -> Accent
         else -> Ink2
     }
     Column(
         Modifier.weight(1f)
             .clip(RoundedCornerShape(12.dp))
-            .background(Paper2)
+            .then(
+                if (active) Modifier.frost(GlassLevel.Standard, 12.dp, base = AccentSoft, baseAlpha = 0.9f)
+                else Modifier.frost(GlassLevel.Sunken, 12.dp)
+            )
             .pressable(onClick, enabled = enabled)
             .padding(horizontal = 4.dp, vertical = if (compact) 5.dp else 9.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1160,6 +1220,7 @@ private fun RowScope.DrawerAction(
             color = when {
                 !enabled -> tint
                 danger -> Err
+                active -> AccentInk
                 else -> Ink
             },
             maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -1194,12 +1255,12 @@ private fun AttachMenuItem(
     subtitle: String,
     onClick: () -> Unit,
 ) {
-    DropdownMenuItem(
+    GlassMenuItem(
         onClick = onClick,
-        modifier = Modifier.widthIn(min = 208.dp),
+        modifier = Modifier.widthIn(min = 192.dp),
         leadingIcon = {
             Box(
-                Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(Paper3),
+                Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).frost(GlassLevel.Standard, 8.dp),
                 contentAlignment = Alignment.Center,
             ) { Icon(icon, null, Modifier.size(15.dp), tint = Ink2) }
         },
@@ -1324,8 +1385,12 @@ private fun ChatArea(vm: ChatViewModel, modifier: Modifier = Modifier, onEdit: (
         return
     }
     Box(modifier) {
-        // bottom 16→4dp：用户要「输入框上面没有空白」，最后一条消息直接贴到输入框上沿
-        LazyColumn(state = listState, contentPadding = PaddingValues(top = 8.dp, bottom = 4.dp, start = 14.dp, end = 14.dp),
+        // 🔴 2026-12-27（用户「被透到输入框的内容可以拉到正常内容区域，自动滚动最后一个内容
+        //    不受输入框透明影响」+「输入框整体再上来一点」）：输入框悬浮叠加在内容之上
+        //    （约 92dp 高 + 底部 12dp 留白 = 104dp），给列表底部留 108dp，让最后一条消息
+        //    完整停在输入框上沿之上、不被盖住或透穿；自动贴底也停在此位置，向上滚时消息仍
+        //    可从输入框后面透出（保留悬浮透感）。
+        LazyColumn(state = listState, contentPadding = PaddingValues(top = 8.dp, bottom = 108.dp, start = 14.dp, end = 14.dp),
             modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             // 🔴 外提：原来每个 item lambda 内 O(n) 扫一遍 msgs（整体 O(n²)/次重组）
             val lastAiIdx = msgs.indexOfLast { it.role != "user" }
@@ -1374,17 +1439,21 @@ private fun ChatArea(vm: ChatViewModel, modifier: Modifier = Modifier, onEdit: (
             // ↓ 回到最新：点击后立即（snap，不做长动画）贴底，并恢复跟随。
             // 旧实现用 animateScrollToItem + 1e6 偏移 → 动画距离过大，看起来"点了没反应"。
             Surface(
-                onClick = {
-                    scrollScope.launch {
-                        val n = listState.layoutInfo.totalItemsCount
-                        if (n > 0) listState.scrollToItem(n - 1, SCROLL_BOTTOM_OFFSET)
-                        autoFollow.value = true
-                    }
-                },
                 shape = androidx.compose.foundation.shape.CircleShape,
-                color = Card, shadowElevation = 4.dp, border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
-                // 右下角，不再压在最后一条消息文字上（旧版 BottomCenter 正好盖住正文）。
-                modifier = Modifier.align(Alignment.BottomEnd).padding(bottom = 10.dp, end = 10.dp).size(38.dp)
+                color = Color.Transparent,
+                // 输入框悬浮叠加（约 92dp + 底部 12dp 留白）后，↓ 提到输入区上沿之上，不再被描边/光标穿过。
+                modifier = Modifier.align(Alignment.BottomEnd).padding(bottom = 116.dp, end = 10.dp).size(38.dp)
+                    .frost(GlassLevel.Raised, 999.dp)
+                    .tapSurface(
+                        onClick = {
+                            scrollScope.launch {
+                                val n = listState.layoutInfo.totalItemsCount
+                                if (n > 0) listState.scrollToItem(n - 1, SCROLL_BOTTOM_OFFSET)
+                                autoFollow.value = true
+                            }
+                        },
+                        scale = 0.90f, layer = 0.05f, radius = 999.dp,
+                    )
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     androidx.compose.material3.Icon(
@@ -1409,6 +1478,8 @@ private fun ChatArea(vm: ChatViewModel, modifier: Modifier = Modifier, onEdit: (
     if (editUserOpen) {
         UserProfileDialog(
             initial = vm.userProfile,
+            soul = vm.currentActiveSoul(),
+            onSaveSoul = { vm.updateCurrentSoulText(it) },
             onSave = { vm.updateUserProfile(it) },
             onDismiss = { editUserOpen = false },
         )
@@ -1553,8 +1624,7 @@ private fun SuggestionCard(
         modifier
             .height(104.dp)
             .clip(shape)
-            .background(Card)
-            .border(0.5.dp, Ink.copy(alpha = 0.07f), shape)
+            .frost(GlassLevel.Standard, 16.dp)
             .glassPress(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 11.dp),
     ) {
@@ -1741,10 +1811,23 @@ private fun ComposerBar(
     //    现在整条输入区只有**一个**面（下面那个圆角框），其余全是渐隐下来的雾。
     // 🔴 对齐 Agora 的 composer-expanded：展开时整块覆盖层吃满高度，输入框 weight(1f)，
     //    底栏控件留在底部原位 —— 不再出现"收起/发送飘在中部"。
+    // 🔴 2026-12-27（用户「输入框外空白处你还没删除，自己透到内容区」）：
+    //    收起态外层 vertical padding 由 3.dp 收到 0.dp —— 这段正是输入框外框线上方那条
+    //    约 9px 的浅灰空白（虚空透明透出背景、紧贴并串进内容区消息卡片底边）。删掉后
+    //    composerFrame 的上描边直接贴住内容区，输入框外不再留空白带；horizontal 14.dp
+    //    保留，与消息卡片左右对齐。长文展开态仍需 8.dp 呼吸，不动。
     Column(
         Modifier.fillMaxWidth()
             .then(if (longForm) Modifier.fillMaxHeight() else Modifier)
-            .padding(horizontal = 14.dp, vertical = if (longForm) 8.dp else 3.dp)
+            .padding(
+                start = 14.dp,
+                end = 14.dp,
+                top = if (longForm) 8.dp else 0.dp,
+                // 🔴 2026-12-27（用户「输入框整体再上来一点，完整显示下面看不到的线」）：
+                //    收起态底部留 12dp，让 composerFrame 下边线与柔影完整露出、不再贴底被裁。
+                //    内容区 bottom=108dp、↓ 按钮 bottom=116dp 同步上移 12dp，保持相对关系。
+                bottom = if (longForm) 8.dp else 12.dp,
+            )
     ) {
             // ── 雷霆大思考逃生口：纯思考太久 → 出「跳过思考」按钮 ──────────
             // 只在模型长时间「只思考、不产出」时出现（vm.canSkipThinking，看门狗持续
@@ -1754,11 +1837,13 @@ private fun ComposerBar(
             if (vm.canSkipThinking) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = AccentSoft,
-                    modifier = Modifier.fillMaxWidth().pressable({
-                        hapticTick(context)
-                        vm.skipThinking()
-                    }, context),
+                    color = Color.Transparent,
+                    modifier = Modifier.fillMaxWidth()
+                        .frost(GlassLevel.Standard, 12.dp, base = AccentSoft, baseAlpha = 0.9f)
+                        .pressable({
+                            hapticTick(context)
+                            vm.skipThinking()
+                        }, context),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1825,8 +1910,10 @@ private fun ComposerBar(
                     Text("引用 ${quotes.size}", fontSize = 10.sp, color = Ink3)
                     quotes.forEach { q ->
                         Surface(
-                            shape = RoundedCornerShape(8.dp), color = AccentSoft,
-                            modifier = Modifier.pressableOn { vm.removeQuote(q.id) },
+                            shape = RoundedCornerShape(8.dp), color = Color.Transparent,
+                            modifier = Modifier
+                                .frost(GlassLevel.Standard, 8.dp, base = AccentSoft, baseAlpha = 0.88f)
+                                .pressableOn { vm.removeQuote(q.id) },
                         ) {
                             Row(Modifier.padding(horizontal = 7.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text(
@@ -1856,8 +1943,10 @@ private fun ComposerBar(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     activeIds.forEach { t ->
-                        Surface(shape = RoundedCornerShape(12.dp), color = AccentSoft,
-                            border = androidx.compose.foundation.BorderStroke(0.4.dp, Accent.copy(alpha = 0.3f))) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp), color = Color.Transparent,
+                            modifier = Modifier.frost(GlassLevel.Standard, 12.dp, base = AccentSoft, baseAlpha = 0.88f),
+                        ) {
                             Text("⚙ " + (labels[t] ?: t), fontSize = 11.sp, color = AccentInk,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
                         }
@@ -1868,39 +1957,33 @@ private fun ComposerBar(
                         modifier = Modifier.pressableOn { vm.setEnabledTools(emptyList()) })
                 }
             }
-            // 🔴 未聚焦时**完全无描边**。
-            // 旧版常年挂着白 11% 的圈，等于在磨砂面上画了一条"玻璃片轮廓线" ——
-            // 用户一眼就是"双层 + 透明玻璃"。现在只有拿到焦点才亮起一圈极淡的边，
-            // 而且只到白 18%：这是"被点亮"，不是"多了个边框"。
-            val rim by animateFloatAsState(
-                if (composerFocused) 0.18f else 0f,
-                animationSpec = androidx.compose.animation.core.tween(220),
-                label = "composerRim",
-            )
+            // 🔴 2026-12-27（用户「框内不要透的太厉害，再调整百分之75」→「+7%」→「再+5%」）：
+            //    输入框悬浮叠加在内容之上，原先框内全透、底下文字穿得太厉害。给框内铺一层
+            //    87% 不透明的浅白底（只留约 13% 隐约透出底下内容），既读得清自己打的字、
+            //    又让底下消息不干扰输入；外框一圈极细中性灰线 + 2.5dp 柔影（composerFrame）不变。
             Box(
                 Modifier.fillMaxWidth()
                     .then(if (longForm) Modifier.fillMaxHeight() else Modifier)
-                    .clip(RoundedCornerShape(12.dp))
-                    .frost(GlassLevel.Standard, 12.dp)
-                    .then(
-                        if (rim > 0.001f) Modifier.border(
-                            0.5.dp, Ink.copy(alpha = rim), RoundedCornerShape(12.dp),
-                        ) else Modifier
-                    )
+                    .background(Color(0xFFFCFCFC).copy(alpha = 0.87f), RoundedCornerShape(20.dp))
+                    .composerFrame(RoundedCornerShape(20.dp))
             ) {
                 Row(
                     Modifier.fillMaxWidth()
                         .then(if (longForm) Modifier.fillMaxHeight() else Modifier)
                         .padding(
-                            // 展开态：按钮组靠右缘且上提（用户 2026-12-08「在上一点，还是黏在一起」→
-                            // 再抬 10dp + 两钮之间 8dp 间距）
-                            start = if (narrow) 8.dp else 14.dp,
-                            end = if (longForm) 1.dp else if (narrow) 8.dp else 14.dp,
-                            top = 10.dp,
-                            bottom = if (longForm) 48.dp else 10.dp,
+                            // 展开态：按钮组靠右缘且上提
+                            start = if (narrow) 4.dp else 8.dp,
+                            end = if (longForm) 1.dp else if (narrow) 4.dp else 8.dp,
+                            top = 8.dp,
+                            // 🔴 2026-12-27（用户「这些组件下来点，但是要和下面的线一点点看的见距离」）：
+                            //    配合收起态底对齐，底部 8.dp → 4.dp，底栏组件沉到贴近下边框线，
+                            //    仍留约 4dp 可见间隙、不贴死；外框位置与下边线完整显示不变。
+                            bottom = if (longForm) 48.dp else 4.dp,
                         ),
-                    // 展开态顶部对齐：输入框 weight(1f) 吃满，底栏控件自然沉底
-                    verticalAlignment = if (longForm) Alignment.Top else Alignment.CenterVertically,
+                    // 展开态顶部对齐：输入框 weight(1f) 吃满，底栏控件自然沉底；
+                    // 收起态底对齐（2026-12-27「这些组件下来点，和下面的线一点点看的见距离」）：
+                    // 右侧发送键列比左侧底栏列高，居中会把底栏悬在半空，改底对齐让组件贴近下边线。
+                    verticalAlignment = if (longForm) Alignment.Top else Alignment.Bottom,
                 ) {
                 Column(
                     Modifier.weight(1f)
@@ -1983,7 +2066,7 @@ private fun ComposerBar(
                                     label = "添加附件",
                                     onClick = { showAttachMenu = true },
                                 )
-                                androidx.compose.material3.DropdownMenu(
+                                GlassMenu(
                                     expanded = showAttachMenu,
                                     onDismissRequest = { showAttachMenu = false },
                                 ) {
@@ -2056,13 +2139,15 @@ private fun ComposerBar(
                                     textMaxWidth = 52.dp,
                                     onClick = { showSearchSource = true },
                                 )
-                                DropdownMenu(expanded = showSearchSource, onDismissRequest = { showSearchSource = false }) {
+                                // 2026-12-27：这里原来是 M3 DropdownMenu，容器取 colorScheme 的透明面 ->
+                                // 整块菜单透明、底下的聊天文字直接透上来叠字。统一换成自绘 GlassMenu。
+                                GlassMenu(expanded = showSearchSource, onDismissRequest = { showSearchSource = false }) {
                                     listOf(
                                         Triple(com.seltran.data.SearchSource.WEB, "网页搜索", "web_search 工具 · 回复末尾出来源胶囊"),
                                         Triple(com.seltran.data.SearchSource.BROWSER, "内置浏览器", "发送即把输入内容送进内置浏览器搜索 · 可设为默认"),
                                         Triple(com.seltran.data.SearchSource.OFF, "不搜索", "只当普通对话，链接仍可点"),
                                     ).forEach { (value, title, hint) ->
-                                        DropdownMenuItem(
+                                        GlassMenuItem(
                                             text = {
                                                 Column {
                                                     Text(title, fontSize = 13.sp,
@@ -2094,7 +2179,7 @@ private fun ComposerBar(
                             // ── 工具选择器：勾选本对话暴露给 AI 的工具 ──
                             val toolsOn = vm.current?.enabledTools.orEmpty().isNotEmpty()
                             ComposerKey(
-                                icon = Icons.Rounded.Handyman,
+                                icon = com.seltran.ui.components.FunctionSelectorIcon,
                                 label = "选择工具",
                                 active = toolsOn,
                                 onClick = { showToolPicker = true },
@@ -2142,11 +2227,17 @@ private fun ComposerBar(
                     //    UnfoldLess（两箭头向内聚拢 = 收起语义），不是 ✕（✕ 像删除/关闭）。
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = if (longForm) AccentSoft else Paper3,
-                        modifier = Modifier.size(30.dp).pressable({
-                            hapticTick(context)
-                            onExpandedChange(!longForm)
-                        }, context),
+                        color = Color.Transparent,
+                        modifier = Modifier.size(30.dp)
+                            .frost(
+                                GlassLevel.Standard, 12.dp,
+                                base = if (longForm) AccentSoft else Paper2,
+                                baseAlpha = if (longForm) 0.9f else 0f,
+                            )
+                            .pressable({
+                                hapticTick(context)
+                                onExpandedChange(!longForm)
+                            }, context),
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -2239,9 +2330,10 @@ private fun SendButton(
         }
         if (stopping) {
             Surface(
-                shape = CircleShape, color = Paper3,
-                border = androidx.compose.foundation.BorderStroke(1.dp, Line),
-                modifier = Modifier.size(size).pressable({ vm.stop() }, context),
+                shape = CircleShape, color = Color.Transparent,
+                modifier = Modifier.size(size)
+                    .frost(GlassLevel.Standard, 999.dp)
+                    .pressable({ vm.stop() }, context),
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(Icons.Rounded.Stop, "停止", tint = Ink, modifier = Modifier.size(size * 0.45f))
@@ -2260,13 +2352,12 @@ private fun SendButton(
             )
             Surface(
                 shape = CircleShape,
-                color = sendBg,
-                border = androidx.compose.foundation.BorderStroke(
-                    1.dp, if (canSend) androidx.compose.ui.graphics.Color.Transparent else Line,
-                ),
+                color = Color.Transparent,
                 // 发送键用「水滴张力」按压：体积守恒拉长变扁 + 欠阻尼回弹，核心动作给手感。
                 // forceSend 时这颗键表面是发送、长按是打断 —— 两件事一个热区，视觉上仍只有一颗键。
-                modifier = Modifier.size(size).dropletPress(
+                modifier = Modifier.size(size)
+                    .frost(GlassLevel.Standard, 999.dp, base = sendBg, baseAlpha = 0.94f)
+                    .dropletPress(
                     onClick = { doSend() },
                     context = context,
                     enabled = canSend,
@@ -2338,7 +2429,10 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
     BackHandler(enabled = cat != null && subPage == null) { cat = null; q = "" }
 
     GlassSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight(0.88f).padding(horizontal = 16.dp)) {
+        // 2026-12-27：旧版 fillMaxHeight(0.88f) 让只有 3 张分类卡的概览也占满 88% 屏高（截图被否「太长」）。
+        // 现在高度随内容，列表页才给上限；高度上限按屏高比例封顶。
+        val maxSheetH = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.62f).dp
+        Column(Modifier.fillMaxWidth().heightIn(max = maxSheetH).padding(horizontal = 16.dp)) {
 
             // ── 顶栏：面包屑显示层级，返回箭头永远可点 ──
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.height(40.dp)) {
@@ -2386,11 +2480,11 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
             Crossfade(
                 targetState = cat,
                 label = "pickerLevel",
-                modifier = Modifier.fillMaxWidth().weight(1f),
+                modifier = Modifier.fillMaxWidth(),
             ) { level ->
                 if (level == null) {
-                    // ── 概览：三张分类卡，不铺条目 ──
-                    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // ── 概览：三张分类卡，不铺条目（高度随内容，不再撑满） ──
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Spacer(Modifier.height(4.dp))
                         PickerCategoryCard(
                             title = "技能",
@@ -2412,7 +2506,7 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
                     // ── 分类清单 ──
                     // 自成一根 Column：Row / 搜索框 / 列表必须垂直串起来。散在 Crossfade
                     // 的 Box 里会全部叠在顶部（截图里搜索框被「全选 / 首条连接器」压住就是这个）。
-                    Column(Modifier.fillMaxSize()) {
+                    Column(Modifier.fillMaxWidth()) {
                         // 直接下载 / 连接 / 添加：不用退出选择器去设置页
                         Row(horizontalArrangement = Arrangement.spacedBy(14.dp),
                             modifier = Modifier.padding(bottom = 6.dp)) {
@@ -2426,7 +2520,7 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
                                 else -> {}
                             }
                         }
-                        OutlinedTextField(
+                        GlassTextField(
                             value = q, onValueChange = { q = it },
                             placeholder = { Text(if (level == "skill") "搜索技能…" else "搜索来源 / 工具名…", fontSize = 13.sp) },
                             leadingIcon = { Icon(Icons.Rounded.Search, null, tint = Ink3, modifier = Modifier.size(18.dp)) },
@@ -2435,7 +2529,10 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
                         )
                         Spacer(Modifier.height(6.dp))
                         val kw = q.lowercase()
-                        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LazyColumn(
+                            Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
                             if (level == "skill") {
                                 val list = skills.filter {
                                     kw.isBlank() || it.name.lowercase().contains(kw) ||
@@ -2551,7 +2648,7 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
                         modifier = Modifier.pressable({ cat = null; q = "" }, scale = 0.94f),
                     )
                 }
-                Button(
+                GlassButton(
                     onClick = { vm.setEnabledTools(selected.toList()); onDismiss() },
                     shape = RoundedCornerShape(12.dp),
                 ) { Text("完成", fontSize = 13.sp) }
@@ -2578,8 +2675,8 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
                     skillSel = vm.current?.selectedSkills.orEmpty().toSet()
                 }) {
                 androidx.compose.material3.Surface(
-                    Modifier.fillMaxWidth().fillMaxHeight(0.92f),
-                    shape = RoundedCornerShape(16.dp), color = Paper,
+                    Modifier.fillMaxWidth().fillMaxHeight(0.92f).frost(GlassLevel.Raised, 16.dp),
+                    shape = RoundedCornerShape(16.dp), color = Color.Transparent,
                 ) {
                     // 🔴 这里必须是技能市场（可下载），不是本地库管理页。
                     //    旧实现跳 SeltranSkillsScreen —— 那页只有导入/编辑，没有远端目录，
@@ -2594,8 +2691,8 @@ private fun ToolPickerSheet(vm: ChatViewModel, onDismiss: () -> Unit) {
                     skills = vm.allSkills()
                 }) {
                 androidx.compose.material3.Surface(
-                    Modifier.fillMaxWidth().fillMaxHeight(0.92f),
-                    shape = RoundedCornerShape(16.dp), color = Paper,
+                    Modifier.fillMaxWidth().fillMaxHeight(0.92f).frost(GlassLevel.Raised, 16.dp),
+                    shape = RoundedCornerShape(16.dp), color = Color.Transparent,
                 ) {
                     com.seltran.ui.screens.ConnectorStoreScreen(
                         onClose = { subPage = null }, embedded = true,
@@ -2634,8 +2731,14 @@ private fun PickerCategoryCard(
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = if (accent) AccentSoft else Paper2,
-        modifier = Modifier.fillMaxWidth().pressable(onClick, scale = 0.985f),
+        color = Color.Transparent,
+        modifier = Modifier.fillMaxWidth()
+            .frost(
+                GlassLevel.Standard, 12.dp,
+                base = if (accent) AccentSoft else Paper2,
+                baseAlpha = if (accent) 0.9f else 0f,
+            )
+            .pressable(onClick, scale = 0.985f),
     ) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 16.dp),
@@ -2663,11 +2766,15 @@ private fun SkillPickerRow(
     val s = skill
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = if (selected) AccentSoft else Paper2,
-        modifier = Modifier.fillMaxWidth(),
+        color = Color.Transparent,
+        modifier = Modifier.fillMaxWidth().frost(
+            GlassLevel.Standard, 12.dp,
+            base = if (selected) AccentSoft else Paper2,
+            baseAlpha = if (selected) 0.9f else 0f,
+        ),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
@@ -2703,9 +2810,12 @@ private fun SourceRow(
     val on = s.id in selected && s.ready
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = if (on) AccentSoft else Paper2,
-        border = androidx.compose.foundation.BorderStroke(if (on) 1.5.dp else 1.dp, if (on) Accent else Line),
-        modifier = Modifier.fillMaxWidth().pressableOn {
+        color = Color.Transparent,
+        modifier = Modifier.fillMaxWidth().frost(
+            GlassLevel.Standard, 12.dp,
+            base = if (on) AccentSoft else Paper2,
+            baseAlpha = if (on) 0.9f else 0f,
+        ).pressableOn {
             when {
                 on -> { selected.remove(s.id); vm.setEnabledTools(selected.toList()) }
                 s.ready -> { selected.add(s.id); vm.setEnabledTools(selected.toList()) }
@@ -2715,8 +2825,10 @@ private fun SourceRow(
     ) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
-                Modifier.size(32.dp).background(
-                    if (on) AccentSoft else Paper2, RoundedCornerShape(8.dp)
+                Modifier.size(32.dp).frost(
+                    GlassLevel.Standard, 8.dp,
+                    base = if (on) AccentSoft else Paper2,
+                    baseAlpha = if (on) 0.9f else 0f,
                 ),
                 contentAlignment = Alignment.Center,
             ) {
@@ -2748,7 +2860,10 @@ private fun SourceRow(
                 )
             }
             Box(
-                Modifier.size(20.dp).background(if (on) Accent else Color(0xFFE4E6E9), androidx.compose.foundation.shape.CircleShape),
+                Modifier.size(20.dp).frost(
+                    GlassLevel.Standard, 999.dp,
+                    base = if (on) Accent else Card, baseAlpha = 0.94f,
+                ),
                 contentAlignment = Alignment.Center,
             ) {
                 if (on) Text("✓", fontSize = 12.sp, color = OnAccent, fontWeight = FontWeight.Bold)
@@ -2826,7 +2941,7 @@ private fun WorkspaceSheet(
                 ) {
                 Row(Modifier.padding(15.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(
-                        Modifier.size(42.dp).background(AccentSoft, RoundedCornerShape(12.dp)),
+                        Modifier.size(42.dp).frost(GlassLevel.Standard, 12.dp, base = AccentSoft, baseAlpha = 0.9f),
                         contentAlignment = Alignment.Center,
                     ) { Text("📁", fontSize = 18.sp) }
                     Spacer(Modifier.width(13.dp))
@@ -2840,10 +2955,10 @@ private fun WorkspaceSheet(
                 }
             }
             Spacer(Modifier.height(12.dp))
-            Button(onClick = { picker.launch(null) }, modifier = Modifier.fillMaxWidth().height(46.dp)) {
+            GlassButton(onClick = { picker.launch(null) }, modifier = Modifier.fillMaxWidth().height(46.dp)) {
                 Text("选择手机文件夹…", fontSize = 14.sp)
             }
-            TextButton(
+            GlassTextButton(
                 onClick = { com.seltran.data.WorkspaceManager.reset(context); tick++; onChanged() },
                 modifier = Modifier.align(Alignment.End),
             ) { Text("恢复默认（应用内）", color = Ink3) }
@@ -2982,8 +3097,8 @@ private fun PanelToggleButton(open: Boolean, onToggle: () -> Unit) {
                     for (i in 4 downTo 1) {
                         val out = 3.2.dp.toPx() * i / 4f
                         drawCircle(
-                            color = androidx.compose.ui.graphics.Color(0xFF6B4F3C)
-                                .copy(alpha = 0.055f * glass * (1f - (i - 1) / 4f)),
+                            color = androidx.compose.ui.graphics.Color(0xFF8A8A8A)
+                                .copy(alpha = 0.030f * glass * (1f - (i - 1) / 4f)),
                             radius = r + out,
                             center = androidx.compose.ui.geometry.Offset(cx, cy + 1.1.dp.toPx()),
                         )
@@ -3049,8 +3164,8 @@ private fun PanelToggleButton(open: Boolean, onToggle: () -> Unit) {
                             colors = listOf(
                                 white.copy(alpha = 0.92f * glass),
                                 white.copy(alpha = 0.22f * glass),
-                                androidx.compose.ui.graphics.Color(0xFF9AA0A8)
-                                    .copy(alpha = 0.10f * glass),
+                                androidx.compose.ui.graphics.Color(0xFFA0A0A0)
+                                    .copy(alpha = 0.07f * glass),
                             ),
                             startY = cy - r,
                             endY = cy + r,
@@ -3076,7 +3191,7 @@ private fun PanelToggleButton(open: Boolean, onToggle: () -> Unit) {
 
                     // ⑥ 外发丝描边：玻璃与背景的分界，必须细到像一道缝
                     drawCircle(
-                        color = Line.copy(alpha = 0.42f + 0.28f * lit),
+                        color = Line.copy(alpha = 0.18f + 0.16f * lit),
                         radius = r - 0.2.dp.toPx(),
                         center = androidx.compose.ui.geometry.Offset(cx, cy),
                         style = androidx.compose.ui.graphics.drawscope.Stroke(
@@ -3100,8 +3215,8 @@ private fun PanelToggleButton(open: Boolean, onToggle: () -> Unit) {
                     // ⑧ 按压内阴影：底缘凹进去一点，读作"被指腹按下去了"
                     if (lit > 0.55f) {
                         drawArc(
-                            color = androidx.compose.ui.graphics.Color(0xFF6B4F3C)
-                                .copy(alpha = 0.10f * (lit - 0.55f) / 0.45f),
+                            color = androidx.compose.ui.graphics.Color(0xFF8A8A8A)
+                                .copy(alpha = 0.045f * (lit - 0.55f) / 0.45f),
                             startAngle = 40f,
                             sweepAngle = 100f,
                             useCenter = false,
@@ -3266,7 +3381,7 @@ private fun SteerPendingCard(
                 Modifier
                     .size(24.dp)
                     .clip(CircleShape)
-                    .background(AccentSoft.copy(alpha = 0.55f)),
+                    .frost(GlassLevel.Standard, 999.dp, base = AccentSoft, baseAlpha = 0.88f),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -3318,7 +3433,7 @@ private fun DrawScope.drawSteerCardGlass(
     for (i in 4 downTo 1) {
         val out = 4.6.dp.toPx() * i / 4f
         drawRoundRect(
-            color = Color(0xFF8A6A54).copy(alpha = 0.017f * (1f - (i - 1) / 4f)),
+            color = Color(0xFF8A8A8A).copy(alpha = 0.010f * (1f - (i - 1) / 4f)),
             topLeft = Offset(-out * 0.5f, out * 0.32f + 1.1.dp.toPx()),
             size = Size(w + out, h + out * 0.8f),
             cornerRadius = CornerRadius(corner + out * 0.6f),
@@ -3414,7 +3529,7 @@ private fun DrawScope.drawSteerCardGlass(
         brush = Brush.verticalGradient(
             colorStops = arrayOf(
                 0.86f to Color.Transparent,
-                1.00f to Color(0xFF6B7078).copy(alpha = 0.075f),
+                1.00f to Color(0xFF8A8A8A).copy(alpha = 0.040f),
             ),
         ),
         size = Size(w, h),
@@ -3429,7 +3544,7 @@ private fun DrawScope.drawSteerCardGlass(
             colors = listOf(
                 white.copy(alpha = 0.98f),
                 white.copy(alpha = 0.18f),
-                Color(0xFF8C929B).copy(alpha = 0.22f),
+                Color(0xFFA0A0A0).copy(alpha = 0.14f),
             ),
             startY = 0f,
             endY = h,
@@ -3590,7 +3705,7 @@ private fun SteerAction(
                         colors = listOf(
                             white.copy(alpha = if (primary) 0.96f else 0.72f),
                             white.copy(alpha = 0.10f),
-                            Color(0xFF9AA0A8).copy(alpha = 0.18f),
+                            Color(0xFFA0A0A0).copy(alpha = 0.12f),
                         ),
                         startY = 0f,
                         endY = size.height,

@@ -34,7 +34,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Widgets
-import androidx.compose.material3.CircularProgressIndicator
+import com.seltran.ui.components.GlassSpinner
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.lightColorScheme
@@ -223,7 +223,7 @@ fun KaleidoHomeScreen(onClose: () -> Unit) {
                                 fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Ink,
                             )
                             Spacer(Modifier.weight(1f))
-                            if (busy) CircularProgressIndicator(
+                            if (busy) GlassSpinner(
                                 Modifier.size(13.dp), strokeWidth = 1.6.dp, color = Ink3,
                             )
                         }
@@ -650,7 +650,7 @@ fun KaleidoPluginScreen(
                     if (busy) {
                         Spacer(Modifier.height(10.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(
+                            GlassSpinner(
                                 Modifier.size(12.dp), strokeWidth = 1.4.dp, color = Ink3,
                             )
                             Spacer(Modifier.width(6.dp))

@@ -1,5 +1,8 @@
 package com.seltran.auto.ui
 
+import com.seltran.ui.theme.frost
+import com.seltran.ui.theme.GlassLevel
+
 import com.seltran.ui.components.pressableOn
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
@@ -65,6 +68,7 @@ import com.seltran.ui.theme.Line
 import com.seltran.ui.theme.Paper
 import com.seltran.ui.theme.Paper2
 import com.seltran.ui.theme.Paper3
+import com.seltran.ui.theme.liquidWallpaper
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -281,22 +285,7 @@ private fun ScheduleCard(
 /** 极简开关：一颗深色圆点滑动。 */
 @Composable
 private fun ToggleDot(checked: Boolean, onChange: (Boolean) -> Unit) {
-    Box(
-        Modifier
-            .size(width = 38.dp, height = 22.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (checked) com.seltran.ui.theme.Accent else Paper2)
-            .pressableOn { onChange(!checked) }
-            .padding(2.dp),
-    ) {
-        Box(
-            Modifier
-                .size(18.dp)
-                .align(if (checked) Alignment.CenterEnd else Alignment.CenterStart)
-                .clip(RoundedCornerShape(8.dp))
-                .background(if (checked) androidx.compose.ui.graphics.Color.White else Ink4),
-        )
-    }
+    com.seltran.ui.components.GlassSwitch(checked = checked, onCheckedChange = onChange)
 }
 
 /** 全屏编辑弹层。 */
@@ -349,7 +338,7 @@ private fun TaskEditor(
         Column(
             Modifier
                 .fillMaxSize()
-                .background(Paper)
+                .liquidWallpaper()
                 .windowInsetsPadding(WindowInsets.safeDrawing),
         ) {
             // 弹层顶栏
@@ -688,7 +677,7 @@ private fun TaskEditor(
                                     .padding(top = 6.dp)
                                     .heightIn(max = 200.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(Paper2)
+                                    .frost(GlassLevel.Sunken, 12.dp)
                                     .padding(4.dp),
                             ) {
                                 LazyColumn(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -698,7 +687,7 @@ private fun TaskEditor(
                                             Modifier
                                                 .fillMaxWidth()
                                                 .clip(RoundedCornerShape(8.dp))
-                                                .background(if (sel) Paper3 else androidx.compose.ui.graphics.Color.Transparent)
+                                                .then(if (sel) Modifier.frost(GlassLevel.Standard, 8.dp) else Modifier)
                                                 .pressableOn { selectedConvId = c.id.toString() }
                                                 .padding(10.dp),
                                             verticalAlignment = Alignment.CenterVertically,

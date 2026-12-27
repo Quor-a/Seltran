@@ -1,5 +1,8 @@
 package com.seltran.voicepet.ui
 
+import com.seltran.ui.components.GlassTextButton
+import com.seltran.ui.components.GlassTextField
+
 import android.content.Context
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -35,6 +38,7 @@ import com.seltran.ui.components.SettingsHint
 import com.seltran.ui.components.SettingsPrimaryButton
 import com.seltran.ui.components.SettingsSecondaryButton
 import com.seltran.ui.components.pressable
+import com.seltran.ui.theme.GlassAlertDialog
 import com.seltran.ui.theme.Err
 import com.seltran.ui.theme.Ink
 import com.seltran.ui.theme.Ink2
@@ -312,7 +316,7 @@ internal fun PetPackCenter(
 
     // 导入前授权确认
     confirmKind?.let { kind ->
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { confirmKind = null },
             title = { Text("形象授权确认", fontSize = 16.sp) },
             text = {
@@ -329,7 +333,7 @@ internal fun PetPackCenter(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
+                GlassTextButton(onClick = {
                     confirmKind = null
                     when (kind) {
                         PackImportKind.FILE -> zipPicker.launch(
@@ -343,7 +347,7 @@ internal fun PetPackCenter(
                     }
                 }) { Text("我已确认") }
             },
-            dismissButton = { TextButton(onClick = { confirmKind = null }) { Text("取消") } },
+            dismissButton = { GlassTextButton(onClick = { confirmKind = null }) { Text("取消") } },
         )
     }
 
@@ -376,7 +380,7 @@ private fun PackAttributionDialog(
     onDismiss: () -> Unit,
     onOpenLicense: () -> Unit,
 ) {
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("形象授权 · $packName", fontSize = 16.sp) },
         text = {
@@ -420,9 +424,9 @@ private fun PackAttributionDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onDismiss(); onOpenLicense() }) { Text("开源许可声明") }
+            GlassTextButton(onClick = { onDismiss(); onOpenLicense() }) { Text("开源许可声明") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        dismissButton = { GlassTextButton(onClick = onDismiss) { Text("关闭") } },
     )
 }
 
@@ -434,7 +438,7 @@ private fun UrlInstallDialog(
 ) {
     var url by remember { mutableStateOf("") }
     var sha by remember { mutableStateOf("") }
-    AlertDialog(
+    GlassAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("从链接安装", fontSize = 16.sp) },
         text = {
@@ -444,14 +448,14 @@ private fun UrlInstallDialog(
                     fontSize = 11.sp, color = Ink3, lineHeight = 16.sp,
                 )
                 Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
+                GlassTextField(
                     value = url, onValueChange = { url = it },
                     label = { Text("zip 直链（http/https）", fontSize = 12.sp) },
                     singleLine = true, textStyle = TextStyle(fontSize = 13.sp),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
+                GlassTextField(
                     value = sha, onValueChange = { sha = it },
                     label = { Text("SHA-256（可选，建议填）", fontSize = 12.sp) },
                     singleLine = true, textStyle = TextStyle(fontSize = 13.sp),
@@ -460,11 +464,11 @@ private fun UrlInstallDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            GlassTextButton(
                 enabled = url.isNotBlank(),
                 onClick = { onInstall(url.trim(), sha.trim().ifBlank { null }) },
             ) { Text("安装") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        dismissButton = { GlassTextButton(onClick = onDismiss) { Text("取消") } },
     )
 }

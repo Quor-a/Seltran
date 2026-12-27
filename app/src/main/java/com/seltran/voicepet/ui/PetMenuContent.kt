@@ -1,5 +1,7 @@
 package com.seltran.voicepet.ui
 
+import com.seltran.ui.theme.frost
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -143,7 +145,7 @@ fun PetMenuContent(
                                     .weight(1f)
                                     .height(34.dp)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(Paper2)
+                                    .frost(GlassLevel.Sunken, 8.dp)
                                     .pressable({ onInteraction(item) }, scale = 0.95f),
                                 contentAlignment = Alignment.Center,
                             ) {

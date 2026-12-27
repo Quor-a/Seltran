@@ -1,0 +1,46 @@
+// ============================================================================
+// Seltran unified liquid glass wallpaper (AGSL RuntimeShader, API 33+)
+//
+// 与 glass_surface.agsl 共享完全相同的 bgColor() 屏幕坐标公式：
+// 背景本身就是一整块玻璃，每个组件都是这块玻璃上的局部透镜隆起。
+// 沿屏幕内缘一圈极淡切边亮棱，表达"一整块磨制玻璃"的边与厚度。
+// ============================================================================
+
+uniform float2 uOffset;     // this backdrop's top-left in window (px)
+uniform float2 uScreen;     // window size (px)
+
+float3 baseGradient(float2 s, float2 screen) {
+    float2 d = float2(screen.x * 0.85, screen.y);
+    float t = clamp(dot(s, d) / max(dot(d, d), 1.0), 0.0, 1.0);
+    float3 c0 = float3(0.960, 0.960, 0.960); // #F5F5F5 柔白
+    float3 c1 = float3(0.937, 0.937, 0.937); // #EFEFEF 浅银白
+    float3 c2 = float3(0.894, 0.894, 0.894); // #E4E4E4 银白
+    return t < 0.5 ? mix(c0, c1, t * 2.0) : mix(c1, c2, (t - 0.5) * 2.0);
+}
+
+float3 bgColor(float2 s, float2 screen) {
+    float diag = sqrt(screen.x * screen.x + screen.y * screen.y);
+    float3 col = baseGradient(s, screen);
+    float rA = diag * 0.78;
+    float gA = clamp(length(s - float2(screen.x * 0.20, screen.y * 0.14)) / rA, 0.0, 1.0);
+    float aA = gA < 0.5 ? mix(0.45, 0.18, gA * 2.0) : mix(0.18, 0.0, (gA - 0.5) * 2.0);
+    col = mix(col, float3(1.0), aA);
+    float rB = diag * 0.72;
+    float gB = clamp(length(s - float2(screen.x * 0.84, screen.y * 0.90)) / rB, 0.0, 1.0);
+    float aB = gB < 0.5 ? mix(0.28, 0.08, gB * 2.0) : mix(0.08, 0.0, (gB - 0.5) * 2.0);
+    col = mix(col, float3(0.780, 0.780, 0.780), aB);
+    return col;
+}
+
+half4 main(float2 fragCoord) {
+    float2 s = fragCoord + uOffset;   // 窗口坐标，与组件折射采样严格同源
+    float3 col = bgColor(s, uScreen);
+    // 屏幕内缘一圈玻璃切边亮棱（左上亮、右下收）
+    float edge = min(min(s.x, uScreen.x - s.x),
+                     min(s.y, uScreen.y - s.y));
+    float rim = (1.0 - smoothstep(0.0, 2.5, edge)) * 0.22;
+    float lit = clamp(0.5 - 0.5 * (s.x / max(uScreen.x, 1.0) * 0.5
+                                   + s.y / max(uScreen.y, 1.0) * 0.72), 0.0, 1.0);
+    col += float3(rim * lit, rim * lit, rim * lit);
+    return half4(clamp(col, 0.0, 1.0), 1.0);
+}

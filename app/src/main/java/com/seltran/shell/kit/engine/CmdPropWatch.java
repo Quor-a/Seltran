@@ -213,6 +213,11 @@ public final class CmdPropWatch implements Shell.Command {
         return WATCHED;
     }
 
+    /** 供 jobs 命令查询后台属性轮询是否在运行 */
+    public static boolean isWatching() {
+        return sActive;
+    }
+
     /** 常用且会随开关变化的属性 */
     private static final String[] WATCHED = {
             // 网络与射频

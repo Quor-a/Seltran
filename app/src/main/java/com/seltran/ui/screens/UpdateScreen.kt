@@ -1,5 +1,8 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.theme.frost
+import com.seltran.ui.theme.GlassLevel
+
 import com.seltran.ui.theme.FrostCard
 import com.seltran.ui.components.pressableOn
 import android.content.Context
@@ -24,8 +27,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.LinearProgressIndicator
+import com.seltran.ui.components.GlassProgressBar
+import com.seltran.ui.components.GlassSpinner
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -54,6 +57,7 @@ import com.seltran.ui.theme.Ink4
 import com.seltran.ui.theme.Paper2
 import kotlinx.coroutines.launch
 import java.io.File
+import androidx.compose.ui.graphics.Color
 
 /**
  * 「检查更新」页 —— 与关于页分开，因为这里会有一段**会变的状态机**，
@@ -138,7 +142,7 @@ fun UpdateContent() {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
             ) {
-                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 1.8.dp, color = Accent)
+                GlassSpinner(Modifier.size(16.dp), strokeWidth = 1.8.dp, color = Accent)
                 Spacer(Modifier.width(10.dp))
                 Text("正在向 GitHub 查询最新发布…", fontSize = 12.sp, color = Ink3)
             }
@@ -247,14 +251,15 @@ fun UpdateContent() {
                             if (downloading) {
                                 Spacer(Modifier.height(10.dp))
                                 if (progress >= 0) {
-                                    LinearProgressIndicator(
-                                        progress = { progress / 100f },
+                                    GlassProgressBar(
+                                        progress = progress / 100f,
                                         modifier = Modifier.fillMaxWidth().height(3.dp),
                                         color = Accent,
                                         trackColor = Paper2,
                                     )
                                 } else {
-                                    LinearProgressIndicator(
+                                    GlassProgressBar(
+                                        progress = null,
                                         modifier = Modifier.fillMaxWidth().height(3.dp),
                                         color = Accent,
                                         trackColor = Paper2,
@@ -296,9 +301,9 @@ fun UpdateContent() {
 private fun HintCard(title: String, body: String, accent: Boolean) {
     Spacer(Modifier.height(16.dp))
     Surface(
-        Modifier.fillMaxWidth(),
+        Modifier.fillMaxWidth().frost(GlassLevel.Standard, 16.dp, base = AccentSoft, baseAlpha = if (accent) 0.88f else 0f),
         shape = RoundedCornerShape(16.dp),
-        color = if (accent) AccentSoft else Card,
+        color = Color.Transparent,
     ) {
         Column(Modifier.fillMaxWidth().padding(16.dp)) {
             Text(title, fontSize = 13.5.sp, color = Ink, fontWeight = FontWeight.Medium)

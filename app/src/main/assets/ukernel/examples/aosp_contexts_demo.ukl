@@ -1,0 +1,264 @@
+; aosp_contexts_demo.ukl — AOSP 属性类型强制校验 + keystore2 命名空间查找
+; 用法: ./build/ukernel --api 37 --policy policies/android37_full.ukp examples/aosp_contexts_demo.ukl
+; 前置:
+;   python3 tools/ukp_pack.py --api 37 \
+;       --property-contexts policies/property_contexts \
+;       --keystore2-contexts policies/keystore2_key_contexts \
+;       -o policies/android37_full.ukp
+;
+; 官方依据:
+;   《添加系统属性》: bool int uint double enum [取值列表] string，
+;   「在设置 property 时会强制执行 type」；
+;   system/sepolicy/private/keystore2_key_contexts: <namespace> <context>,
+;   namespace 为 [0,2^31) 整数，由 keystore2 守护进程按整数精确查找。
+; 1052 UK_SET_PROP(name, value) 先做类型/枚举校验，再用属性上下文标签做 set 决策；
+; 1053 UK_KS2_CONTEXT(ns, buf, cap) 查命名空间标签；
+; 1054 UK_KEYSTORE2_LOOKUP(ns) 用命名空间标签做 keystore2_key:get_info 决策。
+;
+; 预期: 类型合法 -> 0 (coredomain 允许 set)，类型非法 -> -22 (EINVAL，先于 AVC)；
+;       keystore2 namespace=1 -> shell_key，untrusted_app -13 / init 0。
+
+.str kint    "sys.uk.count"
+.str kuint   "sys.uk.uid"
+.str kdbl    "sys.uk.ratio"
+.str kbool   "sys.uk.flag"
+.str kenum   "sys.uk.mode"
+.str kstr    "sys.uk.list"
+.str vint    "-42"
+.str vintbad "12x"
+.str vuint   "7"
+.str vuintbad "-1"
+.str vdbl    "3.14"
+.str vdblbad "q"
+.str vbool   "YES"
+.str vboolbad "maybe"
+.str venum   "on"
+.str venumbad "other"
+.str vstr    "a,b,c"
+.str ictx    "u:r:init:s0"
+.str uctx    "u:r:untrusted_app:s0"
+.str m1      "TYPE int(-42) -> "
+.str m2      "TYPE int(12x) -> "
+.str m3      "TYPE uint(7) -> "
+.str m4      "TYPE uint(-1) -> "
+.str m5      "TYPE double(3.14) -> "
+.str m6      "TYPE double(q) -> "
+.str m7      "TYPE bool(YES) -> "
+.str m8      "TYPE bool(maybe) -> "
+.str m9      "TYPE enum(on) -> "
+.str m10     "TYPE enum(other) -> "
+.str m11     "TYPE string(a,b,c) -> "
+.str s1      "KS2_CONTEXT(102) -> "
+.str s2      "KS2_CONTEXT(999) -> "
+.str s3      "KS2_LOOKUP(1), untrusted_app -> "
+.str s4      "KS2_LOOKUP(1), init -> "
+.str nl      "\n"
+.str minus   "-"
+
+main:
+  ; 切到 coredomain 的 init，使合法 set 能通过 AVC，从而单独观察类型校验结果
+  loadi r0, 0
+  loadi r8, 1032          ; UK_ENFORCE(0)
+  syscall
+  loadi r0, @ictx
+  loadi r8, 1025          ; UK_SETCTX
+  syscall
+  loadi r0, 1
+  loadi r8, 1032          ; UK_ENFORCE(1)
+  syscall
+
+  loadi r1, @m1
+  call puts
+  loadi r0, @kint
+  loadi r1, @vint
+  call setprop
+
+  loadi r1, @m2
+  call puts
+  loadi r0, @kint
+  loadi r1, @vintbad
+  call setprop
+
+  loadi r1, @m3
+  call puts
+  loadi r0, @kuint
+  loadi r1, @vuint
+  call setprop
+
+  loadi r1, @m4
+  call puts
+  loadi r0, @kuint
+  loadi r1, @vuintbad
+  call setprop
+
+  loadi r1, @m5
+  call puts
+  loadi r0, @kdbl
+  loadi r1, @vdbl
+  call setprop
+
+  loadi r1, @m6
+  call puts
+  loadi r0, @kdbl
+  loadi r1, @vdblbad
+  call setprop
+
+  loadi r1, @m7
+  call puts
+  loadi r0, @kbool
+  loadi r1, @vbool
+  call setprop
+
+  loadi r1, @m8
+  call puts
+  loadi r0, @kbool
+  loadi r1, @vboolbad
+  call setprop
+
+  loadi r1, @m9
+  call puts
+  loadi r0, @kenum
+  loadi r1, @venum
+  call setprop
+
+  loadi r1, @m10
+  call puts
+  loadi r0, @kenum
+  loadi r1, @venumbad
+  call setprop
+
+  loadi r1, @m11
+  call puts
+  loadi r0, @kstr
+  loadi r1, @vstr
+  call setprop
+
+  loadi r1, @s1
+  call puts
+  loadi r0, 102
+  call showks2
+
+  loadi r1, @s2
+  call puts
+  loadi r0, 999
+  call showks2
+
+  ; 回到 untrusted_app 验证 1054 的 AVC 差异
+  loadi r0, 0
+  loadi r8, 1032
+  syscall
+  loadi r0, @uctx
+  loadi r8, 1025          ; UK_SETCTX(u:r:untrusted_app:s0)
+  syscall
+  loadi r0, 1
+  loadi r8, 1032
+  syscall
+
+  loadi r1, @s3
+  call puts
+  loadi r0, 1
+  loadi r8, 1054
+  syscall
+  mov r12, r0
+  call printi
+  loadi r1, @nl
+  call puts
+
+  loadi r0, 0
+  loadi r8, 1032
+  syscall
+  loadi r0, @ictx
+  loadi r8, 1025
+  syscall
+  loadi r0, 1
+  loadi r8, 1032
+  syscall
+
+  loadi r1, @s4
+  call puts
+  loadi r0, 1
+  loadi r8, 1054
+  syscall
+  mov r12, r0
+  call printi
+  loadi r1, @nl
+  call puts
+  halt 0
+
+; r0=name, r1=value: 1052 后打印返回码
+setprop:
+  loadi r8, 1052
+  syscall
+  mov r12, r0
+  call printi
+  loadi r1, @nl
+  call puts
+  ret
+
+; r0=namespace: 1053 查标签, 打印标签或错误码
+showks2:
+  loadi r1, 9000
+  loadi r2, 200
+  loadi r8, 1053
+  syscall
+  mov r12, r0
+  loadi r11, 0
+  cmp r0, r11
+  jl ks2err
+  loadi r1, 9000
+  call puts
+  loadi r1, @nl
+  call puts
+  ret
+ks2err:
+  call printi
+  loadi r1, @nl
+  call puts
+  ret
+
+puts:
+  loadi r0, 1
+  loadi r2, 0
+  loadi r8, 64
+  syscall
+  ret
+
+printi:
+  mov r0, r12
+  loadi r11, 0
+  cmp r0, r11
+  jl neg
+  call printu
+  ret
+neg:
+  loadi r1, @minus
+  call puts
+  loadi r0, 0
+  sub r0, r0, r12
+  call printu
+  ret
+
+printu:
+  loadi r3, 4096
+  loadi r9, 0
+  loadi r11, 0
+numloop:
+  modi r10, r0, 10
+  addi r10, r10, 48
+  store r10, r3, 0
+  addi r3, r3, 1
+  addi r9, r9, 1
+  divi r0, r0, 10
+  cmp r0, r11
+  jnz numloop
+printloop:
+  subi r3, r3, 1
+  loadi r0, 1
+  mov r1, r3
+  loadi r2, 1
+  loadi r8, 64
+  syscall
+  subi r9, r9, 1
+  cmp r9, r11
+  jnz printloop
+  ret

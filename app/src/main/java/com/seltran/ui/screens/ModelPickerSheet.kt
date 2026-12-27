@@ -25,6 +25,9 @@ package com.seltran.ui.screens
  *    什么都不做的假按钮；分组概念完全没有，全是平铺的列表，所以看着乱。
  */
 
+import com.seltran.ui.theme.frost
+import com.seltran.ui.theme.GlassLevel
+
 import com.seltran.ui.components.composerLens
 import com.seltran.ui.components.ComposerKey
 import com.seltran.ui.components.pressableOn
@@ -238,7 +241,7 @@ fun ModelPickerSheet(
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(AccentSoft)
+                    .frost(GlassLevel.Standard, 12.dp, base = AccentSoft, baseAlpha = 0.9f)
                     .pressableOn(enabled = !fetching) { pull() }
                     .padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -373,7 +376,7 @@ private fun ModelRow(m: PickerModel, selected: Boolean, onClick: () -> Unit) {
         Box(
             Modifier.size(36.dp)
                 .composerLens(shape = RoundedCornerShape(12.dp))
-                .background(Paper2.copy(alpha = 0.55f), RoundedCornerShape(12.dp)),
+                .frost(GlassLevel.Sunken, 12.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(m.mark, fontSize = 15.sp, color = Ink2, fontWeight = FontWeight.SemiBold)

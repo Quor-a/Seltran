@@ -81,6 +81,25 @@ class SeltranApp : Application() {
         // 用户只能反复强杀 App —— 早期版本就是在 Application 里先挂监听的。
         runCatching { com.seltran.net.ShizukuBridge.ensureInit() }
         runCatching { com.seltran.net.ShizukuBridgeContext.attach(this) }
+        // 唤醒助手：**不依赖无障碍**的后台准备 —— 进程一起来就扫本机助手（内置表之外再按
+        // 「厂商前缀+助手特征」发现）+ 查系统当前默认数字助理/语音交互服务 + 启动特权通道窗口轮询。
+        // 有没有可用通道由轮询线程自己判断：Shizuku / Root / ADB / 常驻特权服务任一个就行；
+        // 通道就绪时它会自动给自己 appops 授予悬浮窗权限（应用级悬浮层 + 透明宿主 Activity 用）。
+        runCatching {
+            Thread({
+                runCatching { com.seltran.wake.WakeOem.refreshInstalled(applicationContext, force = false) }
+                runCatching { com.seltran.wake.WakeOem.refreshSystemAssistant(applicationContext, force = true) }
+                runCatching { com.seltran.wake.WakePrivilegedProbe.start(applicationContext) }
+            }, "seltran-wake-boot").start()
+        }
+        // 后台唤醒守护服务：只要唤醒总开关开着（默认开），进程一起来就把常驻守护拉起 ——
+        // 这样即使从最近任务划掉 Seltran，唤醒助手也能继续在后台工作（配合划卡重启 + 无障碍自愈）。
+        runCatching {
+            if (com.seltran.wake.WakePrefs.enabled(this) && com.seltran.wake.WakePrefs.guardEnabled(this)) {
+                com.seltran.wake.WakeGuardService.ensureChannels(this)
+                com.seltran.wake.WakeGuardService.start(this)
+            }
+        }
     }
 
     private fun registerShowerHandoffReceiver() {

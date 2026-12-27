@@ -176,19 +176,19 @@ object NotifyOverlay {
         }
         private val line = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             style = android.graphics.Paint.Style.STROKE
-            color = android.graphics.Color.parseColor("#D5D9DF")
-            strokeWidth = 0.9f * d
+            color = android.graphics.Color.parseColor("#DDDDDD")
+            strokeWidth = 0.6f * d
         }
         private val specular = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             style = android.graphics.Paint.Style.STROKE
-            color = android.graphics.Color.argb(190, 255, 255, 255)
-            strokeWidth = 1.5f * d
+            color = android.graphics.Color.argb(110, 255, 255, 255)
+            strokeWidth = 1.0f * d
         }
         private val poles = listOf(
-            Triple(0.16f, 0.10f, android.graphics.Color.parseColor("#D9A05F")),
-            Triple(0.86f, 0.16f, android.graphics.Color.parseColor("#7FC9AC")),
-            Triple(0.40f, 0.92f, android.graphics.Color.parseColor("#C98455")),
-            Triple(0.90f, 0.82f, android.graphics.Color.parseColor("#A79BC7")),
+            Triple(0.16f, 0.10f, android.graphics.Color.parseColor("#FFFFFF")),
+            Triple(0.86f, 0.16f, android.graphics.Color.parseColor("#FFFFFF")),
+            Triple(0.40f, 0.92f, android.graphics.Color.parseColor("#CFCFCF")),
+            Triple(0.90f, 0.82f, android.graphics.Color.parseColor("#C8C8C8")),
         )
 
         override fun draw(canvas: android.graphics.Canvas) {
@@ -319,7 +319,7 @@ object NotifyOverlay {
                 background = GradientDrawable().apply {
                     setColor(android.graphics.Color.parseColor("#F7F8FA"))
                     cornerRadius = 12 * d
-                    setStroke(dp(1), android.graphics.Color.parseColor("#CCD2D9"))
+                    setStroke(dp(1), android.graphics.Color.parseColor("#DDDDDD"))
                 }
                 setPadding(dp(16), dp(9), dp(16), dp(9))
                 setOnClickListener {

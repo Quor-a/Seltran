@@ -1,0 +1,26 @@
+; arm64_lse_golden.s — LLVM MC test/MC/AArch64/armv8.1a-lse.s 官方 encoding 对照夹具
+; 每条指令的期望 32 位编码在 tests/run_tests.sh 里逐字核对 (小端 word)。
+; 来源: LLVM MC AArch64 LSE 汇编测试 + Arm DDI 0602 位图 + ISA Database。
+_start:
+    ldumin x0, x1, [x2]
+    lduminal x0, x1, [x2]
+    lduminb w0, w1, [x2]
+    lduminalb w0, w1, [x2]
+    lduminah w0, w1, [x2]
+    stadd w0, [x2]
+    stadd x0, [x2]
+    stadd x2, [sp]
+    staddl x2, [sp]
+    staddb w0, [x2]
+    staddlb w2, [sp]
+    staddh w0, [x2]
+    swp w0, w1, [x2]
+    swpa w0, w1, [x2]
+    cas w0, w1, [x2]
+    cas x0, x1, [x2]
+    casa x0, x1, [x2]
+    casl x0, x1, [x2]
+    casal x0, x1, [x2]
+    casalb w0, w1, [x2]
+    casb w0, w1, [x2]
+    cash w0, w1, [x2]

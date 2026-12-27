@@ -1,5 +1,7 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.components.GlassTextButton
+
 import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -57,8 +59,8 @@ fun McpServerFormDialog(
             Column(Modifier.fillMaxWidth()) {
                 androidx.compose.foundation.layout.Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     Text("头像（选填）", fontSize = 12.sp, color = Ink2, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { pickAvatar.launch("image/*") }) { Text(if (avatarPath.isBlank()) "选择图片" else "更换", fontSize = 12.sp, color = Accent) }
-                    if (avatarPath.isNotBlank()) TextButton(onClick = { avatarPath = "" }) { Text("清除", fontSize = 12.sp, color = Ink2) }
+                    GlassTextButton(onClick = { pickAvatar.launch("image/*") }) { Text(if (avatarPath.isBlank()) "选择图片" else "更换", fontSize = 12.sp, color = Accent) }
+                    if (avatarPath.isNotBlank()) GlassTextButton(onClick = { avatarPath = "" }) { Text("清除", fontSize = 12.sp, color = Ink2) }
                 }
                 McpField("名称", name) { name = it }
                 McpField("URL（如 https://…/mcp）", url) { url = it }
@@ -71,8 +73,8 @@ fun McpServerFormDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                if (name.isBlank() || url.isBlank()) return@TextButton
+            GlassTextButton(onClick = {
+                if (name.isBlank() || url.isBlank()) return@GlassTextButton
                 var hn = hName.trim(); var hv = hValue.trim()
                 if (apiKey.isNotBlank()) {
                     if (hn.isBlank()) hn = "Authorization"
@@ -81,6 +83,6 @@ fun McpServerFormDialog(
                 onSave(name.trim(), url.trim(), hn, hv, avatarPath)
             }) { Text("保存", color = Accent) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = Ink2) } },
+        dismissButton = { GlassTextButton(onClick = onDismiss) { Text("取消", color = Ink2) } },
     )
 }

@@ -1,0 +1,419 @@
+{
+  "schema": "uk-profile/1",
+  "note": "Android 8.0(API26) - Android 17(API37) 内核/GKI/SELinux 版本画像。内核分支与 GKI 依据 AOSP 官方 'Android 通用内核'/'GKI release builds'/'产品代号、标记和版本号'；PLATFORM_SEPOLICY_VERSION 为 <SDK>.0 形式；policyvers 为设备典型二进制策略格式版本，实际以 /sys/fs/selinux/policyvers 为准。 注: vndbinder 是 binder 设备/驱动上下文名，不是 SELinux object class（AOSP security_classes 无此项），故不纳入 class 画像。",
+  "syscall_abi": "asm-generic (arm64)",
+  "private_syscall_base": 1024,
+  "profiles": [
+    {
+      "api": 26,
+      "rel": "8.0 Oreo",
+      "kernel": "3.18 / 4.4 / 4.9",
+      "branch": "common-android-4.4, common-android-4.9",
+      "gki": false,
+      "sepolicy": "26.0",
+      "policyvers": 30,
+      "classes": [
+        "file",
+        "dir",
+        "process",
+        "fd",
+        "binder",
+        "hwservice_manager",
+        "service_manager",
+        "property_service",
+        "keystore_key"
+      ],
+      "features": [
+        "treble_split_policy",
+        "plat_vendor_sepolicy",
+        "hwbinder"
+      ],
+      "types": [
+        "system_data_file",
+        "app_data_file",
+        "hal_graphics_allocator"
+      ]
+    },
+    {
+      "api": 27,
+      "rel": "8.1 Oreo MR1",
+      "kernel": "3.18 / 4.4 / 4.9",
+      "branch": "common-android-4.4, common-android-4.9",
+      "gki": false,
+      "sepolicy": "27.0",
+      "policyvers": 30,
+      "classes": [
+        "file",
+        "dir",
+        "process",
+        "fd",
+        "binder",
+        "hwservice_manager",
+        "service_manager",
+        "property_service",
+        "keystore_key"
+      ],
+      "features": [
+        "treble_split_policy",
+        "plat_vendor_sepolicy",
+        "hwbinder",
+        "compat_26.0"
+      ],
+      "types": [
+        "system_data_file",
+        "app_data_file",
+        "hal_graphics_allocator"
+      ]
+    },
+    {
+      "api": 28,
+      "rel": "9 Pie",
+      "kernel": "4.4 / 4.9 / 4.14",
+      "branch": "common-android-4.9, common-android-4.14",
+      "gki": false,
+      "sepolicy": "28.0",
+      "policyvers": 30,
+      "classes": [
+        "file",
+        "dir",
+        "process",
+        "fd",
+        "binder",
+        "hwservice_manager",
+        "service_manager",
+        "property_service",
+        "keystore_key"
+      ],
+      "features": [
+        "treble_split_policy",
+        "compat_26.0",
+        "compat_27.0"
+      ],
+      "types": [
+        "system_data_file",
+        "app_data_file",
+        "hal_graphics_allocator"
+      ]
+    },
+    {
+      "api": 29,
+      "rel": "10 Q",
+      "kernel": "4.9 / 4.14 / 4.19",
+      "branch": "common-android-4.14, common-android-4.19",
+      "gki": false,
+      "sepolicy": "29.0",
+      "policyvers": 31,
+      "classes": [
+        "file",
+        "dir",
+        "process",
+        "fd",
+        "binder",
+        "hwservice_manager",
+        "service_manager",
+        "property_service",
+        "keystore_key"
+      ],
+      "features": [
+        "treble_split_policy",
+        "compat_26.0",
+        "compat_27.0",
+        "compat_28.0",
+        "scoped_storage"
+      ],
+      "types": [
+        "system_data_file",
+        "app_data_file",
+        "hal_graphics_allocator"
+      ]
+    },
+    {
+      "api": 30,
+      "rel": "11 R",
+      "kernel": "4.14 / 4.19 / 5.4",
+      "branch": "common-android-4.19-stable, common-android11-5.4",
+      "gki": true,
+      "sepolicy": "30.0",
+      "policyvers": 31,
+      "classes": [
+        "file",
+        "dir",
+        "process",
+        "fd",
+        "binder",
+        "hwservice_manager",
+        "service_manager",
+        "property_service",
+        "keystore_key"
+      ],
+      "features": [
+        "gki_1.0",
+        "kmi_freeze",
+        "compat_26.0",
+        "compat_27.0",
+        "compat_28.0",
+        "compat_29.0"
+      ],
+      "types": [
+        "system_data_file",
+        "app_data_file",
+        "hal_graphics_allocator"
+      ]
+    },
+    {
+      "api": 31,
+      "rel": "12 S",
+      "kernel": "5.4 / 5.10",
+      "branch": "common-android12-5.4, common-android12-5.10",
+      "gki": true,
+      "sepolicy": "31.0",
+      "policyvers": 32,
+      "classes": [
+        "file",
+        "dir",
+        "process",
+        "fd",
+        "binder",
+        "hwservice_manager",
+        "service_manager",
+        "property_service",
+        "keystore2_key"
+      ],
+      "features": [
+        "gki_1.0",
+        "kmi_freeze",
+        "keystore2",
+        "compat_26.0",
+        "compat_28.0",
+        "compat_29.0",
+        "compat_30.0"
+      ],
+      "types": [
+        "system_data_file",
+        "app_data_file",
+        "hal_graphics_allocator"
+      ]
+    },
+    {
+      "api": 32,
+      "rel": "12L S_V2",
+      "kernel": "5.4 / 5.10",
+      "branch": "common-android12-5.10",
+      "gki": true,
+      "sepolicy": "32.0",
+      "policyvers": 32,
+      "classes": [
+        "file",
+        "dir",
+        "process",
+        "fd",
+        "binder",
+        "hwservice_manager",
+        "service_manager",
+        "property_service",
+        "keystore2_key"
+      ],
+      "features": [
+        "gki_1.0",
+        "kmi_freeze",
+        "keystore2",
+        "compat_26.0",
+        "compat_28.0",
+        "compat_30.0",
+        "compat_31.0"
+      ],
+      "types": [
+        "system_data_file",
+        "app_data_file",
+        "hal_graphics_allocator"
+      ]
+    },
+    {
+      "api": 33,
+      "rel": "13 T",
+      "kernel": "5.10 / 5.15",
+      "branch": "common-android13-5.10, common-android13-5.15",
+      "gki": true,
+      "sepolicy": "33.0",
+      "policyvers": 32,
+      "classes": [
+        "file",
+        "dir",
+        "process",
+        "fd",
+        "binder",
+        "hwservice_manager",
+        "service_manager",
+        "property_service",
+        "keystore2_key"
+      ],
+      "features": [
+        "gki_2.0",
+        "kmi_freeze",
+        "keystore2",
+        "compat_28.0",
+        "compat_29.0",
+        "compat_30.0",
+        "compat_31.0",
+        "compat_32.0",
+        "33.0_mapping"
+      ],
+      "types": [
+        "system_data_file",
+        "app_data_file",
+        "hal_graphics_allocator"
+      ]
+    },
+    {
+      "api": 34,
+      "rel": "14 U",
+      "kernel": "5.15 / 6.1",
+      "branch": "common-android14-5.15, common-android14-6.1",
+      "gki": true,
+      "sepolicy": "34.0",
+      "policyvers": 33,
+      "classes": [
+        "file",
+        "dir",
+        "process",
+        "fd",
+        "binder",
+        "hwservice_manager",
+        "service_manager",
+        "property_service",
+        "keystore2_key"
+      ],
+      "features": [
+        "gki_2.0",
+        "kmi_freeze",
+        "keystore2",
+        "compat_28.0",
+        "compat_29.0",
+        "compat_30.0",
+        "compat_31.0",
+        "compat_32.0",
+        "compat_33.0"
+      ],
+      "types": [
+        "system_data_file",
+        "app_data_file",
+        "hal_graphics_allocator"
+      ]
+    },
+    {
+      "api": 35,
+      "rel": "15 V",
+      "kernel": "6.1 / 6.6",
+      "branch": "common-android14-6.1, common-android15-6.6",
+      "gki": true,
+      "sepolicy": "35.0",
+      "policyvers": 33,
+      "classes": [
+        "file",
+        "dir",
+        "process",
+        "fd",
+        "binder",
+        "hwservice_manager",
+        "service_manager",
+        "property_service",
+        "keystore2_key"
+      ],
+      "features": [
+        "gki_2.0",
+        "kmi_freeze",
+        "keystore2",
+        "16kb_pages_optional",
+        "compat_29.0",
+        "compat_30.0",
+        "compat_31.0",
+        "compat_32.0",
+        "compat_33.0",
+        "compat_34.0"
+      ],
+      "types": [
+        "system_data_file",
+        "app_data_file",
+        "hal_graphics_allocator"
+      ]
+    },
+    {
+      "api": 36,
+      "rel": "16 B",
+      "kernel": "6.12",
+      "branch": "common-android16-6.12",
+      "gki": true,
+      "sepolicy": "36.0",
+      "policyvers": 33,
+      "classes": [
+        "file",
+        "dir",
+        "process",
+        "fd",
+        "binder",
+        "hwservice_manager",
+        "service_manager",
+        "property_service",
+        "keystore2_key"
+      ],
+      "features": [
+        "gki_2.0",
+        "kmi_freeze",
+        "keystore2",
+        "16kb_gki",
+        "compat_30.0",
+        "compat_31.0",
+        "compat_32.0",
+        "compat_33.0",
+        "compat_34.0",
+        "compat_35.0"
+      ],
+      "types": [
+        "system_data_file",
+        "app_data_file",
+        "hal_graphics_allocator"
+      ]
+    },
+    {
+      "api": 37,
+      "rel": "17",
+      "kernel": "6.18",
+      "branch": "common-android17-6.18",
+      "gki": true,
+      "sepolicy": "37.0",
+      "policyvers": 33,
+      "classes": [
+        "file",
+        "dir",
+        "process",
+        "fd",
+        "binder",
+        "hwservice_manager",
+        "service_manager",
+        "property_service",
+        "keystore2_key",
+        "memfd_file"
+      ],
+      "features": [
+        "gki_2.0",
+        "kmi_freeze",
+        "keystore2",
+        "16kb_gki",
+        "memfd_class",
+        "ebpf_kernel_telemetry",
+        "ion_removed",
+        "compat_31.0",
+        "compat_32.0",
+        "compat_33.0",
+        "compat_34.0",
+        "compat_35.0",
+        "compat_36.0"
+      ],
+      "types": [
+        "system_data_file",
+        "app_data_file",
+        "hal_graphics_allocator"
+      ]
+    }
+  ]
+}

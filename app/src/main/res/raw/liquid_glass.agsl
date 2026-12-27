@@ -1,0 +1,198 @@
+// ═══════════════════════════════════════════════════════════════════════
+// Seltran Liquid Glass —— AGSL 运行时着色器（Android 13+ / API 33）
+//
+// 光学管线（与教程一致，逐条对齐）：
+//   1. SDF 圆角矩形定义玻璃轮廓；两块镜片用 smooth-min 融合（靠近时连成一片液体）
+//   2. 高度场：轮廓内按到边界距离抬升为穹顶 h = T·sqrt(1-(1-t)²)，中心厚、边缘薄
+//   3. 法线：对高度场做差分 → N = normalize(-∇h, 1)
+//   4. 双界面折射：空气→玻璃（Snell）→ 玻璃内传播 → 玻璃→空气（Snell）→ 命中底层背景
+//      —— 不是一次位移贴图，边缘同时出现压缩 / 放大 / 翻转；R/G/B 用略不同的 IOR 做色散
+//   5. 三区差异化：中心面（Face）轻微放大；内边缘（Inner Rim）强折射；外边缘（Outer Rim）
+//      由背面法线翻转把视口外内容带入镜片
+//   6. 高光与阴影：先输出被折射的底层背景，再叠玻璃表面（霜白 tint / 边缘厚度明暗 /
+//      Fresnel 边光 / 镜面高光 / 外沿暗壁）；镜片外保留内容并投下软阴影
+//
+// 约定：
+//   - `content` 是同一个 RenderNode 的底层内容（背景层）——由 RenderEffect 绑定
+//   - 坐标：stage 图层局部 px；主入口外没有任何 CPU 端逐像素工作
+//   - 镜片外 1:1 原样输出 content，不改变非玻璃区域任何像素
+// ═══════════════════════════════════════════════════════════════════════
+
+uniform shader content;
+
+uniform float2 layerSize;   // stage 图层尺寸 px（采样夹取用）
+uniform float4 lensA;       // cx, cy, hx, hy（px，stage 局部坐标）
+uniform float4 lensB;       // cx, cy, hx, hy；hx <= 0 表示未启用
+uniform float4 shapeA;      // cornerRadius, thickness, ior, distToBackdrop
+uniform float4 shapeB;      // cornerRadius, thickness, ior, distToBackdrop
+uniform float4 scene;       // edgeWidth, mergeK, tintScale, shadowStrength
+
+// 光照方向（左上偏前）在 glassColor 内直接写常量（SkSL 避免全局变量）。
+
+// ── 圆角矩形 SDF ────────────────────────────────────────────────────────
+float sdRoundBox(float2 p, float4 lens, float r) {
+    float2 q = abs(p - lens.xy) - (lens.zw - float2(r));
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+// ── 平滑并集：靠近的两块玻璃连成一片液体 ───────────────────────────────
+float smin(float a, float b, float k) {
+    if (k <= 0.01) {
+        return min(a, b);
+    }
+    float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+    return mix(b, a, h) - k * h * (1.0 - h);
+}
+
+float sceneSdf(float2 p) {
+    float d = sdRoundBox(p, lensA, shapeA.x);
+    if (lensB.z > 0.0) {
+        d = smin(d, sdRoundBox(p, lensB, shapeB.x), scene.y);
+    }
+    return d;
+}
+
+float avgThick() {
+    if (lensB.z > 0.0) {
+        return 0.5 * (shapeA.y + shapeB.y);
+    }
+    return shapeA.y;
+}
+
+// ── 高度场：轮廓内到边界距离 t∈[0,1] 抬升为穹顶 ────────────────────────
+float heightAt(float2 p) {
+    float d = sceneSdf(p);
+    float t = clamp(-d / scene.x, 0.0, 1.0);
+    float u = 1.0 - t;
+    return avgThick() * sqrt(max(0.0, 1.0 - u * u));
+}
+
+// ── 法线：高度场差分 ────────────────────────────────────────────────────
+float2 gradH(float2 p) {
+    float e = 1.0;
+    float hx = heightAt(p + float2(e, 0.0)) - heightAt(p - float2(e, 0.0));
+    float hy = heightAt(p + float2(0.0, e)) - heightAt(p - float2(0.0, e));
+    return float2(hx, hy) * (0.5 / e);
+}
+
+// ── Snell 折射（k<0 的极端入射直接退回 I，避免 NaN / 全反射奇点）────────
+float3 doRefract(float3 I, float3 N, float eta) {
+    float dn = dot(I, N);
+    float k = 1.0 - eta * eta * (1.0 - dn * dn);
+    if (k < 0.0) {
+        return I;
+    }
+    return eta * I - (eta * dn + sqrt(k)) * N;
+}
+
+// ── 双界面光路：前穹顶入射 → 玻璃内传播 → 后穹顶出射 → 落到底层背景 ─────
+float2 traceUv(float2 p, float ior, float2 g0) {
+    float3 n1 = normalize(float3(-g0.x, -g0.y, 1.0));
+    float3 r1 = doRefract(float3(0.0, 0.0, -1.0), n1, 1.0 / ior);
+    float localThick = avgThick() * 0.5 + 2.0 * heightAt(p);
+    float2 p1 = p + r1.xy / max(-r1.z, 0.05) * localThick;
+    float2 g1 = gradH(p1);
+    float3 n2 = normalize(float3(g1.x, g1.y, 1.0));
+    float3 r2 = doRefract(r1, n2, ior);
+    return p1 + r2.xy / max(-r2.z, 0.05) * shapeA.w;
+}
+
+float2 clampUv(float2 uv) {
+    return clamp(uv, float2(0.0, 0.0), layerSize - float2(1.0, 1.0));
+}
+
+// ── 镜片内：背景（折射 + 色散）→ 玻璃表面（tint / 厚度 / Fresnel / 高光）──
+half4 glassColor(float2 p) {
+    float d = sceneSdf(p);
+    float t = clamp(-d / scene.x, 0.0, 1.0);
+    float2 g = gradH(p);
+    float ior = shapeA.z;
+
+    // 色散：三通道用略微不同的折射率
+    float2 uvR = traceUv(p, ior - 0.022, g);
+    float2 uvG = traceUv(p, ior, g);
+    float2 uvB = traceUv(p, ior + 0.022, g);
+
+    // 中心面（Face）：轻微放大
+    float face = smoothstep(0.62, 1.0, t) * 0.036;
+    float2 c = lensA.xy;
+    uvR = c + (uvR - c) * (1.0 - face);
+    uvG = c + (uvG - c) * (1.0 - face);
+    uvB = c + (uvB - c) * (1.0 - face);
+
+    half4 sR = content.eval(clampUv(uvR));
+    half4 sG = content.eval(clampUv(uvG));
+    half4 sB = content.eval(clampUv(uvB));
+    float cr = sR.r;
+    float cg = sG.g;
+    float cb = sB.b;
+
+    // 表面法线（半球光照）
+    float3 N = normalize(float3(-g.x, -g.y, 1.0));
+    float3 L = normalize(float3(-0.50, -0.72, 0.55));
+    float3 Hh = normalize(L + float3(0.0, 0.0, 1.0));
+    float ndh = clamp(dot(N, Hh), 0.0, 1.0);
+    float spec = pow(ndh, 46.0);
+    float broad = pow(ndh, 5.0);
+    float fres = pow(1.0 - clamp(N.z, 0.0, 1.0), 2.2);
+
+    float2 outN = normalize(float2(-g.x, -g.y) + float2(0.00001, 0.0));
+    float2 light2 = normalize(float2(-0.5, -0.72));
+    float rimLit = dot(outN, light2);              // 面向左上光源的一侧 +1
+    float rimBand = (1.0 - smoothstep(0.02, 0.55, t));     // 越靠外沿越 1
+
+    // 1) 霜白 tint（半透明本体）
+    float tint = (0.10 + 0.06 * rimBand) * scene.z;
+    cr = mix(cr, 0.94, tint);
+    cg = mix(cg, 0.96, tint);
+    cb = mix(cb, 1.00, tint);
+
+    // 2) 边缘厚度明暗：受光侧亮、背光侧沉
+    float bright = 1.0 + rimLit * rimBand * 0.16;
+    cr *= bright;
+    cg *= bright;
+    cb *= bright;
+
+    // 3) Fresnel 边光
+    float fresW = fres * rimBand * (0.30 + 0.70 * max(rimLit, 0.0));
+    cr += 0.55 * fresW;
+    cg += 0.58 * fresW;
+    cb += 0.62 * fresW;
+
+    // 4) 镜面高光 + 宽泛掠射
+    float sp = spec * 0.95 + broad * 0.10 * rimBand;
+    cr += sp;
+    cg += sp;
+    cb += sp * 0.98;
+
+    // 5) 外沿暗壁（玻璃厚度）
+    float wall = (1.0 - smoothstep(0.0, 0.045, t)) * 0.10;
+    cr *= 1.0 - wall;
+    cg *= 1.0 - wall;
+    cb *= 1.0 - wall;
+
+    return half4(clamp(cr, 0.0, 1.0), clamp(cg, 0.0, 1.0), clamp(cb, 0.0, 1.0), 1.0);
+}
+
+// ── 镜片外：原样透出背景 + 玻璃落在底层的软阴影 ────────────────────────
+half4 outsideColor(float2 p) {
+    half4 base = content.eval(p);
+    float ds = sceneSdf(p - float2(2.0, 10.0));
+    float sh = (1.0 - smoothstep(0.0, 34.0, ds)) * 0.26 * scene.w;
+    float f = 1.0 - sh;
+    return half4(base.rgb * f, base.a);
+}
+
+half4 main(float2 fragCoord) {
+    float2 p = fragCoord;
+    float d = sceneSdf(p);
+    if (d > 1.0) {
+        return outsideColor(p);
+    }
+    half4 inside = glassColor(p);
+    if (d < -1.0) {
+        return inside;
+    }
+    half4 outside = outsideColor(p);
+    return mix(outside, inside, (1.0 - smoothstep(-1.0, 1.0, d)));
+}

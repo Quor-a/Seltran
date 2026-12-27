@@ -4,7 +4,7 @@
 
 | 形态 | 工具粒度 | 入口 |
 |---|---|---|
-| **PC / 服务端** | 55 个细粒度工具（`script.exec`、`http.request`、`capture.entries` …） | `cli.py ai` / MCP stdio / HTTP |
+| **PC / 服务端** | 55 个细粒度工具（`script.exec`、`http.request`、`capture.entries` …） | `seltranbox ai` / MCP stdio / HTTP |
 | **Android 端** | 1 个工具 `seltranbox`，动作走 `action` | `ToolCatalog` / `ToolDispatch` |
 
 两者共享同一套能力语义与脚本包格式。
@@ -56,7 +56,8 @@
 ### 3.1 MCP（stdio）
 
 ```bash
-python runtime/cli.py ai serve
+rust/target/release/seltranbox ai serve
+# 或包装脚本：bash seltranbox/scripts/start_ai.sh stdio
 ```
 
 `mcp-config.example.json`：
@@ -65,8 +66,8 @@ python runtime/cli.py ai serve
 {
   "mcpServers": {
     "seltranbox": {
-      "command": "python",
-      "args": ["/abs/path/seltranbox/runtime/cli.py", "ai", "serve"]
+      "command": "/abs/path/rust/target/release/seltranbox.exe",
+      "args": ["ai", "serve"]
     }
   }
 }
@@ -80,7 +81,7 @@ python runtime/cli.py ai serve
 ### 3.2 HTTP
 
 ```bash
-python runtime/cli.py ai serve-http --bind 0.0.0.0:8765
+seltranbox ai serve-http --bind 0.0.0.0:8765
 ```
 
 ```
@@ -97,40 +98,41 @@ POST /rpc     任意 MCP JSON-RPC 消息
 ### 3.3 命令行
 
 ```bash
-python cli.py ai tools
-python cli.py ai schemas
-python cli.py ai call http.request --args '{"url":"https://example.com"}'
-python cli.py ai info
-python cli.py ai test            # 跑 tests/
+seltranbox ai tools
+seltranbox ai schemas
+seltranbox ai call http.request --args '{"url":"https://example.com"}'
+seltranbox ai info
+cargo test -p seltranbox-runtime   # 跑验收（在 rust/ 下）
 ```
 
-### 3.4 Python 内嵌
+### 3.4 Rust 内嵌
 
-```python
-import sys; sys.path.insert(0, "seltranbox/runtime")
-from aitools import Session, call
+```rust
+use seltranbox_runtime::aitools_dispatch;
+use serde_json::json;
 
-s = Session()
-r = call("script.exec", {
-    "code": "console.log(net.get('https://example.com').status)",
-    "timeoutMs": 60000,
-}, s)
-print(r["result"]["stdout"])
+let r = aitools_dispatch::call(
+    "script.exec",
+    &json!({
+        "code": "console.log(net.get('https://example.com').status)",
+        "timeoutMs": 60000
+    }),
+    "",
+);
+println!("{}", r["result"]["stdout"]);
 ```
 
 ---
 
 ## 4. `session`：会话与工作目录
 
-一次 Agent 任务 = 一个 `Session`（`AgentSession` 的别名）。它只负责「东西放哪」：
+一次 Agent 任务 = 一个 `sessionId`（传空串时用 `"default"`）。会话目录
+`<work_dir>/ai-sessions/<sessionId>/` 只负责「东西放哪」：
 
-```python
-s.dir          # .seltranbox/ai/<sessionId>
-s.har_path     # <dir>/out/capture.har
-s.ca_path      # <dir>/ca/ca.pem
-s.resolve(p)   # 绝对路径原样；相对路径落 <dir>/out/
-s.child_ctx()  # 派生上下文（只覆盖工程性参数，不做能力收紧）
-s.as_dict()    # sessionId/workDir/openMode/unrestricted/capabilities/network/har/ca/toolCalls
+```
+<session>/                     # 工具层按 sessionId 来的相对路径落点
+<session>/out/capture.har      # har 默认落盘位置
+<session>/ca/ca.pem            # CA 路径
 ```
 
 多轮调用之间可以互相引用：这次 `http.request` 落的 HAR，下一次 `har.entries` 直接读到；
@@ -140,23 +142,20 @@ s.as_dict()    # sessionId/workDir/openMode/unrestricted/capabilities/network/ha
 
 ## 5. `dispatch.call` 契约
 
-```python
-call(name, arguments, session) -> {"ok": True,  "result": …}
-                              -> {"ok": False, "error": {"code": "…", "message": "…"}}
+```rust
+// rust/crates/seltranbox-runtime/src/aitools_dispatch.rs
+pub fn call(name: &str, arguments: &Value, session_id: &str) -> Value
+// 成功 → {"ok": true,  "result": …}
+// 失败 → {"ok": false, "error": {"code": "…", "message": "…"}}
 ```
 
-- **永不向 Agent 抛异常栈**，一律结构化
+- **永不向 Agent 抛异常栈**，一律结构化（内部 `catch_unwind` 兜底）
 - 未知工具 → `E_UNKNOWN_TOOL`
 - 长结果**不截断**（不设 500KB 上限）
 - `additionalProperties: true`：工具层不拒绝任何额外参数，旧限制参数
   （`allowHosts` / `respectRobots` / `maxPages` / `redactHeaders`）传了也只是透传，不触发任何拒绝
 
-批量：
-
-```python
-call_many([{"name": "session.info", "arguments": {}},
-           {"name": "http.check",   "arguments": {"url": "https://x"}}], session)
-```
+批量：MCP JSON-RPC batch 与 HTTP `POST /batch {"calls":[…]}`。
 
 ---
 
@@ -193,19 +192,20 @@ status apis
 { "action": "capture.start", "port": 0 }
 ```
 
-约束：端侧引擎是 Rhino，**没有 Node 的 `fs` / `require('fs')`**；
+约束：端侧与 PC 侧一样只有包内 `require('./lib/x')`，**没有 Node 的 `fs` / `require('fs')`**；
 文件请用 `files.*`，模块请用 `require('./lib/x')`（包内相对路径）。
+端侧引擎为无 GC 的 `seltran-js`（`libseltran_js.so`，经 `JsEngine` JNI）；
 `ui.*` / `input.*` / `screen.*` 在端侧由 Accessibility 与 MediaProjection 支撑（见 doc 05）。
 
 ---
 
 ## 7. 工具定义导出到别处
 
-```python
-from aitools import to_mcp, to_openai, to_android_tools, to_json
-to_json("mcp")        # MCP tools/list JSON
-to_json("openai")     # OpenAI function calling JSON
-to_android_tools()    # [{name, description, parameters}] 精简版
+```rust
+use seltranbox_runtime::aitools_spec::{to_mcp, to_openai, to_json, tool_names};
+to_json("mcp")        // MCP tools/list JSON
+to_json("openai")     // OpenAI function calling JSON（未知格式也走这里）
+tool_names()          // 55 个工具名
 ```
 
 `SPC`：`SERVER_NAME = "seltranbox"`、`SERVER_VERSION = "2.0.0"`、`TOOL_COUNT = 55`。

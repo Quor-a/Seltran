@@ -122,6 +122,9 @@ object Tools {
                     "run 能读写 sysprop 与 settings 三表、dumpsys 任意服务、transact 任意 binder 方法、反射调 framework、" +
                     "注入 input、改分辨率/亮度/夜间模式、查权限与 AppOps、强停/启停/授权应用、查电池/温度/传感器/存储/网络/显示。" +
                     "与 linux 工具分工：linux 管文件与脚本（Alpine），本工具管 Android 系统本身。" +
+                    "内置 `ukernel` 命令：用户态「内核 + 解释器」（.ukl 字节码 VM / AArch64 机器码 / SELinux 策略 / 12 代版本画像）；" +
+                    "`ukernel exec '<shell 脚本>'` / `ukernel exec -f <脚本文件>` 是完整 shell 执行器（anbash，cwd=/workspace，支持 2>&1/管道/循环/批量/工具链组合），" +
+                    "与终端共用 /workspace 文件与同一个 ukernel 核心。" +
                     "判断「设置表能不能写」只用 `diag write`（真写临时键→读回→删除）的实测结果，" +
                     "**不要**用权限位或权限数量推断 —— 实测存在「权限位 GRANTED 但 SettingsProvider 仍拒写」的机型。" +
                     "问「相机/麦克风/悬浮窗这类能力有没有权限」用 `perm faces`（按能力面列声明状态 + AppOps 操作码）；" +

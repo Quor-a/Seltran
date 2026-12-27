@@ -1,5 +1,9 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.theme.frost
+
+import com.seltran.ui.theme.GlassLevel
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -84,6 +88,7 @@ import com.seltran.ui.theme.Paper2
 import com.seltran.ui.theme.Paper3
 import com.seltran.ui.theme.Radius
 import com.seltran.ui.theme.frostGrain
+import com.seltran.ui.theme.liquidWallpaper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -194,7 +199,7 @@ fun SeltranBoxSheet(onClose: () -> Unit) {
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
     ) {
         androidx.compose.material3.Surface(
-            Modifier.fillMaxSize().background(Paper).frostGrain(1f),
+            Modifier.fillMaxSize().liquidWallpaper(),
             color = Color.Transparent,
         ) {
             Column(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 8.dp)) {
@@ -314,7 +319,7 @@ private fun ListPage(
                 Box(
                     Modifier.size(38.dp)
                         .clip(RoundedCornerShape(Radius.row))
-                        .background(AccentSoft),
+                        .frost(GlassLevel.Standard, Radius.row, base = AccentSoft, baseAlpha = 0.9f),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.Rounded.Code, null, Modifier.size(19.dp), tint = Accent)
@@ -701,7 +706,7 @@ private fun NewScriptPage(
                     .verticalScroll(rememberScrollState()),
             )
         }
-        SettingsHint("脚本由 Rhino 直接执行，无沙箱限制：网络 / 文件 / shell 全通。只写你信任的代码。")
+        SettingsHint("脚本由内置 Rust JS 引擎直接执行，无沙箱限制：网络 / 文件 / shell 全通。只写你信任的代码。")
 
         Spacer(Modifier.height(10.dp))
         SettingsPrimaryButton(if (busy) "保存中…" else "保存到脚本匣") {
@@ -770,7 +775,7 @@ private fun ConsoleBlock(
     Box(
         modifier
             .clip(RoundedCornerShape(Radius.card))
-            .background(Paper2.copy(alpha = 0.62f), RoundedCornerShape(Radius.card))
+            .frost(GlassLevel.Sunken, Radius.card)
             .border(0.5.dp, Line2, RoundedCornerShape(Radius.card))
             .heightIn(max = maxHeight)
             .verticalScroll(rememberScrollState()),

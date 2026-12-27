@@ -43,6 +43,8 @@ import com.seltran.ui.theme.Ink2
 import com.seltran.ui.theme.Line
 import com.seltran.ui.theme.Paper3
 import kotlinx.coroutines.delay
+import com.seltran.ui.theme.frost
+import com.seltran.ui.theme.GlassLevel
 
 /**
  * 姿态 → 动画名候选，原样移植自旧版 genuiagent-sdk。
@@ -160,7 +162,7 @@ fun PetBubbleCard(text: String, modifier: Modifier = Modifier) {
     Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             modifier = Modifier
-                .background(Paper3.copy(alpha = 0.96f), RoundedCornerShape(999.dp))
+                .frost(GlassLevel.Raised, 999.dp)
                 .border(1.dp, Line, RoundedCornerShape(999.dp))
                 .padding(horizontal = 11.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,

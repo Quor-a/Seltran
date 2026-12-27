@@ -1,6 +1,16 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.theme.frost
+import com.seltran.ui.theme.GlassLevel
+
+import com.seltran.ui.components.GlassButton
+import com.seltran.ui.theme.GlassDivider
+import com.seltran.ui.components.GlassIconButton
+import com.seltran.ui.components.GlassTextButton
+import com.seltran.ui.components.GlassTextField
+
 import com.seltran.ui.components.pressableOn
+import com.seltran.ui.components.GlassCheckbox
 import android.content.Context
 import android.net.Uri
 import android.widget.Toast
@@ -46,6 +56,7 @@ import androidx.compose.ui.graphics.Color
 import com.seltran.ui.theme.Accent
 import com.seltran.ui.theme.Ink
 import com.seltran.ui.theme.OnAccent
+import com.seltran.ui.theme.Card
 import com.seltran.ui.components.GlassSwitch
 
 /**
@@ -165,13 +176,13 @@ fun SeltranSkillsScreen(context: Context) {
                 Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = { showExportPicker = true }) {
+                GlassIconButton(onClick = { showExportPicker = true }) {
                     Icon(Icons.Filled.Share, contentDescription = "导出技能", tint = MaterialTheme.colorScheme.primary)
                 }
-                IconButton(onClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }) {
+                GlassIconButton(onClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }) {
                     Icon(Icons.Filled.FileDownload, contentDescription = "导入技能", tint = MaterialTheme.colorScheme.primary)
                 }
-                IconButton(onClick = { showAuthorGuide = true }) {
+                GlassIconButton(onClick = { showAuthorGuide = true }) {
                     Icon(Icons.Filled.Help, contentDescription = "如何添加技能", tint = MaterialTheme.colorScheme.primary)
                 }
                 Spacer(Modifier.weight(1f))
@@ -183,7 +194,7 @@ fun SeltranSkillsScreen(context: Context) {
                 )
             }
 
-            OutlinedTextField(
+            GlassTextField(
                 value = query,
                 onValueChange = { query = it },
                 placeholder = { Text("搜索技能名称、描述、触发词或套件") },
@@ -218,7 +229,7 @@ fun SeltranSkillsScreen(context: Context) {
                                     refresh()
                                 },
                             )
-                            HorizontalDivider()
+                            GlassDivider()
                         }
                     }
                 }
@@ -228,7 +239,7 @@ fun SeltranSkillsScreen(context: Context) {
         SmallFloatingActionButton(
             onClick = { showGithubImport = true },
             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 92.dp),
-            containerColor = Color(0xFFF2F3F5),
+            containerColor = Card,
         ) {
             Icon(Icons.Filled.FileDownload, "从 GitHub 导入技能", tint = Ink)
         }
@@ -250,7 +261,7 @@ fun SeltranSkillsScreen(context: Context) {
         SmallFloatingActionButton(
             onClick = { packageLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 152.dp),
-            containerColor = Color(0xFFF2F3F5),
+            containerColor = Card,
         ) {
             Icon(Icons.Filled.FileUpload, "导入技能包（ZIP/.skill）", tint = Ink)
         }
@@ -278,7 +289,7 @@ fun SeltranSkillsScreen(context: Context) {
                         fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
+                    GlassTextField(
                         value = ghUrl,
                         onValueChange = { ghUrl = it },
                         placeholder = { Text("https://github.com/owner/repo", fontSize = 13.sp) },
@@ -293,7 +304,7 @@ fun SeltranSkillsScreen(context: Context) {
                 }
             },
             confirmButton = {
-                Button(
+                GlassButton(
                     enabled = !importing && ghUrl.isNotBlank(),
                     onClick = {
                         importing = true
@@ -310,7 +321,7 @@ fun SeltranSkillsScreen(context: Context) {
                     },
                 ) { Text("导入") }
             },
-            dismissButton = { TextButton(onClick = { showGithubImport = false }) { Text("取消") } },
+            dismissButton = { GlassTextButton(onClick = { showGithubImport = false }) { Text("取消") } },
         )
     }
 
@@ -319,7 +330,7 @@ fun SeltranSkillsScreen(context: Context) {
         GlassAlertDialog(
             onDismissRequest = { showExportPicker = false },
             confirmButton = {
-                Button(onClick = {
+                GlassButton(onClick = {
                     val pick = skills.filter { it.id in selected }
                     showExportPicker = false
                     if (pick.isEmpty()) {
@@ -330,7 +341,7 @@ fun SeltranSkillsScreen(context: Context) {
                     }
                 }) { Text("导出 ${selected.size} 个") }
             },
-            dismissButton = { TextButton(onClick = { showExportPicker = false }) { Text("取消") } },
+            dismissButton = { GlassTextButton(onClick = { showExportPicker = false }) { Text("取消") } },
             title = { Text("选择要导出的技能") },
             text = {
                 if (skills.isEmpty()) {
@@ -344,7 +355,7 @@ fun SeltranSkillsScreen(context: Context) {
                                     .padding(vertical = 10.dp, horizontal = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Checkbox(checked = s.id in selected, onCheckedChange = { selected = if (it) selected + s.id else selected - s.id })
+                                GlassCheckbox(checked = s.id in selected, onCheckedChange = { selected = if (it) selected + s.id else selected - s.id })
                                 Spacer(Modifier.width(8.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(s.name, style = MaterialTheme.typography.bodyMedium)
@@ -390,7 +401,7 @@ fun SeltranSkillsScreen(context: Context) {
     if (showAuthorGuide) {
         GlassAlertDialog(
             onDismissRequest = { showAuthorGuide = false },
-            confirmButton = { TextButton(onClick = { showAuthorGuide = false }) { Text("知道了") } },
+            confirmButton = { GlassTextButton(onClick = { showAuthorGuide = false }) { Text("知道了") } },
             title = { Text("如何添加技能") },
             text = {
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
@@ -437,9 +448,9 @@ private fun SkillRow(
                 }
             }
         }
-        IconButton(onClick = onExport) { Icon(Icons.Filled.FileDownload, contentDescription = "导出 SKILL.md", tint = cs.primary) }
-        IconButton(onClick = onEdit) { Icon(Icons.Filled.Edit, contentDescription = "编辑", tint = cs.primary) }
-        IconButton(onClick = onDelete) { Icon(Icons.Filled.Delete, contentDescription = "删除", tint = cs.error) }
+        GlassIconButton(onClick = onExport) { Icon(Icons.Filled.FileDownload, contentDescription = "导出 SKILL.md", tint = cs.primary) }
+        GlassIconButton(onClick = onEdit) { Icon(Icons.Filled.Edit, contentDescription = "编辑", tint = cs.primary) }
+        GlassIconButton(onClick = onDelete) { Icon(Icons.Filled.Delete, contentDescription = "删除", tint = cs.error) }
     }
 }
 
@@ -447,9 +458,8 @@ private fun SkillRow(
 private fun SuiteHeader(suiteId: String, count: Int) {
     val cs = MaterialTheme.colorScheme
     Surface(
-        color = cs.surfaceVariant.copy(alpha = 0.5f),
-        tonalElevation = 1.dp,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        color = Color.Transparent,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).frost(GlassLevel.Standard, 12.dp),
     ) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
@@ -472,61 +482,61 @@ private fun SkillEditorDialog(
     onDismiss: () -> Unit,
     onSave: (name: String, description: String, descriptionZh: String, prompt: String, enabled: Boolean, trigger: String, parametersJson: String, callable: Boolean, alwaysOn: Boolean) -> Unit,
 ) {
-    var name by remember { mutableStateOf(TextFieldValue(initial?.name ?: "")) }
-    var description by remember { mutableStateOf(TextFieldValue(initial?.description ?: "")) }
-    var descriptionZh by remember { mutableStateOf(TextFieldValue(initial?.descriptionZh ?: "")) }
-    var prompt by remember { mutableStateOf(TextFieldValue(initial?.prompt ?: "")) }
-    var trigger by remember { mutableStateOf(TextFieldValue(initial?.trigger ?: "")) }
-    var parametersJson by remember { mutableStateOf(TextFieldValue(initial?.parametersJson ?: DEFAULT_SKILL_PARAMS)) }
+    var name by remember { mutableStateOf(initial?.name ?: "") }
+    var description by remember { mutableStateOf(initial?.description ?: "") }
+    var descriptionZh by remember { mutableStateOf(initial?.descriptionZh ?: "") }
+    var prompt by remember { mutableStateOf(initial?.prompt ?: "") }
+    var trigger by remember { mutableStateOf(initial?.trigger ?: "") }
+    var parametersJson by remember { mutableStateOf(initial?.parametersJson ?: DEFAULT_SKILL_PARAMS) }
     var callable by remember { mutableStateOf(initial?.callable ?: true) }
     var alwaysOn by remember { mutableStateOf(initial?.alwaysOn ?: true) }
 
     GlassAlertDialog(
         onDismissRequest = onDismiss,
         confirmButton = {
-            Button(onClick = {
-                val n = name.text.trim()
+            GlassButton(onClick = {
+                val n = name.trim()
                 // enabled 恒为 true：库内条目一律可选，不再有「关掉就 AI 不知道」的隐性状态。
-                if (n.isNotEmpty()) onSave(n, description.text.trim(), descriptionZh.text.trim(), prompt.text, true, trigger.text.trim(), parametersJson.text.ifBlank { DEFAULT_SKILL_PARAMS }, callable, alwaysOn)
+                if (n.isNotEmpty()) onSave(n, description.trim(), descriptionZh.trim(), prompt, true, trigger.trim(), parametersJson.ifBlank { DEFAULT_SKILL_PARAMS }, callable, alwaysOn)
             }) { Text("保存") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+        dismissButton = { GlassTextButton(onClick = onDismiss) { Text("取消") } },
         title = { Text(if (initial == null) "新建技能" else "编辑技能") },
         text = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                OutlinedTextField(
+                GlassTextField(
                     value = name, onValueChange = { name = it },
                     label = { Text("名称（必填）") }, singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
+                GlassTextField(
                     value = description, onValueChange = { description = it },
                     label = { Text("简介") }, singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
+                GlassTextField(
                     value = descriptionZh, onValueChange = { descriptionZh = it },
                     label = { Text("简介（中文）") }, singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
+                GlassTextField(
                     value = prompt, onValueChange = { prompt = it },
                     label = { Text("技能指令正文") },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp),
                     maxLines = 12,
                 )
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
+                GlassTextField(
                     value = trigger, onValueChange = { trigger = it },
                     label = { Text("触发词（逗号分隔）") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
+                GlassTextField(
                     value = parametersJson, onValueChange = { parametersJson = it },
                     label = { Text("参数 Schema (JSON)") },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp),

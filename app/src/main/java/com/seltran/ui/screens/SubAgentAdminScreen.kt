@@ -1,5 +1,10 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.theme.frost
+import com.seltran.ui.theme.GlassLevel
+
+import com.seltran.ui.components.GlassTextField
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -131,7 +136,7 @@ fun SubAgentAdminContent(
         SettingsHint("这是子代理专用身份。改主对话人格不会改它；只有点「复制一份」才会重新取快照。")
         SettingsCard {
             Column(Modifier.padding(14.dp)) {
-                OutlinedTextField(
+                GlassTextField(
                     value = soulName, onValueChange = { soulName = it },
                     label = { Text("副本名称", fontSize = 12.sp) },
                     singleLine = true,
@@ -141,7 +146,7 @@ fun SubAgentAdminContent(
                         focusedBorderColor = Accent, unfocusedBorderColor = Line,
                     ),
                 )
-                OutlinedTextField(
+                GlassTextField(
                     value = soulText, onValueChange = { soulText = it },
                     label = { Text("灵魂注入正文", fontSize = 12.sp) },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp, max = 320.dp),
@@ -203,7 +208,7 @@ private fun rememberCoroutineScopeCompat() = androidx.compose.runtime.rememberCo
 private fun MiniAction(text: String, onClick: () -> Unit) {
     Box(
         Modifier.clip(RoundedCornerShape(9.dp))
-            .background(Paper3)
+            .frost(GlassLevel.Standard, 9.dp)
             .pressableOn(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp),
     ) { Text(text, fontSize = 11.5.sp, color = Ink2) }

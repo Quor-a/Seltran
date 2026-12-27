@@ -206,24 +206,71 @@ int scope_get_attr(Scope *s, const char *name) {
         return (p->exported ? 1 : 0) | (p->readonly ? 2 : 0) | (p->integer ? 4 : 0);
     return 0;
 }
-void scope_dump(Scope *s, FILE *out) {
-    for (Var *p = s->head; p; p = p->next) {
-        if (p->assoc) {
-            fprintf(out, "declare -A %s", p->name);
-            for (int i = 0; i < p->an; i++)
-                fprintf(out, " [%s]=%s", p->akeys[i], p->avals[i]);
-            fputc('\n', out);
-        } else if (p->arr) {
-            fprintf(out, "declare -a %s=(", p->name);
-            for (int i = 0; i < p->alen; i++)
-                if (p->arr[i]) fprintf(out, " [%d]=%s", i, p->arr[i]);
-            fprintf(out, " )\n");
-        } else {
-            fprintf(out, "declare %s%s%s %s=%s\n",
-                    p->integer ? "-i " : "", p->exported ? "-x " : "",
-                    p->readonly ? "-r " : "", p->name, p->val);
-        }
+/* declare -p 的值引号：与 bash 一样双引号包起来，转义 " \ $ ` */
+static void dump_quoted(FILE *out, const char *s) {
+    fputc('"', out);
+    for (; s && *s; s++) {
+        if (*s == '"' || *s == '\\' || *s == '$' || *s == '`') fputc('\\', out);
+        fputc(*s, out);
     }
+    fputc('"', out);
+}
+/* 下标/键是否含需要引号的特殊字符（bash：普通词不加引号，有空白/元字符才加） */
+static int dump_key_needs_quote(const char *k) {
+    if (!k || !*k) return 1;
+    for (const char *p = k; *p; p++) {
+        unsigned char ch = (unsigned char)*p;
+        if (!(isalnum(ch) || strchr("_@%+=:,./-", (int)ch))) return 1;
+    }
+    return 0;
+}
+/* 打印单个变量的 declare 形态（bash `declare -p` 格式）：
+ *   declare -A m=([k]="v" [k2]="v2" )
+ *   declare -a a=([0]="x" [2]="z" )
+ *   declare -- x="hello" / declare -x FOO="bar" / declare -i n="5" */
+static void dump_var(FILE *out, Var *p) {
+    if (p->assoc) {
+        fprintf(out, "declare -A %s=(", p->name);
+        for (int i = 0; i < p->an; i++) {
+            if (dump_key_needs_quote(p->akeys[i])) {
+                fputc('[', out); dump_quoted(out, p->akeys[i]); fputc(']', out);
+            } else fprintf(out, "[%s]", p->akeys[i]);
+            fputc('=', out);
+            dump_quoted(out, p->avals[i]);
+            fputc(' ', out);
+        }
+        fprintf(out, ")\n");
+        return;
+    }
+    if (p->arr) {
+        fprintf(out, "declare -a %s=(", p->name);
+        int first = 1;
+        for (int i = 0; i < p->alen; i++) {
+            if (!p->arr[i]) continue;
+            if (!first) fputc(' ', out);
+            first = 0;
+            fprintf(out, "[%d]=", i);
+            dump_quoted(out, p->arr[i]);
+        }
+        fprintf(out, ")\n");
+        return;
+    }
+    char flags[8]; int fn = 0;
+    if (p->integer) flags[fn++] = 'i';
+    if (p->readonly) flags[fn++] = 'r';
+    if (p->exported) flags[fn++] = 'x';
+    if (fn == 0) { flags[fn++] = '-'; }
+    flags[fn] = 0;
+    fprintf(out, "declare -%s %s=", flags, p->name);
+    dump_quoted(out, p->val);
+    fputc('\n', out);
+}
+void scope_dump(Scope *s, FILE *out) {
+    for (Var *p = s->head; p; p = p->next) dump_var(out, p);
+}
+void scope_dump_var(Scope *s, const char *name, FILE *out) {
+    for (Var *p = s->head; p; p = p->next)
+        if (!strcmp(p->name, name)) { dump_var(out, p); return; }
 }
 
 void scope_arr_set_at(Scope *s, const char *name, int idx, const char *val) {
@@ -328,6 +375,17 @@ void scope_map_unset(Scope *s, const char *name, const char *key) {
             if (!strcmp(key, "0")) { free(p->val); p->val = xstrdup(""); }
             return;
         }
+    }
+}
+
+/* 清空关联数组但保留「-A 关联」属性：m=([a]=1) 这类整体重赋值用。 */
+void scope_map_clear(Scope *s, const char *name) {
+    for (Var *p = s->head; p; p = p->next) if (!strcmp(p->name, name)) {
+        if (!p->assoc) return;
+        for (int i = 0; i < p->an; i++) { free(p->akeys[i]); free(p->avals[i]); }
+        p->an = 0;
+        free(p->val); p->val = xstrdup("");
+        return;
     }
 }
 

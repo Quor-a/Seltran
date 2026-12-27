@@ -225,7 +225,7 @@ class OpenAiClient {
             }
             // ── 思考强度（v1.9.51）──
             // 🔴 这里是**唯一写入点**。旧实现在此处手写 `enable_thinking:false` 与
-            //    `reasoning_effort`，两家之外全都不认（智谱/豆包/Kimi/Claude/OpenRouter
+            //    `reasoning_effort`，两家之外全都不认（智谱/豆包/Kimi/OpenRouter
             //    的真实字段一个没发），UI 上点档位等于空转。
             //    现在交给 ReasoningEngine 按方言翻译成该厂商真正认的字段。
             if (!suppressReasoning) {

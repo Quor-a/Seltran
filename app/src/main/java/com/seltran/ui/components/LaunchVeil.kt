@@ -1,5 +1,8 @@
 package com.seltran.ui.components
 
+import com.seltran.ui.theme.frost
+import com.seltran.ui.theme.GlassLevel
+
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -50,6 +53,7 @@ import com.seltran.ui.theme.Ink3
 import com.seltran.ui.theme.Ink4
 import com.seltran.ui.theme.Paper
 import com.seltran.ui.theme.Paper2
+import com.seltran.ui.theme.liquidWallpaper
 
 /**
  * 启动界面（冷启后的第一屏，压在全 App 之上）。
@@ -146,7 +150,7 @@ fun LaunchVeil(onDone: () -> Unit) {
                 val s = (1f - out * 0.035f)
                 scaleX = s; scaleY = s
             }
-            .background(Paper)
+            .liquidWallpaper()
             .clickable(
                 interactionSource = source,
                 indication = null,
@@ -235,7 +239,7 @@ fun LaunchVeil(onDone: () -> Unit) {
                 .width(56.dp)
                 .height(2.dp)
                 .clip(RoundedCornerShape(1.dp))
-                .background(Paper2),
+                .frost(GlassLevel.Sunken, 1.dp),
         ) {
             Box(
                 Modifier

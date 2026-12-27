@@ -31,3 +31,6 @@ tools/vmfb/vmfb-arm64
 app/src/main/cpp/anbash/anbash
 app/src/main/cpp/anbash/src/*.o
 app/src/main/cpp/anbash/*.o
+
+# Rust 构建产物（由 scripts/build-rust-native.sh 生成到 jniLibs）
+rust/target/

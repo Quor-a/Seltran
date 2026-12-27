@@ -53,7 +53,6 @@ object ApiProviderConfigs {
         val lowerUrl = url.lowercase()
         return when {
             lowerUrl.contains("api.openai.com") -> ApiProviderType.OPENAI
-            lowerUrl.contains("api.anthropic.com") -> ApiProviderType.ANTHROPIC
             lowerUrl.contains("generativelanguage.googleapis.com") -> ApiProviderType.GOOGLE
             lowerUrl.contains("api.deepseek.com") -> ApiProviderType.DEEPSEEK
             lowerUrl.contains("aip.baidubce.com") -> ApiProviderType.BAIDU
@@ -102,11 +101,6 @@ object ApiProviderConfigs {
             providerType = ApiProviderType.OPENAI_GENERIC,
             defaultModelName = "",
             defaultApiEndpoint = ""
-        ),
-        ProviderApiConfig(
-            providerType = ApiProviderType.ANTHROPIC,
-            defaultModelName = "claude-3-opus-20240229",
-            defaultApiEndpoint = "https://api.anthropic.com/v1/messages"
         ),
         ProviderApiConfig(
             providerType = ApiProviderType.ANTHROPIC_GENERIC,

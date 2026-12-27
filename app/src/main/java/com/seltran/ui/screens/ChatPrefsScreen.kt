@@ -8,6 +8,12 @@ package com.seltran.ui.screens
  * 与「模型配置」（上游 移植）分离，避免混排。
  */
 
+import com.seltran.ui.theme.frost
+import com.seltran.ui.theme.GlassLevel
+
+import com.seltran.ui.components.GlassIconButton
+import com.seltran.ui.components.GlassOutlinedButton
+
 import com.seltran.ui.theme.FrostCard
 import com.seltran.ui.components.pressableOn
 import androidx.compose.material.icons.filled.ChevronRight
@@ -72,7 +78,7 @@ fun ChatPrefsScreen(
             TopAppBar(
                 title = { Text("外观与对话", fontWeight = FontWeight.SemiBold, fontSize = 19.sp) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", tint = Ink2) }
+                    GlassIconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", tint = Ink2) }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent)
             )
@@ -91,15 +97,15 @@ fun ChatPrefsScreen(
             var showUserProfile by remember { mutableStateOf(false) }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                modifier = Modifier.fillMaxWidth()
+                    .frost(GlassLevel.Standard, 12.dp)
                     .pressableOn { showUserProfile = true }.padding(12.dp)
             ) {
                 val upBmp = remember(vm.userProfile.avatarUri) {
                     if (vm.userProfile.avatarUri.isBlank()) null
                     else runCatching { android.graphics.BitmapFactory.decodeFile(vm.userProfile.avatarUri) }.getOrNull()
                 }
-                Box(Modifier.size(34.dp).background(AccentSoft, androidx.compose.foundation.shape.CircleShape),
+                Box(Modifier.size(34.dp).frost(GlassLevel.Standard, 999.dp, base = AccentSoft, baseAlpha = 0.9f),
                     contentAlignment = Alignment.Center) {
                     if (upBmp != null) {
                         androidx.compose.foundation.Image(upBmp.asImageBitmap(), "用户头像",
@@ -119,6 +125,8 @@ fun ChatPrefsScreen(
             if (showUserProfile) {
                 com.seltran.ui.screens.UserProfileDialog(
                     initial = vm.userProfile,
+                    soul = vm.currentActiveSoul(),
+                    onSaveSoul = { vm.updateCurrentSoulText(it) },
                     onSave = { vm.updateUserProfile(it) },
                     onDismiss = { showUserProfile = false },
                 )
@@ -175,7 +183,7 @@ fun ChatPrefsScreen(
                         color = if (testing) Ink4 else AccentInk,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier
-                            .background(if (testing) Paper3 else AccentSoft, RoundedCornerShape(8.dp))
+                            .frost(GlassLevel.Standard, 8.dp, base = AccentSoft, baseAlpha = if (testing) 0f else 0.9f)
                             .padding(horizontal = 9.dp, vertical = 4.dp),
                     )
                 }
@@ -189,7 +197,7 @@ fun ChatPrefsScreen(
             // ====== 03 备份与恢复 ======
             ChapterLabel("03", "备份与恢复")
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(
+                GlassOutlinedButton(
                     onClick = {
                         val json = vm.backupAll()
                         val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
@@ -203,7 +211,7 @@ fun ChatPrefsScreen(
                     border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink2)
                 ) { Text("导出全部对话") }
-                OutlinedButton(
+                GlassOutlinedButton(
                     onClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
                     shape = RoundedCornerShape(12.dp),
                     border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
@@ -226,7 +234,8 @@ private fun ChapterLabel(num: String, title: String, sub: String = "") {
 private fun InfoBox(text: String, tone: Color = AccentInk) {
     Box(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-            .background(AccentSoft).padding(12.dp),
+            .frost(GlassLevel.Standard, 12.dp, base = AccentSoft, baseAlpha = 0.88f)
+            .padding(12.dp),
     ) {
         Text(text, fontSize = 13.sp, color = tone, lineHeight = 18.sp)
     }

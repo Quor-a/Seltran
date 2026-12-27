@@ -1,5 +1,10 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.theme.GlassDivider
+import com.seltran.ui.components.GlassIconButton
+import com.seltran.ui.components.GlassTextButton
+import com.seltran.ui.components.GlassTextField
+
 import android.webkit.WebView
 import android.content.Context
 import android.content.Intent
@@ -24,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import com.seltran.ui.components.GlassSpinner
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,6 +41,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import java.io.File
 import java.util.zip.ZipFile
+import com.seltran.ui.theme.frost
+import com.seltran.ui.theme.GlassLevel
 
 /**
  * 应用内「完整 WPS」文档查看 / 编辑（v142 重写：进程内 WebView 渲染，百分百离线内置）。
@@ -106,25 +114,25 @@ fun SeltranDocumentViewer(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = handleClose) { Icon(Icons.Filled.ArrowBack, "关闭", tint = cs.onSurface) }
+            GlassIconButton(onClick = handleClose) { Icon(Icons.Filled.ArrowBack, "关闭", tint = cs.onSurface) }
             Text(
                 file.name,
                 color = cs.onSurface, fontSize = 15.sp, maxLines = 1,
                 modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
             )
             if (isEditableText && !readOnly) {
-                TextButton(onClick = {
+                GlassTextButton(onClick = {
                     if (editing) saveEdits()
                     editing = !editing
                 }) { Text(if (editing) "保存" else "编辑", color = cs.primary) }
             }
             // ★ 真·WPS 深链：优先用已安装的 WPS 打开，未安装则回退通用选择器。
-            TextButton(onClick = { openWithWpsOrFallback(ctx, file) }) {
+            GlassTextButton(onClick = { openWithWpsOrFallback(ctx, file) }) {
                 Text("用 WPS 打开", color = cs.primary.copy(alpha = 0.9f))
             }
-            TextButton(onClick = onExternal) { Text("其他应用", color = cs.onSurface.copy(alpha = 0.7f)) }
+            GlassTextButton(onClick = onExternal) { Text("其他应用", color = cs.onSurface.copy(alpha = 0.7f)) }
         }
-        HorizontalDivider()
+        GlassDivider()
 
         when {
             loadErr != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -134,7 +142,7 @@ fun SeltranDocumentViewer(
                 Text(String.format("文件过大（约 %s MB），应用内预览可能较慢。", (sizeBytes / 1024 / 1024).toString()), color = cs.onSurfaceVariant, fontSize = 13.sp, modifier = Modifier.padding(16.dp))
             }
             editing && isEditableText -> {
-                OutlinedTextField(
+                GlassTextField(
                     value = editText,
                     onValueChange = { editText = it; dirty = true },
                     modifier = Modifier.fillMaxSize().padding(12.dp),
@@ -244,7 +252,7 @@ private fun BuiltInWebView(file: File, type: String, warnLarge: Boolean = false)
         }
         if (loading && loadErr == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = cs.primary)
+                GlassSpinner(color = cs.primary)
             }
         }
         if (loadErr != null) {
@@ -277,20 +285,20 @@ private fun PptxDeck(file: File) {
             Text(String.format("无法解析 PPTX：%s", (err).toString()), color = cs.error, fontSize = 13.sp, modifier = Modifier.padding(16.dp))
         }
         slides.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = cs.primary)
+            GlassSpinner(color = cs.primary)
         }
         else -> {
             val slide = slides.getOrNull(idx) ?: slides.first()
             Column(Modifier.fillMaxSize().padding(16.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { if (idx > 0) idx-- }, enabled = idx > 0) { Icon(Icons.Filled.ArrowBack, "上一页", tint = cs.onSurface) }
+                    GlassIconButton(onClick = { if (idx > 0) idx-- }, enabled = idx > 0) { Icon(Icons.Filled.ArrowBack, "上一页", tint = cs.onSurface) }
                     Text(String.format("第 %s / %s 页", (idx + 1).toString(), (slides.size).toString()), color = cs.onSurface, fontSize = 14.sp, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                    IconButton(onClick = { if (idx < slides.lastIndex) idx++ }, enabled = idx < slides.lastIndex) { Icon(Icons.Filled.ArrowForward, "下一页", tint = cs.onSurface) }
+                    GlassIconButton(onClick = { if (idx < slides.lastIndex) idx++ }, enabled = idx < slides.lastIndex) { Icon(Icons.Filled.ArrowForward, "下一页", tint = cs.onSurface) }
                 }
                 Spacer(Modifier.height(12.dp))
                 Column(
                     Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                        .background(cs.surfaceVariant, RoundedCornerShape(16.dp)).padding(20.dp),
+                        .frost(GlassLevel.Standard, 16.dp).padding(20.dp),
                 ) {
                     Text(slide.title.ifBlank { "(无标题)" }, color = cs.onSurface, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(14.dp))

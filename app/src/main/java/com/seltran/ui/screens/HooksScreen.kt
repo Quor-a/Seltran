@@ -1,6 +1,10 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.theme.GlassLevel
+import com.seltran.ui.theme.frost
+
 import com.seltran.ui.components.pressableOn
+import com.seltran.ui.components.GlassSwitch
 import android.Manifest
 import android.content.Intent
 import android.net.Uri
@@ -68,6 +72,7 @@ import com.seltran.ui.theme.Paper2
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import com.seltran.ui.theme.OnAccent
 
 /**
  * 主动能力页：事件钩子 + 后台长任务。
@@ -342,7 +347,7 @@ fun HooksContent() {
         if (toast.isNotBlank()) {
             Box(
                 Modifier.fillMaxWidth().padding(top = 14.dp)
-                    .background(AccentSoft, RoundedCornerShape(12.dp))
+                    .frost(GlassLevel.Standard, 12.dp, base = AccentSoft, baseAlpha = 0.9f)
                     .padding(12.dp)
             ) {
                 Text(toast, fontSize = 12.sp, color = AccentInk, lineHeight = 17.sp)
@@ -383,7 +388,7 @@ private fun RuleRow(
 ) {
     Column(
         Modifier.fillMaxWidth().padding(top = 8.dp)
-            .background(Card, RoundedCornerShape(12.dp))
+            .frost(GlassLevel.Standard, 12.dp)
             .border(0.5.dp, Line2, RoundedCornerShape(12.dp))
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
@@ -397,10 +402,9 @@ private fun RuleRow(
                 )
                 Text(rule.summary(), fontSize = 11.sp, color = Ink3, lineHeight = 15.sp, modifier = Modifier.padding(top = 2.dp))
             }
-            Switch(
+            GlassSwitch(
                 checked = rule.enabled,
                 onCheckedChange = onToggle,
-                modifier = Modifier.size(width = 40.dp, height = 24.dp),
             )
         }
         Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -438,7 +442,7 @@ private fun RuleForm(
 
     Column(
         Modifier.fillMaxWidth().padding(top = 10.dp)
-            .background(Paper2, RoundedCornerShape(12.dp))
+            .frost(GlassLevel.Sunken, 12.dp)
             .padding(12.dp),
     ) {
         Text(
@@ -495,10 +499,9 @@ private fun RuleForm(
             Modifier.fillMaxWidth().padding(top = 12.dp).pressableOn { allowQuiet = !allowQuiet },
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Switch(
+            GlassSwitch(
                 checked = allowQuiet,
                 onCheckedChange = { allowQuiet = it },
-                modifier = Modifier.size(width = 40.dp, height = 24.dp),
             )
             Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f)) {
@@ -560,7 +563,7 @@ private fun GroupTitle(text: String, modifier: Modifier = Modifier, topPad: andr
 private fun SettingsCardBox(content: @Composable () -> Unit) {
     Column(
         Modifier.fillMaxWidth()
-            .background(Card, RoundedCornerShape(12.dp))
+            .frost(GlassLevel.Standard, 12.dp)
             .border(0.5.dp, Line2, RoundedCornerShape(12.dp)),
     ) { content() }
 }
@@ -579,7 +582,7 @@ private fun Hint(text: String) {
 private fun EmptyBox(text: String) {
     Box(
         Modifier.fillMaxWidth().padding(top = 8.dp)
-            .background(Paper2, RoundedCornerShape(12.dp)).padding(14.dp)
+            .frost(GlassLevel.Sunken, 12.dp).padding(14.dp)
     ) {
         Text(text, fontSize = 11.5.sp, color = Ink3, lineHeight = 17.sp)
     }
@@ -594,7 +597,7 @@ private fun FieldLabel(text: String) {
 private fun Chip(text: String, on: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(
         modifier
-            .background(if (on) Accent else Card, RoundedCornerShape(8.dp))
+            .frost(GlassLevel.Standard, 8.dp, base = Accent, baseAlpha = if (on) 0.94f else 0f)
             .border(0.5.dp, if (on) Accent else Line2, RoundedCornerShape(8.dp))
             .pressableOn { onClick() }
             .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -603,7 +606,7 @@ private fun Chip(text: String, on: Boolean, modifier: Modifier = Modifier, onCli
         Text(
             text,
             fontSize = 11.sp,
-            color = if (on) Color.White else Ink2,
+            color = if (on) OnAccent else Ink2,
             fontWeight = if (on) FontWeight.Medium else FontWeight.Normal,
             maxLines = 1,
         )
@@ -613,7 +616,7 @@ private fun Chip(text: String, on: Boolean, modifier: Modifier = Modifier, onCli
 @Composable
 private fun SmallBtn(text: String, color: Color, onClick: () -> Unit) {
     Box(
-        Modifier.background(color.copy(alpha = 0.10f), RoundedCornerShape(8.dp))
+        Modifier.frost(GlassLevel.Standard, 8.dp, base = color, baseAlpha = 0.10f)
             .pressableOn { onClick() }
             .padding(horizontal = 9.dp, vertical = 4.dp)
     ) {
@@ -630,7 +633,7 @@ private fun Input(
 ) {
     Box(
         Modifier.fillMaxWidth()
-            .background(Card, RoundedCornerShape(8.dp))
+            .frost(GlassLevel.Standard, 8.dp)
             .border(0.5.dp, Line2, RoundedCornerShape(8.dp))
             .padding(horizontal = 10.dp, vertical = 9.dp)
     ) {
@@ -672,7 +675,7 @@ private fun PermRow(
         if (!ok) {
             Spacer(Modifier.width(8.dp))
             Box(
-                Modifier.background(AccentSoft, RoundedCornerShape(8.dp))
+                Modifier.frost(GlassLevel.Standard, 8.dp, base = AccentSoft, baseAlpha = 0.9f)
                     .pressableOn { onClick() }
                     .padding(horizontal = 9.dp, vertical = 5.dp)
             ) {

@@ -9,6 +9,9 @@ package com.seltran.ui.components
  * 视觉为Seltran原创暖纸×墨×陶土橙。
  */
 
+import com.seltran.ui.theme.frost
+import com.seltran.ui.theme.GlassLevel
+
 import com.seltran.ui.components.pressableOn
 import com.seltran.ui.components.pressable
 import androidx.compose.animation.AnimatedVisibility
@@ -403,7 +406,7 @@ internal fun shortDuration(ms: Long): String = when {
 /** 「界面」徽标：卡片 / 询问 / 图片 / 子任务 / 语音 / 浏览器 / 文档 / 截图。 */
 @Composable
 private fun UiKindBadge(kind: ToolUiKind) {
-    Surface(color = AccentSoft, shape = RoundedCornerShape(8.dp)) {
+    Surface(color = Color.Transparent, shape = RoundedCornerShape(8.dp), modifier = Modifier.frost(GlassLevel.Standard, 8.dp, base = AccentSoft, baseAlpha = 0.88f)) {
         Text(
             kind.label, fontSize = 9.sp, color = AccentInk,
             modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
@@ -423,8 +426,7 @@ private fun SectionTitle(text: String) {
 @Composable
 private fun ParamTable(params: List<Pair<String, String>>) {
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+        Modifier.fillMaxWidth().frost(GlassLevel.Sunken, 12.dp)
             .padding(horizontal = 11.dp, vertical = 7.dp)
     ) {
         params.forEachIndexed { i, (k, v) ->
@@ -444,8 +446,7 @@ private fun ParamTable(params: List<Pair<String, String>>) {
 @Composable
 private fun MetricRow(metrics: List<Pair<String, String>>) {
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+        Modifier.fillMaxWidth().frost(GlassLevel.Sunken, 12.dp)
             .padding(horizontal = 11.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -466,8 +467,7 @@ private fun FileRow(f: FileFact, onOpen: () -> Unit) {
     val icon = if (f.opKey == "delete") Icons.Rounded.DeleteOutline else fileKindIcon(f.kind)
     val route = routeOf(f.kind)
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+        Modifier.fillMaxWidth().frost(GlassLevel.Sunken, 8.dp)
             .pressable(onOpen, enabled = resolved != null)
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -532,7 +532,7 @@ fun ActivityDetailSheet(
                     Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.Medium,
                     color = if (entry.failed) Err else Ink,
                 )
-                TextButton(onClick = {
+                GlassTextButton(onClick = {
                     val detail = buildString {
                         appendLine(entry.title)
                         if (entry.toolName.isNotBlank()) {
@@ -566,7 +566,7 @@ fun ActivityDetailSheet(
 
             // 工具 + 模块 + 执行的功能 + 有界面就挂徽标
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Surface(color = Paper2, shape = RoundedCornerShape(8.dp)) {
+                Surface(color = Color.Transparent, shape = RoundedCornerShape(8.dp), modifier = Modifier.frost(GlassLevel.Sunken, 8.dp)) {
                     Text(
                         entry.toolName.ifBlank { "工具" },
                         fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = Ink3,
@@ -712,7 +712,7 @@ private fun StatusRow(entry: ActivityEntry) {
             entry.result.isNullOrBlank() -> "执行中" to Ink3
             else -> "完成" to Ok
         }
-        Surface(color = Paper2, shape = RoundedCornerShape(8.dp)) {
+        Surface(color = Color.Transparent, shape = RoundedCornerShape(8.dp), modifier = Modifier.frost(GlassLevel.Sunken, 8.dp)) {
             Text(label, fontSize = 10.sp, color = color, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
         }
         if (entry.durationMs > 0) {
@@ -738,8 +738,7 @@ private fun MonoBlock(text: String, maxHeight: Int, color: Color? = null) {
     val segments = rememberSafeTextSegments(text, fontSizeSp = 11f)
     Box(
         Modifier.fillMaxWidth().heightIn(max = maxHeight.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+            .frost(GlassLevel.Sunken, 12.dp)
             .verticalScroll(rememberScrollState())
             .horizontalScroll(rememberScrollState()),
     ) {

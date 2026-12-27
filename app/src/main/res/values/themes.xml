@@ -3,9 +3,11 @@
          状态栏图标改为浅色（windowLightStatusBar=false），否则白字看不见。 -->
     <style name="Theme.Seltran" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/paper</item>
-        <item name="android:statusBarColor">@color/paper</item>
+        <!-- 状态栏/导航栏底色不透明白 #FCFCFC，与 liquidWallpaper 顶缘受光高光同色；
+             否则 MIUI/HyperOS 会给右侧图标簇垫一块 #ECEDEF 圆角灰底板（老 bug）。 -->
+        <item name="android:statusBarColor">#FCFCFC</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:navigationBarColor">@color/paper</item>
+        <item name="android:navigationBarColor">#FCFCFC</item>
         <item name="android:windowLightNavigationBar">true</item>
         <item name="android:colorAccent">@color/accent</item>
     </style>

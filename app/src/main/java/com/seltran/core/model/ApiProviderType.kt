@@ -1,23 +1,19 @@
 package com.seltran.core.model
 
 /*
- * 完整移植自 开源上游
- * app/src/main/java/seltran/core/model/ApiProviderType.kt
- * 仅改包名；枚举值顺序与名称与原设计一致（原注释要求不得修改，否则与 ApiProviderConfigs 映射错位）。
+ * 移植自开源上游 app/src/main/java/seltran/core/model/ApiProviderType.kt，仅改包名。
+ * 2026-12-27 起删除官方 ANTHROPIC 预设（api.anthropic.com）；保留 ANTHROPIC_GENERIC 兼容端点。
  */
 
 /**
- * API 提供商类型枚举。
- *
- * 枚举值顺序与名称不得修改，否则与 [ApiProviderConfigs] 的映射会错位。
+ * API 提供商类型枚举（[ApiProviderConfigs] 按枚举值做 Map 映射，不依赖顺序）。
  */
 enum class ApiProviderType {
     OPENAI, // OpenAI (GPT系列)
     OPENAI_RESPONSES, // OpenAI Responses API
     OPENAI_RESPONSES_GENERIC, // OpenAI Responses通用（自定义端点）
     OPENAI_GENERIC, // OpenAI通用（自定义端点）
-    ANTHROPIC, // Anthropic (Claude系列)
-    ANTHROPIC_GENERIC, // Anthropic通用（自定义端点）
+    ANTHROPIC_GENERIC, // Anthropic 兼容（自定义端点）
     GOOGLE, // Google (Gemini系列)
     GEMINI_GENERIC, // Gemini通用（自定义端点）
     BAIDU, // 百度 (文心一言系列)

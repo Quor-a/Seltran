@@ -76,7 +76,7 @@ include(":app", ":core:model", ":core:bridge", ":runtime", ":runtime:rhino",
 
 ## v1.3：AI 开放模式对应点
 
-`core/model/Models.kt` 的 `Limits.HARD` 与 `PermissionMapper` 仍是「受限形态」的默认值；真机接 AI 工具层时按 `runtime/openmode.py` 对齐：
+`core/model/Models.kt` 的 `Limits.HARD` 与 `PermissionMapper` 仍是「受限形态」的默认值；真机接 AI 工具层时按 `rust/crates/seltranbox-runtime/src/openmode.rs` 对齐（原 `runtime/openmode.py` 已随 Python 运行时删除）：
 
 - 24 个 capability 默认授予；安装第三方包时才走逐项授权弹窗
 - `network.allowHosts` 默认 `["*"]`，`respectRobots=false`，`redactHeaders=false`

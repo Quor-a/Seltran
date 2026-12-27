@@ -105,6 +105,10 @@ public final class Prefs {
         mSp.edit().putString(PREFIX_VAR + key, value).apply();
     }
 
+    public void removeVar(String key) {
+        mSp.edit().remove(PREFIX_VAR + key).apply();
+    }
+
     // ==================================================================
     //  脚本
     // ==================================================================

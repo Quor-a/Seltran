@@ -1,0 +1,19 @@
+[package]
+name = "seltran-js"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "seltran_js"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+# 纯 Rust 正则实现（regex-automata），无 C、无 GC；供 RegExp / String.replace / split 使用
+regex = "1"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni.workspace = true
+
+[dev-dependencies]

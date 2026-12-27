@@ -1,5 +1,12 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.theme.frost
+import com.seltran.ui.theme.GlassLevel
+
+import com.seltran.ui.components.GlassIconButton
+import com.seltran.ui.components.GlassTextButton
+import com.seltran.ui.components.GlassTextField
+
 import com.seltran.ui.theme.FrostCard
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
@@ -119,7 +126,7 @@ fun ConnectorStoreScreen(
                 Modifier
                     .padding(horizontal = if (embedded) 0.dp else 16.dp, vertical = 8.dp)
                     .clip(RoundedCornerShape(24.dp))
-                    .background(Card)
+                    .frost(GlassLevel.Sunken, 24.dp)
                     .border(0.4.dp, Line, RoundedCornerShape(24.dp))
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -282,10 +289,10 @@ fun ConnectorStoreScreen(
                 TopAppBar(
                     title = { Text("连接器", fontSize = 18.sp, fontWeight = FontWeight.SemiBold) },
                     navigationIcon = {
-                        IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "关闭", tint = Ink) }
+                        GlassIconButton(onClick = onClose) { Icon(Icons.Filled.Close, "关闭", tint = Ink) }
                     },
                     actions = {
-                        TextButton(onClick = onOpenMcpSettings) {
+                        GlassTextButton(onClick = onOpenMcpSettings) {
                             Text("管理（${connected.size}）", fontSize = 12.sp, color = AccentInk)
                         }
                     },
@@ -315,7 +322,7 @@ fun ConnectorStoreScreen(
                         fontSize = 12.sp, color = Ink2, lineHeight = 17.sp,
                     )
                     Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
+                    GlassTextField(
                         value = key,
                         onValueChange = { key = it },
                         placeholder = { Text("粘贴 API Key", fontSize = 13.sp) },
@@ -326,7 +333,7 @@ fun ConnectorStoreScreen(
                 }
             },
             confirmButton = {
-                TextButton(
+                GlassTextButton(
                     enabled = key.isNotBlank(),
                     onClick = {
                         scope.launch {
@@ -346,7 +353,7 @@ fun ConnectorStoreScreen(
                     },
                 ) { Text("连接") }
             },
-            dismissButton = { TextButton(onClick = { pendingKeyConnector = null }) { Text("取消") } },
+            dismissButton = { GlassTextButton(onClick = { pendingKeyConnector = null }) { Text("取消") } },
         )
     }
 
@@ -362,7 +369,7 @@ fun ConnectorStoreScreen(
                         fontSize = 12.sp, color = Ink2,
                     )
                     Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
+                    GlassTextField(
                         value = oauthCallback,
                         onValueChange = { oauthCallback = it },
                         placeholder = { Text("http://localhost:41893/callback?code=…", fontSize = 13.sp) },
@@ -373,7 +380,7 @@ fun ConnectorStoreScreen(
                 }
             },
             confirmButton = {
-                TextButton(
+                GlassTextButton(
                     enabled = !oauthBusy && oauthCallback.isNotBlank(),
                     onClick = {
                         oauthBusy = true
@@ -403,7 +410,7 @@ fun ConnectorStoreScreen(
                 ) { Text(if (oauthBusy) "兑换中…" else "完成授权") }
             },
             dismissButton = {
-                TextButton(onClick = { oauthPending = null; oauthCallback = "" }) { Text("取消") }
+                GlassTextButton(onClick = { oauthPending = null; oauthCallback = "" }) { Text("取消") }
             },
         )
     }
@@ -512,7 +519,7 @@ fun ConnectorStoreScreen(
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = {
+                    GlassTextButton(onClick = {
                         runCatching {
                             ctx.startActivity(
                                 Intent(
@@ -524,7 +531,7 @@ fun ConnectorStoreScreen(
                     }) { Text("重新打开验证页") }
                 },
                 dismissButton = {
-                    TextButton(onClick = { devicePending = null; deviceAuth = null }) { Text("取消") }
+                    GlassTextButton(onClick = { devicePending = null; deviceAuth = null }) { Text("取消") }
                 },
             )
         }
@@ -572,7 +579,7 @@ private fun ConnectorIcon(id: String, name: String) {
         value = withContext(Dispatchers.IO) { ConnectorIconCache.get(ctx, id) }
     }
     Box(
-        Modifier.size(40.dp).background(Card, RoundedCornerShape(12.dp))
+        Modifier.size(40.dp).frost(GlassLevel.Standard, 12.dp)
             .border(0.4.dp, Line2, RoundedCornerShape(12.dp)).clip(RoundedCornerShape(12.dp)),
         contentAlignment = Alignment.Center,
     ) {
@@ -620,14 +627,14 @@ private fun ConnectorRow(
             if (busy) {
                 Text("连接中…", fontSize = 12.sp, color = AccentInk)
             } else if (connected) {
-                TextButton(onClick = onDisconnect) { Text("断开", fontSize = 12.sp, color = Err) }
+                GlassTextButton(onClick = onDisconnect) { Text("断开", fontSize = 12.sp, color = Err) }
             } else {
                 if (onConnectWithKey != null) {
-                    TextButton(onClick = onConnectWithKey, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                    GlassTextButton(onClick = onConnectWithKey, contentPadding = PaddingValues(horizontal = 6.dp)) {
                         Text("Token", fontSize = 11.sp, color = Ink3)
                     }
                 }
-                TextButton(onClick = onConnect) {
+                GlassTextButton(onClick = onConnect) {
                     Text("连接", fontSize = 12.sp, color = AccentInk, fontWeight = FontWeight.SemiBold)
                 }
             }

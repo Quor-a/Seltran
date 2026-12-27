@@ -2,12 +2,16 @@
 
 **自写固定脚本包 → 打包 → 反复运行。附带完整 HTTP / 爬虫 / 抓包 / Shell / 文件能力，全部零闸门。**
 
-系统里的 `seltranbox` 有两份同源实现，脚本包格式与 API 名完全一致：
+系统里的 `seltranbox` 有两份同源实现，脚本包格式与 API 名完全一致，JS 引擎同为自研无 GC
+的 arena 解释器 [`seltran-js`](../rust/crates/seltran-js)：
 
-| 形态 | 位置 | 引擎 | 用途 |
+| 形态 | 位置 | 运行方式 | 用途 |
 |---|---|---|---|
-| PC / 服务端 | `seltranbox/runtime/` | Python 宿主 + Node.js 引擎 | 开发、调试、批量抓取、MCP 工具服务 |
-| Android 端 | `app/src/main/java/com/seltran/seltranbox/` | Rhino（Auto.js 同源） | 手机上跑脚本包，注册为 AI 工具 `seltranbox` |
+| PC / 服务端 | `rust/crates/seltranbox-runtime/` | Rust 无 GC 宿主 + `seltran-js`，产出二进制 `seltranbox` | 开发、调试、批量抓取、MCP 工具服务 |
+| Android 端 | `app/src/main/java/com/seltran/seltranbox/` + `net/SeltranBoxTools.kt` | JNI → `libseltran_js.so`（同一个 `seltran-js`） | 手机上跑脚本包，注册为 AI 工具 `seltranbox` |
+
+旧的 Python 宿主（`seltranbox/runtime/*.py`）、Node.js 引擎（`runtime/js/*.js`）与
+`requirements.txt` 已**全部删除**；PC 侧不再需要 Python、Node.js、pip。
 
 ---
 
@@ -17,57 +21,66 @@ v1.3 把「给 AI 用的全开放工具箱」做成了层层闸门。v2.0 一条
 
 | v1.3 的限制 | v2.0 |
 |---|---|
-| `SELTRANBOX_RESTRICTED=1` / `AI_MODE` / 受限模式回退 | **删除**。`openmode.unrestricted()` 恒返回 `True`，不存在可切换模式 |
-| `network.allowHosts` 域名白名单 | **删除**。`host_allowed()` 恒 `True`，任意域名/端口 |
-| `respectRobots` + 抓到就拒 | **删除**。`robots_allowed()` 恒 `True`，仍可查看 robots.txt 内容，但不据此拦截 |
-| 请求数 / 字节数 / 页数 / 并发 / 节流限额 | **删除**。`Budget.acquire()` 空操作，`maxPages=0` 表示不限 |
+| `SELTRANBOX_RESTRICTED=1` / `AI_MODE` / 受限模式回退 | **删除**。`openmode::unrestricted()` 恒返回 `true`，不存在可切换模式 |
+| `network.allowHosts` 域名白名单 | **删除**。`host_allowed()` 恒 `true`，任意域名/端口 |
+| `respectRobots` + 抓到就拒 | **删除**。仍可查看 robots.txt 内容，但不据此拦截 |
+| 请求数 / 字节数 / 页数 / 并发 / 节流限额 | **删除**。限额字段仅展示，`maxPages=0` 表示不限 |
 | `limits` 正数校验 + `clamp_limits` 夹取 | **删除**。`clamp_limits()` 原样返回 |
-| HAR 头脱敏（Authorization/Cookie 打码） | **删除**。`redact_enabled()` 恒 `False`，头与正文完整入库 |
-| 响应体预览截断 / `har.preview` 只给 20 条 | **删除**。全量，不截断 |
-| 能力表 `CAP_MAP` + 未知能力拒绝 | **删除**。24 项能力恒定全授予 |
+| HAR 头脱敏（Authorization/Cookie 打码） | **删除**。`redact_enabled()` 恒 `false`，头与正文完整入库 |
+| 响应体预览截断 / 只给 20 条 | **删除**。全量，不截断 |
+| 能力表 + 未知能力拒绝 | **删除**。24 项能力恒定全授予 |
 | `--allow-net` / `--allow-crawl` / `--allow-mitm` 逐项授权 | **删除**。参数保留只为兼容旧脚本，无任何效果 |
 | 文件只能写包内 `out/`（路径锁） | **删除**。绝对路径直接用，任意位置读写 |
 | 单文件 2 MiB / 总解压 32 MiB / 512 文件数上限 | **删除**。任意体积、任意数量、任意资源 |
 | 强制 `signature.json`，缺了拒跑 | **删除**。签名完全可选，缺失自动生成 digest-only 归档 |
-| 模块白名单（只许 `fs/path/http`） | **删除**。任意 `require` 放行 |
-| `console` 降级 / timer deny | **删除**。原生 console + 真实定时器 |
-| `maxRestarts` 上限 / 生命周周期限制 | **删除**。`lifecycle` 仅作声明 |
-| Android 侧 `ClassShutter` 白名单（禁反射/Runtime/File） | **删除**。Rhino 全开放 |
-| Android 侧 `granted=emptySet()` + 用户勾选授权 | **删除**。所有 API 恒定注入 |
-| Debug 桥强制配对码 | **删除**。`tokenRequired` 默认 `False` |
+| 模块白名单（只许 `fs/path/http`） | **删除**。`require` 读包内任意文件；但不再有 Node 内置模块 |
+| `console` 降级 / timer deny | **删除**。原生 `console` + 全局简写 `log/warn/error` |
+| `maxRestarts` 上限 / 生命周期限制 | **删除**。`lifecycle` 仅作声明 |
+| Android 侧 `ClassShutter` 白名单 | **删除**。JS 引擎换成无 GC 的 `seltran-js`，无 JVM 反射白名单 |
+| Debug 桥强制配对码 | **删除**。`tokenRequired` 默认 `false` |
 
-保留的只有**工程性**能力，不是限制：结构化审计日志、`runId` 贯穿、产物可回读、超时兜底（防止异常脚本把进程挂死）。
+保留的只有**工程性**能力，不是限制：结构化审计日志、`runId` 贯穿、产物可回读、超时兜底
+（防止异常脚本把进程挂死）；生命周期 `hooks.onStop/onError` 会在脚本结束/异常时执行。
 
 ---
 
 ## 2. 快速开始（PC）
 
 ```bash
-cd seltranbox/runtime
-pip install -r ../requirements.txt          # 需要 Node.js >= 18
+# 1) 构建二进制（Rust stable；产物 rust/target/release/seltranbox[.exe]）
+cd rust
+cargo build --release -p seltranbox-runtime
+# 或：bash ../scripts/start_ai.sh 首次运行会自动构建
 
-# 1) 自写脚本包
-python cli.py new ./myScript --id com.me.spider --name 我的爬虫
+# 2) 自写脚本包
+seltranbox new ./myScript --id com.me.spider --name 我的爬虫
 #    编辑 myScript/main.js …
-python cli.py pack ./myScript -o myScript.sbox
-python cli.py verify myScript.sbox
-python cli.py run myScript.sbox
+seltranbox pack ./myScript -o myScript.sbox
+seltranbox verify myScript.sbox
+seltranbox run myScript.sbox
 
-# 2) 不建包，直接跑一段 JS
-python cli.py exec --code "console.log(net.get('https://example.com').status)"
+# 3) 不建包，直接跑一段 JS
+seltranbox exec --code "console.log(net.get('https://example.com').status)"
 
-# 3) 命令行抓取
-python cli.py net fetch https://example.com -H "Authorization: Bearer x" --out page.html
-python cli.py net crawl https://example.com --depth 2 --max-pages 0 --out rows.jsonl
-python cli.py net capture --port 8899 --mitm --out capture.har
+# 4) 命令行抓取
+seltranbox net fetch https://example.com -H "Authorization: Bearer x" --out page.html
+seltranbox net crawl https://example.com --depth 2 --max-pages 0 --out rows.jsonl
+seltranbox net capture --port 8899 --out capture.har
 
-# 4) 注册成 AI 工具
-python cli.py ai tools              # MCP tools/list
-python cli.py ai schemas            # OpenAI function calling
-python cli.py ai serve              # MCP stdio 服务器
-python cli.py ai serve-http --bind 0.0.0.0:8765
-python cli.py ai call session.info
+# 5) 注册成 AI 工具
+seltranbox ai tools              # MCP tools/list（55 个）
+seltranbox ai schemas            # OpenAI function calling
+seltranbox ai serve              # MCP stdio 服务器
+seltranbox ai serve-http --bind 0.0.0.0:8765
+seltranbox ai call session.info --args '{}'
 ```
+
+`seltranbox/scripts/start_ai.sh [stdio|http [port]|tools|schemas|info|test]` 是上表 AI 侧的
+一键包装：自动找 `rust/target/{release,debug}/seltranbox`，找不到则 `cargo build --release`。
+`start_ai.sh test` 跑 `cargo test -p seltranbox-runtime`。
+
+环境变量 `SELTRANBOX_HOME` 可覆盖工作目录；未设置时在仓库内运行落
+`seltranbox/.seltranbox/`，仓库外运行落当前目录的 `.seltranbox/`。
 
 ---
 
@@ -100,7 +113,6 @@ myScript.sbox
 ```
 
 签名可选：`--key`（HMAC）或 `--privkey`（Ed25519）。不签也能跑、也能分发。
-
 详见 [docs/01_脚本包规范.md](docs/01_脚本包规范.md)。
 
 ---
@@ -141,10 +153,12 @@ files.read('out/a.json'); files.write('out/b.txt', 'x'); files.list('.')
 storage.set('k', 'v'); storage.get('k')
 
 // 任意模块
-const fs = require('fs'); const util = require('./lib/util')
+const util = require('./lib/util')
 ```
 
-PC 侧（Node 引擎）还额外有：`ui.*`、`input.*`、`screen.*`、`app.*`、`device.*`、`threads.*`、`events.*`、`floaty.*`、`engines.*`。
+PC 侧（Rust 宿主）还额外有：`ui.*`、`input.*`、`screen.*`、`app.*`、`device.*`、`threads.*`、
+`events.*`、`floaty.*`、`engines.*` —— 均为与 Android 侧同参的虚拟实现。
+PC 侧 `require` **没有** Node 内置模块（`fs`/`http`/`crypto` 不存在），模块只能来自包内文件。
 
 详见 [docs/02_运行时与全局API.md](docs/02_运行时与全局API.md)。
 
@@ -152,12 +166,14 @@ PC 侧（Node 引擎）还额外有：`ui.*`、`input.*`、`screen.*`、`app.*`�
 
 ## 5. 抓包到底能做到多细
 
-**脚本自身流量（最完整的来源）**：脚本所有 `net.*` 请求都在宿主 OkHttp / requests 层记录，
+**脚本自身流量（最完整的来源）**：脚本所有 `net.*` 请求都在宿主 HTTP 层记录，
 HTTPS 响应在那里本来就是明文，因此 HAR 里是**完整正文**——不需要 MITM。
 
 **外部客户端流量（本地代理）**：
 - HTTP：完整转发，请求/响应头 + 正文全量入 HAR
 - HTTPS：CONNECT 隧道双向转发，记录 host/port/字节数（客户端自己完成 TLS）
+- `capture.start({mitm:true})`：`seltran-js` 版暂未实现 TLS 终止，返回
+  `mitmSupported: false`；`capture.mitm()` 返回显式 `E_MITM_UNSUPPORTED`
 
 HAR 结构完全遵循 1.2 规范，并额外带 `_seltranbox` 段：
 
@@ -181,16 +197,16 @@ HAR 结构完全遵循 1.2 规范，并额外带 `_seltranbox` 段：
 
 ## 6. 注册成 AI 工具
 
-**55 个细粒度工具**，同一份定义导出三处：
+**55 个细粒度工具**，同一份定义导出两种格式：
 
 ```bash
-python cli.py ai tools                        # MCP tools/list
-python cli.py ai schemas                      # OpenAI function calling
-python -c "import aitools; print(aitools.to_android_tools())"   # Android 侧定义
+seltranbox ai tools            # MCP tools/list
+seltranbox ai schemas          # OpenAI function calling
+seltranbox ai call http.request --args '{"url":"https://example.com"}'
 ```
 
 工具分组：脚本执行/包管理（8）、运行实例（5）、HTTP/WS（6）、HTML/爬虫（11）、
-抓包/HAR（10）、Shell（1）、文件系统（8）、调度/元（5）。
+抓包/HAR（10）、Shell/文件/调度/元（15）。
 
 MCP 服务器支持 `initialize / ping / tools/list / tools/call / shutdown`；
 HTTP 服务器支持 `GET /health|/tools|/session`、`POST /invoke|/batch|/rpc`。
@@ -215,28 +231,36 @@ status / apis
 
 ```
 seltranbox/
-├── runtime/                    PC 侧宿主
-│   ├── seltranbox.py           宿主核心：加载/执行/生命周期/审计
-│   ├── openmode.py             零闸门策略（恒全开放）
-│   ├── packer.py               .sbox 打包/解包（签名可选、无体积上限）
-│   ├── netservice.py           完整 HTTP + HAR + 爬虫 + 抓包代理 + MITM/CA
-│   ├── capabilities.py         shell.exec / WebSocket / TLS 终止
-│   ├── netcli.py               宿主网络 RPC（供 Node 引擎同步调用）
-│   ├── apis.py                 Python 侧 API 门面（与 bridge.js 等价）
-│   ├── engines.py              引擎抽象（NodeEngine）
-│   ├── registry.py             运行实例注册表（ps/stop/logs/clean）
-│   ├── scheduler.py            定时调度
-│   ├── signing.py              Ed25519 可选签名
-│   ├── debug_server.py         PC 调试桥
-│   ├── cli.py                  命令行入口
-│   ├── js/prelude.js           全局对象注入（无条件）
-│   ├── js/bridge.js            脚本 → 宿主 门面
-│   ├── aitools/                AI 工具层（spec/dispatch/session/server）
-│   └── tests/                  25 个验收用例
 ├── docs/                       6 篇实现文档
 ├── examples/                   示例脚本包源码
 ├── android/                    v1.3 遗留 Android 骨架（已被 app 侧实现取代）
-└── requirements.txt
+├── scripts/start_ai.sh         AI 工具层启动脚本（调用 Rust 二进制）
+├── mcp-config.example.json     MCP 客户端配置示例
+└── *.sbox                      预打包示例
+
+rust/crates/seltranbox-runtime/src/
+├── main.rs / lib.rs            入口与模块导出（bin: seltranbox）
+├── cli.rs                      15 个顶层命令（new/pack/verify/info/run/exec/keygen/
+│                               ps/stop/logs/clean/net/ai/schedule/serve）
+├── seltranbox.rs               宿主核心：prepare/start/执行/生命周期/审计/钩子
+├── prelude.js                  注入全局对象（与 Android 侧同源）
+├── openmode.rs                 零闸门常量（恒全开放）
+├── packer.rs                   .sbox 打包/解包（签名可选、无体积上限）
+├── signing.rs                  Ed25519 + HMAC 可选签名
+├── netservice.rs               完整 HTTP + HAR + 爬虫 + 抓包代理
+├── capabilities.rs             shell.exec / WebSocket / CA（MITM 暂未实现）
+├── netcli.rs                   网络类能力统一分发（dispatch/handle）
+├── apis.rs                     宿主 API 门面（files/storage/ui/device/…）
+├── registry.rs                 运行实例注册表（ps/stop/logs/clean）
+├── scheduler.rs                定时调度（once/daily/interval）
+├── debug_server.rs             PC 调试桥（手写 HTTP/1.1）
+├── aitools.rs                  ai 子命令 + script.exec 打包
+├── aitools_spec.rs             55 个 AI 工具 schema
+├── aitools_dispatch.rs         工具名 → 执行（永不 panic）
+├── aitools_server.rs           MCP stdio + HTTP 服务器
+└── util.rs                     JSON/哈希/合并等共用工具
+
+rust/crates/seltran-js/         无 GC arena JS 引擎（PC 与 Android 共用）
 ```
 
 ---
@@ -244,26 +268,53 @@ seltranbox/
 ## 8. 验收
 
 ```bash
-cd seltranbox/runtime
-python -m unittest discover -s tests -v
-# Ran 25 tests … OK
+cd rust
+cargo test -p seltranbox-runtime
+# test result: ok. 42 passed; 0 failed …
 ```
 
-覆盖：零闸门语义 / 真实 HTTP 完整响应 / 完整 HAR 不脱敏不截断 / CSS+schema 抽取 /
-队列爬取 + 四种导出 / Shell 完整输出 / 无签名无体积上限打包 / 宿主生命周期 /
-**Node 引擎端到端（自写 .sbox → 打包 → 真跑）** / 本地抓包代理 → HAR / CA 签发。
+覆盖：零闸门语义 / HTTP 与 HAR 完整性 / CSS + schema 抽取 / 队列爬取 + 导出 /
+Shell 完整输出 / 打包解包与签名 / 宿主生命周期 / CLI 全命令 /
+本地抓包代理 → HAR / 55 工具 schema 与 dispatch 全覆盖 / MCP JSON-RPC 与 HTTP 服务器。
+CLI 冒烟另测：hello 示例包、`$sb.exit(code)` 退出码、`hooks.onError/onStop`、请求 HTTPS。
 
 ---
 
 ## 9. 依赖
 
+PC 运行时全部为 Rust crate（版本锁在 `rust/Cargo.toml` / `Cargo.lock`）：
+
 ```
-requests>=2.31        HTTP
-beautifulsoup4>=4.12  HTML 解析
-lxml>=4.9             解析加速（缺失降级 html.parser）
-websocket-client>=1.6 net.ws
-cryptography>=41.0    capture.mitm 的 CA 与叶子证书
+serde / serde_json   JSON 与配置
+reqwest              HTTP 客户端（native-tls + gzip/brotli/deflate）
+tungstenite          WebSocket
+scraper              CSS 选择器 / HTML 解析
+regex                正则抽取
+zip                  .sbox 打包/解包（deflate）
+ed25519-dalek / hmac / sha2  可选签名与摘要
+base64 / hex / chrono / rand_core
+clap                 命令行解析
+seltran-js           自研无 GC JS 引擎（workspace 内 path 依赖）
 ```
 
-Node.js >= 18（PC 侧引擎）。MCP/HTTP 服务器只用 Python 标准库。
-Android 侧只用 Rhino + Jsoup + OkHttp（已在 `app/build.gradle.kts`）。
+不再需要 Python、pip、Node.js。
+Android 侧由 JNI 加载 `app/src/main/jniLibs/arm64-v8a/libseltran_js.so`（`scripts/build-rust-native.sh` 构建）。
+
+---
+
+## 10. 与旧 Python/Node 版的已知差异
+
+Rust 重写逐函数对齐旧行为，但以下点明确不同（都不影响 55 个工具与 CLI 主链路）：
+
+| 项 | 现状 |
+|---|---|
+| MITM HTTPS 解密 | 未实现：`capture.mitm` 返回 `E_MITM_UNSUPPORTED`，`capture.start({mitm:true})` 返回 `mitmSupported:false`；HTTP 代理与 CONNECT 隧道照常工作 |
+| 本地 CA | 改用 Ed25519 重新生成；旧目录里已有 RSA `ca.key` 时返回 `E_CRYPTO`（删掉旧 CA 目录即可重新生成） |
+| `net.ws` | `wss://` + `verifySsl:false` 不支持；非字符串消息按紧凑 JSON 传输 |
+| `crawler.*` | `scraper` 不支持部分 BeautifulSoup 专有伪类；非法选择器/正则返回空而非抛异常 |
+| `shell.exec` | stdout/stderr 统一换行并按 UTF-8 lossy 解码；未传 `stdin` 时用 `Stdio::null()` |
+| HTTP 细节 | 多值响应头合并为单值；跨主机重定向不自动携带 `Authorization`；charset 仅常用子集 |
+| 打包/解包 | 错误码统一为 `E_SIGNING`；解包时 `files` 非数组视为空；读取 manifest 非法 JSON 返回 `E_MANIFEST_SCHEMA` |
+| `apis` 输出 | JSON 字段按键字典序输出（旧 Python dict 保序） |
+| `ai` 结果 | `to_json("mcp")` 出 MCP、其余出 OpenAI；`ai test` 提示改用 `cargo test -p seltranbox-runtime` |
+| 调试桥 | `POST /run` 非 dryRun 在后台线程真实执行脚本包 |

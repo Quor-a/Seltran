@@ -1,5 +1,8 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.theme.frost
+import com.seltran.ui.theme.GlassLevel
+
 import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.background
@@ -35,6 +38,7 @@ import com.seltran.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.ui.graphics.Color
 
 /**
  * 域名与远程连接（v1.9.48 重写）。
@@ -105,16 +109,18 @@ fun DomainSettingsScreen(context: Context, onBack: () -> Unit) {
         SettingsGroupTitle("服务状态")
         Surface(
             shape = RoundedCornerShape(12.dp),
-            color = if (running) TintOk else Card,
-            modifier = Modifier.fillMaxWidth(),
+            color = Color.Transparent,
+            modifier = Modifier.fillMaxWidth()
+                .frost(GlassLevel.Standard, 12.dp, base = TintOk, baseAlpha = if (running) 0.9f else 0f),
         ) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
-                    Modifier.size(40.dp).background(
-                        if (running) TintOk else Paper3, CircleShape,
+                    Modifier.size(40.dp).frost(
+                        GlassLevel.Standard, 999.dp,
+                        base = if (running) TintOk else Paper2, baseAlpha = 0.88f,
                     ),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -566,9 +572,9 @@ private fun DomainActionRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
-                Modifier.size(30.dp).background(
-                    if (destructive) TintErr else Paper3,
-                    RoundedCornerShape(8.dp),
+                Modifier.size(30.dp).frost(
+                    GlassLevel.Standard, 8.dp,
+                    base = if (destructive) TintErr else Paper2, baseAlpha = 0.88f,
                 ),
                 contentAlignment = Alignment.Center,
             ) {
@@ -595,9 +601,10 @@ private fun DomainActionRow(
                 color = if (busy) Ink4 else if (destructive) Err else AccentInk,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier
-                    .background(
-                        if (busy) Paper3 else if (destructive) TintErr else AccentSoft,
-                        RoundedCornerShape(8.dp),
+                    .frost(
+                        GlassLevel.Standard, 8.dp,
+                        base = if (busy) Paper2 else if (destructive) TintErr else AccentSoft,
+                        baseAlpha = 0.88f,
                     )
                     .padding(horizontal = 9.dp, vertical = 4.dp),
             )
@@ -616,7 +623,7 @@ private fun DomainResultBlock(text: String) {
     Column(
         Modifier.fillMaxWidth()
             .padding(start = 14.dp, end = 14.dp, bottom = 12.dp)
-            .background(Paper2, RoundedCornerShape(8.dp))
+            .frost(GlassLevel.Sunken, 8.dp)
             .padding(horizontal = 10.dp, vertical = 8.dp),
     ) {
         text.lineSequence().filter { it.isNotBlank() }.forEach { line ->
@@ -714,7 +721,7 @@ private fun DnsRecordRow(
                 Text(
                     rec.type, fontSize = 10.sp, color = AccentInk, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
-                        .background(AccentSoft, RoundedCornerShape(8.dp))
+                        .frost(GlassLevel.Standard, 8.dp, base = AccentSoft, baseAlpha = 0.9f)
                         .padding(horizontal = 5.dp, vertical = 1.dp),
                 )
                 Spacer(Modifier.width(6.dp))
@@ -727,7 +734,7 @@ private fun DnsRecordRow(
                     Text(
                         "代理", fontSize = 9.sp, color = Ok,
                         modifier = Modifier
-                            .background(TintOk, RoundedCornerShape(4.dp))
+                            .frost(GlassLevel.Sunken, 4.dp, base = TintOk, baseAlpha = 0.85f)
                             .padding(horizontal = 4.dp, vertical = 1.dp),
                     )
                 }
@@ -741,7 +748,7 @@ private fun DnsRecordRow(
         Text(
             "改", fontSize = 12.sp, color = AccentInk,
             modifier = Modifier
-                .background(AccentSoft, RoundedCornerShape(8.dp))
+                .frost(GlassLevel.Standard, 8.dp, base = AccentSoft, baseAlpha = 0.9f)
                 .padding(horizontal = 9.dp, vertical = 4.dp)
                 .then(Modifier.tapSurface(onEdit, scale = 0.92f, layer = 0.06f)),
         )
@@ -749,7 +756,7 @@ private fun DnsRecordRow(
         Text(
             "删", fontSize = 12.sp, color = Err,
             modifier = Modifier
-                .background(TintErr, RoundedCornerShape(8.dp))
+                .frost(GlassLevel.Standard, 8.dp, base = TintErr, baseAlpha = 0.9f)
                 .padding(horizontal = 9.dp, vertical = 4.dp)
                 .then(Modifier.tapSurface(onDelete, scale = 0.92f, layer = 0.06f)),
         )

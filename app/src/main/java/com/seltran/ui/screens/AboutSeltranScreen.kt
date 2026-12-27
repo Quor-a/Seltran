@@ -1,5 +1,8 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.theme.frost
+import com.seltran.ui.theme.GlassLevel
+
 import com.seltran.ui.theme.FrostCard
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -44,6 +47,7 @@ import com.seltran.ui.theme.Ink
 import com.seltran.ui.theme.Ink2
 import com.seltran.ui.theme.Ink3
 import com.seltran.ui.theme.Ink4
+import androidx.compose.ui.graphics.Color
 
 /**
  * 「关于」中心页 —— v1.9.76 重做。
@@ -192,7 +196,7 @@ fun TermsContent() {
 
         // 摘要：三条必须被看见的
         Spacer(Modifier.height(12.dp))
-        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = AccentSoft) {
+        Surface(Modifier.fillMaxWidth().frost(GlassLevel.Standard, 12.dp, base = AccentSoft, baseAlpha = 0.88f), shape = RoundedCornerShape(12.dp), color = Color.Transparent) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)) {
                 Text("三句话版本", fontSize = 11.sp, color = AccentInk, fontWeight = FontWeight.Medium)
                 Spacer(Modifier.height(6.dp))
@@ -320,7 +324,7 @@ fun PrivacyContent() {
         )
 
         Spacer(Modifier.height(12.dp))
-        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = AccentSoft) {
+        Surface(Modifier.fillMaxWidth().frost(GlassLevel.Standard, 12.dp, base = AccentSoft, baseAlpha = 0.88f), shape = RoundedCornerShape(12.dp), color = Color.Transparent) {
             Text(
                 "一句话：我们没有服务器。你的对话只会发给你自己填的那个模型服务商；" +
                     "其余数据都在这台设备上，卸载即消失。",

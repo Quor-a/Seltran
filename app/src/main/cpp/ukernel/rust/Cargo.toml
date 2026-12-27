@@ -1,0 +1,17 @@
+[package]
+name = "ukernel-rust-poc"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# 阶段 0 PoC: 只产出 C 可链接的静态库, 不替换任何业务代码。
+# staticlib -> libukernel_rust_poc.a 给现有 C 主程序链接;
+# lib       -> 同一份源码可被 cargo test 与后续 Rust 模块直接复用。
+[lib]
+name = "ukernel_rust_poc"
+path = "src/lib.rs"
+crate-type = ["staticlib", "lib"]
+
+[profile.release]
+opt-level = 2
+panic = "unwind"          # 边界由 catch_unwind 兜住, 不改成 abort

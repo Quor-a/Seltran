@@ -1,5 +1,10 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.theme.GlassDivider
+import com.seltran.ui.components.GlassIconButton
+import com.seltran.ui.components.GlassTextButton
+import com.seltran.ui.components.GlassTextField
+
 import com.seltran.ui.theme.FrostCard
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -58,6 +63,8 @@ import com.seltran.ui.theme.OnAccent
 import com.seltran.ui.theme.Paper
 import com.seltran.ui.theme.Paper3
 import com.seltran.ui.theme.frost
+import com.seltran.ui.theme.liquidWallpaper
+import androidx.compose.ui.graphics.Color
 
 /**
  * 子 Agent 对话框（2026-12-07）—— **主对话的全部能力**。
@@ -106,7 +113,7 @@ fun SubAgentSheet(
             onDismissRequest = { editingMsg = null },
             title = { Text("编辑消息", fontWeight = FontWeight.SemiBold) },
             text = {
-                OutlinedTextField(
+                GlassTextField(
                     value = editText, onValueChange = { editText = it },
                     modifier = Modifier.fillMaxWidth().height(160.dp),
                     colors = OutlinedTextFieldDefaults.colors(
@@ -115,14 +122,14 @@ fun SubAgentSheet(
                 )
             },
             confirmButton = {
-                androidx.compose.material3.TextButton(onClick = {
+                GlassTextButton(onClick = {
                     val t = editText.trim()
                     editingMsg = null
                     if (t.isNotBlank()) SubAgentManager.editAndResend(ctx, taskId, em, t, vm.config)
                 }) { Text("保存并重发", color = AccentInk) }
             },
             dismissButton = {
-                androidx.compose.material3.TextButton(onClick = { editingMsg = null }) { Text("取消", color = Ink3) }
+                GlassTextButton(onClick = { editingMsg = null }) { Text("取消", color = Ink3) }
             },
         )
     }
@@ -131,14 +138,14 @@ fun SubAgentSheet(
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Surface(Modifier.fillMaxSize(), color = Paper) {
+        Surface(Modifier.fillMaxSize().liquidWallpaper(), color = Color.Transparent) {
             Column(Modifier.fillMaxSize().navigationBarsPadding()) {
                 // ── 顶栏：返回 + 标题/状态 + 运行指示 ──
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
                 ) {
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                    GlassIconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
                         Icon(TI.ChevronLeft, "返回", tint = Ink, modifier = Modifier.size(20.dp))
                     }
                     Column(Modifier.weight(1f).padding(start = 2.dp)) {
@@ -163,13 +170,13 @@ fun SubAgentSheet(
                                 .background(com.seltran.ui.theme.TintErr),
                             contentAlignment = Alignment.Center,
                         ) {
-                            IconButton(onClick = { SubAgentManager.stop(taskId) }, modifier = Modifier.size(34.dp)) {
+                            GlassIconButton(onClick = { SubAgentManager.stop(taskId) }, modifier = Modifier.size(34.dp)) {
                                 Icon(TI.Stop, "停止", tint = com.seltran.ui.theme.Err, modifier = Modifier.size(16.dp))
                             }
                         }
                     }
                 }
-                androidx.compose.material3.HorizontalDivider(color = Line)
+                GlassDivider(color = Line)
 
                 // ── 任务目标（首轮固定可见，随时知道这个子 Agent 在干什么）──
                 if (task != null && task.goal.isNotBlank()) {
@@ -223,7 +230,7 @@ fun SubAgentSheet(
                 }
 
                 // ── 输入栏（交付后可继续：完整对话能力的另一半）──
-                androidx.compose.material3.HorizontalDivider(color = Line)
+                GlassDivider(color = Line)
                 Row(
                     verticalAlignment = Alignment.Bottom,
                     modifier = Modifier.fillMaxWidth().imePadding()
@@ -236,7 +243,7 @@ fun SubAgentSheet(
                         text = ""
                         SubAgentManager.sendUser(ctx, taskId, t, vm.config)
                     }
-                    OutlinedTextField(
+                    GlassTextField(
                         value = text,
                         onValueChange = { text = it },
                         modifier = Modifier.weight(1f),
@@ -269,7 +276,7 @@ fun SubAgentSheet(
                             .frost(GlassLevel.Standard, 20.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        IconButton(
+                        GlassIconButton(
                             onClick = {
                                 if (running) SubAgentManager.stop(taskId) else doSend()
                             },

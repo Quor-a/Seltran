@@ -40,6 +40,30 @@ static int is_meta(char c) {
 }
 static int is_blank(char c) { return c == ' ' || c == '\t' || c == '\r'; }
 
+/* ── UTF-8 辅助：按字符计数/定位（${#s} / ${s:off:len} 用）──
+ * Android 与终端环境都是 UTF-8；旧实现按字节算，`${#s}` 把「橘猫」算成 6、
+ * `${s:1:1}` 从汉字中间切开成乱码。 */
+static int u8_seq(unsigned char c) {
+    if (c < 0x80) return 1;
+    if ((c & 0xE0) == 0xC0) return 2;
+    if ((c & 0xF0) == 0xE0) return 3;
+    if ((c & 0xF8) == 0xF0) return 4;
+    return 1;
+}
+static int u8_count(const char *s) {
+    int n = 0;
+    if (!s) return 0;
+    while (*s) { s += u8_seq((unsigned char)*s); n++; }
+    return n;
+}
+/* 字符下标 idx（>=0）对应的字节偏移；越过末尾返回 strlen(s) */
+static size_t u8_off(const char *s, long idx) {
+    const char *p = s;
+    if (idx <= 0) return 0;
+    while (*p && idx > 0) { p += u8_seq((unsigned char)*p); idx--; }
+    return (size_t)(p - s);
+}
+
 void lex_init(Lexer *l, const char *src) {
     l->p = src; l->line = 1; l->has_look = 0;
     memset(&l->look, 0, sizeof(l->look));
@@ -85,6 +109,86 @@ static void scan_backtick(Buf *b, const char **pp, int *line, char m) {
     if (*p == '`') { badd(b, '`', m); p++; }
     *pp = p;
 }
+/* 把一个 Unicode 码点按 UTF-8 编码追加进 Buf（$'\uXXXX' / $'\UXXXXXXXX' 用）。 */
+static void badd_utf8(Buf *b, unsigned long cp, char m) {
+    if (cp < 0x80) badd(b, (char)cp, m);
+    else if (cp < 0x800) {
+        badd(b, (char)(0xC0 | (cp >> 6)), m);
+        badd(b, (char)(0x80 | (cp & 0x3F)), m);
+    } else if (cp < 0x10000) {
+        badd(b, (char)(0xE0 | (cp >> 12)), m);
+        badd(b, (char)(0x80 | ((cp >> 6) & 0x3F)), m);
+        badd(b, (char)(0x80 | (cp & 0x3F)), m);
+    } else if (cp <= 0x10FFFF) {
+        badd(b, (char)(0xF0 | (cp >> 18)), m);
+        badd(b, (char)(0x80 | ((cp >> 12) & 0x3F)), m);
+        badd(b, (char)(0x80 | ((cp >> 6) & 0x3F)), m);
+        badd(b, (char)(0x80 | (cp & 0x3F)), m);
+    }
+}
+/* 解析 $'...' 里反斜杠后的转义序列（*pp 指向反斜杠之后）；结果按 's' 字面追加。
+ * 2026-12-26 补：旧词法把 $'...' 当「$ + 单引号串」，\t \n \x41 \101 全是字面，
+ * 前面还多出一个孤立的 $，整条 ANSI-C 引用不可用。 */
+static void ansi_c_escape(Buf *b, const char **pp, char m) {
+    const char *p = *pp;
+    char c = *p;
+    if (!c) return;
+    p++;
+    switch (c) {
+    case 'a': badd(b, '\a', m); break;
+    case 'b': badd(b, '\b', m); break;
+    case 'e': case 'E': badd(b, 27, m); break;
+    case 'f': badd(b, '\f', m); break;
+    case 'n': badd(b, '\n', m); break;
+    case 'r': badd(b, '\r', m); break;
+    case 't': badd(b, '\t', m); break;
+    case 'v': badd(b, '\v', m); break;
+    case '\\': case '\'': case '"': case '?': badd(b, c, m); break;
+    case 'x': {
+        int v = 0, k = 0;
+        while (k < 2 && isxdigit((unsigned char)*p)) {
+            char h = *p;
+            int d = isdigit((unsigned char)h) ? h - '0'
+                  : (tolower((unsigned char)h) - 'a' + 10);
+            v = v * 16 + d; p++; k++;
+        }
+        if (k) badd(b, (char)v, m); else { badd(b, '\\', m); badd(b, 'x', m); }
+        break;
+    }
+    case 'u': case 'U': {
+        int maxd = (c == 'u') ? 4 : 8;
+        unsigned long v = 0; int k = 0;
+        while (k < maxd && isxdigit((unsigned char)*p)) {
+            char h = *p;
+            int d = isdigit((unsigned char)h) ? h - '0'
+                  : (tolower((unsigned char)h) - 'a' + 10);
+            v = v * 16 + (unsigned long)d; p++; k++;
+        }
+        if (k) badd_utf8(b, v, m);
+        else { badd(b, '\\', m); badd(b, c, m); }
+        break;
+    }
+    case 'c': {
+        if (*p) {
+            char k = *p++;
+            if (k == '\\' && *p == '\\') p++;
+            badd(b, (char)(toupper((unsigned char)k) & 0x1F), m);
+        } else { badd(b, '\\', m); badd(b, 'c', m); }
+        break;
+    }
+    default:
+        if (c >= '0' && c <= '7') {          /* \nnn 八进制（1~3 位） */
+            int v = c - '0', k = 1;
+            while (k < 3 && *p >= '0' && *p <= '7') { v = v * 8 + (*p - '0'); p++; k++; }
+            badd(b, (char)(v & 0xFF), m);
+        } else {
+            /* 未知转义：bash 原样保留反斜杠与字符 */
+            badd(b, '\\', m); badd(b, c, m);
+        }
+        break;
+    }
+    *pp = p;
+}
 static Word scan_word(const char **pp, int *line) {
     Buf b; binit(&b);
     const char *p = *pp;
@@ -104,6 +208,19 @@ static Word scan_word(const char **pp, int *line) {
             if (*p == '\'') p++;
             continue;
         }
+        /* ★ $'...' ANSI-C 引用：转义当场解码，整体按单引号字面（不展开/不拆分/不 glob）。 */
+        if (c == '$' && p[1] == '\'') {
+            p += 2;
+            while (*p && *p != '\'') {
+                if (*p == '\\' && p[1]) { p++; ansi_c_escape(&b, &p, 's'); continue; }
+                if (*p == '\n') (*line)++;
+                badd(&b, *p++, 's');
+            }
+            if (*p == '\'') p++;
+            continue;
+        }
+        /* $"..." 本地化引用：等价于普通双引号（项目不做 gettext） */
+        if (c == '$' && p[1] == '"') { p++; continue; }
         if (c == '"') {
             p++;
             while (*p && *p != '"') {
@@ -220,6 +337,34 @@ Token lex_next(Lexer *l) {
             return t;
         }
     }
+    /* ★ 带 fd 前缀的重定向：`3>file` / `3<&-` / `12>>log`。
+     * 旧词法只认写死的 2> / 2>> / 2>&，fd≥3 被切成「数字词 + 重定向」，
+     * 于是 `exec 3>f` 变成 exec 的实参 "3"（报 No such file），FD 重定向整体不可用。
+     * 判定与 bash 一致：纯数字必须**紧贴** < 或 > 才算 fd 前缀。 */
+    if (isdigit((unsigned char)*p)) {
+        const char *q = p;
+        while (isdigit((unsigned char)*q)) q++;
+        if (*q == '<' || *q == '>') {
+            static const char *const rops[] = {
+                "<<<", "<<-", "<<", ">>", ">&", "<&", "<", ">", NULL
+            };
+            for (int i = 0; rops[i]; i++) {
+                size_t rn = strlen(rops[i]);
+                if (!strncmp(q, rops[i], rn)) {
+                    size_t dn = (size_t)(q - p);
+                    if (dn + rn < sizeof(t.op)) {
+                        memcpy(t.op, p, dn);
+                        memcpy(t.op + dn, rops[i], rn);
+                        t.op[dn + rn] = 0;
+                        t.kind = T_OP;
+                        p = q + rn;
+                        l->p = p;
+                        return t;
+                    }
+                }
+            }
+        }
+    }
     /* `{` `}` 只有独立成词时才是操作符；这里按 metachar 处理足够。
      * 例外：`<(` / `>(` 是进程替换的开头，必须当成词的起始、
      * 交给 scan_word 整段吞掉，否则会被切成「重定向 + 括号」。 */
@@ -305,7 +450,7 @@ const char *ctx_var_get(Ctx *c, const char *n) { return var_get(c, n); }
 void ctx_var_set(Ctx *c, const char *n, const char *v, int e) { var_set(c, n, v, e); }
 
 /* ── 算术展开 ── */
-typedef struct { const char *p; Ctx *c; int ok; } Ar;
+typedef struct { const char *p; Ctx *c; int ok; int err; } Ar;   /* err: 0 普通 / 2 除以零 */
 static long ar_expr(Ar *a);
 static long ar_assign(Ar *a);
 static void ar_skip(Ar *a) { while (*a->p == ' ' || *a->p == '\t') a->p++; }
@@ -392,6 +537,37 @@ static long ar_primary(Ar *a) {
     if (*a->p == '~') { a->p++; return ~ar_primary(a); }
     if (*a->p == '+') { a->p++; return ar_primary(a); }
     if (isdigit((unsigned char)*a->p)) {
+        /* ★ base#数字 进制常量（$((16#FF))=255、$((2#1010))=10、$((36#z))=35、
+         * $((64#@))=62）。旧实现直接 strtol(base 0)，把 "16#FF" 读成 16 ——
+         * 十六进制/二进制字面量全部静默算错。
+         * 位值规则同 bash：base<=36 时 a-z/A-Z 都表示 10..35；base>36 时
+         * 小写 a-z=10..35、大写 A-Z=36..61、@=62、_=63（故 `16#F_F` 非法）。 */
+        const char *q = a->p;
+        while (isdigit((unsigned char)*q)) q++;
+        if (*q == '#') {
+            int base = 0;
+            for (const char *r = a->p; r < q; r++) base = base * 10 + (*r - '0');
+            q++;
+            if (base < 2 || base > 64) { a->ok = 0; a->p = q; return 0; }
+            unsigned long v = 0; int any = 0;
+            while (*q) {
+                int d;
+                unsigned char uc = (unsigned char)*q;
+                if (uc >= '0' && uc <= '9') d = uc - '0';
+                else if (uc >= 'a' && uc <= 'z') d = 10 + (uc - 'a');
+                else if (uc >= 'A' && uc <= 'Z')
+                    d = (base <= 36) ? 10 + (uc - 'A') : 36 + (uc - 'A');
+                else if (base > 36 && uc == '@') d = 62;
+                else if (base > 36 && uc == '_') d = 63;
+                else break;
+                if (d >= base) break;
+                v = v * (unsigned long)base + (unsigned long)d;
+                any = 1; q++;
+            }
+            if (!any) { a->ok = 0; a->p = q; return 0; }
+            a->p = q;
+            return (long)v;
+        }
         char *e; long v = strtol(a->p, &e, 0); a->p = e; return v;
     }
     if (*a->p == '$') {
@@ -507,8 +683,8 @@ static long ar_mul(Ar *a) {
             v = r;
         }
         else if (ar_eat(a, "*")) v *= ar_primary(a);
-        else if (ar_eat(a, "/")) { long d = ar_primary(a); if (!d) { a->ok = 0; return 0; } v /= d; }
-        else if (ar_eat(a, "%")) { long d = ar_primary(a); if (!d) { a->ok = 0; return 0; } v %= d; }
+        else if (ar_eat(a, "/")) { long d = ar_primary(a); if (!d) { a->ok = 0; a->err = 2; return 0; } v /= d; }
+        else if (ar_eat(a, "%")) { long d = ar_primary(a); if (!d) { a->ok = 0; a->err = 2; return 0; } v %= d; }
         else return v;
     }
 }
@@ -559,8 +735,8 @@ static long ar_assign(Ar *a) {
             case '+': nv = cur + rhs; break;
             case '-': nv = cur - rhs; break;
             case '*': nv = cur * rhs; break;
-            case '/': if (!rhs) { a->ok = 0; return 0; } nv = cur / rhs; break;
-            case '%': if (!rhs) { a->ok = 0; return 0; } nv = cur % rhs; break;
+            case '/': if (!rhs) { a->ok = 0; a->err = 2; return 0; } nv = cur / rhs; break;
+            case '%': if (!rhs) { a->ok = 0; a->err = 2; return 0; } nv = cur % rhs; break;
             case '&': nv = cur & rhs; break;
             case '|': nv = cur | rhs; break;
             case '^': nv = cur ^ rhs; break;
@@ -585,15 +761,83 @@ static long ar_comma(Ar *a) {
     return v;
 }
 long eval_arith(Ctx *c, const char *s, int *ok) {
-    Ar a = { s, c, 1 };
+    Ar a = { s, c, 1, 0 };
     long v = ar_comma(&a);
     ar_skip(&a);
     if (*a.p) a.ok = 0;          /* 尾巴有残渣 = 语法错 */
     if (ok) *ok = a.ok;
+    if (c) c->arith_err = a.ok ? 0 : (a.err ? a.err : 1);
     return v;
 }
 
-/* ── 展开核心 ── */
+/* ── `${name<op><word>}` 的四种算子：- 默认值 / = 空时赋值 / + 备选值 / ? 报错 ──
+ * colon=1 表示 `${name:<op><word>}`（空串也算「未设」）；colon=0 是 `${name<op><word>}`
+ * （只有未定义才触发；已定义但为空是「已设」）。2026-12-26 补：旧实现只认带冒号的形式，
+ * `${x-default}` / `${m[k]-none}` 会把 `-default}` 原样当文本吐出来。
+ * 调用时 *pp 指向 <word> 起点，结束时 pp 与 endp 都推到 '}' 之后；返回新的 out（旧 out 已释放）。 */
+static char *param_default_op(Ctx *c, const char *name, char *out, int is_set,
+                              char op, int colon, const char **pp, const char **endp) {
+    const char *q = *pp;
+    const char *s0 = q;
+    int depth = 0;
+    while (*q) {
+        if (q[0] == '$' && q[1] == '{') { depth++; q += 2; continue; }
+        if (*q == '}') {
+            if (depth == 0) break;
+            depth--; q++; continue;
+        }
+        q++;
+    }
+    char *alt = xmalloc((size_t)(q - s0) + 1);
+    memcpy(alt, s0, (size_t)(q - s0));
+    alt[q - s0] = 0;
+    if (*q == '}') q++;
+    *pp = q;
+    if (endp) *endp = q;
+
+    int unset = !is_set;
+    int empty = !out[0];
+    int trig = colon ? (unset || empty) : unset;
+    if (op == '-') {
+        if (trig) {
+            free(out);
+            char *r = expand_text_nosplit(c, alt);
+            free(alt);
+            return r;
+        }
+        free(alt);
+        return out;
+    }
+    if (op == '=') {
+        if (trig) {
+            char *r = expand_text_nosplit(c, alt);
+            if (name && name[0]) var_set(c, name, r, -1);
+            free(alt); free(out);
+            return r;
+        }
+        free(alt);
+        return out;
+    }
+    if (op == '+') {
+        if (trig) { free(alt); free(out); return xstrdup(""); }
+        char *r = expand_text_nosplit(c, alt);
+        free(alt); free(out);
+        return r;
+    }
+    /* op == '?'：未设时报错并请求退出 */
+    if (trig) {
+        char *msg = alt[0] ? expand_text_nosplit(c, alt) : NULL;
+        fprintf(stderr, "anbash: %s: %s\n", name[0] ? name : "(parameter)",
+                (msg && msg[0]) ? msg : "parameter null or not set");
+        free(msg); free(alt); free(out);
+        c->exit_requested = 1;
+        c->nounset_hit = 1;
+        return xstrdup("");
+    }
+    free(alt);
+    return out;
+}
+
 static char *param_expand(Ctx *c, const char *src, const char **end) {
     const char *p = src; /* 指向 $ 之后 */
     char *out = NULL;
@@ -615,6 +859,18 @@ static char *param_expand(Ctx *c, const char *src, const char **end) {
             memcpy(expr, p + 2, (size_t)(q - (p + 2) - 2));
             expr[q - (p + 2) - 2] = 0;
             int ok = 1; long v = eval_arith(c, expr, &ok);
+            if (!ok) {
+                /* bash：算术展开出错（除以零等）报错并中止当前脚本、退出码 1。
+                 * 旧实现只看 v 不看 ok —— `echo $((1/0))` 打印 0 且 rc=0，
+                 * 静默算错（最危险的一类）。 */
+                fprintf(stderr, "anbash: %s: %s\n", expr,
+                        c->arith_err == 2 ? "除以零" : "算术表达式错误");
+                free(expr);
+                *end = q;
+                c->exit_requested = 1;
+                c->nounset_hit = 1;     /* 复用 unbound 的出口让 run_source 返回 1 */
+                return xstrdup("");
+            }
             free(expr);
             *end = q;
             return xasprintf("%ld", v);
@@ -690,6 +946,7 @@ static char *param_expand(Ctx *c, const char *src, const char **end) {
     int braced = (*p == '{');
     if (braced) p++;
     int indirect = 0;                       /* ${!name} 间接展开 */
+    int p_set = 1;                          /* 参数是否已定义（无冒号算子 -/+/=/?: 判据） */
     if (*p == '!' && braced) {  /* ${!arr[@]} / ${!m[@]}：列出下标/键，\x01 分隔 */
         const char *save = p + 1;
         p++;
@@ -725,6 +982,8 @@ static char *param_expand(Ctx *c, const char *src, const char **end) {
         name[n] = 0;
         if (*p == '}') p++;
         *end = p;
+        if (!name[0])   /* ${#} = $#（位置参数个数）；空名不能落到 var_get("") 得 0 */
+            return xasprintf("%d", c->argc0 > 0 ? c->argc0 - 1 : 0);
         /* ${#arr[@]} / ${#arr[*]} = 元素个数；这两个形态写错会静默给 0，
          * 因为 var_get("arr[@]") 当然找不到 —— 必须先按数组识别。 */
         char *br = strstr(name, "[@]");
@@ -741,7 +1000,7 @@ static char *param_expand(Ctx *c, const char *src, const char **end) {
             return xasprintf("%d", cnt);
         }
         const char *v = var_get(c, name);
-        return xasprintf("%zu", v ? strlen(v) : 0);
+        return xasprintf("%d", u8_count(v));   /* 按字符数（不是字节数） */
     }
     if (isdigit((unsigned char)*p) || strchr("#?@*!$-0", *p)) {
         name[n++] = *p++;
@@ -757,10 +1016,68 @@ static char *param_expand(Ctx *c, const char *src, const char **end) {
     else if (!strcmp(name, "#")) v = xasprintf("%d", c->argc0 > 0 ? c->argc0 - 1 : 0), out = (char *)v;
     else if (!strcmp(name, "0")) v = c->argv0 && c->argv0[0] ? c->argv0[0] : ANBASH_NAME, out = xstrdup(v);
     else if (!strcmp(name, "*") || !strcmp(name, "@")) {
+        int at = !strcmp(name, "@");
+        /* ${@:off[:len]} / ${*:off[:len]} 位置参数切片：按**参数**切（下标 0=$0），
+         * 不再落到通用字符串子串分支按字节切（旧实现 ${@:1:2} 输出 "0 "）。 */
+        if (braced && *p == ':') {
+            p++;
+            const char *s0 = p, *mid = NULL;
+            int dep = 0;
+            while (*p && *p != '}') {
+                if (*p == '(') dep++;
+                else if (*p == ')' && dep) dep--;
+                else if (*p == ':' && dep == 0 && !mid) mid = p;
+                p++;
+            }
+            size_t olen = (size_t)((mid ? mid : p) - s0);
+            char *os = xmalloc(olen + 1);
+            memcpy(os, s0, olen); os[olen] = 0;
+            int ok1 = 1, ok2 = 1, has_len = 0;
+            long off = eval_arith(c, os, &ok1);
+            free(os);
+            long ln = 0;
+            if (mid) {
+                const char *ls = mid + 1;
+                size_t ll2 = (size_t)(p - ls);
+                char *lss = xmalloc(ll2 + 1);
+                memcpy(lss, ls, ll2); lss[ll2] = 0;
+                ln = eval_arith(c, lss, &ok2);
+                free(lss);
+                has_len = 1;
+            }
+            if (*p == '}') p++;
+            *end = p;
+            long i0 = 0, i1 = 0;
+            int ne = c->argc0;
+            if (ok1 && (!has_len || ok2)) {
+                if (off < 0) off += ne;
+                long endp = !has_len ? ne : (ln < 0 ? ne + ln : off + ln);
+                if (endp > ne) endp = ne;
+                if (endp < 0) endp = 0;
+                i0 = off < 0 ? 0 : off;
+                i1 = endp;
+                if (i0 > ne) i0 = ne;
+                if (i1 < i0) i1 = i0;
+            }
+            const char *ifs_v = ctx_var_get(c, "IFS");
+            char join_c = (ifs_v && *ifs_v) ? ifs_v[0] : ' ';
+            int join_none = (ifs_v && !*ifs_v);
+            Buf b; binit(&b);
+            int first = 1;
+            for (long i = i0; i < i1; i++) {
+                if (!first) {
+                    if (at) badd(&b, '\x01', 0);
+                    else if (!join_none) badd(&b, join_c, 0);
+                }
+                first = 0;
+                if (i >= 0 && i < c->argc0 && c->argv0[i]) badds(&b, c->argv0[i], 0);
+            }
+            free(out);
+            return b.s;
+        }
         /* `$*` 用空格拼成一个字段；`$@` 每个位置参数是一个字段 —— 用
          * \x01 作内部边界标记，expand_word/finish_fields 认识它。 */
         Buf b; binit(&b);
-        int at = !strcmp(name, "@");
         for (int i = 1; i < c->argc0; i++) {
             if (i > 1) badd(&b, at ? '\x01' : ' ', 0);
             badds(&b, c->argv0[i], 0);
@@ -772,16 +1089,17 @@ static char *param_expand(Ctx *c, const char *src, const char **end) {
         out = xstrdup(v);
     } else if (braced && *p == '[') {
         /* ${arr[0]} / ${arr[@]} / ${arr[*]} / ${m[key]}（关联）。
+         * 下标先展开：关联键允许 $k/${k}；索引按算术求值（$i / i+1）。
          * [@] 元素间插 \x01 供 finish_fields 切片，[*] 拼成空格串；
          * 索引数组的稀疏空洞跳过（bash 的 `${a[@]}` 只列已赋值下标）。 */
         const char *q = p + 1;
-        char key[128]; int kn = 0;
-        while (*q && *q != ']' && kn < 120) key[kn++] = *q++;
-        key[kn] = 0;
+        char rawkey[256]; int kn = 0;
+        while (*q && *q != ']' && kn < 250) rawkey[kn++] = *q++;
+        rawkey[kn] = 0;
         if (*q == ']') {
             p = q + 1;
-            int all = !strcmp(key, "@") || !strcmp(key, "*");
-            int at = !strcmp(key, "@");
+            int all = !strcmp(rawkey, "@") || !strcmp(rawkey, "*");
+            int at = !strcmp(rawkey, "@");
             Scope *src = NULL;
             for (int i = c->fun_depth; i >= 0; i--)
                 if (scope_arr_exists(&c->scopes[i], name)) { src = &c->scopes[i]; break; }
@@ -789,30 +1107,105 @@ static char *param_expand(Ctx *c, const char *src, const char **end) {
             if (all) {
                 int alen = 0;
                 char **av = src ? scope_arr_get(src, name, &alen) : NULL;
-                int first = 1;
-                for (int i = 0; av && i < alen; i++) {
-                    if (!av[i]) continue;                       /* 稀疏空洞 */
-                    if (!first) badd(&b, at ? '\x01' : ' ', 0);
-                    first = 0;
-                    badds(&b, av[i], 0);
+                /* ★ ${a[@]:off[:len]} 数组切片：按**元素**切，不是按字符串字节切。
+                 * 旧实现把 [@] 已拼成的串（含 \x01 分隔）丢给通用字符串子串分支，
+                 * `${a[@]:1:2}` 于是切出 "er" 而不是 "one two"。 */
+                int has_slice = 0, has_alen = 0;
+                long aoff = 0, alen2 = 0;
+                if (*p == ':') {
+                    has_slice = 1;
+                    p++;
+                    const char *s0 = p, *mid = NULL;
+                    int dep = 0;
+                    while (*p && *p != '}') {
+                        if (*p == '(') dep++;
+                        else if (*p == ')' && dep) dep--;
+                        else if (*p == ':' && dep == 0 && !mid) mid = p;
+                        p++;
+                    }
+                    size_t olen = (size_t)((mid ? mid : p) - s0);
+                    char *os = xmalloc(olen + 1);
+                    memcpy(os, s0, olen); os[olen] = 0;
+                    int ok1 = 1, ok2 = 1;
+                    aoff = eval_arith(c, os, &ok1);
+                    free(os);
+                    if (mid) {
+                        const char *ls = mid + 1;
+                        size_t ll2 = (size_t)(p - ls);
+                        char *lss = xmalloc(ll2 + 1);
+                        memcpy(lss, ls, ll2); lss[ll2] = 0;
+                        alen2 = eval_arith(c, lss, &ok2);
+                        free(lss);
+                        has_alen = 1;
+                    }
+                    if (!ok1 || (has_alen && !ok2)) { aoff = 0; has_alen = 0; }
                 }
+                const char **elems = xmalloc(sizeof(const char *) * (size_t)(alen + 1));
+                int ne = 0;
+                for (int i = 0; av && i < alen; i++)
+                    if (av[i]) elems[ne++] = av[i];           /* 稀疏空洞跳过 */
+                long i0 = 0, i1 = ne;
+                if (has_slice) {
+                    if (aoff < 0) aoff += ne;
+                    long endp = !has_alen ? ne : (alen2 < 0 ? ne + alen2 : aoff + alen2);
+                    if (endp > ne) endp = ne;
+                    if (endp < 0) endp = 0;
+                    i0 = aoff < 0 ? 0 : aoff;
+                    i1 = endp;
+                    if (i0 > ne) i0 = ne;
+                    if (i1 < i0) i1 = i0;
+                }
+                const char *ifs_v = ctx_var_get(c, "IFS");
+                char join_c = (ifs_v && *ifs_v) ? ifs_v[0] : ' ';
+                int join_none = (ifs_v && !*ifs_v);      /* IFS= 时 ${a[*]} 直接拼接 */
+                int first = 1;
+                for (long i = i0; i < i1; i++) {
+                    if (!first) {
+                        if (at) badd(&b, '\x01', 0);
+                        else if (!join_none) badd(&b, join_c, 0);
+                    }
+                    first = 0;
+                    badds(&b, elems[i], 0);
+                }
+                free(elems);
+                p_set = 1;
             } else {
-                const char *e = src ? scope_map_get(src, name, key) : NULL;
+                /* 下标展开：${m[$k]} / ${m[${k}]} / ${a[$i]} / ${a[i+1]} */
+                char *kx = expand_text_nosplit(c, rawkey);
+                size_t kl = strlen(kx);
+                if (kl >= 2 && ((kx[0] == '"' && kx[kl - 1] == '"')
+                                || (kx[0] == '\'' && kx[kl - 1] == '\''))) {
+                    memmove(kx, kx + 1, kl - 2);
+                    kx[kl - 2] = 0;
+                }
+                const char *e = NULL;
+                if (src && !scope_arr_is_assoc(src, name)) {
+                    int ok = 0;
+                    long idx = eval_arith(c, kx, &ok);
+                    if (!ok) { char *ep = NULL; idx = strtol(kx, &ep, 10); }
+                    if (idx >= 0) e = scope_arr_get_at(src, name, (int)idx);
+                } else if (src) {
+                    e = scope_map_get(src, name, kx);
+                }
                 if (e) badds(&b, e, 0);
+                p_set = (e != NULL);
+                free(kx);
             }
             out = b.s; free(b.m);
             v = out;
         } else {
             v = "";
             out = xstrdup("");
+            p_set = 0;
         }
     } else {
         v = var_get(c, name);
+        p_set = (v != NULL);
         /* ★ 第 15 轮 set -u：未定义（且是合法变量名）时真报错并请求退出。
          * name 为空 / 特殊参数不走这里，避免 ${#} ${?} 之类被误判；
          * ${VAR:-w} ${VAR#pat} 等带后续操作符的形式按 bash 语义豁免。 */
         /* ★ strchr(s, '\0') 返回指向末尾 '\0' 的指针而非 NULL，必须先判 *p */
-        int has_op = braced && *p && strchr(":#%/^,@", *p) != NULL;
+        int has_op = braced && *p && strchr(":#%/^,@-+=?", *p) != NULL;
         if (c->opt_nounset && !v && name[0] && !has_op) {
             fprintf(stderr, "anbash: %s: unbound variable\n", name);
             c->exit_requested = 1;
@@ -965,37 +1358,18 @@ static char *param_expand(Ctx *c, const char *src, const char **end) {
      * 当成 :- 的默认值（永远不用），子串展开整体缺失，原样返回整串。
      * bash 语义：`:-` 空时用 word；`:=` 空时赋值；`:+` 非空时用 word；
      * `:?` 空/未设时报错；`:` 后跟数字/负号/表达式才是子串。 */
+    if (braced && *p == ':' && (p[1] == '-' || p[1] == '=' || p[1] == '+' || p[1] == '?')) {
+        char op = p[1];
+        p += 2;
+        return param_default_op(c, name, out, p_set, op, 1, &p, end);
+    }
+    if (braced && (*p == '-' || *p == '=' || *p == '+' || *p == '?')) {
+        char op = *p;
+        p += 1;
+        return param_default_op(c, name, out, p_set, op, 0, &p, end);
+    }
     if (braced && (*p == ':' || *p == '}')) {
         if (*p == ':') {
-            char op = p[1];
-            if (op == '-' || op == '=' || op == '+' || op == '?') {
-                int assign = (op == '='), use_alt = (op == '+' ? 2 : 1), err = (op == '?');
-                p += 2;
-                const char *s = p;
-                while (*p && *p != '}') p++;
-                char *alt = xmalloc((size_t)(p - s) + 1);
-                memcpy(alt, s, (size_t)(p - s)); alt[p - s] = 0;
-                if (*p == '}') p++;
-                *end = p;
-                if (err && !out[0]) {
-                    fprintf(stderr, "anbash: %s: %s\n",
-                            name[0] ? name : "(parameter)", alt[0] ? alt : "parameter null or not set");
-                    c->exit_requested = 1;
-                    c->nounset_hit = 1;
-                    free(alt); free(out);
-                    return xstrdup("");
-                }
-                if (use_alt == 2) {                 /* ${x:+word}：非空才用 word */
-                    if (out[0]) { free(out); return alt; }
-                    free(alt); return out;
-                }
-                if (use_alt && (!out[0])) {
-                    if (assign && name[0]) var_set(c, name, alt, -1);
-                    free(out); return alt;
-                }
-                free(alt);
-                return out;
-            }
             /* 子串 ${VAR:offset[:len]}：offset/len 都按算术表达式求值。
              * 负 offset 从尾部数；越界返回空（bash 实测 ${s: -100} → 空）；
              * 负 len 表示「到倒数 |len| 处为止」。 */
@@ -1024,7 +1398,7 @@ static char *param_expand(Ctx *c, const char *src, const char **end) {
             long off = eval_arith(c, off_s, &ok1);
             long ln = has_len ? eval_arith(c, len_s, &ok2) : 0;
             free(off_s); free(len_s);
-            long slen = (long)strlen(out);
+            long slen = (long)u8_count(out);   /* 按字符（UTF-8 码点）不是字节 */
             char *r = NULL;
             if (!ok1 || (has_len && !ok2)) {
                 r = xstrdup("");
@@ -1038,9 +1412,10 @@ static char *param_expand(Ctx *c, const char *src, const char **end) {
                 if (off < 0 || off >= slen || endpos <= off) {
                     r = xstrdup("");
                 } else {
-                    r = xmalloc((size_t)(endpos - off) + 1);
-                    memcpy(r, out + off, (size_t)(endpos - off));
-                    r[endpos - off] = 0;
+                    size_t bo = u8_off(out, off), be = u8_off(out, endpos);
+                    r = xmalloc(be - bo + 1);
+                    memcpy(r, out + bo, be - bo);
+                    r[be - bo] = 0;
                 }
             }
             free(out);

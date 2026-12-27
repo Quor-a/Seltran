@@ -45,6 +45,10 @@ import com.seltran.ui.theme.Line
 import com.seltran.ui.theme.Paper2
 import com.seltran.ui.theme.Paper3
 import com.seltran.ui.theme.frost
+import com.seltran.ui.components.tapSurface
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Brush
+import com.seltran.ui.theme.OnAccent
 
 /**
  * 自动化两个页面（定时任务 / 工作流）共用的 Seltran 风格小部件。
@@ -99,7 +103,7 @@ fun AutoField(
             // 多行框要能"长高"但也要有底线：只给 heightIn，别写死高度
             .then(if (singleLine) Modifier.height(minHeight) else Modifier.heightIn(min = minHeight))
             .clip(RoundedCornerShape(12.dp))
-            .background(Paper2)
+            .frost(GlassLevel.Sunken, 12.dp)
             .border(0.5.dp, Line, RoundedCornerShape(12.dp))
             .padding(horizontal = 11.dp, vertical = if (singleLine) 10.dp else 10.dp),
     ) {
@@ -128,10 +132,9 @@ fun AutoChip(
 ) {
     Box(
         modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) AccentSoft else Paper2)
+            .frost(GlassLevel.Standard, 8.dp, base = AccentSoft, baseAlpha = if (selected) 0.9f else 0f)
             .border(0.5.dp, if (selected) Ink.copy(alpha = 0.18f) else Line, RoundedCornerShape(8.dp))
-            .pressableOn { onClick() }
+            .tapSurface(onClick, scale = 0.96f, layer = 0.04f, radius = 8.dp)
             .padding(horizontal = 12.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -159,8 +162,8 @@ fun AutoIconBtn(
     Box(
         Modifier
             .size(size)
-            .clip(RoundedCornerShape(8.dp))
-            .pressableOn(enabled = enabled) { onClick() },
+            .frost(GlassLevel.Standard, 10.dp, baseAlpha = 0.08f)
+            .tapSurface(onClick, enabled = enabled, scale = 0.92f, layer = 0.05f, radius = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, label, Modifier.size(size * 0.62f), tint = if (enabled) tint else Ink4.copy(alpha = 0.5f))
@@ -179,11 +182,25 @@ fun AutoMainBtn(
         modifier
             .clip(RoundedCornerShape(12.dp))
             .background(if (enabled) Accent else Accent.copy(alpha = 0.25f))
-            .pressableOn(enabled = enabled) { onClick() }
+            .drawWithContent {
+                drawContent()
+                // 顶部一道白色受光，深墨按钮从"平涂"变成"压在玻璃上"的按键
+                drawRect(
+                    Brush.verticalGradient(
+                        0f to Color.White.copy(alpha = if (enabled) 0.16f else 0.04f),
+                        0.42f to Color.Transparent,
+                    ),
+                )
+            }
+            .tapSurface(onClick, enabled = enabled, scale = 0.966f, layer = 0.05f, radius = 12.dp)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, fontSize = 13.sp, color = Color.White, fontWeight = FontWeight.Medium)
+        Text(
+            text, fontSize = 13.sp,
+            color = if (enabled) OnAccent else Color.White.copy(alpha = 0.55f),
+            fontWeight = FontWeight.Medium,
+        )
     }
 }
 
@@ -196,10 +213,9 @@ fun AutoGhostBtn(
 ) {
     Box(
         modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(Paper3)
+            .frost(GlassLevel.Standard, 12.dp)
             .border(0.5.dp, Ink.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
-            .pressableOn { onClick() }
+            .tapSurface(onClick, scale = 0.966f, layer = 0.04f, radius = 12.dp)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -222,7 +238,7 @@ fun AutoEmpty(icon: ImageVector, title: String, hint: String) {
         verticalArrangement = Arrangement.Center,
     ) {
         Box(
-            Modifier.size(52.dp).clip(RoundedCornerShape(16.dp)).background(Paper2),
+            Modifier.size(52.dp).clip(RoundedCornerShape(16.dp)).frost(GlassLevel.Sunken, 16.dp),
             contentAlignment = Alignment.Center,
         ) {
             Icon(icon, null, Modifier.size(26.dp), tint = Ink4)

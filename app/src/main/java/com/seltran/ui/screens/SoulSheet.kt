@@ -11,6 +11,15 @@ package com.seltran.ui.screens
  * 视觉为Seltran原创暖纸×墨×陶土橙。
  */
 
+import com.seltran.ui.theme.GlassLevel
+import com.seltran.ui.theme.frost
+
+import com.seltran.ui.components.GlassButton
+import com.seltran.ui.components.GlassIconButton
+import com.seltran.ui.components.GlassOutlinedButton
+import com.seltran.ui.components.GlassTextButton
+import com.seltran.ui.components.GlassTextField
+
 import com.seltran.ui.components.pressableOn
 import com.seltran.ui.components.pressable
 import android.net.Uri
@@ -60,6 +69,8 @@ import androidx.compose.ui.window.DialogProperties
 import com.seltran.data.SoulCard
 import com.seltran.ui.theme.*
 import com.seltran.ui.components.GlassSwitch
+import com.seltran.ui.components.GlassSpinner
+import com.seltran.ui.components.GlassSlider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.io.File
@@ -93,14 +104,14 @@ fun SoulInjectionSheet(
                     Text("选择一张灵魂卡，AI 将以它的身份与你交流", fontSize = 11.sp, color = Ink3, modifier = Modifier.padding(top = 2.dp))
                 }
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick = onCreate) {
+                GlassTextButton(onClick = onCreate) {
                     Icon(Icons.Rounded.Add, null, Modifier.size(16.dp), tint = AccentInk)
                     Spacer(Modifier.width(4.dp))
                     Text("新建", fontSize = 13.sp, color = AccentInk)
                 }
                 // 标签管理不比 多开一个入口：它在灵魂卡编辑里（「管理标签」）
                 // 弹层顶部只留 那两个（新建 / 记忆库），否则标题行被三个按钮挤成一团。
-                TextButton(onClick = onManageMemory) {
+                GlassTextButton(onClick = onManageMemory) {
                     Icon(Icons.Rounded.Memory, null, Modifier.size(16.dp), tint = AccentInk)
                     Spacer(Modifier.width(4.dp))
                     Text("记忆库", fontSize = 13.sp, color = AccentInk)
@@ -131,16 +142,9 @@ fun SoulInjectionSheet(
                     color = if (heartbeatEnabled) AccentInk else Ink4,
                 )
                 Spacer(Modifier.width(8.dp))
-                Switch(
+                GlassSwitch(
                     checked = heartbeatEnabled,
                     onCheckedChange = onHeartbeat,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = OnAccent,
-                        checkedTrackColor = Accent,
-                        uncheckedThumbColor = Ink4,
-                        uncheckedTrackColor = Paper3,
-                        uncheckedBorderColor = Line2,
-                    ),
                 )
             }
 
@@ -218,9 +222,13 @@ private fun SoulSmallCard(
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = if (isActive) AccentSoft else Card,
-        border = androidx.compose.foundation.BorderStroke(0.4.dp, if (isActive) Accent.copy(alpha = 0.45f) else Line),
-        modifier = Modifier.fillMaxWidth().pressable(onClick),
+        color = Color.Transparent,
+        modifier = Modifier.fillMaxWidth()
+            .frost(
+                GlassLevel.Standard, 12.dp,
+                base = AccentSoft, baseAlpha = if (isActive) 0.9f else 0f,
+            )
+            .pressable(onClick),
     ) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -241,15 +249,15 @@ private fun SoulSmallCard(
                 if (isActive) {
                     Icon(Icons.Rounded.Check, "激活中", Modifier.size(18.dp), tint = Accent)
                 }
-                IconButton(onClick = onEdit, modifier = Modifier.size(28.dp)) {
+                GlassIconButton(onClick = onEdit, modifier = Modifier.size(28.dp)) {
                     Icon(Icons.Rounded.Edit, "编辑", Modifier.size(16.dp), tint = Ink3)
                 }
-                IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
+                GlassIconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
                     Icon(Icons.Rounded.DeleteOutline, "删除", Modifier.size(16.dp), tint = Err)
                 }
-                IconButton(onClick = onIncubate, enabled = !incubating, modifier = Modifier.size(28.dp)) {
+                GlassIconButton(onClick = onIncubate, enabled = !incubating, modifier = Modifier.size(28.dp)) {
                     if (incubating) {
-                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = Accent)
+                        GlassSpinner(Modifier.size(14.dp), strokeWidth = 2.dp, color = Accent)
                     } else {
                         Icon(Icons.Rounded.Favorite, "AI孵化", Modifier.size(16.dp), tint = Accent)
                     }
@@ -337,8 +345,7 @@ fun SoulAvatar(soul: SoulCard, size: Int) {
     } else {
         Box(
             Modifier.size(size.dp).clip(CircleShape)
-                .background(AccentSoft)
-                .border(0.4.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.045f), CircleShape),
+                .frost(GlassLevel.Standard, 999.dp, base = AccentSoft, baseAlpha = 0.88f),
             contentAlignment = Alignment.Center,
         ) {
             Text(soul.name.take(1).ifBlank { "灵" }, fontSize = (size * 0.42).sp, color = AccentInk, fontFamily = FontFamily.Serif)
@@ -456,7 +463,7 @@ fun SoulEditDialog(
         //    用户看到的就是"很多东西都是透明"。磨砂感来自颗粒，不来自"看得见后面"。
         com.seltran.ui.theme.DialogWindowTheme()
         Surface(
-            Modifier.fillMaxSize().background(Paper).frostGrain(1f),
+            Modifier.fillMaxSize().liquidWallpaper(),
             color = Color.Transparent,
         ) {
             Column(Modifier.fillMaxSize()) {
@@ -469,11 +476,11 @@ fun SoulEditDialog(
                         )
                     },
                     navigationIcon = {
-                        IconButton(onClick = onDismiss) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", tint = Ink2) }
+                        GlassIconButton(onClick = onDismiss) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", tint = Ink2) }
                     },
                     actions = {
                         if (!isNew && onDelete != null) {
-                            IconButton(onClick = onDelete) {
+                            GlassIconButton(onClick = onDelete) {
                                 Icon(Icons.Rounded.DeleteOutline, "删除", tint = Err)
                             }
                         }
@@ -495,7 +502,7 @@ fun SoulEditDialog(
                                 fontSize = 11.sp,
                                 color = if (avatarUri.isNotBlank()) AccentInk else Ink4,
                             )
-                            OutlinedButton(
+                            GlassOutlinedButton(
                                 onClick = { imagePicker.launch("image/*") },
                                 shape = RoundedCornerShape(12.dp),
                                 border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
@@ -524,7 +531,7 @@ fun SoulEditDialog(
                     // ── AI 孵化──
                     // 它不替你保存：结果只回填到上面的框，你看过再点保存。
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(
+                        GlassOutlinedButton(
                             onClick = { onDistill(name.trim(), description.trim(), selectedTags) },
                             enabled = !distillBusy && (name.isNotBlank() || description.isNotBlank() || selectedTags.isNotEmpty()),
                             shape = RoundedCornerShape(12.dp),
@@ -532,7 +539,7 @@ fun SoulEditDialog(
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = AccentInk),
                         ) {
                             if (distillBusy) {
-                                CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 1.6.dp, color = Accent)
+                                GlassSpinner(Modifier.size(13.dp), strokeWidth = 1.6.dp, color = Accent)
                                 Spacer(Modifier.width(6.dp))
                                 Text("孵化中…", fontSize = 13.sp)
                             } else {
@@ -569,7 +576,7 @@ fun SoulEditDialog(
                                 fontSize = 10.5.sp, color = Ink4, lineHeight = 14.sp,
                             )
                         }
-                        TextButton(onClick = { showTagManager = true }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                        GlassTextButton(onClick = { showTagManager = true }, contentPadding = PaddingValues(horizontal = 8.dp)) {
                             Text("管理标签", fontSize = 12.sp, color = AccentInk)
                         }
                     }
@@ -579,20 +586,23 @@ fun SoulEditDialog(
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
                             poolTags.forEach { tag ->
                                 val on = tag.name in selectedTags
-                                AssistChip(
-                                    onClick = {
-                                        selectedTags = if (on) selectedTags - tag.name else selectedTags + tag.name
-                                    },
-                                    label = { Text(tag.name, fontSize = 12.sp, color = if (on) AccentInk else Ink2) },
-                                    shape = RoundedCornerShape(8.dp),
-                                    colors = AssistChipDefaults.assistChipColors(
-                                        containerColor = if (on) AccentSoft else Card,
-                                    ),
-                                    leadingIcon = if (on) {
-                                        { Icon(Icons.Rounded.Check, null, Modifier.size(13.dp), tint = Accent) }
-                                    } else null,
-                                    modifier = Modifier.padding(end = 6.dp),
-                                )
+                                Row(
+                                    Modifier
+                                        .frost(
+                                            GlassLevel.Standard, 8.dp,
+                                            base = AccentSoft, baseAlpha = if (on) 0.9f else 0f,
+                                        )
+                                        .pressable({
+                                            selectedTags = if (on) selectedTags - tag.name else selectedTags + tag.name
+                                        }, scale = 0.95f)
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (on) {
+                                        Icon(Icons.Rounded.Check, null, Modifier.size(13.dp), tint = AccentInk)
+                                    }
+                                    Text(tag.name, fontSize = 12.sp, color = if (on) AccentInk else Ink2)
+                                }
                             }
                         }
                         // 已选标签的提示内容直接摊开：用户看得见「这句话会怎么影响它说话」
@@ -639,7 +649,7 @@ fun SoulEditDialog(
                                 )
                             }
                         }
-                        TextButton(
+                        GlassTextButton(
                             onClick = { showSoulViewer = true },
                             contentPadding = PaddingValues(horizontal = 8.dp),
                         ) {
@@ -652,8 +662,8 @@ fun SoulEditDialog(
                         Spacer(Modifier.height(8.dp))
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = AccentSoft.copy(alpha = 0.55f),
-                            border = androidx.compose.foundation.BorderStroke(0.4.dp, Line),
+                            color = Color.Transparent,
+                            modifier = Modifier.frost(GlassLevel.Standard, 12.dp, base = AccentSoft, baseAlpha = 0.55f),
                         ) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text("📚 学习计划（自我进化产出，下次进化自动检查完成情况）", fontSize = 11.sp, color = Ink2)
@@ -691,7 +701,7 @@ fun SoulEditDialog(
                     DividerLine()
                     Text("人格包（Seltran + 灵魂名称）", fontSize = 12.sp, color = Ink4)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 6.dp)) {
-                        OutlinedButton(
+                        GlassOutlinedButton(
                             // 文件名 = Seltran + 灵魂名称（用户裁定），后缀保留 .zip 供系统识别
                             onClick = { exportLauncher.launch("Seltran+${name.ifBlank { "灵魂" }}.bot.zip") },
                             enabled = !isNew && memRepo != null,
@@ -703,7 +713,7 @@ fun SoulEditDialog(
                             Spacer(Modifier.width(6.dp))
                             Text("导出人格包", fontSize = 13.sp)
                         }
-                        OutlinedButton(
+                        GlassOutlinedButton(
                             onClick = { importLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed")) },
                             enabled = memRepo != null,
                             shape = RoundedCornerShape(12.dp),
@@ -729,11 +739,11 @@ fun SoulEditDialog(
                                 fontSize = 10.5.sp, color = Ink4, lineHeight = 14.sp,
                             )
                         }
-                        TextButton(
+                        GlassTextButton(
                             enabled = !isNew,
                             onClick = {
                                 val shareJson = buildShareJson(
-                                    (initial ?: return@TextButton).copy(
+                                    (initial ?: return@GlassTextButton).copy(
                                         roleSetting = roleSetting.trim(),
                                         chatSetting = chatSetting.trim(),
                                         voiceSetting = voiceSetting.trim(),
@@ -758,7 +768,8 @@ fun SoulEditDialog(
 
                     Spacer(Modifier.height(6.dp))
                     Box(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Accent)
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                            .frost(GlassLevel.Standard, 12.dp, base = Accent, baseAlpha = 0.92f)
                             .pressableOn {
                                 val now = System.currentTimeMillis()
                                 val soulId = initial?.id ?: java.util.UUID.randomUUID().toString()
@@ -812,18 +823,18 @@ fun SoulEditDialog(
     if (showSoulViewer) {
         com.seltran.ui.theme.DialogWindowTheme()
         Dialog(onDismissRequest = { showSoulViewer = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            Surface(Modifier.fillMaxSize().background(Paper).frostGrain(1f), color = Color.Transparent) {
+            Surface(Modifier.fillMaxSize().liquidWallpaper(), color = Color.Transparent) {
                 Column(Modifier.fillMaxSize()) {
                     TopAppBar(
                         title = { Text("人格内核（Soul）", fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold) },
                         navigationIcon = {
-                            IconButton(onClick = { showSoulViewer = false }) {
+                            GlassIconButton(onClick = { showSoulViewer = false }) {
                                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", tint = Ink2)
                             }
                         },
                         colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                     )
-                    OutlinedTextField(
+                    GlassTextField(
                         value = soulText,
                         onValueChange = { soulText = it },
                         modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 18.dp),
@@ -841,9 +852,9 @@ fun SoulEditDialog(
                         modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
                     )
                     Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = { showSoulViewer = false }) { Text("取消", color = Ink2) }
+                        GlassTextButton(onClick = { showSoulViewer = false }) { Text("取消", color = Ink2) }
                         Spacer(Modifier.width(8.dp))
-                        Button(onClick = { showSoulViewer = false }) {
+                        GlassButton(onClick = { showSoulViewer = false }) {
                             Text("完成", fontSize = 13.sp, color = OnAccent)
                         }
                     }
@@ -901,8 +912,8 @@ private fun SoulSlidingParam(
     val dim = if (enabled) 1f else 0.42f
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = if (enabled) Card else Paper3,
-        border = androidx.compose.foundation.BorderStroke(0.4.dp, if (enabled) Line2 else Line),
+        color = Color.Transparent,
+        modifier = Modifier.frost(GlassLevel.Standard, 12.dp),
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -915,7 +926,7 @@ private fun SoulSlidingParam(
                     fontWeight = FontWeight.Medium,
                     modifier = if (enabled) {
                         Modifier
-                            .background(AccentSoft, RoundedCornerShape(8.dp))
+                            .frost(GlassLevel.Standard, 8.dp, base = AccentSoft, baseAlpha = 0.9f)
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     } else Modifier,
                 )
@@ -924,17 +935,9 @@ private fun SoulSlidingParam(
             }
             // 滑块：关闭时禁用（disabled 态 M3 自带灰化，配合整卡的 dim 已足够明确）
             Box(Modifier.fillMaxWidth().alpha(dim)) {
-                Slider(
+                GlassSlider(
                     value = value, onValueChange = onValue,
                     valueRange = range, steps = steps, enabled = enabled,
-                    colors = SliderDefaults.colors(
-                        thumbColor = Accent,
-                        activeTrackColor = Accent,
-                        inactiveTrackColor = Paper2,
-                        disabledThumbColor = Ink4,
-                        disabledActiveTrackColor = Ink4,
-                        disabledInactiveTrackColor = Paper2,
-                    ),
                 )
             }
             Row(Modifier.fillMaxWidth()) {
@@ -992,7 +995,7 @@ private fun SoulStepper(
             Text(valueText, fontSize = 12.sp, color = AccentInk, fontWeight = FontWeight.Medium)
         }
         val steps = (((range.endInclusive - range.start) / step).toInt() - 1).coerceAtLeast(0)
-        Slider(value = value, onValueChange = onChange, valueRange = range, steps = steps)
+        GlassSlider(value = value, onValueChange = onChange, valueRange = range, steps = steps)
         Text(hint, fontSize = 11.sp, color = Ink4, lineHeight = 15.sp)
     }
 }

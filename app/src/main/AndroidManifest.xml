@@ -448,6 +448,34 @@
             android:taskAffinity=""
             android:excludeFromRecents="true" />
 
+        <!-- 唤醒助手兜底宿主：正常是无障碍服务的悬浮层（WakeOverlay），这里只在挂不上浮层时退回用。
+             透明底、不压暗、不进最近任务，界面是同一套底部浮层 -->
+        <activity
+            android:name=".wake.WakeAssistantActivity"
+            android:exported="false"
+            android:theme="@style/Theme.Seltran.Transparent"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- 系统数字助理入口（ACTION_ASSIST）：用户在系统里把 Seltran 设为「默认数字助理」后，
+             长按 Home / 助手键 / 电源键由系统直接拉起这里 → 转成底部唤醒悬浮层（不依赖无障碍识别小布窗口）。
+             必须 exported=true（系统启动）、透明无界面、不进最近任务 -->
+        <activity
+            android:name=".wake.WakeAssistActivity"
+            android:exported="true"
+            android:theme="@style/Theme.Seltran.Transparent"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:noHistory="true">
+            <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
         <!-- 保活前台服务（息屏执行/后台任务持续运行） -->
         <service
             android:name=".service.KeepAliveService"
@@ -457,6 +485,21 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="AI 任务持续执行（息屏/后台保活）" />
         </service>
+
+        <!-- 后台唤醒守护服务：退出软件（从最近任务划掉）后依然保持唤醒监听 ——
+             START_STICKY 前台服务 + 划卡后 AlarmManager 延迟重启 + 无障碍掉线自动修复 -->
+        <service
+            android:name=".wake.WakeGuardService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="后台唤醒助手（退出软件后仍监听系统语音助手并转接）" />
+        </service>
+        <!-- 划掉任务/服务被回收后的延迟重启广播 -->
+        <receiver
+            android:name=".wake.WakeRestartReceiver"
+            android:exported="false" />
 
         <!-- 对外 MCP HTTP 服务端：把本机工具表以标准 MCP 协议暴露出去 -->
         <service
@@ -742,6 +785,26 @@
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
+        </provider>
+
+        <!--
+          终端文档入口（SAF DocumentsProvider）：
+          系统「文件」App / 任意打开文档的选择器侧栏里会出现一个 Seltran 根
+          （标题 Seltran + 「可用空间：xx GB」），可浏览/复制/新建/重命名/删除：
+            · 终端主目录（guest 的 ~ → alpine rootfs/root）
+            · 终端共享（guest /mnt/shared → filesDir/proot_home）
+            · 工作区（filesDir/workspace）
+          受 MANAGE_DOCUMENTS 保护：只有系统 DocumentsUI 能绑定，第三方 App 必须经 SAF 授权拿 URI。
+        -->
+        <provider
+            android:name=".data.SeltranDocumentsProvider"
+            android:authorities="${applicationId}.documents"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
         </provider>
     </application>
 </manifest>

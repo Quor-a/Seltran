@@ -84,7 +84,14 @@ typedef struct { SavedFD v[32]; int n; } Saved;
 static void restore_fds(Saved *s) {
     for (int i = s->n - 1; i >= 0; i--) {
         if (s->v[i].saved >= 0) { dup2(s->v[i].saved, s->v[i].fd); close(s->v[i].saved); }
+        else close(s->v[i].fd);      /* 重定向前该 fd 本来就是关的 → 恢复成关闭 */
     }
+    s->n = 0;
+}
+/* 不恢复、只把备份 fd 关掉：`exec >file` 的持久重定向用（旧 fd 不需要留着）。 */
+static void discard_saved(Saved *s) {
+    for (int i = 0; i < s->n; i++)
+        if (s->v[i].saved >= 0) close(s->v[i].saved);
     s->n = 0;
 }
 static char *expand_plain(Ctx *c, const char *s) {
@@ -131,37 +138,67 @@ static int apply_redirs(Ctx *c, Node *n, Saved *sv) {
     sv->n = 0;
     for (int i = 0; i < n->redirs.n; i++) {
         Redir *r = &n->redirs.v[i];
+        /* N_CASE 把 clause 元数据（模式数/结束方式）借放在 redirs 里，条目没有
+         * file/heredoc；这类占位项不是真重定向，跳过（否则会拿 NULL 去 open）。 */
+        if (!r->file && !r->heredoc) continue;
         if (sv->n >= 30) break;
         char *f = r->file ? expand_plain(c, r->file) : NULL;
         int fd = r->fd;
         if (r->op == 3) {            /* >&N / 2>&N / >&- / >&file */
             if (!f) continue;
             if (sv->n >= 29) { free(f); break; }
-            sv->v[sv->n].fd = fd; sv->v[sv->n++].saved = dup(fd);
-            if (!strcmp(f, "-")) { close(fd); free(f); continue; }   /* 关闭 fd */
+            if (!strcmp(f, "-")) {       /* 关闭 fd：对已关闭的 fd，bash 报 Bad file descriptor */
+                if (fcntl(fd, F_GETFD) < 0) {
+                    fprintf(stderr, "anbash: %d: Bad file descriptor\n", fd);
+                    free(f); restore_fds(sv); return -1;
+                }
+                sv->v[sv->n].fd = fd; sv->v[sv->n++].saved = dup(fd);
+                close(fd); free(f); continue;
+            }
             int allnum = *f != 0;
             for (const char *q = f; *q; q++) if (!isdigit((unsigned char)*q)) { allnum = 0; break; }
             if (allnum) {
+                /* 先确认来源 fd 开着，再做备份 dup：否则来源若是刚被关掉的 3，
+                 * 给目标 fd（stdout=1）做备份的 dup(1) 恰好会抢到 3 号，
+                 * dup2(3,1) 就变成"把备份的 stdout 复制回 stdout"，重定向静默失效。 */
                 int from = atoi(f);
+                if (from < 0 || fcntl(from, F_GETFD) < 0) {
+                    fprintf(stderr, "anbash: %d: Bad file descriptor\n", from);
+                    free(f); restore_fds(sv); return -1;
+                }
+                sv->v[sv->n].fd = fd; sv->v[sv->n++].saved = dup(fd);
                 if (dup2(from, fd) < 0) {
                     fprintf(stderr, "anbash: %s: bad file descriptor\n", f);
-                    free(f); return -1;
+                    free(f); restore_fds(sv); return -1;
                 }
             } else {
                 /* bash 的 `>&file`（目标不是数字）= `&>file`：两个流一起去那儿 */
+                int s1 = dup(1), s2 = dup(2);
                 int o = open(f, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-                if (o < 0) { fprintf(stderr, "anbash: %s: %s\n", f, strerror(errno)); free(f); return -1; }
+                if (o < 0) {
+                    if (s1 >= 0) close(s1);
+                    if (s2 >= 0) close(s2);
+                    fprintf(stderr, "anbash: %s: %s\n", f, strerror(errno));
+                    free(f); restore_fds(sv); return -1;
+                }
                 if (sv->n >= 29) { close(o); free(f); break; }
-                sv->v[sv->n].fd = 2; sv->v[sv->n++].saved = dup(2);
+                sv->v[sv->n].fd = 1; sv->v[sv->n++].saved = s1;
+                sv->v[sv->n].fd = 2; sv->v[sv->n++].saved = s2;
                 dup2(o, 1); dup2(o, 2); close(o);
             }
             free(f); continue;
         }
         if (r->op == 5) {            /* &> */
+            int s1 = dup(1), s2 = dup(2);
             int o = open(f, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-            if (o < 0) { fprintf(stderr, "anbash: %s: %s\n", f, strerror(errno)); free(f); return -1; }
-            sv->v[sv->n].fd = 1; sv->v[sv->n++].saved = dup(1);
-            sv->v[sv->n].fd = 2; sv->v[sv->n++].saved = dup(2);
+            if (o < 0) {
+                if (s1 >= 0) close(s1);
+                if (s2 >= 0) close(s2);
+                fprintf(stderr, "anbash: %s: %s\n", f, strerror(errno));
+                free(f); restore_fds(sv); return -1;
+            }
+            sv->v[sv->n].fd = 1; sv->v[sv->n++].saved = s1;
+            sv->v[sv->n].fd = 2; sv->v[sv->n++].saved = s2;
             dup2(o, 1); dup2(o, 2); close(o);
             free(f); continue;
         }
@@ -174,10 +211,15 @@ static int apply_redirs(Ctx *c, Node *n, Saved *sv) {
              * 永久死锁（真机上 here-doc 卡到超时被强杀就是这个）。
              * 改用 tmpfile：先完整落盘再 dup2，读写不再有先后依赖。
              * tmpfile 走 TMPDIR（App 里是 cacheDir），fclose 即消失，不污染用户目录。 */
+            /* 保存目标 fd 要在 tmpfile() 之前：若目标 fd 本来就关着（`exec 3<<<x`
+             * 是典型），tmpfile 会拿到同一个 fd 号 3，之后 dup(3) 备份到的其实是
+             * 临时文件，fclose 又把刚装好的 3 关掉 → 读/写 fd 3 全空。 */
+            int saved_fd = dup(r->fd);
             FILE *tf = tmpfile();
             if (!tf) {
+                if (saved_fd >= 0) close(saved_fd);
                 fprintf(stderr, "anbash: here-doc: 无法创建临时文件 (%s)\n", strerror(errno));
-                free(text); free(f); return -1;
+                free(text); free(f); restore_fds(sv); return -1;
             }
             size_t len = strlen(text);
             if (len) fwrite(text, 1, len, tf);
@@ -189,17 +231,33 @@ static int apply_redirs(Ctx *c, Node *n, Saved *sv) {
             fflush(tf);
             rewind(tf);
             int tf_fd = fileno(tf);
-            sv->v[sv->n].fd = 0; sv->v[sv->n++].saved = dup(0);
-            dup2(tf_fd, 0);
-            fclose(tf);                       /* fd 0 是独立副本，关 tf_fd 不影响 */
+            int temp_copy = -1;
+            if (tf_fd == r->fd) {             /* 同上：tmpfile 抢到了目标 fd 号 */
+                temp_copy = dup(tf_fd);
+                if (temp_copy >= 0) tf_fd = temp_copy;
+            }
+            sv->v[sv->n].fd = r->fd; sv->v[sv->n++].saved = saved_fd;
+            if (temp_copy >= 0) {
+                fclose(tf);                   /* 先关 tf（它占着 r->fd 原名），副本还在 */
+                dup2(tf_fd, r->fd);
+                close(tf_fd);
+            } else {
+                dup2(tf_fd, r->fd);
+                fclose(tf);                   /* fd r->fd 是独立副本，关 tf_fd 不影响 */
+            }
             free(text); free(f); continue;
         }
         int flags = r->op == 2 ? O_RDONLY
                   : r->op == 1 ? (O_WRONLY | O_CREAT | O_APPEND)
                                : (O_WRONLY | O_CREAT | O_TRUNC);
+        int saved_fd = dup(fd);       /* 先备份：若 fd 本来就关着，open 可能抢到同一 fd 号 */
         int o = open(f, flags, 0666);
-        if (o < 0) { fprintf(stderr, "anbash: %s: %s\n", f, strerror(errno)); free(f); return -1; }
-        sv->v[sv->n].fd = fd; sv->v[sv->n++].saved = dup(fd);
+        if (o < 0) {
+            if (saved_fd >= 0) close(saved_fd);
+            fprintf(stderr, "anbash: %s: %s\n", f, strerror(errno));
+            free(f); restore_fds(sv); return -1;
+        }
+        sv->v[sv->n].fd = fd; sv->v[sv->n++].saved = saved_fd;
         dup2(o, fd);
         if (o != fd) close(o);
         free(f);
@@ -225,7 +283,13 @@ static int wait_status(pid_t pid) {
 }
 
 /* ── 赋值前缀 ── */
-typedef struct { char *name, *old; int had; } AssignSave;  /* had<0 = 下标赋值，不恢复 */
+typedef struct { char *name, *old; int had, old_exp; } AssignSave;  /* had<0 = 下标赋值，不恢复 */
+static Var *find_var(Ctx *c, const char *name) {
+    for (int i = c->fun_depth; i >= 0; i--)
+        for (Var *p = c->scopes[i].head; p; p = p->next)
+            if (!strcmp(p->name, name)) return p;
+    return NULL;
+}
 /* 识别 NAME=value 与 NAME[key]=value（key 已由词法展开成字面，可含数字/关联键） */
 static int is_assign_text(const char *s) {
     const char *e = strchr(s, '=');
@@ -235,6 +299,7 @@ static int is_assign_text(const char *s) {
     p++;
     while (isalnum((unsigned char)*p) || *p == '_') p++;
     if (p == e) return 1;                       /* 普通 NAME= */
+    if (*p == '+' && p + 1 == e) return 1;      /* NAME+= 追加赋值 */
     if (*p == '[') {                             /* NAME[key]= */
         const char *q = strchr(p + 1, ']');
         if (q && q == e - 1 && q > p + 1) return 1;
@@ -248,7 +313,11 @@ static Scope *assign_scope(Ctx *c, const char *name) {
             return &c->scopes[i];
     return &c->scopes[0];
 }
-static AssignSave *apply_assigns(Ctx *c, char **argv, int *na) {
+/* prefix=1：命令前缀赋值（`FOO=1 cmd`）临时导出，让子进程 environ 拿得到；
+ * prefix=0：纯赋值（`FOO=1`）不改导出属性 —— bash 里普通赋值不进 environ，
+ * 只有 export 过的（或本来就是环境继承的）才导出。2026-12-26 修：旧实现一律
+ * 传 1，于是 `x=hello; declare -p x` 显示成 declare -x（且子进程莫名拿到 x）。 */
+static AssignSave *apply_assigns(Ctx *c, char **argv, int *na, int prefix) {
     AssignSave *sv = NULL; int n = 0;
     for (int i = 0; argv[i] && is_assign_text(argv[i]); i++) {
         sv = xrealloc(sv, sizeof(AssignSave) * (size_t)(n + 1));
@@ -263,12 +332,27 @@ static AssignSave *apply_assigns(Ctx *c, char **argv, int *na) {
             key[strlen(key) - 1] = 0;            /* 去掉结尾 ']' */
             scope_map_set(assign_scope(c, lhs), lhs, key, e + 1);
             free(key);
-            sv[n].name = lhs; sv[n].old = NULL; sv[n].had = -1;
+            sv[n].name = lhs; sv[n].old = NULL; sv[n].had = -1; sv[n].old_exp = 0;
         } else {
-            const char *old = ctx_var_get(c, lhs);
+            size_t ll = strlen(lhs);
+            int append_eq = (ll >= 1 && lhs[ll - 1] == '+');
+            if (append_eq) lhs[--ll] = 0;        /* NAME+=val → lhs 去掉 '+' */
+            Var *fv = find_var(c, lhs);
+            const char *old = fv ? fv->val : NULL;
             sv[n].name = lhs; sv[n].had = old != NULL;
             sv[n].old = old ? xstrdup(old) : NULL;
-            ctx_var_set(c, lhs, e + 1, 1);
+            sv[n].old_exp = fv ? fv->exported : 0;
+            int expflag = prefix ? 1 : -1;
+            if (append_eq) {
+                /* declare -i 的变量 += 是算术加（bash：n=5; n+=3 → 8），不是字符串拼接 */
+                char *nv = (fv && fv->integer)
+                    ? xasprintf("%s + (%s)", old ? old : "0", e + 1)
+                    : xasprintf("%s%s", old ? old : "", e + 1);
+                ctx_var_set(c, lhs, nv, expflag);
+                free(nv);
+            } else {
+                ctx_var_set(c, lhs, e + 1, expflag);
+            }
         }
         n++;
     }
@@ -278,8 +362,11 @@ static AssignSave *apply_assigns(Ctx *c, char **argv, int *na) {
 static void restore_assigns(Ctx *c, AssignSave *sv, int n) {
     for (int i = n - 1; i >= 0; i--) {
         if (sv[i].had < 0) { free(sv[i].name); continue; }   /* 下标赋值持久生效 */
-        if (sv[i].had) ctx_var_set(c, sv[i].name, sv[i].old, 1);
-        else scope_unset(&c->scopes[0], sv[i].name);
+        if (sv[i].had) {
+            ctx_var_set(c, sv[i].name, sv[i].old, -1);
+            Var *p = find_var(c, sv[i].name);
+            if (p) p->exported = sv[i].old_exp;
+        } else scope_unset(&c->scopes[0], sv[i].name);
         free(sv[i].old); free(sv[i].name);
     }
     free(sv);
@@ -287,6 +374,7 @@ static void restore_assigns(Ctx *c, AssignSave *sv, int n) {
 
 /* ── 前向声明 ── */
 static int run_func(Ctx *c, Node *body, char **argv, int argc);
+static void apply_array_assign(Ctx *c, const char *name, Words *ws, int append);
 
 /* ══ 进程替换 <(...) / >(...) ══
  * 原创实现，没有照搬 bash 的内部做法。要点：
@@ -451,6 +539,19 @@ int exec_external(Ctx *c, char **cmd) {
     if (pid == 0) {
         child_signals(); child_env();
         execvp(cmd[0], cmd);
+        /* ── 嵌套调用自己：在 anbash 里再调 `bash -c …` / `bash script.sh` ──
+         * 设备上 PATH 里没有 bash（只有 mksh）；旧路径会掉进引擎桥 →
+         * App 进程 SeltranEngineBridge → runLine 拿引擎锁，而外层 bash 命令正
+         * 持有这把锁等这个 anbash 退出 → 互等到 20s 超时（实测 124）。
+         * 直接 exec /proc/self/exe（同一份 anbash 可执行文件）既不需要桥也不碰锁，
+         * 脚本文件/位置参数/嵌套任意层都照常工作。2026-12-26 修。 */
+        if (errno == ENOENT) {
+            const char *base = strrchr(cmd[0], '/');
+            base = base ? base + 1 : cmd[0];
+            if (!strchr(cmd[0], '/') && (!strcmp(base, "bash") || !strcmp(base, "anbash"))) {
+                execv("/proc/self/exe", cmd);
+            }
+        }
         /* PATH 里没有：若引擎桥可用，转给 SeltranShell 命令表（不分彼此）。 */
         if (errno == ENOENT && bridge_configured()) {
             char *line = argv_to_line(cmd);
@@ -479,7 +580,10 @@ static int run_command(Ctx *c, Node *n) {
         int argc = 0;
         char **argv = expand_words_ns(c, &n->words, &argc);
         Saved sv;
-        if (apply_redirs(c, n, &sv) != 0) { strvec_free(argv); procsubst_reap_from(pm); return 1; }
+        if (apply_redirs(c, n, &sv) != 0) {
+            strvec_free(argv); procsubst_reap_from(pm);
+            c->last_status = 1; return 1;
+        }
         int st = dbracket_eval(c, argv + 1, argc - 1);
         restore_fds(&sv);
         strvec_free(argv);
@@ -490,6 +594,15 @@ static int run_command(Ctx *c, Node *n) {
     unsigned long pm = procsubst_mark();
     int argc = 0;
     char **argv = expand_words_assign(c, &n->words, &argc);
+    /* ★ 第 27 轮：算术展开出错（如 $((1/0))）时 param_expand 已报错并置
+     * exit_requested/nounset_hit；这里必须**不执行**这条命令就返回非 0，
+     * 否则会拿 0 继续跑 echo，打印出 "0" 且 rc=0（静默算错的典型）。 */
+    if (c->exit_requested && c->nounset_hit) {
+        strvec_free(argv);
+        procsubst_reap_from(pm);
+        c->last_status = 1;
+        return 1;
+    }
     if (argc == 0) {
         Saved sv;
         if (apply_redirs(c, n, &sv) == 0) restore_fds(&sv);
@@ -501,12 +614,19 @@ static int run_command(Ctx *c, Node *n) {
     char **ax = alias_expand(argv);
     if (ax) { strvec_free(argv); argv = ax; argc = strvec_len(argv); }
     int na = 0;
-    AssignSave *asv = apply_assigns(c, argv, &na);
+    AssignSave *asv = apply_assigns(c, argv, &na, 1);
     char **cmd = argv + na;
     int nc = argc - na;
     int status = 0;
     Saved sv;
-    if (apply_redirs(c, n, &sv) != 0) { restore_assigns(c, asv, na); strvec_free(argv); return 1; }
+    if (apply_redirs(c, n, &sv) != 0) {
+        restore_assigns(c, asv, na); strvec_free(argv);
+        c->last_status = 1; return 1;      /* 重定向失败也算命令失败：$? 必须是 1 */
+    }
+    /* `exec >file` / `exec 3>file`（无命令）：重定向永久生效，不恢复。
+     * 旧实现照常 restore_fds，重定向随命令结束就消失 → `exec 3>f` 之后
+     * `echo >&3` 无处可写（还报 exec: 3: No such file）。 */
+    int persist_fd = (nc == 1 && !strcmp(cmd[0], "exec"));
     /* set -x：在重定向生效之后打，和 bash 一样会跟着 2> 走进目标文件。
      * cmd/nc 是别名展开 + 剥离前置赋值之后的最终命令，才是真正要跑的东西。 */
     if (c->opt_xtrace && nc > 0) {
@@ -523,7 +643,12 @@ static int run_command(Ctx *c, Node *n) {
         else if (is_builtin(cmd[0])) status = call_builtin(c, cmd);
         else status = exec_external(c, cmd);
     }
-    restore_fds(&sv);
+    /* 声明类复合数组赋值：declare -A m=(...) / local a=(...) —— 内建先设属性/建局部，
+     * 再按目标变量当前是不是 -A 写入对应数组内容。 */
+    if (n->arr_name && status == 0)
+        apply_array_assign(c, n->arr_name, &n->arr_words, n->arr_append);
+    if (persist_fd) discard_saved(&sv);   /* exec 无命令：重定向保留 */
+    else restore_fds(&sv);
     if (nc != 0) restore_assigns(c, asv, na);
     strvec_free(argv);
     /* 命令已经跑完，本命令展开出的替换句柄不会再被读/写 → 按水位回收。 */
@@ -532,29 +657,84 @@ static int run_command(Ctx *c, Node *n) {
     return status;
 }
 
-static int run_assign(Ctx *c, Node *n) {
-    if (n->arrassign) {
-        /* name=(a b c)：元素已经过正常展开（glob/变量/命令替换都生效） */
-        int argc = 0;
-        char **argv = expand_words(c, &n->words, &argc);
-        int depth = c->fun_depth;
-        int placed = 0;
-        for (int i = depth; i >= 1; i--) {
-            if (scope_get(&c->scopes[i], n->name)) {   /* 已在该层声明过 → 原地写 */
-                scope_set_arr(&c->scopes[i], n->name, argv, argc);
-                placed = 1;
-                break;
+/* ── 复合数组赋值：a=(x y) / m=([k]=v ...) / a+=(z) ── */
+/* 解析 `[key]=value` 形式的一个元素；成功返回 1（key 与 val 为新分配字符串） */
+static int split_subscript_elem(const char *s, char **key, char **val) {
+    if (!s || s[0] != '[') return 0;
+    const char *rb = strstr(s + 1, "]=");
+    if (!rb || rb == s + 1) return 0;
+    size_t kl = (size_t)(rb - (s + 1));
+    *key = xmalloc(kl + 1);
+    memcpy(*key, s + 1, kl);
+    (*key)[kl] = 0;
+    *val = xstrdup(rb + 2);
+    return 1;
+}
+
+/* 把展开后的元素写进数组：
+ *  - 目标已声明 -A（关联）：元素形如 `[k]=v` → map 写入；无下标元素跳过（bash 会报错）
+ *  - 否则索引数组：`[i]=v` 的 i 走算术求值；其余按顺序追加到末尾
+ *  - append=1 时不清空旧内容（a+=(...) / m+=([k]=v)） */
+static void apply_array_assign(Ctx *c, const char *name, Words *ws, int append) {
+    int argc = 0;
+    char **argv = expand_words(c, ws, &argc);
+    Scope *sc = &c->scopes[0];
+    for (int i = c->fun_depth; i >= 1; i--)
+        if (scope_get(&c->scopes[i], name) || scope_arr_exists(&c->scopes[i], name)) {
+            sc = &c->scopes[i];
+            break;
+        }
+    int assoc = scope_arr_is_assoc(sc, name);
+    if (assoc) {
+        if (!append) scope_map_clear(sc, name);
+        for (int i = 0; i < argc; i++) {
+            char *k = NULL, *v = NULL;
+            if (split_subscript_elem(argv[i], &k, &v)) {
+                scope_map_set(sc, name, k, v);
+                free(k); free(v);
             }
         }
-        if (!placed) scope_set_arr(&c->scopes[0], n->name, argv, argc);
-        strvec_free(argv);
+    } else {
+        if (!append || !scope_arr_exists(sc, name)) scope_set_arr(sc, name, NULL, 0);
+        int base = 0;
+        if (append) scope_arr_get(sc, name, &base);
+        int next = base;
+        for (int i = 0; i < argc; i++) {
+            char *k = NULL, *v = NULL;
+            if (split_subscript_elem(argv[i], &k, &v)) {
+                int ok = 0;
+                long idx = eval_arith(c, k, &ok);
+                if (!ok) { char *ep = NULL; idx = strtol(k, &ep, 10); }
+                if (idx >= 0) {
+                    scope_arr_set_at(sc, name, (int)idx, v);
+                    if (idx >= next) next = (int)idx + 1;
+                }
+                free(k); free(v);
+            } else {
+                scope_arr_set_at(sc, name, next++, argv[i]);
+            }
+        }
+    }
+    strvec_free(argv);
+}
+
+static int run_assign(Ctx *c, Node *n) {
+    if (n->arrassign) {
+        /* name=(a b c) / name=([k]=v ...) / name+=(...) */
+        apply_array_assign(c, n->name, &n->words, n->op == 1);
         c->last_status = 0;
         return 0;
     }
     int argc = 0;
     char **argv = expand_words_assign(c, &n->words, &argc);
+    if (c->exit_requested && c->nounset_hit) {   /* 算术展开出错：不赋值、退 1 */
+        strvec_free(argv);
+        c->last_status = 1;
+        return 1;
+    }
     int na = 0;
-    AssignSave *sv = apply_assigns(c, argv, &na);
+    AssignSave *sv = apply_assigns(c, argv, &na, 0);
+    for (int i = 0; i < na; i++) { free(sv[i].name); free(sv[i].old); }
     free(sv);    /* 纯赋值不恢复 */
     strvec_free(argv);
     c->last_status = 0;
@@ -582,8 +762,15 @@ static int run_pipe(Ctx *c, Node *n) {
         if (i < m - 1) { close(pf[1]); prev = pf[0]; }
     }
     if (prev != -1) close(prev);
-    int last = 0;
-    for (int i = 0; i < m; i++) last = wait_status(pids[i]);
+    /* ★ 第 27 轮 set -o pipefail：默认取最后一个命令的状态；开了 pipefail 后
+     * 取最右一个非 0 状态（bash 语义：`false | true` → 1）。旧实现只取末段。 */
+    int last = 0, pfail = 0;
+    for (int i = 0; i < m; i++) {
+        int st = wait_status(pids[i]);
+        last = st;
+        if (st != 0) pfail = st;
+    }
+    if (c->opt_pipefail && pfail != 0) last = pfail;
     free(pids);
     c->last_status = last;
     return last;
@@ -620,7 +807,7 @@ static int run_pending_trap(Ctx *c) {
     return 1;
 }
 
-static int run_node_inner(Ctx *c, Node *n) {
+static int run_node_core(Ctx *c, Node *n) {
     switch (n->kind) {
     case N_LIST: {
         int s = c->last_status;
@@ -869,6 +1056,37 @@ static int run_node_inner(Ctx *c, Node *n) {
     }
     }
     return 1;
+}
+
+/* ★ 第 27 轮：复合命令（while/for/if/case）后面的重定向。
+ * parser 把 `while read l; do …; done < file` 的 `< file` 正确挂在了 N_WHILE
+ * 节点上，但旧 run_node_inner 只对 N_CMD / N_GROUP / N_SUBSHELL 调 apply_redirs ——
+ * N_WHILE/N_FOR/N_IF 上的 redirs 被静默忽略：循环体里的 read 读的还是原 stdin
+ * （tty / EOF），`while read < 文件` 直接一次都不进循环，`for … < 文件` 同理。
+ * 这里统一在进入这些节点前生效、退出后恢复（N_CASE 的占位项由 apply_redirs 跳过）。 */
+static int run_node_inner(Ctx *c, Node *n) {
+    int need = (n->kind == N_WHILE || n->kind == N_FOR
+                || n->kind == N_IF || n->kind == N_CASE) && n->redirs.n > 0;
+    if (!need) {
+        int s = run_node_core(c, n);
+        /* ★ 复合/循环命令的退出码必须落到 $?：while/for/if/case 直接返回结果
+         *   却不写 c->last_status，导致 `while read … done < f; echo $?` 把
+         *   最后一次条件 read 遇 EOF 的 1 漏给 $?（bash：循环体末条状态或 0）。 */
+        c->last_status = s;
+        return s;
+    }
+    unsigned long pm = procsubst_mark();
+    Saved sv;
+    if (apply_redirs(c, n, &sv) != 0) {
+        c->last_status = 1;
+        procsubst_reap_from(pm);
+        return 1;
+    }
+    int s = run_node_core(c, n);
+    restore_fds(&sv);
+    procsubst_reap_from(pm);       /* `< <(cmd)` 的替换体归这个循环语句所有 */
+    c->last_status = s;
+    return s;
 }
 
 int run_node(Ctx *c, Node *n) {

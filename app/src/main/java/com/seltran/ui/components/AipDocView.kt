@@ -1,5 +1,8 @@
 package com.seltran.ui.components
 
+import com.seltran.ui.theme.GlassLevel
+import com.seltran.ui.theme.frost
+
 import com.seltran.ui.components.pressableOn
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -25,7 +28,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -101,12 +103,12 @@ fun AipDocView(
         modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(Paper3)
+            .frost(GlassLevel.Standard, 16.dp)
             .border(0.5.dp, Line, RoundedCornerShape(16.dp)),
     ) {
         // 纸头
         Row(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 13.dp, bottom = 9.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {
@@ -205,20 +207,20 @@ private fun DocActions(doc: AipDoc.Doc) {
                 fontSize = 11.sp, color = Ink3,
                 modifier = Modifier.pressableOn { menu = true }.padding(horizontal = 4.dp, vertical = 2.dp),
             )
-            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                DropdownMenuItem(
+            GlassMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                GlassMenuItem(
                     text = { Text("复制正文（Markdown）", fontSize = 13.sp) },
                     onClick = { menu = false; copy(doc.toMarkdown()) },
                 )
-                DropdownMenuItem(
+                GlassMenuItem(
                     text = { Text("复制原始 AIP JSON", fontSize = 13.sp) },
                     onClick = { menu = false; copy(doc.raw) },
                 )
-                DropdownMenuItem(
+                GlassMenuItem(
                     text = { Text("保存为 Markdown (.md)", fontSize = 13.sp) },
                     onClick = { save("md") },
                 )
-                DropdownMenuItem(
+                GlassMenuItem(
                     text = { Text("保存为 Word (.docx)", fontSize = 13.sp) },
                     onClick = { save("docx") },
                 )
@@ -241,11 +243,11 @@ fun AipDocDialog(doc: AipDoc.Doc, onClose: () -> Unit) {
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(horizontal = 14.dp, vertical = 10.dp)
                 .clip(RoundedCornerShape(16.dp))
-                .background(Paper)
+                .frost(GlassLevel.Raised, 16.dp)
                 .border(0.5.dp, Line, RoundedCornerShape(16.dp)),
         ) {
             Row(
-                Modifier.fillMaxWidth().padding(start = 18.dp, end = 12.dp, top = 14.dp, bottom = 10.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
@@ -260,7 +262,7 @@ fun AipDocDialog(doc: AipDoc.Doc, onClose: () -> Unit) {
                 DocActions(doc)
                 Spacer(Modifier.width(6.dp))
                 Box(
-                    Modifier.clip(RoundedCornerShape(8.dp)).background(Paper3)
+                    Modifier.clip(RoundedCornerShape(8.dp)).frost(GlassLevel.Standard, 8.dp)
                         .border(0.5.dp, Line, RoundedCornerShape(8.dp))
                         .pressableOn { onClose() }.padding(horizontal = 12.dp, vertical = 6.dp),
                 ) { Text("关闭", fontSize = 12.sp, color = Ink2) }
@@ -327,14 +329,14 @@ private fun BlockView(b: AipDoc.Block, accent: Color, isLast: Boolean) {
             val cols = maxOf(b.headers.size, b.rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
             Column(
                 Modifier.fillMaxWidth().padding(bottom = 10.dp)
-                    .clip(RoundedCornerShape(8.dp)).border(0.5.dp, Line, RoundedCornerShape(8.dp)),
+                    .clip(RoundedCornerShape(8.dp)).frost(GlassLevel.Standard, 8.dp),
             ) {
                 if (b.headers.isNotEmpty()) {
-                    Row(Modifier.fillMaxWidth().background(Paper2)) {
+                    Row(Modifier.fillMaxWidth().frost(GlassLevel.Sunken, 8.dp)) {
                         b.headers.forEachIndexed { i, h ->
                             Text(
-                                h, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = Ink,
-                                modifier = Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 7.dp),
+                                h, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Ink,
+                                modifier = Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 6.dp),
                                 maxLines = 2,
                             )
                         }
@@ -360,7 +362,7 @@ private fun BlockView(b: AipDoc.Block, accent: Color, isLast: Boolean) {
         is AipDoc.Block.Code -> {
             Column(
                 Modifier.fillMaxWidth().padding(bottom = 10.dp)
-                    .clip(RoundedCornerShape(12.dp)).background(CodeBg),
+                    .clip(RoundedCornerShape(12.dp)).frost(GlassLevel.Sunken, 12.dp),
             ) {
                 b.lang.takeIf { it.isNotBlank() }?.let {
                     Text(
@@ -397,7 +399,7 @@ private fun BlockView(b: AipDoc.Block, accent: Color, isLast: Boolean) {
             }
             Row(
                 Modifier.fillMaxWidth().padding(bottom = 10.dp)
-                    .clip(RoundedCornerShape(8.dp)).background(Paper2),
+                    .clip(RoundedCornerShape(8.dp)).frost(GlassLevel.Sunken, 8.dp),
             ) {
                 Box(Modifier.width(3.dp).heightIn(min = 20.dp).background(toneColor))
                 Column(Modifier.padding(horizontal = 11.dp, vertical = 9.dp)) {
@@ -639,7 +641,7 @@ private fun AipImage(ref: String) {
         )
         failed -> Text("图片无法加载：${ref.take(60)}", fontSize = 10.5.sp, color = Ink4)
         else -> Box(
-            Modifier.fillMaxWidth().height(110.dp).background(Paper2, RoundedCornerShape(12.dp)),
+            Modifier.fillMaxWidth().height(110.dp).frost(GlassLevel.Sunken, 12.dp),
             contentAlignment = Alignment.Center,
         ) { Text("图片加载中…", fontSize = 10.5.sp, color = Ink4) }
     }

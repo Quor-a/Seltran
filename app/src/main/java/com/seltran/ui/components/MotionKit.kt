@@ -62,6 +62,8 @@ import com.seltran.ui.theme.Paper3
 import com.seltran.ui.theme.Haptic
 import com.seltran.ui.theme.Ink3
 import com.seltran.ui.theme.Motion
+import com.seltran.ui.theme.PressLayer
+import com.seltran.ui.theme.Radius
 import com.seltran.ui.theme.isReducedMotion
 
 /**
@@ -86,7 +88,9 @@ fun Modifier.pressable(
     context: Context? = null,
     scale: Float = 0.972f,
     enabled: Boolean = true,
-): Modifier = this.tapSurface(onClick = onClick, enabled = enabled, scale = scale)
+    // 圆形按钮传 true：把按压压暗层与扫光裁进正圆，避免圆钮按下时出现方形灰底
+    circle: Boolean = false,
+): Modifier = this.tapSurface(onClick = onClick, enabled = enabled, scale = scale, circle = circle)
 
 /**
  * 尾随 lambda 版按压面：给 `.pressableOn { ... }` 这种写法一个**直译**的替换。
@@ -133,10 +137,49 @@ fun Modifier.dropletPress(
         label = "dropletStretch",
     )
     val squash = 1f / kotlin.math.sqrt(stretch)
-    val base = this.graphicsLayer {
-        scaleX = stretch
-        scaleY = squash
-    }
+    // 按下去的那一层光：中心托起一团柔白（水滴被压住时弧面会亮起来），外圈同时压暗一点点。
+    val glow by animateFloatAsState(
+        targetValue = if (pressed && enabled) 1f else 0f,
+        animationSpec = if (pressed && enabled) Motion.respect(reduced, Motion.layerIn)
+        else Motion.respect(reduced, Motion.layerOut),
+        label = "dropletGlow",
+    )
+    val base = this
+        .graphicsLayer {
+            scaleX = stretch
+            scaleY = squash
+        }
+        .drawWithContent {
+            drawContent()
+            if (glow > 0.001f) {
+                // 用径向渐变而不是整块矩形：圆形按钮的四个角落在渐变半径之外，
+                // 不会在圆外留下一层方形灰罩。
+                val r = maxOf(size.width, size.height) * 0.72f
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            PressLayer.copy(alpha = PressLayer.alpha * glow * 0.9f),
+                            Color.Transparent,
+                        ),
+                        center = Offset(size.width / 2f, size.height / 2f),
+                        radius = r,
+                    ),
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.24f * glow),
+                            Color.White.copy(alpha = 0.05f * glow),
+                            Color.Transparent,
+                        ),
+                        center = Offset(size.width / 2f, size.height * 0.38f),
+                        radius = size.minDimension * 0.62f,
+                    ),
+                    radius = size.minDimension * 0.62f,
+                    center = Offset(size.width / 2f, size.height * 0.38f),
+                )
+            }
+        }
     // clickable 与 combinedClickable 不能叠在一起（两个手势检测器会互相抢事件），
     // 所以按有没有长按二选一：没有长按时仍走最轻的 clickable。
     if (onLongClick == null) {
@@ -210,13 +253,18 @@ fun ExpandableSection(
     ) {
         Row(
             Modifier.fillMaxWidth()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) {
-                    open = !open
-                    onToggle?.invoke(open)
-                }
+                // 表头按压走统一 tapSurface（轻度缩放 + 3% 变暗 + 轻震，不扫光）——
+                // 旧版是裸 clickable，按下去毫无回应。
+                .tapSurface(
+                    onClick = {
+                        open = !open
+                        onToggle?.invoke(open)
+                    },
+                    scale = 0.992f,
+                    layer = 0.03f,
+                    radius = Radius.row,
+                    sweep = false,
+                )
                 .padding(horizontal = 2.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -257,19 +305,27 @@ fun ExpandableSection(
     }
 }
 
-/** 骨架微光占位（加载态用，避免一片空白）。 */
+/**
+ * 骨架微光占位（加载态用，避免一片空白）。
+ *
+ * 这一版把**黑带改成柔白扫光**：旧版用 `Color.Black 10%` 做扫带，在浅雾灰上
+ * 看起来像一道没擦干净的灰痕，越扫越脏；磨砂玻璃受光时只会变亮，不会变黑。
+ * 光带稍宽、带斜角，像光扫过砂面；系统关掉动画时只留静止底色。
+ */
 @Composable
 fun ShimmerBox(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(8.dp),
     base: Color = Paper3,
 ) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val reduced = remember(ctx) { isReducedMotion(ctx) }
     val transition = rememberInfiniteTransition(label = "shimmer")
     val x by transition.animateFloat(
         initialValue = -320f,
         targetValue = 720f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1150, easing = LinearEasing),
+            animation = tween(1250, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
         label = "shimmerX",
@@ -280,17 +336,20 @@ fun ShimmerBox(
             .background(base)
             .drawWithContent {
                 drawContent()
-                drawRect(
-                    brush = Brush.linearGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            Color.Black.copy(alpha = 0.10f),
-                            Color.Transparent,
+                if (!reduced) {
+                    drawRect(
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.White.copy(alpha = 0.46f),
+                                Color.White.copy(alpha = 0.10f),
+                                Color.Transparent,
+                            ),
+                            start = Offset(x, 0f),
+                            end = Offset(x + 260f, size.height * 0.85f),
                         ),
-                        start = Offset(x, 0f),
-                        end = Offset(x + 220f, size.height),
-                    ),
-                )
+                    )
+                }
             },
     )
 }

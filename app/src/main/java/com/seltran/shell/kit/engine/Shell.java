@@ -60,6 +60,13 @@ public class Shell {
     // ==================================================================
 
     private final Context mCtx;
+
+    /**
+     * 是否引擎桥（anbash）专用的独立 Shell 实例。
+     * 独立实例不碰主终端的状态：不关主终端正在跑的 watch（见 [exec]）。
+     */
+    private final boolean mInternal;
+
     private final SysSettings mSettings;
     private final PackageControl mPkg;
     private final TelephonyControl mTel;
@@ -87,6 +94,15 @@ public class Shell {
     private String mLastOutput = "";
 
     public Shell(Context ctx) {
+        this(ctx, false);
+    }
+
+    /**
+     * @param internal true = 引擎桥专用实例（独立于主终端的锁与状态，见
+     *                 [com.seltran.shell.kit.SeltranShellEngine.runBridgeLine]）
+     */
+    public Shell(Context ctx, boolean internal) {
+        mInternal = internal;
         mCtx = ctx.getApplicationContext();
         HiddenApi.bypass();
         mSettings = new SysSettings(mCtx);
@@ -114,6 +130,9 @@ public class Shell {
         CmdsHub.register(this);
         CmdsWeb.register(this);
         CmdsBash.register(this);
+        // ukernel（用户态内核 + AArch64/字节码解释器 + SELinux 策略）：与 bash 并列的原生引擎，
+        // 终端里也装同一份（见 UkernelRunner.installIntoGuest）。
+        CmdsUkernel.register(this);
         CmdsProbe.register(this);
         // CmdsSig 提供 sign（ APK 签名指纹）与 pkginfo extract（拷 base.apk）——
         // 此前只写了类、没进注册链，命令表里一直看不到。API 面核对脚本抓到的真缺口。
@@ -122,6 +141,8 @@ public class Shell {
         CmdsRga.register(this);
         CmdsUtil.register(this);
         CmdsStore.register(this);
+        // 完整 CLI 基础命令：env / export / unset / which / man / jobs。
+        CmdsCli.register(this);
         // 提权接线（本项目自加，非上游移植）：exec / priv。
         // 放在最后注册 —— 名字与上游命令表不冲突，但保持"先上游、后本项目"的顺序，
         // 便于日后与上游逐条比对时一眼看出多了哪两条。
@@ -178,6 +199,22 @@ public class Shell {
     public void setVar(String key, String value) {
         mVars.put(key, value);
         mPrefs.saveVar(key, value);   // 重启后还在
+    }
+
+    /** 删除环境变量（unset 命令用） */
+    public String removeVar(String key) {
+        String prev = mVars.remove(key);
+        mPrefs.removeVar(key);
+        return prev;
+    }
+
+    public Map<String, String> vars() {
+        return java.util.Collections.unmodifiableMap(mVars);
+    }
+
+    /** CLI 补全：命令名、子命令、管道过滤器、别名、help 参数上下文感知。 */
+    public CliComplete.Result complete(String line) {
+        return CliComplete.complete(this, line);
     }
 
     // ==================================================================
@@ -394,22 +431,25 @@ public class Shell {
         // 执行新命令前，先把可能正在跑的 watch 停掉。
         // 但 watch 自身会回调 exec，所以要排除掉，否则会把自己停掉。
         String firstTok = trimmed.split("\\s+")[0].toLowerCase();
-        if (!firstTok.equals("watch")) {
+        if (!mInternal && !firstTok.equals("watch")) {
             CmdsMeta.CmdWatch.stopIfRunning();
         }
 
-        // 先按分号切（引号内的分号不切）
+        // 先按分号 / 换行切（引号内的分号与换行不切）：多行粘贴的命令清单逐条执行
         List<String> stmts = splitStatements(trimmed);
         String result;
         if (stmts.size() == 1) {
-            result = execOne(stmts.get(0));
+            String s = stmts.get(0).trim();
+            result = (s.isEmpty() || s.startsWith("#")) ? "" : execOne(s);
         } else {
             StringBuilder sb = new StringBuilder();
+            boolean first = true;
             for (int i = 0; i < stmts.size(); i++) {
                 String s = stmts.get(i).trim();
-                if (s.isEmpty()) continue;
-                if (i > 0) sb.append("\n");
+                if (s.isEmpty() || s.startsWith("#")) continue;
+                if (!first) sb.append("\n");
                 sb.append(execOne(s));
+                first = false;
             }
             result = sb.toString();
         }
@@ -423,7 +463,7 @@ public class Shell {
         return Pipeline.run(this, stmt);
     }
 
-    /** 按 ; 切分，引号内的 ; 不切 */
+    /** 按 ; 或换行切分，引号内的 ; / 换行不切（多行粘贴 + bash heredoc 都成立） */
     private static List<String> splitStatements(String line) {
         List<String> out = new ArrayList<>();
         StringBuilder cur = new StringBuilder();
@@ -436,9 +476,11 @@ public class Shell {
             } else if (c == '"' || c == '\'') {
                 quote = c;
                 cur.append(c);
-            } else if (c == ';') {
+            } else if (c == ';' || c == '\n') {
                 out.add(cur.toString());
                 cur.setLength(0);
+            } else if (c == '\r') {
+                // CRLF 的 \r 直接丢掉，避免粘进命令尾
             } else {
                 cur.append(c);
             }
@@ -474,6 +516,11 @@ public class Shell {
 
         String[] argv = new String[tokens.length - 1];
         System.arraycopy(tokens, 1, argv, 0, argv.length);
+        // 环境变量插值：仅整 token 为 $VAR / ${VAR} 时展开（不碰 bash -c 脚本里的 $），
+        // 让 export 设置的变量能被 sysprop get $KEY 这类命令真正用上。
+        if (!name.equals("bash") && !name.equals("export") && !name.equals("unset")) {
+            for (int i = 0; i < argv.length; i++) argv[i] = expandVar(argv[i]);
+        }
 
         Command cmd = mCmds.get(name);
         if (cmd == null) {
@@ -537,6 +584,20 @@ public class Shell {
         }
         if (cur.length() > 0) out.add(cur.toString());
         return out.toArray(new String[0]);
+    }
+
+    /** 仅当整 token 是 $VAR 或 ${VAR} 时展开成环境变量值，其余原样返回。 */
+    private String expandVar(String tok) {
+        if (tok == null || tok.length() < 2 || tok.charAt(0) != '$') return tok;
+        String key;
+        if (tok.startsWith("${") && tok.endsWith("}")) {
+            key = tok.substring(2, tok.length() - 1);
+        } else {
+            key = tok.substring(1);
+        }
+        if (!key.matches("[A-Za-z_][A-Za-z0-9_]*")) return tok;
+        String v = mVars.get(key);
+        return v == null ? "" : v;
     }
 
     /** 简单的编辑距离，用于未知命令时的纠错提示 */

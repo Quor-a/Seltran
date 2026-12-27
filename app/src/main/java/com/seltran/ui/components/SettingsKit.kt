@@ -1,5 +1,7 @@
 package com.seltran.ui.components
 
+import com.seltran.ui.theme.GlassDivider
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,6 +19,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
@@ -44,7 +48,7 @@ fun SettingsGroupTitle(text: String) {
         fontWeight = FontWeight.Medium,
         color = Ink3,
         letterSpacing = 0.4.sp,
-        modifier = Modifier.padding(start = 4.dp, top = 18.dp, bottom = 6.dp),
+        modifier = Modifier.padding(start = 14.dp, top = 18.dp, bottom = 6.dp),
     )
 }
 
@@ -60,7 +64,7 @@ fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
     FrostCard(
         modifier = Modifier.fillMaxWidth(),
         level = GlassLevel.Standard,
-        radius = 10.dp,
+        radius = Radius.row,
     ) {
         Column(Modifier.padding(vertical = 2.dp), content = content)
     }
@@ -101,9 +105,12 @@ fun SettingNavRow(
             Text(value, fontSize = 12.sp, color = Ink3, maxLines = 1)
             Spacer(Modifier.width(4.dp))
         }
+        // 箭头语义从属主标题：有副标题时光学上移 3dp，对齐主标题视觉中心而非两行几何中心
         Icon(
             Icons.Rounded.ChevronRight, null,
-            Modifier.size(16.dp), tint = Ink4,
+            Modifier.size(16.dp).then(
+                if (!subtitle.isNullOrBlank()) Modifier.offset(y = (-3).dp) else Modifier
+            ), tint = Ink4,
         )
     }
 }
@@ -120,7 +127,7 @@ fun SettingSwitchRow(
     Row(
         Modifier.fillMaxWidth()
             .then(if (enabled) Modifier.dropletPress({ onCheckedChange(!checked) }) else Modifier)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -146,7 +153,7 @@ fun SettingActionRow(
     onClick: () -> Unit,
 ) {
     Column(
-        Modifier.fillMaxWidth().dropletPress(onClick).padding(horizontal = 14.dp, vertical = 13.dp),
+        Modifier.fillMaxWidth().dropletPress(onClick).padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
         Text(title, fontSize = 15.sp, color = if (destructive) Err else Ink)
         if (!subtitle.isNullOrBlank()) {
@@ -181,32 +188,52 @@ fun SettingsHint(text: String) {
         lineHeight = 15.sp,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 8.dp),
+        modifier = Modifier.padding(start = 14.dp, top = 2.dp, bottom = 8.dp),
     )
 }
 
-/** 主要动作按钮（实心，单行文字），不再用 44dp 描边大按钮。 */
+/**
+ * 主要动作按钮（实心，单行文字），不再用 44dp 描边大按钮。
+ *
+ * 实心墨面上补两样细节：
+ * - 顶部 55% 高度一道白 16%→0 的竖向受光（实心块也有"顶面受光"，不是一张死黑纸）；
+ * - 按下 0.966 回弹 + 5% 压暗 + 镜面扫光（统一走 [tapSurface]），文字色用主题
+ *   规定的 [OnAccent]，不再裸写 Paper。
+ */
 @Composable
 fun SettingsPrimaryButton(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(
         modifier.fillMaxWidth().height(40.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(Accent)
-            .tapSurface(onClick, scale = 0.966f, layer = 0f),
+            .drawBehind {
+                drawRect(
+                    Brush.verticalGradient(
+                        colors = listOf(Color.White.copy(alpha = 0.16f), Color.Transparent),
+                        startY = 0f,
+                        endY = size.height * 0.55f,
+                    ),
+                )
+            }
+            .tapSurface(onClick, scale = 0.966f, layer = 0.05f),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = Paper)
+        Text(text, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = OnAccent)
     }
 }
 
-/** 次要动作按钮（细描边，单行文字）。与 [SettingsPrimaryButton] 等高，可并排成一对。 */
+/**
+ * 次要动作按钮（细描边，单行文字）。与 [SettingsPrimaryButton] 等高，可并排成一对。
+ * 旧版 `layer = 0f` 让按压只有 0.966 的缩放、完全没有明暗回应（浅灰上几乎看不出按了），
+ * 现在补上 4% 压暗 + 扫光。
+ */
 @Composable
 fun SettingsSecondaryButton(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(
         modifier.fillMaxWidth().height(40.dp)
             .clip(RoundedCornerShape(12.dp))
             .border(0.8.dp, Line, RoundedCornerShape(12.dp))
-            .tapSurface(onClick, scale = 0.966f, layer = 0f),
+            .tapSurface(onClick, scale = 0.966f, layer = 0.04f),
         contentAlignment = Alignment.Center,
     ) {
         Text(text, fontSize = 14.sp, color = Ink, maxLines = 1)

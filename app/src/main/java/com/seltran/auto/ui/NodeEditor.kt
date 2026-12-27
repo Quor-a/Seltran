@@ -1,5 +1,8 @@
 package com.seltran.auto.ui
 
+import com.seltran.ui.theme.frost
+import com.seltran.ui.theme.GlassLevel
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -47,6 +50,7 @@ import com.seltran.ui.theme.Ink4
 import com.seltran.ui.theme.Paper
 import com.seltran.ui.theme.Paper2
 import com.seltran.ui.theme.Paper3
+import com.seltran.ui.theme.liquidWallpaper
 import org.json.JSONObject
 
 /**
@@ -210,7 +214,7 @@ fun NodeEditorDialog(
     )
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxSize().background(Paper).windowInsetsPadding(WindowInsets.safeDrawing)) {
+        Column(Modifier.fillMaxSize().liquidWallpaper().windowInsetsPadding(WindowInsets.safeDrawing)) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 6.dp, end = 10.dp, top = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -402,7 +406,7 @@ fun NodeEditorDialog(
                             .fillMaxWidth()
                             .heightIn(min = 80.dp, max = 240.dp)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(Paper3)
+                            .frost(GlassLevel.Standard, 12.dp)
                             .padding(10.dp),
                     ) {
                         Column(Modifier.verticalScroll(rememberScrollState())) {

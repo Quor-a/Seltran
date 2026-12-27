@@ -2,7 +2,7 @@
 r"""Anbash 校验器。
 
   层 A 源码不变量：不含 GNU bash 源码/调用、不含兼容层转发、无 readline/ncurses
-  层 B 真编译 + 64 项测试套件 + ASAN 无内存错误
+  层 B 真编译 + 281 项测试套件 + ASAN 无内存错误
   层 C ★ 造坏副本反证：把 -c 入口改成转发给外部 sh，测试必须失败
   层 D Android 构建与 __ANDROID__ 分支、host 回退标注
   层 E 文档边界如实、无放行指令
@@ -60,7 +60,7 @@ def main():
 
     # ── 1) 层 A：源码不变量 ──
     print('\n  ── 1) 层A 源码不变量（非兼容层反证）──\n')
-    ck('★★★ 8 个 .c 与 1 个头齐备', len(cfiles) == 8)
+    ck('★★★ 11 个 .c 与 1 个头齐备', len(cfiles) == 11)
     ck('★★★ 无 GNU bash / 兼容层转发模式',
        not [(p, why) for p, why in COMPAT_PATTERNS
             if re.search(p, allsrc)],
@@ -96,41 +96,46 @@ def main():
     ck('★★ make 无 error（warning 允许）', 'error:' not in r.stderr)
     r = subprocess.run([sys.executable, 'tests/run_tests.py'],
                        cwd=ROOT, capture_output=True, text=True, timeout=300)
-    ck('★★★ 测试套件 64 项 0 失败',
-       r.returncode == 0 and '合计 64 项，0 失败' in r.stdout,
+    ck('★★★ 测试套件 281 项 0 失败',
+       r.returncode == 0 and '合计 281 项，0 失败' in r.stdout,
        r.stdout[-600:])
-    groups = re.findall(r'([a-z]+)\s+(\d+) 通过 / (\d+) 失败', r.stdout)
-    ck('★★★ 10 组全绿', len(groups) == 10
+    groups = re.findall(r'([a-z-]+)\s+(\d+) 通过 / (\d+) 失败', r.stdout)
+    ck('★★★ 26 组全绿', len(groups) == 26
        and all(int(b) == 0 for _, _, b in groups),
        str(groups))
 
-    # ASAN
+    # ASAN（宿主 gcc 没装 libasan 时如实跳过，不算通过）
     with tempfile.TemporaryDirectory() as td:
         asbin = os.path.join(td, 'anbash_asan')
-        r = subprocess.run(
-            ['gcc', '-std=c11', '-g', '-O0', '-fsanitize=address',
-             '-D_POSIX_C_SOURCE=200809L', '-Iinclude',
-             *[os.path.join(SRC, f) for f in cfiles], '-o', asbin],
-            cwd=ROOT, capture_output=True, text=True)
-        ck('★ ASAN 版编译通过', r.returncode == 0, r.stderr[-300:])
-        if r.returncode == 0:
-            preload = subprocess.run(['gcc', '-print-file-name=libasan.so'],
-                                    capture_output=True, text=True).stdout.strip()
-            env = {**os.environ, 'LD_PRELOAD': preload,
-                   'ASAN_OPTIONS': 'detect_leaks=0'}
-            cmds = ['echo $(( 2 + 3 * 4 ))', 'echo $(echo inner)-outer',
-                    'set -- a b c; echo $# $1',
-                    'f(){ return 3; }; f; echo $?',
-                    'for i in 1 2 3; do if [ $i -eq 2 ]; then continue; fi; echo n$i; done',
-                    'echo "a  b" c', 'case bar in b*) echo B;; esac']
-            bad = []
-            for c in cmds:
-                p = subprocess.run([asbin, '-c', c], capture_output=True,
-                                   text=True, timeout=15, env=env)
-                if 'AddressSanitizer' in p.stderr:
-                    bad.append(c)
-            ck('★★★ ASAN 7 条关键用例无内存错误',
-               not bad, str(bad))
+        preload = subprocess.run(['gcc', '-print-file-name=libasan.so'],
+                                capture_output=True, text=True).stdout.strip()
+        if not os.path.exists(preload):
+            print('  ○ ASAN 跳过：当前 gcc 未安装 libasan（%s）' % preload)
+        else:
+            r = subprocess.run(
+                ['gcc', '-std=c11', '-g', '-O0', '-fsanitize=address',
+                 '-D_POSIX_C_SOURCE=200809L', '-D_GNU_SOURCE', '-Iinclude',
+                 *[os.path.join(SRC, f) for f in cfiles], '-o', asbin],
+                cwd=ROOT, capture_output=True, text=True)
+            ck('★ ASAN 版编译通过', r.returncode == 0, r.stderr[-300:])
+            if r.returncode == 0:
+                env = {**os.environ, 'LD_PRELOAD': preload,
+                       'ASAN_OPTIONS': 'detect_leaks=0'}
+                cmds = ['echo $(( 2 + 3 * 4 ))', 'echo $(echo inner)-outer',
+                        'set -- a b c; echo $# $1',
+                        'f(){ return 3; }; f; echo $?',
+                        'for i in 1 2 3; do if [ $i -eq 2 ]; then continue; fi; echo n$i; done',
+                        'echo "a  b" c', 'case bar in b*) echo B;; esac',
+                        'declare -A m=([a]=1 [b]=2); echo "${m[a]} ${m[b]}"',
+                        'a=(1 2); a+=(3 4); echo "${a[@]}"']
+                bad = []
+                for c in cmds:
+                    p = subprocess.run([asbin, '-c', c], capture_output=True,
+                                       text=True, timeout=15, env=env)
+                    if 'AddressSanitizer' in p.stderr:
+                        bad.append(c)
+                ck('★★★ ASAN 9 条关键用例无内存错误',
+                   not bad, str(bad))
 
     # ── 3) 层 C：★ 造坏副本反证 ──
     print('\n  ── 3) 层C ★ 造坏副本（改成兼容层）──\n')
@@ -184,13 +189,13 @@ def main():
     bp = open(os.path.join(ROOT, 'Android.bp'), encoding='utf-8').read()
     cm = open(os.path.join(ROOT, 'CMakeLists.txt'), encoding='utf-8').read()
     andc = open(os.path.join(SRC, 'android.c'), encoding='utf-8').read()
-    ck('★★★ Android.bp 是 cc_binary、名字 anbash、8 个 src',
+    ck('★★★ Android.bp 是 cc_binary、名字 anbash、11 个 src',
        'cc_binary' in bp and 'name: "anbash"' in bp
-       and len(re.findall(r'"src/[a-z_]+\.c"', bp)) == 8)
+       and len(re.findall(r'"src/[a-z_]+\.c"', bp)) == 11)
     ck('★★★ Android.bp 无 shared_libs（只依赖 Bionic libc）',
        'shared_libs' not in bp.replace('// 无需 shared_libs', ''))
-    ck('★★★ CMakeLists 列全 8 个源文件',
-       len(re.findall(r'src/[a-z_]+\.c', cm)) == 8)
+    ck('★★★ CMakeLists 列全 11 个源文件',
+       len(re.findall(r'src/[a-z_]+\.c', cm)) == 11)
     ck('★★★ __ANDROID__ 分支真调 Bionic 属性接口',
        '#ifdef __ANDROID__' in andc
        and '__system_property_get' in andc
@@ -208,8 +213,8 @@ def main():
               encoding='utf-8').read()
     ck('★★★ README 明确「不是移植、不是兼容层」',
        '不是 GNU bash 的移植' in rd and '不是兼容层' in rd)
-    ck('★★★ README 记录 64 项 / 8 个 .c / 真编译',
-       '64' in rd and '8 个' in rd)
+    ck('★★★ README 记录 281 项 / 11 个 .c / 真编译',
+       '281' in rd and '11 个' in rd)
     ck('★★★ DESIGN 记录真修过的 bug 与边界',
        '$(` 内部按空格断词' in ds or '$(`' in ds)
     ck('★★★ 文档写明「未在 Android 真机/NDK 编译」',
@@ -238,7 +243,7 @@ def main():
     extras = [f for f in os.listdir(SRC)
               if not f.endswith(('.c', '.o'))
               and f != '__pycache__']
-    ck('★★★ 源码树只有 8 个与 .c 一一对应的 .o，无垃圾混入',
+    ck('★★★ 源码树只有 11 个与 .c 一一对应的 .o，无垃圾混入',
        objs == expect and not extras,
        'objs=%s extras=%s' % (objs, extras))
     ck('★★★ 源码树无 __pycache__ / .pyc',

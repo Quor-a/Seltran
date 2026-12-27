@@ -1,0 +1,152 @@
+; property_contexts_demo.ukl — AOSP property_contexts 前缀匹配的端到端验证
+; 用法: ./build/ukernel --api 37 --policy policies/android37_prop.ukp examples/property_contexts_demo.ukl
+; 前置:
+;   python3 tools/ukp_pack.py --api 37 --property-contexts policies/property_contexts \
+;       -o policies/android37_prop.ukp
+;
+; 官方依据 (《添加系统属性》 + libselinux label_backends_android.c property_lookup):
+;   exact 条目优先；否则最长 prefix；`*` 未匹配属性兜底 default_prop。
+; 1051 UK_PROP_CONTEXT(name, buf, cap) 返回该属性的上下文串；
+; 1052 UK_SET_PROP(name, value) 先按 AOSP type 强制校验，再用查到的标签做 set 决策。
+
+.str k1    "ro.audio.status.enabled"
+.str k2    "ro.audio.status.foo"
+.str k3    "ro.audio.volume"
+.str k4    "vendor.unknown"
+.str ictx  "u:r:init:s0"
+.str p1    "PROP_CONTEXT(ro.audio.status.enabled) -> "
+.str p2    "PROP_CONTEXT(ro.audio.status.foo)     -> "
+.str p3    "PROP_CONTEXT(ro.audio.volume)         -> "
+.str p4    "PROP_CONTEXT(vendor.unknown)          -> "
+.str s1    "SET_PROP(ro.audio.status.enabled), untrusted_app -> "
+.str s2    "SET_PROP(ro.audio.status.enabled), init          -> "
+.str m5    "  audit: "
+.str vtrue "true"
+.str nl    "\n"
+.str minus "-"
+
+main:
+  loadi r1, @p1
+  call puts
+  loadi r0, @k1
+  call showprop
+
+  loadi r1, @p2
+  call puts
+  loadi r0, @k2
+  call showprop
+
+  loadi r1, @p3
+  call puts
+  loadi r0, @k3
+  call showprop
+
+  loadi r1, @p4
+  call puts
+  loadi r0, @k4
+  call showprop
+
+  loadi r1, @s1
+  call puts
+  loadi r0, @k1
+  loadi r1, @vtrue         ; UK_SET_PROP(name, value): bool 类型值
+  loadi r8, 1052
+  syscall
+  mov r12, r0
+  call printi
+  loadi r1, @nl
+  call puts
+
+  ; 导入策略里 (allow coredomain system_prop (property_service (set))),
+  ; 切到 coredomain 的 init 后同一属性应放行
+  loadi r0, 0
+  loadi r8, 1032          ; UK_ENFORCE(0) 下切上下文
+  syscall
+  loadi r0, @ictx
+  loadi r8, 1025          ; UK_SETCTX(u:r:init:s0)
+  syscall
+  loadi r0, 1
+  loadi r8, 1032          ; UK_ENFORCE(1)
+  syscall
+
+  loadi r1, @s2
+  call puts
+  loadi r0, @k1
+  loadi r1, @vtrue
+  loadi r8, 1052
+  syscall
+  mov r12, r0
+  call printi
+  loadi r1, @nl
+  call puts
+
+  loadi r1, @m5
+  call puts
+  loadi r0, 9000
+  loadi r1, 600
+  loadi r8, 1029          ; UK_AUDIT -> 缓冲
+  syscall
+  loadi r1, 9000
+  call puts
+  loadi r1, @nl
+  call puts
+  halt 0
+
+; r0 = 属性名地址: 1051 查上下文, 打印结果
+showprop:
+  loadi r1, 9000
+  loadi r2, 200
+  loadi r8, 1051          ; UK_PROP_CONTEXT(name, buf, cap)
+  syscall
+  loadi r1, 9000
+  call puts
+  loadi r1, @nl
+  call puts
+  ret
+
+puts:
+  loadi r0, 1
+  loadi r2, 0
+  loadi r8, 64
+  syscall
+  ret
+
+printi:
+  mov r0, r12
+  loadi r11, 0
+  cmp r0, r11
+  jl neg
+  call printu
+  ret
+neg:
+  loadi r1, @minus
+  call puts
+  loadi r0, 0
+  sub r0, r0, r12
+  call printu
+  ret
+
+printu:
+  loadi r3, 4096
+  loadi r9, 0
+  loadi r11, 0
+numloop:
+  modi r10, r0, 10
+  addi r10, r10, 48
+  store r10, r3, 0
+  addi r3, r3, 1
+  addi r9, r9, 1
+  divi r0, r0, 10
+  cmp r0, r11
+  jnz numloop
+printloop:
+  subi r3, r3, 1
+  loadi r0, 1
+  mov r1, r3
+  loadi r2, 1
+  loadi r8, 64
+  syscall
+  subi r9, r9, 1
+  cmp r9, r11
+  jnz printloop
+  ret

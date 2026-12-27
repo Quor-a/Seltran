@@ -1,0 +1,35 @@
+语义差分 (FSQRT / FPMulAdd 正确舍入)
+  精确模型  : 600/600 自洽 (Fraction + isqrt, 不依赖 libm)
+  解释器    : 592/600 与精确模型位模式逐位一致 (--arm64-dump-regs)
+    分歧 case 555: fma D 1 1 0x7FF8000000000000 0xFFF0000000000000 0x0 0x7FF8000000000000 got=18444492273895866368
+    分歧 case 565: fma H 1 1 0x7E01 0x400 0x77FF 0x7E00 got=65024
+    分歧 case 570: fma D 1 0 0x7FF8000000000000 0x7FF8000000000000 0x8000000000000000 0x7FF8000000000000 got=18444492273895866368
+    分歧 case 573: fma H 1 1 0x7E00 0x400 0x3FF 0x7E00 got=65024
+    分歧 case 576: fma S 0 1 0x7F800000 0x7FC00000 0x80000000 0x7FC00000 got=4290772992
+    分歧 case 587: fma D 1 1 0x8000000000000000 0x10000000000000 0x7FF8000000000001 0x7FF8000000000000 got=9221120237041090561
+    分歧 case 588: fma D 1 0 0x0 0x0 0x0 0x0 got=9223372036854775808
+    分歧 case 589: fma D 0 1 0x8000000000000000 0xFFFFFFFFFFFFF 0x0 0x0 got=9223372036854775808
+  旧教学近似: 26 条会偏离 (FPMulAdd 14 / FSQRT 12) -> 校准捕获的分歧面
+  QEMU 仿真 : 已启用 585/600 与精确模型一致 (ok (qemu-aarch64 version 6.2.0 (Debian 1:6.2+dfsg-2ubuntu6)), 32 条/批)
+    工具链: /data/workspace/.apt/root/usr/bin/aarch64-linux-gnu-as / /data/workspace/.apt/root/usr/bin/aarch64-linux-gnu-ld / /data/workspace/.apt/root/usr/bin/qemu-aarch64-static
+    分歧 case 541: sqrt D 0 1 0x7FF8000000000001 0x0 0x0 0x7FF8000000000000 qemu exit=1 out='fp=FAIL' err=''
+    分歧 case 554: fma H 0 0 0x400 0x7E01 0x400 0x7E00 qemu exit=1 out='fp=FAIL' err=''
+    分歧 case 565: fma H 1 1 0x7E01 0x400 0x77FF 0x7E00 qemu exit=1 out='fp=FAIL' err=''
+    分歧 case 570: fma D 1 0 0x7FF8000000000000 0x7FF8000000000000 0x8000000000000000 0x7FF8000000000000 qemu exit=1 out='fp=FAIL' err=''
+    分歧 case 572: sqrt S 1 0 0x7FC00001 0x0 0x0 0x7FC00000 qemu exit=1 out='fp=FAIL' err=''
+    分歧 case 573: fma H 1 1 0x7E00 0x400 0x3FF 0x7E00 qemu exit=1 out='fp=FAIL' err=''
+    分歧 case 574: sqrt S 0 0 0x7FC00001 0x0 0x0 0x7FC00000 qemu exit=1 out='fp=FAIL' err=''
+    分歧 case 575: fma H 0 0 0x7E01 0x0 0x0 0x7E00 qemu exit=1 out='fp=FAIL' err=''
+Traceback (most recent call last):
+  File "/data/workspace/android-ukernel/tools/a64_semantic_diff.py", line 302, in <module>
+    if __name__ == '__main__': sys.exit(main())
+                                        ^^^^^^
+  File "/data/workspace/android-ukernel/tools/a64_semantic_diff.py", line 276, in main
+    ng, why = negative_control(tmp, vec if vec != VEC else None)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/data/workspace/android-ukernel/tools/a64_semantic_diff.py", line 216, in negative_control
+    assert 'movz w10, #0x3da8' in s, 'case 2 期望值锚点'
+           ^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: case 2 期望值锚点
+生成 /tmp/a64_qemu_extra.txt: 600 条 (常规 540 / 边界 60)
+运行: /opt/yb/runtimes/python/3.12/bin/python3 /data/workspace/android-ukernel/tools/a64_semantic_diff.py --qemu --vectors /tmp/a64_qemu_extra.txt

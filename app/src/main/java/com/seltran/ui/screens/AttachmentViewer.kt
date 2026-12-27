@@ -12,6 +12,8 @@ package com.seltran.ui.screens
  * 视觉为 Seltran 原创暖纸×墨×陶土橙。
  */
 
+import com.seltran.ui.components.GlassIconButton
+
 import android.content.ContentValues
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
@@ -50,6 +52,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.seltran.data.Attachment
 import com.seltran.ui.components.MarkdownText
+import com.seltran.ui.components.GlassSpinner
 import com.seltran.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -67,23 +70,23 @@ fun AttachmentViewer(a: Attachment, onDismiss: () -> Unit) {
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        Surface(Modifier.fillMaxSize(), color = Paper) {
+        Surface(Modifier.fillMaxSize().liquidWallpaper(), color = Color.Transparent) {
             Column(Modifier.fillMaxSize()) {
                 TopAppBar(
                     title = { Text(a.name, fontSize = 15.sp, maxLines = 1) },
                     navigationIcon = {
-                        IconButton(onClick = onDismiss) {
+                        GlassIconButton(onClick = onDismiss) {
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", tint = Ink2)
                         }
                     },
                     actions = {
-                        IconButton(onClick = {
+                        GlassIconButton(onClick = {
                             scope.launch(Dispatchers.IO) { saveAttachment(ctx, a) }
                         }) {
                             Icon(Icons.Rounded.Download, "保存", tint = Ink2)
                         }
                     },
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Paper),
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 )
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     when (a.type) {
@@ -201,7 +204,7 @@ private fun HtmlPageView(a: Attachment) {
             }
         }
         content == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = AccentInk, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+            GlassSpinner(color = AccentInk, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
         }
         else -> AndroidView(
             factory = { c ->
@@ -305,7 +308,7 @@ private fun PdfViewerView(uriStr: String) {
     }
     if (pages.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = Accent)
+            GlassSpinner(color = Accent)
         }
         return
     }

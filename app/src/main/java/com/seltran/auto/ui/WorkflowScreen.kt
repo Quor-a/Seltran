@@ -1,5 +1,8 @@
 package com.seltran.auto.ui
 
+import com.seltran.ui.theme.GlassLevel
+import com.seltran.ui.theme.frost
+
 import com.seltran.ui.components.pressableOn
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -71,6 +74,7 @@ import com.seltran.ui.theme.Line
 import com.seltran.ui.theme.Paper
 import com.seltran.ui.theme.Paper2
 import com.seltran.ui.theme.Paper3
+import com.seltran.ui.theme.liquidWallpaper
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -292,22 +296,7 @@ private fun WorkflowCard(
 
 @Composable
 private fun ToggleDotSmall(checked: Boolean, onChange: (Boolean) -> Unit) {
-    Box(
-        Modifier
-            .size(width = 38.dp, height = 22.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (checked) com.seltran.ui.theme.Accent else Paper2)
-            .pressableOn { onChange(!checked) }
-            .padding(2.dp),
-    ) {
-        Box(
-            Modifier
-                .size(18.dp)
-                .align(if (checked) Alignment.CenterEnd else Alignment.CenterStart)
-                .clip(RoundedCornerShape(8.dp))
-                .background(if (checked) Color.White else Ink4),
-        )
-    }
+    com.seltran.ui.components.GlassSwitch(checked = checked, onCheckedChange = onChange)
 }
 
 @Composable
@@ -378,7 +367,7 @@ private fun WorkflowEditor(
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
-            Modifier.fillMaxSize().background(Paper).windowInsetsPadding(WindowInsets.safeDrawing),
+            Modifier.fillMaxSize().liquidWallpaper().windowInsetsPadding(WindowInsets.safeDrawing),
         ) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 6.dp, end = 10.dp, top = 4.dp),
@@ -546,7 +535,7 @@ private fun WorkflowEditor(
                                 .fillMaxWidth()
                                 .padding(top = 6.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(Paper2)
+                                .frost(GlassLevel.Sunken, 8.dp)
                                 .padding(start = 10.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -624,7 +613,7 @@ private fun ImportDialog(onDismiss: () -> Unit, onImport: (String) -> Pair<Int, 
     var text by remember { mutableStateOf("") }
     var result by remember { mutableStateOf("") }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxSize().background(Paper).windowInsetsPadding(WindowInsets.safeDrawing)) {
+        Column(Modifier.fillMaxSize().liquidWallpaper().windowInsetsPadding(WindowInsets.safeDrawing)) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 6.dp, end = 10.dp, top = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -649,7 +638,7 @@ private fun ImportDialog(onDismiss: () -> Unit, onImport: (String) -> Pair<Int, 
                         .fillMaxWidth()
                         .heightIn(min = 240.dp, max = 420.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Paper2)
+                        .frost(GlassLevel.Sunken, 12.dp)
                         .padding(11.dp),
                 ) {
                     if (text.isEmpty()) {
@@ -677,7 +666,7 @@ private fun ImportDialog(onDismiss: () -> Unit, onImport: (String) -> Pair<Int, 
 @Composable
 private fun LogDialog(wf: Workflow, onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxSize().background(Paper).windowInsetsPadding(WindowInsets.safeDrawing)) {
+        Column(Modifier.fillMaxSize().liquidWallpaper().windowInsetsPadding(WindowInsets.safeDrawing)) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 6.dp, end = 10.dp, top = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -693,7 +682,7 @@ private fun LogDialog(wf: Workflow, onDismiss: () -> Unit) {
                     .fillMaxSize()
                     .padding(14.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Paper3)
+                    .frost(GlassLevel.Standard, 12.dp)
                     .padding(12.dp),
             ) {
                 if (wf.lastLog.isBlank()) {
@@ -727,7 +716,7 @@ private fun ExportDialog(onDismiss: () -> Unit) {
     val text = remember { WorkflowRepository.exportAll() }
     var copied by remember { mutableStateOf(false) }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxSize().background(Paper).windowInsetsPadding(WindowInsets.safeDrawing)) {
+        Column(Modifier.fillMaxSize().liquidWallpaper().windowInsetsPadding(WindowInsets.safeDrawing)) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 6.dp, end = 10.dp, top = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -751,7 +740,7 @@ private fun ExportDialog(onDismiss: () -> Unit) {
                     .fillMaxSize()
                     .padding(14.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Paper3)
+                    .frost(GlassLevel.Standard, 12.dp)
                     .padding(12.dp),
             ) {
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {

@@ -73,9 +73,11 @@ TerminalScreen (Compose UI，保留原样)
 ## 2. 资产清单（全部已入库）
 
 - `app/src/main/assets/alpine-minirootfs-3.24.0-aarch64.tar.gz` — 4,043,766 B，515 文件，sha256 `4b8cd66a6688b2a87276c39843ed89c3a06d9534fc6a5823c586aff2696c1f2a`，VERSION_ID=3.24.0，含 busybox/sh/apk/musl 动态链接器
-- `app/src/main/jniLibs/arm64-v8a/lib{bash,busybox,proot,loader,libtalloc.so.2,sudo,pty}.so` — 交叉编译工具链（全 aarch64）
+- `app/src/main/jniLibs/arm64-v8a/lib{bash,busybox,proot,loader,libtalloc.so.2,sudo}.so` — 交叉编译工具链（全 aarch64）
+- `app/src/main/jniLibs/arm64-v8a/lib{pty,seltran_pty,seltran_js}.so` — Rust 重写（`rust/crates/pty`、`rust/crates/seltran-pty`、`rust/crates/seltran-js`，Rust 2024 + jni 0.22.5 + libc 0.2.192，target aarch64-linux-android26；`scripts/build-rust-native.sh` 产出）
 - `app/src/main/assets/linux_env/libproot-loader.so` — proot loader
-- `app/src/main/cpp/pty.c` + `CMakeLists.txt` — JNI forkpty（去品牌化）
+- `rust/` — `libpty.so`（JNI `com.seltran.data.Pty`）、`libseltran_pty.so`（JNI `com.seltran.server.PtyNative` + `seltran_pty_*` 纯 C ABI）、`libseltran_js.so`（JNI `com.seltran.seltranbox.JsEngine`，自研无 GC arena JS 引擎，取代 Rhino 与工作流 WebView）的 Rust 实现；旧 C 版 `pty.c` / `shellserver/` / CMake 已移除，`org.mozilla:rhino` 依赖已移除。PC 侧脚本匣运行时 `crates/seltranbox-runtime`（bin `seltranbox`，复用 `seltran-js`）已整体取代旧 Python/Node 运行时，`seltranbox/runtime/` 与 `requirements.txt` 已删除；构建 `cargo build --release -p seltranbox-runtime` → `rust/target/release/seltranbox[.exe]`
+- `rust/crates/vmfb` — 原 Go 版 `tools/vmfb`（go.mod/main.go/uts_*.go）的 Rust 重写（无 GC、静态链接），产物 `tools/vmfb/vmfb-arm64`（aarch64-unknown-linux-musl）
 
 ## 3. 构建
 

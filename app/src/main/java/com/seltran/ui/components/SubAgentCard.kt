@@ -75,7 +75,7 @@ fun SubAgentCard(
             modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
-                .background(Color(0x55E4E6E9))
+                .frost(GlassLevel.Sunken, 16.dp)
                 .padding(14.dp),
         ) {
             Text("子 Agent 任务（已不存在）", fontSize = 12.sp, color = Ink4)

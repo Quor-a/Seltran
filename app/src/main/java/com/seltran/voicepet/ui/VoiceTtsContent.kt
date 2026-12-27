@@ -1,6 +1,10 @@
 package com.seltran.voicepet.ui
 
+import com.seltran.ui.components.GlassTextButton
+import com.seltran.ui.components.GlassTextField
+
 import com.seltran.ui.components.pressableOn
+import com.seltran.ui.components.GlassSlider
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -39,6 +43,7 @@ import com.seltran.ui.components.SettingsCard
 import com.seltran.ui.components.SettingsGroupTitle
 import com.seltran.ui.components.SettingsHint
 import com.seltran.ui.components.SettingsPrimaryButton
+import com.seltran.ui.theme.GlassAlertDialog
 import com.seltran.ui.theme.Err
 import com.seltran.ui.theme.Ink
 import com.seltran.ui.theme.Ink2
@@ -220,7 +225,7 @@ fun VoiceTtsContent(onOpenProviderConfig: () -> Unit = {}) {
             SettingsCard {
                 Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
                     Text("语速：${"%.2f".format(rate)}x", fontSize = 13.sp, color = Ink)
-                    Slider(
+                    GlassSlider(
                         value = rate,
                         onValueChange = { rate = it; TtsPrefs.setRate(ctx, it) },
                         valueRange = 0.5f..2f,
@@ -228,7 +233,7 @@ fun VoiceTtsContent(onOpenProviderConfig: () -> Unit = {}) {
                     )
                     Spacer(Modifier.height(6.dp))
                     Text("音高：${"%.2f".format(pitch)}x", fontSize = 13.sp, color = Ink)
-                    Slider(
+                    GlassSlider(
                         value = pitch,
                         onValueChange = { pitch = it; TtsPrefs.setPitch(ctx, it) },
                         valueRange = 0.5f..2f,
@@ -347,7 +352,7 @@ fun VoiceTtsContent(onOpenProviderConfig: () -> Unit = {}) {
         SettingsGroupTitle("试听")
         SettingsCard {
             Column(Modifier.padding(14.dp)) {
-                OutlinedTextField(
+                GlassTextField(
                     value = previewText,
                     onValueChange = { previewText = it },
                     minLines = 2,
@@ -497,7 +502,7 @@ fun VoiceTtsContent(onOpenProviderConfig: () -> Unit = {}) {
 
     // ── 对话框：语言 ──
     if (languageDialog) {
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { languageDialog = false },
             title = { Text("朗读语言", fontSize = 16.sp) },
             text = {
@@ -513,13 +518,13 @@ fun VoiceTtsContent(onOpenProviderConfig: () -> Unit = {}) {
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { languageDialog = false }) { Text("关闭") } },
+            confirmButton = { GlassTextButton(onClick = { languageDialog = false }) { Text("关闭") } },
         )
     }
 
     // ── 对话框：系统音色（云端音色不在这里选，见服务商配置页）──
     if (voiceDialog) {
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { voiceDialog = false },
             title = { Text("系统音色", fontSize = 16.sp) },
             text = {
@@ -537,7 +542,7 @@ fun VoiceTtsContent(onOpenProviderConfig: () -> Unit = {}) {
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
+                GlassTextButton(onClick = {
                     voice = ""
                     TtsPrefs.setVoice(ctx, "")
                     voiceDialog = false

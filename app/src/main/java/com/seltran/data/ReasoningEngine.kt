@@ -23,7 +23,7 @@ import kotlinx.serialization.json.put
  *   智谱 GLM-4.5/4.6                thinking: { type: enabled|disabled }
  *   豆包 Doubao / Kimi K2 Thinking   thinking: { type: enabled|disabled }
  *   MiniMax M2                      thinking: { type: adaptive|disabled }
- *   Claude（含 OpenAI 兼容网关）      thinking: { type: enabled, budget_tokens: N }
+ *   Anthropic 兼容（Claude 系网关）    thinking: { type: enabled, budget_tokens: N }
  *   OpenRouter 聚合                 reasoning: { effort: low|medium|high }
  *   DeepSeek reasoner               ★ 官方不支持任何强度参数，思考由模型版本决定
  *   非推理模型（gpt-4o/glm-4/deepseek-chat/qwen-max …）  一律不认
@@ -60,7 +60,7 @@ enum class ReasoningDialect(
      */
     THINKING_OFF_ONLY("思考开关（仅关）", "thinking.type:disabled"),
 
-    /** thinking: { type: enabled, budget_tokens: N } —— Claude（含兼容网关）。 */
+    /** thinking: { type: enabled, budget_tokens: N } —— Anthropic 兼容端点（含兼容网关）。 */
     ANTHROPIC("思考预算", "thinking.budget_tokens"),
 
     /** reasoning: { effort } —— OpenRouter 聚合层。 */
@@ -152,7 +152,7 @@ object ReasoningEngine {
     private val RX_MINIMAX_THINK = Regex("""minimax-?m[12]|minimax.*thinking""", RegexOption.IGNORE_CASE)
     /** DeepSeek 推理模型：官方明确不支持强度参数。 */
     private val RX_DEEPSEEK_REASONER = Regex("""deepseek-?(reasoner|r1)|deepseek.*think""", RegexOption.IGNORE_CASE)
-    /** Claude 全系。 */
+    /** Claude / Anthropic 兼容端点全系。 */
     private val RX_CLAUDE = Regex("""claude|sonnet|opus|haiku""", RegexOption.IGNORE_CASE)
     /** Gemini 全系。 */
     private val RX_GEMINI = Regex("""gemini""", RegexOption.IGNORE_CASE)
@@ -186,9 +186,9 @@ object ReasoningEngine {
     /**
      * 思考 token 预算折算。
      *
-     * 各厂商语义略不同但数量级一致（Qwen thinking_budget / Claude budget_tokens），
-     * 所以统一用一套折算表。Claude 的硬约束是 `1024 <= budget_tokens < max_tokens`，
-     * 这里统一夹到 `maxTokens - 1024`，避免「预算大于输出上限」被端点直接 400。
+     * 各厂商语义略不同但数量级一致，
+     * 所以统一用一套折算表。预算统一夹到 `maxTokens - 1024`，
+     * 避免「预算大于输出上限」被端点直接 400。
      */
     private fun budgetOf(level: String, maxTokens: Int): Int {
         val raw = when (level) {
@@ -263,7 +263,7 @@ object ReasoningEngine {
         if (RX_CLAUDE.containsMatchIn(m)) {
             return Triple(
                 ReasoningDialect.ANTHROPIC, false,
-                "Claude 系，用 thinking.budget_tokens 控思考预算",
+                "Anthropic 兼容系，用 thinking.budget_tokens 控思考预算",
             )
         }
         if (RX_GEMINI.containsMatchIn(m)) {
@@ -455,7 +455,7 @@ object ReasoningEngine {
     /**
      * 把思考参数写进请求体。**唯一写入点** —— 别在别处再手写这些字段。
      *
-     * @param maxTokens 输出上限，用于夹住 Anthropic 的 budget_tokens 硬约束
+     * @param maxTokens 输出上限，用于夹住思考预算（budget）硬约束
      */
     fun applyTo(body: JsonObjectBuilder, spec: ReasoningSpec, maxTokens: Int) {
         val level = spec.level
@@ -493,7 +493,7 @@ object ReasoningEngine {
 
             ReasoningDialect.ANTHROPIC -> {
                 if (level == "off") {
-                    // Claude 支持显式关闭；部分网关只认 enabled，靠调用方 400 自愈兜底。
+                    // Anthropic 兼容端点支持显式关闭；部分网关只认 enabled，靠调用方 400 自愈兜底。
                     body.put("thinking", buildJsonObject { put("type", "disabled") })
                 } else {
                     val cap = (maxTokens - 1024).coerceAtLeast(1024)

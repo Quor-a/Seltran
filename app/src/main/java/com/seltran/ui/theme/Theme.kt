@@ -78,11 +78,19 @@ val Paper = Color(0xFFECEDEF)        // 玻璃本体（全屏唯一的"面"）
  * 为什么只给 12~15%：再多（30% 以上）文字对比度就开始掉，且背景内容会透出来干扰阅读；
  * 底本身已经是浅雾灰（#ECEDEF），透 12% 的观感变化极小、但"有色温"的变化很明确。
  */
-val Paper2 = Color(0xDCE1E3E6)       // 下沉：输入槽、代码块、分段槽
-val Paper3 = Color(0xE2F3F4F6)       // 提亮：列表项、可点区域、卡片
+// 🔴 2026-12-27 液态玻璃（Liquid Glass）第二版：**奶白磨砂玻璃**。
+//    第一版把面降到 36~52% 白 + 彩团壁纸，真机截图被否：
+//      · 背景彩团太花里胡哨；
+//      · 透明度过高，下层文字直接透上来叠字，读不清；
+//      · 真液态玻璃是"隔着一层厚玻璃看背景"——背景只剩柔和的冷暖明暗，
+//        **绝不可能透出可读的字**。
+//    所以面回到 85~92% 白（奶白玻璃，透 8~15% 给底色的冷暖变化），
+//    底色也从彩团换回极淡的冷白渐变；透明感靠玻璃边缘的光学层表达，不靠露字。
+val Paper2 = Color(0xB8E2E7EF)       // 下沉玻璃槽：72% 灰蓝（输入槽、代码块、分段槽）
+val Paper3 = Color(0xDBFFFFFF)       // 提亮玻璃面：86% 白（列表项、可点区域、卡片）
 
-/** 面：与 [Paper3] 同值 —— 同一块玻璃上磨亮 4 个明度的地方。 */
-val Card = Color(0xE2F3F4F6)
+/** 面：与 [Paper3] 同值 —— 玻璃面。 */
+val Card = Color(0xDBFFFFFF)
 /** 刻线：深墨 8%。 */
 val Line = Color(0x14000000)
 /**
@@ -98,8 +106,8 @@ val Line2 = Color(0x00000000)
 // ── 强调：深墨 ──
 val Accent = Color(0xFF17191C)
 val Accent2 = Color(0xFF2A2D31)
-/** 强调填充：浅灰实体（选中态底）。 */
-val AccentSoft = Color(0xFFE2E4E8)
+/** 强调填充：奶白选中玻璃（选中态底，仍透一点底色冷暖）。 */
+val AccentSoft = Color(0xE0E3E8F0)
 /** 强调文字（浅底上的深字）。 */
 val AccentInk = Color(0xFF24272C)
 /** 深墨实心按钮上的唯一合法文字色。 */
@@ -108,8 +116,8 @@ val OnAccent = Color(0xFFF7F8FA)
 // ── 语义色（浅底上要压深，否则糊成一片） ──
 val Ok = Color(0xFF1F7A4D)
 val Err = Color(0xFFB0332A)
-val CodeBg = Color(0xFFE4E6E9)
-val CodeHead = Color(0xFFE9EBEE)
+val CodeBg = Color(0xCCEAEAEA)
+val CodeHead = Color(0xD9EBEEF2)
 val CodeFg = Color(0xFF1B1E22)
 
 /**
@@ -127,10 +135,10 @@ val Warn = Color(0xFF8A6A12)
  * 半透明面在不同底色上会长出不同的颜色，本身就违反「面一律不透明」这条约定；
  * 而且浅雾灰上 7% 绿几乎看不出来，等于白加。这里直接给三个不透明的浅色面。
  */
-val TintOk = Color(0xFFE2EDE7)      // 成功：极浅青绿
-val TintErr = Color(0xFFF6E5E3)     // 危险：极浅陶红
-val TintWarn = Color(0xFFF2EBD9)    // 警告：极浅赭黄
-val TintAccent = Color(0xFFE2E4E8)  // 中性强调（= AccentSoft）
+val TintOk = Color(0xE0E3EDE8)      // 成功：极浅青绿
+val TintErr = Color(0xE0F5E6E4)     // 危险：极浅陶红
+val TintWarn = Color(0xE0F2ECDB)    // 警告：极浅赭黄
+val TintAccent = Color(0xE6E4E8EF)  // 中性强调（≈ AccentSoft）
 
 /**
  * 磨砂层级 = **同一块玻璃上的明度差**，不是"透明度"。
@@ -143,12 +151,12 @@ val TintAccent = Color(0xFFE2E4E8)  // 中性强调（= AccentSoft）
  * 锐利的 Material 阴影在浅雾灰上会立刻显脏，那是另一回事。
  */
 enum class GlassLevel(val solid: Color, val etch: Color, val shadowAlpha: Float = 0f) {
-    /** 凹陷：输入槽、分段槽、代码块 —— 陷进去，不投影。 */
-    Sunken(Color(0xFFE4E6E9), Color(0x00000000), 0f),
-    /** 常规面：设置分组、会话项、卡片 —— 微微离面。 */
-    Standard(Color(0xFFF2F3F5), Color(0x00000000), 0.05f),
-    /** 浮起：对话框、弹层 —— 真有高度。 */
-    Raised(Color(0xFFF8F9FA), Color(0x00000000), 0.11f),
+    /** 凹陷：输入槽、分段槽、代码块 —— 与白玻璃背景同色系的略沉银白，不投影。 */
+    Sunken(Color(0xCCF0F0F0), Color(0x00000000), 0f),
+    /** 常规面：设置分组、会话项、卡片 —— 通透冷白玻璃。 */
+    Standard(Color(0xD6F8F8F8), Color(0x00000000), 0.05f),
+    /** 浮起：对话框、弹层、菜单 —— 稍亮的白玻璃，盖在文字上也不透字。 */
+    Raised(Color(0xE6FFFFFF), Color(0x00000000), 0.11f),
 }
 
 private val LightColors = lightColorScheme(
@@ -160,21 +168,21 @@ private val LightColors = lightColorScheme(
     onSecondary = OnAccent,
     background = Paper,
     onBackground = Ink,
-    surface = Card,
+    // Material 组件（下拉菜单等）自带的面一律给**不透明**奶白：colorScheme.surface
+    // 半透明会让没接入玻璃体系的 Material 弹层直接变成"透字"的透明片（搜索来源菜单即为实例）。
+    surface = Color(0xFFE4EAF3),
     onSurface = Ink,
-    surfaceVariant = Paper2,
+    surfaceVariant = Color(0xFFD9E0EC),
     onSurfaceVariant = Ink2,
     outline = Line,
     outlineVariant = Line,
     error = Err,
     onError = Color(0xFFFFFFFF),
-    // 对话框/菜单/下拉的容器：必须与玻璃体系同一套灰，否则一弹出来就是"另一个 App"。
-    // 全部贴着 Paper 上下浮动 0~8，不允许出现明显的亮块。
-    surfaceContainer = Color(0xFFF2F3F5),
-    surfaceContainerLow = Color(0xFFE7E8EA),
-    surfaceContainerHigh = Color(0xFFF2F3F5),
-    surfaceContainerHighest = Color(0xFFF6F7F8),
-    surfaceContainerLowest = Color(0xFFE4E6E9),
+    surfaceContainer = Color(0xFFE1E7F0),
+    surfaceContainerLow = Color(0xFFDCE3EE),
+    surfaceContainerHigh = Color(0xFFE8EDF5),
+    surfaceContainerHighest = Color(0xFFEDF1F7),
+    surfaceContainerLowest = Color(0xFFD6DDE9),
 )
 
 /**
@@ -187,11 +195,11 @@ private val DarkColors = LightColors
 
 /** 圆角收敛：玻璃要"薄"就不要大圆角药丸 —— 卡片 8 / 弹层 10。 */
 private val AppShapes = Shapes(
-    extraSmall = RoundedCornerShape(4.dp),
-    small = RoundedCornerShape(8.dp),
-    medium = RoundedCornerShape(8.dp),
-    large = RoundedCornerShape(12.dp),
-    extraLarge = RoundedCornerShape(12.dp),
+    extraSmall = RoundedCornerShape(Radius.hair),
+    small = RoundedCornerShape(Radius.inner),
+    medium = RoundedCornerShape(Radius.inner),
+    large = RoundedCornerShape(Radius.row),
+    extraLarge = RoundedCornerShape(Radius.row),
 )
 
 /**

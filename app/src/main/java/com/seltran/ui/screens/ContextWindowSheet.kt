@@ -1,5 +1,7 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.theme.GlassDivider
+
 import com.seltran.ui.components.composerLens
 import android.content.Context
 import androidx.compose.animation.core.animateFloat
@@ -79,7 +81,7 @@ fun ContextWindowSheet(vm: ChatViewModel, context: Context, onDismiss: () -> Uni
             }
             Spacer(Modifier.height(10.dp))
             // 分段条：各段按比例无缝拼在一起，末端圆角
-            Row(Modifier.fillMaxWidth().height(12.dp).background(Paper3, RoundedCornerShape(999.dp))) {
+            Row(Modifier.fillMaxWidth().height(12.dp).frost(GlassLevel.Standard, 999.dp)) {
                 data.segments.forEach { seg ->
                     if (seg.value > 0) {
                         Box(
@@ -100,7 +102,7 @@ fun ContextWindowSheet(vm: ChatViewModel, context: Context, onDismiss: () -> Uni
                     Text("${seg.percent(data.total)}%", fontSize = 12.sp, color = Ink4)
                 }
             }
-            HorizontalDivider(color = Line2, modifier = Modifier.padding(vertical = 12.dp))
+            GlassDivider(color = Line2, modifier = Modifier.padding(vertical = 12.dp))
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 7.dp)) {
                 Box(Modifier.size(11.dp).background(Paper3, RoundedCornerShape(3.dp)))
                 Spacer(Modifier.width(10.dp))
@@ -108,7 +110,7 @@ fun ContextWindowSheet(vm: ChatViewModel, context: Context, onDismiss: () -> Uni
                 Text(fmt(data.reserve), fontSize = 13.sp, color = Ink2)
             }
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 7.dp)) {
-                Box(Modifier.size(11.dp).background(Color(0xFFF2F3F5), RoundedCornerShape(3.dp)))
+                Box(Modifier.size(11.dp).background(Card, RoundedCornerShape(3.dp)))
                 Spacer(Modifier.width(10.dp))
                 Text("剩余空间", fontSize = 14.sp, color = Ink, modifier = Modifier.weight(1f))
                 Text(fmt(data.remaining), fontSize = 13.sp, color = Ink2)

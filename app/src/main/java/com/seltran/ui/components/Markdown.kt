@@ -1,5 +1,10 @@
 package com.seltran.ui.components
 
+import com.seltran.ui.theme.GlassLevel
+import com.seltran.ui.theme.frost
+
+import com.seltran.ui.theme.GlassDivider
+
 import com.seltran.ui.components.pressableOn
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Alignment
@@ -532,11 +537,11 @@ private fun TableView(t: MdNode.Table) {
     }
     Column(
         Modifier.padding(vertical = 8.dp)
-            .border(0.4.dp, Line, RoundedCornerShape(8.dp))
             .clip(RoundedCornerShape(8.dp))
+            .frost(GlassLevel.Standard, 8.dp)
             .horizontalScroll(rememberScrollState())
     ) {
-        Row(Modifier.background(Color(0xFFE4E6E9))) {
+        Row(Modifier.frost(GlassLevel.Sunken, 8.dp)) {
             t.header.forEachIndexed { c, cell ->
                 Box(
                     Modifier.width(widths.getOrElse(c) { 100.dp })
@@ -550,7 +555,7 @@ private fun TableView(t: MdNode.Table) {
                 }
             }
         }
-        androidx.compose.material3.HorizontalDivider(color = Line)
+        GlassDivider(color = Line)
         t.rows.forEachIndexed { rIdx, row ->
             Row(
                 Modifier.background(if (rIdx % 2 == 1) Paper2 else Color.Transparent)
@@ -566,7 +571,7 @@ private fun TableView(t: MdNode.Table) {
                 }
             }
             if (rIdx < t.rows.size - 1) {
-                androidx.compose.material3.HorizontalDivider(color = Line.copy(alpha = 0.35f))
+                GlassDivider(color = Line.copy(alpha = 0.35f))
             }
         }
     }
@@ -619,7 +624,7 @@ private fun MdImage(img: MdNode.Image) {
     } else if (failed) {
         Text("[图片加载失败：${img.alt}]", fontSize = 11.sp, color = Ink4)
     } else {
-        Box(Modifier.fillMaxWidth().height(120.dp).background(Paper3, RoundedCornerShape(12.dp)),
+        Box(Modifier.fillMaxWidth().height(120.dp).frost(GlassLevel.Standard, 12.dp),
             contentAlignment = Alignment.Center) { Text("图片加载中…", fontSize = 11.sp, color = Ink4) }
     }
 }
@@ -654,7 +659,7 @@ private fun CodeBlock(lang: String, code: String) {
     )
 
     Column(
-        Modifier.padding(vertical = 6.dp).background(CodeBg, RoundedCornerShape(12.dp))
+        Modifier.padding(vertical = 6.dp).frost(GlassLevel.Sunken, 12.dp)
     ) {
         Row(
             Modifier.fillMaxWidth().background(CodeHead, RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
@@ -775,7 +780,7 @@ private fun CodeBlock(lang: String, code: String) {
                 )
             }
             if (isLong) {
-                Box(Modifier.fillMaxWidth().background(CodeHead, RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)).pressableOn { expanded = !expanded }.padding(vertical = 7.dp),
+                Box(Modifier.fillMaxWidth().frost(GlassLevel.Standard, 12.dp, base = CodeHead, baseAlpha = 0.55f).pressableOn { expanded = !expanded }.padding(vertical = 7.dp),
                     contentAlignment = Alignment.Center) {
                     Text(if (expanded) "收起 ▲" else "展开全部 ▼", fontSize = 11.sp, color = Ink3)
                 }
@@ -783,7 +788,7 @@ private fun CodeBlock(lang: String, code: String) {
         }
         // JS/TS/Node/SQL 运行结果面板
         runState?.let { r ->
-            Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(bottom = 8.dp).background(CodeHead, RoundedCornerShape(8.dp))) {
+            Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(bottom = 8.dp).frost(GlassLevel.Standard, 8.dp, base = CodeHead, baseAlpha = 0.55f)) {
                 Text(
                     if (r.output.isBlank()) "(无输出)" else r.output,
                     fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 16.sp,
@@ -801,7 +806,7 @@ private fun CodeBlock(lang: String, code: String) {
         ) {
             com.seltran.ui.theme.DialogWindowTheme()
             Box(
-                Modifier.fillMaxSize().background(Paper).frostGrain(1f),
+                Modifier.fillMaxSize().liquidWallpaper(),
                 contentAlignment = Alignment.Center
             ) {
                 Column(Modifier.fillMaxSize().padding(vertical = 40.dp, horizontal = 8.dp)) {
@@ -1022,7 +1027,7 @@ private fun runSql(code: String, onDone: (RunResult) -> Unit) {
 }
 
 private fun Modifier.chip() = this.then(
-    Modifier.background(Color(0xFFF2F3F5), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 3.dp)
+    Modifier.frost(GlassLevel.Standard, 8.dp).padding(horizontal = 8.dp, vertical = 3.dp)
 )
 
 @Composable
@@ -1235,7 +1240,7 @@ private fun MathView(tex: String) {
         // KaTeX 拉不到 → Unicode 压平（至少看得懂结构，不留空白）
         Column(
             Modifier.fillMaxWidth().padding(vertical = 6.dp)
-                .background(Color(0xFFE4E6E9), RoundedCornerShape(8.dp)).padding(10.dp)
+                .frost(GlassLevel.Sunken, 8.dp).padding(10.dp)
         ) {
             Text(
                 MathUnicode.blockFallback(tex),

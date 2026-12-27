@@ -98,6 +98,7 @@ object SttHolder {
      * @param onPartial      部分结果回调（实时回显）
      * @param onFinal        最终结果回调（返回识别文本；空串表示未识别到）
      * @param onError        错误回调（code=SpeechRecognizer.ERROR_*，msg=中文说明）
+     * @param onSpeechStart  可选：系统识别器检测到「听到声音了」（onBeginningOfSpeech），用于自动唤醒/状态反馈
      */
     fun startListening(
         context: Context,
@@ -106,6 +107,7 @@ object SttHolder {
         onPartial: (String) -> Unit,
         onFinal: (String) -> Unit,
         onError: (Int, String) -> Unit,
+        onSpeechStart: (() -> Unit)? = null,
     ) {
         try {
             if (!SpeechRecognizer.isRecognitionAvailable(context)) {
@@ -143,7 +145,10 @@ object SttHolder {
                 }
 
                 override fun onReadyForSpeech(params: Bundle?) { log("onReadyForSpeech") }
-                override fun onBeginningOfSpeech() { log("onBeginningOfSpeech") }
+                override fun onBeginningOfSpeech() {
+                    log("onBeginningOfSpeech")
+                    runCatching { onSpeechStart?.invoke() }
+                }
                 override fun onRmsChanged(rmsdB: Float) {}
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() { log("onEndOfSpeech") }

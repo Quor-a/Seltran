@@ -2,6 +2,8 @@
 
 package com.seltran.browser
 
+import com.seltran.ui.components.GlassTextButton
+
 import com.seltran.ui.components.pressableOn
 import android.app.Activity
 import android.content.Context
@@ -54,7 +56,6 @@ import androidx.compose.material.icons.rounded.Tab
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -86,6 +87,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.seltran.ui.components.GlassMenu
+import com.seltran.ui.components.GlassMenuItem
+import com.seltran.ui.theme.GlassSheet
+import com.seltran.ui.theme.GlassAlertDialog
 import com.seltran.ui.theme.Accent
 import com.seltran.ui.theme.AccentInk
 import com.seltran.ui.theme.AccentSoft
@@ -266,7 +271,7 @@ fun BrowserScreen(onClose: () -> Unit) {
             // 标签数：常驻，显示当前是第几个 / 共几个
             Row(
                 Modifier.height(34.dp).padding(horizontal = 6.dp)
-                    .clip(RoundedCornerShape(12.dp)).background(Paper3)
+                    .clip(RoundedCornerShape(12.dp)).frost(GlassLevel.Standard, 12.dp)
                     .pressableOn { tabsOpen = true }.padding(horizontal = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -281,23 +286,23 @@ fun BrowserScreen(onClose: () -> Unit) {
             }
             Box {
                 NavIcon(Icons.Rounded.MoreVert, "更多", true) { menuOpen = true }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    DropdownMenuItem(text = { Text("新建标签页", fontSize = 13.sp) }, onClick = {
+                GlassMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    GlassMenuItem(text = { Text("新建标签页", fontSize = 13.sp) }, onClick = {
                         menuOpen = false; BrowserHub.newTab()
                     })
-                    DropdownMenuItem(text = { Text("证书与安全", fontSize = 13.sp) }, onClick = {
+                    GlassMenuItem(text = { Text("证书与安全", fontSize = 13.sp) }, onClick = {
                         menuOpen = false; certPanel = true
                     }, leadingIcon = { Icon(Icons.Rounded.Lock, null, Modifier.size(15.dp), tint = Ink3) })
-                    DropdownMenuItem(text = { Text("网络与数据", fontSize = 13.sp) }, onClick = {
+                    GlassMenuItem(text = { Text("网络与数据", fontSize = 13.sp) }, onClick = {
                         menuOpen = false; netPanel = true
                     }, leadingIcon = { Icon(Icons.Rounded.Language, null, Modifier.size(15.dp), tint = Ink3) })
-                    DropdownMenuItem(text = { Text("开发者工具", fontSize = 13.sp) }, onClick = {
+                    GlassMenuItem(text = { Text("开发者工具", fontSize = 13.sp) }, onClick = {
                         menuOpen = false; devTab = "net"
                     }, leadingIcon = { Icon(Icons.Rounded.BugReport, null, Modifier.size(15.dp), tint = Ink3) })
-                    DropdownMenuItem(text = { Text("抓取当前页面", fontSize = 13.sp) }, onClick = {
+                    GlassMenuItem(text = { Text("抓取当前页面", fontSize = 13.sp) }, onClick = {
                         menuOpen = false; devTab = "crawl"
                     }, leadingIcon = { Icon(Icons.Rounded.Download, null, Modifier.size(15.dp), tint = Ink3) })
-                    DropdownMenuItem(text = { Text("在系统浏览器打开", fontSize = 13.sp) }, onClick = {
+                    GlassMenuItem(text = { Text("在系统浏览器打开", fontSize = 13.sp) }, onClick = {
                         menuOpen = false
                         val u = tab?.engine?.url ?: tab?.url
                         if (!u.isNullOrBlank()) runCatching {
@@ -308,7 +313,7 @@ fun BrowserScreen(onClose: () -> Unit) {
                         }
                     })
                     // 设为默认浏览器：点手机里任何 http/https 链接都落回本 App
-                    DropdownMenuItem(
+                    GlassMenuItem(
                         text = {
                             Text(
                                 if (DefaultBrowser.isDefault(context)) "默认浏览器（已启用）" else "设为默认浏览器",
@@ -318,22 +323,22 @@ fun BrowserScreen(onClose: () -> Unit) {
                         onClick = { menuOpen = false; DefaultBrowser.request(context) },
                         leadingIcon = { Icon(Icons.Rounded.Public, null, Modifier.size(15.dp), tint = Ink3) },
                     )
-                    DropdownMenuItem(
+                    GlassMenuItem(
                         text = { Text("收成悬浮球", fontSize = 13.sp) },
                         onClick = { menuOpen = false; BrowserHub.toBubble(); onClose() },
                         leadingIcon = { Icon(Icons.Rounded.PictureInPicture, null, Modifier.size(15.dp), tint = Ink3) },
                     )
-                    DropdownMenuItem(
+                    GlassMenuItem(
                         text = { Text("收成小窗", fontSize = 13.sp) },
                         onClick = { menuOpen = false; BrowserHub.toMini(); onClose() },
                         leadingIcon = { Icon(Icons.Rounded.Tab, null, Modifier.size(15.dp), tint = Ink3) },
                     )
-                    DropdownMenuItem(text = { Text("关闭浏览器", fontSize = 13.sp) }, onClick = {
+                    GlassMenuItem(text = { Text("关闭浏览器", fontSize = 13.sp) }, onClick = {
                         menuOpen = false
                         BrowserHub.dismiss()
                         onClose()
                     })
-                    DropdownMenuItem(text = { Text("关闭并清空数据", fontSize = 13.sp) }, onClick = {
+                    GlassMenuItem(text = { Text("关闭并清空数据", fontSize = 13.sp) }, onClick = {
                         menuOpen = false
                         BrowserHub.dismiss()
                         runCatching {
@@ -404,8 +409,8 @@ fun BrowserScreen(onClose: () -> Unit) {
         ) {
             val policy = BrowserCerts.policy
             Row(
-                Modifier.height(28.dp).clip(RoundedCornerShape(8.dp))
-                    .background(if (policy == BrowserCerts.TlsPolicy.TRUST_ALL) Paper3 else AccentSoft)
+                Modifier.height(28.dp)
+                    .frost(GlassLevel.Standard, 8.dp, base = AccentSoft, baseAlpha = if (policy == BrowserCerts.TlsPolicy.TRUST_ALL) 0f else 0.9f)
                     .pressableOn { certPanel = true }.padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -430,8 +435,7 @@ fun BrowserScreen(onClose: () -> Unit) {
             // 抓包状态/入口：不占用菜单层级，一眼能看到"现在抓到多少条"
             Row(
                 Modifier.height(28.dp).padding(start = 6.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (BrowserDevTools.capturing) AccentSoft else Paper3)
+                    .frost(GlassLevel.Standard, 8.dp, base = AccentSoft, baseAlpha = if (BrowserDevTools.capturing) 0.9f else 0f)
                     .pressableOn { devTab = "net" }.padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -453,10 +457,9 @@ fun BrowserScreen(onClose: () -> Unit) {
 
     // ══ 标签页面板 ══
     if (tabsOpen) {
-        ModalBottomSheet(
+        GlassSheet(
             onDismissRequest = { tabsOpen = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = Paper2,
         ) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 20.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -470,8 +473,10 @@ fun BrowserScreen(onClose: () -> Unit) {
                         val active = t === BrowserHub.activeTab
                         Row(
                             Modifier.fillMaxWidth().padding(vertical = 3.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (active) AccentSoft else Color.Transparent)
+                                .then(
+                                    if (active) Modifier.frost(GlassLevel.Standard, 12.dp, base = AccentSoft, baseAlpha = 0.9f)
+                                    else Modifier
+                                )
                                 .pressableOn { BrowserHub.select(BrowserHub.tabs.indexOf(t)); tabsOpen = false }
                                 .padding(horizontal = 10.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -528,8 +533,7 @@ private fun TlsWarningBar(
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(Paper3)
-            .border(0.5.dp, Ink.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
+            .frost(GlassLevel.Standard, 12.dp)
             .padding(horizontal = 10.dp, vertical = 8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -556,8 +560,8 @@ private fun TlsWarningBar(
 @Composable
 private fun SmallBtn(text: String, accent: Boolean, onClick: () -> Unit) {
     Box(
-        Modifier.height(26.dp).clip(RoundedCornerShape(8.dp))
-            .background(if (accent) AccentSoft else Paper2)
+        Modifier.height(26.dp)
+            .frost(GlassLevel.Standard, 8.dp, base = AccentSoft, baseAlpha = if (accent) 0.9f else 0f)
             .border(0.5.dp, Line, RoundedCornerShape(8.dp))
             .pressableOn { onClick() }.padding(horizontal = 9.dp),
         contentAlignment = Alignment.Center,
@@ -591,10 +595,9 @@ private fun CertPanel(onDismiss: () -> Unit, scope: kotlinx.coroutines.Coroutine
         } ?: run { notice = "读不到这个文件" }
     }
 
-    ModalBottomSheet(
+    GlassSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Paper2,
     ) {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 22.dp)
@@ -638,7 +641,7 @@ private fun CertPanel(onDismiss: () -> Unit, scope: kotlinx.coroutines.Coroutine
                 BrowserCerts.trustedHosts.toList().forEach { h ->
                     Row(
                         Modifier.fillMaxWidth().padding(vertical = 2.dp)
-                            .clip(RoundedCornerShape(8.dp)).background(Paper3).padding(horizontal = 9.dp, vertical = 7.dp),
+                            .clip(RoundedCornerShape(8.dp)).frost(GlassLevel.Standard, 8.dp).padding(horizontal = 9.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(h, fontSize = 11.5.sp, color = Ink2, modifier = Modifier.weight(1f), maxLines = 1)
@@ -670,8 +673,7 @@ private fun CertPanel(onDismiss: () -> Unit, scope: kotlinx.coroutines.Coroutine
                     val active = c.id == BrowserCerts.activeCertId
                     Row(
                         Modifier.fillMaxWidth().padding(vertical = 3.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (active) AccentSoft else Paper3)
+                            .frost(GlassLevel.Standard, 12.dp, base = AccentSoft, baseAlpha = if (active) 0.9f else 0f)
                             .pressableOn { BrowserCerts.select(c.id); BrowserHub.tabs.forEach { it.engine?.applyNetSettings() } }
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -697,7 +699,7 @@ private fun CertPanel(onDismiss: () -> Unit, scope: kotlinx.coroutines.Coroutine
                     item {
                         Row(
                             Modifier.fillMaxWidth().padding(vertical = 3.dp)
-                                .clip(RoundedCornerShape(12.dp)).background(Paper3)
+                                .clip(RoundedCornerShape(12.dp)).frost(GlassLevel.Standard, 12.dp)
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -734,9 +736,8 @@ private fun CertPanel(onDismiss: () -> Unit, scope: kotlinx.coroutines.Coroutine
 
     // PKCS12 口令输入（导入必须解密私钥，口令是必需的）
     if (askPassword) {
-        AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { askPassword = false; pendingP12 = null },
-            containerColor = Paper2,
             title = { Text("PKCS12 口令", fontSize = 14.sp, color = Ink) },
             text = {
                 Column {
@@ -744,7 +745,7 @@ private fun CertPanel(onDismiss: () -> Unit, scope: kotlinx.coroutines.Coroutine
                     Spacer(Modifier.height(8.dp))
                     Box(
                         Modifier.fillMaxWidth().height(34.dp).clip(RoundedCornerShape(8.dp))
-                            .background(Paper3).padding(horizontal = 10.dp),
+                            .frost(GlassLevel.Sunken, 8.dp).padding(horizontal = 10.dp),
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         BasicTextField(
@@ -764,7 +765,7 @@ private fun CertPanel(onDismiss: () -> Unit, scope: kotlinx.coroutines.Coroutine
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
+                GlassTextButton(onClick = {
                     val bytes = pendingP12
                     askPassword = false
                     if (bytes != null) {
@@ -782,7 +783,7 @@ private fun CertPanel(onDismiss: () -> Unit, scope: kotlinx.coroutines.Coroutine
                 }) { Text("导入", fontSize = 12.sp, color = AccentInk) }
             },
             dismissButton = {
-                TextButton(onClick = { askPassword = false; pendingP12 = null; password = "" }) {
+                GlassTextButton(onClick = { askPassword = false; pendingP12 = null; password = "" }) {
                     Text("取消", fontSize = 12.sp, color = Ink3)
                 }
             },
@@ -799,10 +800,9 @@ private fun NetPanel(onDismiss: () -> Unit) {
     var notice by remember { mutableStateOf("") }
     var customUa by remember { mutableStateOf(BrowserNet.customUa) }
 
-    ModalBottomSheet(
+    GlassSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Paper2,
     ) {
         Column(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 22.dp)
@@ -828,7 +828,7 @@ private fun NetPanel(onDismiss: () -> Unit) {
                 Spacer(Modifier.height(6.dp))
                 Box(
                     Modifier.fillMaxWidth().heightIn(min = 34.dp).clip(RoundedCornerShape(8.dp))
-                        .background(Paper3).padding(horizontal = 10.dp, vertical = 8.dp),
+                        .frost(GlassLevel.Sunken, 8.dp).padding(horizontal = 10.dp, vertical = 8.dp),
                 ) {
                     BasicTextField(
                         value = customUa,
@@ -885,7 +885,7 @@ private fun NetPanel(onDismiss: () -> Unit) {
                     items(BrowserNet.httpAuths.toList(), key = { it.host }) { h ->
                         Row(
                             Modifier.fillMaxWidth().padding(vertical = 2.dp)
-                                .clip(RoundedCornerShape(8.dp)).background(Paper3)
+                                .clip(RoundedCornerShape(8.dp)).frost(GlassLevel.Standard, 8.dp)
                                 .padding(horizontal = 9.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -911,7 +911,7 @@ private fun NetPanel(onDismiss: () -> Unit) {
                     items(BrowserHub.downloads.take(8).toList(), key = { it.id }) { d ->
                         Row(
                             Modifier.fillMaxWidth().padding(vertical = 2.dp)
-                                .clip(RoundedCornerShape(8.dp)).background(Paper3)
+                                .clip(RoundedCornerShape(8.dp)).frost(GlassLevel.Standard, 8.dp)
                                 .padding(horizontal = 9.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -954,15 +954,15 @@ private fun SectionLabel(text: String, modifier: Modifier = Modifier) {
 @Composable
 private fun SegRow(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(8.dp)).background(Paper3)
+        Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(8.dp)).frost(GlassLevel.Standard, 8.dp)
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         options.forEach { (wire, label) ->
             val on = wire == selected
             Box(
-                Modifier.weight(1f).height(28.dp).clip(RoundedCornerShape(8.dp))
-                    .background(if (on) Paper2 else Color.Transparent)
+                Modifier.weight(1f).height(28.dp)
+                    .then(if (on) Modifier.frost(GlassLevel.Standard, 8.dp, base = AccentSoft, baseAlpha = 0.85f) else Modifier)
                     .pressableOn { onSelect(wire) },
                 contentAlignment = Alignment.Center,
             ) {
@@ -979,7 +979,7 @@ private fun SegRow(options: List<Pair<String, String>>, selected: String, onSele
 @Composable
 private fun Pill(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
     Row(
-        Modifier.height(30.dp).clip(RoundedCornerShape(8.dp)).background(Paper3)
+        Modifier.height(30.dp).clip(RoundedCornerShape(8.dp)).frost(GlassLevel.Standard, 8.dp)
             .pressableOn { onClick() }.padding(horizontal = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1015,7 +1015,7 @@ private fun EmptyBrowser(onNewTab: () -> Unit) {
         Text("没有打开的页面", fontSize = 13.sp, color = Ink3)
         Spacer(Modifier.height(10.dp))
         Row(
-            Modifier.height(32.dp).clip(RoundedCornerShape(8.dp)).background(Paper3)
+            Modifier.height(32.dp).clip(RoundedCornerShape(8.dp)).frost(GlassLevel.Standard, 8.dp)
                 .pressableOn { onNewTab() }.padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

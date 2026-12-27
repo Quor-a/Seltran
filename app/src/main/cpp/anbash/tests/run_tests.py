@@ -45,6 +45,12 @@ CASES = [
     ('expand', 'echo $(echo a $(echo b))', 'a b', 0),
     ('expand', 'set -- a b c; echo $# $1 $2 $3', '3 a b c', 0),
     ('expand', 'set -- a b c; shift; echo $# $1 $2', '2 b c', 0),
+    ('expand', 'set -- p0 p1 p2 p3; echo "${@:1:2}"', 'p0 p1', 0),
+    ('expand', 'set -- p0 p1 p2 p3; echo "${@:2:2}"', 'p1 p2', 0),
+    ('expand', 'set -- p0 p1 p2 p3; echo "${@:2}"', 'p1 p2 p3', 0),
+    ('expand', 'set -- p0 p1 p2 p3; echo "${@: -2}"', 'p2 p3', 0),
+    ('expand', 'set -- p0 p1 p2 p3; echo "${*:1:2}"', 'p0 p1', 0),
+    ('expand', 'set -- p0 p1 p2 p3; echo ${#}', '4', 0),
     ('expand', 'echo ~', os.environ.get('HOME', ''), 0),
     # ── 控制流 ──
     ('control', 'if true; then echo yes; else echo no; fi', 'yes', 0),
@@ -180,7 +186,7 @@ CASES = [
     ('array', 'declare -A m; m[k]=v; unset "m[k]"; echo "[${m[k]}] ${#m[@]}"', '[] 0', 0),
     ('builtin', 'declare -i n=5; n=n+3; echo $n', '8', 0),
     ('builtin', 'declare -x FOO=bar; echo $FOO', 'bar', 0),
-    ('builtin', 'x=hello; declare -p x', 'declare -- x=hello', 0),
+    ('builtin', 'x=hello; declare -p x', 'declare -- x="hello"', 0),
     # ── 第 22 轮：select 交互菜单（菜单/PS3 走 stderr，这里只验 stdout） ──
     ('select', 'select x in apple banana cherry; do echo picked=$x; break; done', 'picked=banana', 0, b'2\n'),
     ('select', 'select x in a b; do echo "[$x]"; break; done', '[]', 0, b'9\n'),
@@ -230,6 +236,100 @@ CASES = [
     # #3：wait 只等作业表（无作业不挂、命令串不吞）
     ('bg', 'wait; echo done', 'done', 0),
     ('bg', 'sleep 0.05 & wait $!; echo done', 'done', 0),
+    # ── 第 27 轮：真机压测报告缺陷回归（关联数组 / 复合赋值 / 下标展开 / 无冒号算子 / 嵌套）──
+    # ① 关联数组：declare -A 的复合赋值 `m=([k]=v)` 曾被当成普通元素整串塞进去
+    ('assoc', 'declare -A m; m[name]=x; echo ${m[name]}', 'x', 0),
+    ('assoc', 'declare -A m=([a]=1 [b]=2); echo "${#m[@]} ${m[a]} ${m[b]}"', '2 1 2', 0),
+    ('assoc', 'declare -A m; m=([a]=1 [b]=2); echo "${m[b]} ${#m[@]}"', '2 2', 0),
+    ('assoc', 'declare -A m=([a]="x y"); declare -p m', 'declare -A m=([a]="x y" )', 0),
+    ('assoc', 'declare -A m; m[foo]=bar; k=foo; echo "${m[$k]}"', 'bar', 0),
+    ('assoc', 'declare -A m; k=hello; m[$k]=world; echo "${m[hello]}"', 'world', 0),
+    ('assoc', 'declare -A m; m["a b"]=space; echo "${m[a b]}"', 'space', 0),
+    # 下标里的变量/算术表达式不展开 → ${m[$k]} ${a[$i]} 取不到值
+    ('assoc', 'declare -A m; m[a]=1; m[b]=2; for k in "${!m[@]}"; do echo "$k=${m[$k]}"; done',
+     'a=1\nb=2', 0),
+    ('array', 'a=(x y z); i=1; echo "${a[$i]}"', 'y', 0),
+    # ② 追加赋值 a+=(...) / a+=str；数组 declare -p 与 bash 同形（无尾空格）
+    ('array', 'a=(1 2); a+=(3 4); echo "${#a[@]} ${a[@]}"', '4 1 2 3 4', 0),
+    ('array', 'a=(1 2); a+=(3); declare -p a', 'declare -a a=([0]="1" [1]="2" [2]="3")', 0),
+    ('builtin', 'a=hello; a+=world; echo $a', 'helloworld', 0),
+    ('builtin', 'declare -i n=5; n+=3; echo $n', '8', 0),
+    # ③ 无冒号参数算子（${x-default} 曾吐字面 "-default}"）
+    ('paramop', 'unset x; echo "${x-default}"', 'default', 0),
+    ('paramop', 'x=""; echo "[${x-default}][${x:-default}]"', '[][default]', 0),
+    ('paramop', 'unset x; echo "${x:=def} $x"', 'def def', 0),
+    ('paramop', 'unset x; echo "[${x+alt}]"; x=1; echo "[${x+alt}]"', '[]\n[alt]', 0),
+    ('paramop', 'unset x; echo "${x?boom}"', '', 1),
+    # ④ 嵌套调用自己：设备 PATH 里没有 bash，不能掉进引擎桥去抢外层持有的锁
+    ('nested', 'bash -c "echo inner-ok"', 'inner-ok', 0),
+    ('nested', 'x=outer; bash -c "echo x=\\$x"', 'x=', 0),
+    ('nested', 'bash -c "exit 7"; echo rc=$?', 'rc=7', 0),
+    # ── 第 28 轮：边角 bug 修复回归（循环重定向 / 数组切片 / read / mapfile / FD / 除零 / 进制 / pipefail / $'...'/ UTF-8）──
+    # ① 复合命令上的输入重定向：while/if/case/for 的 < / <<< / < <(...)
+    ('control', "n=0; while read -r l; do n=$((n+1)); done <<< $'a\\nb\\n'; echo $n", '3', 0),
+    ('control', "n=0; while read -r l; do n=$((n+1)); done < <(printf 'a\\nb\\nc\\n'); echo $n", '3', 0),
+    ('control', 'if read -r x; then echo "got:$x"; fi <<< hi', 'got:hi', 0),
+    ('control', 'case a in a) read -r v;; esac <<< ok; echo $v', 'ok', 0),
+    ('control', 'for i in 1; do read -r x; echo "$i:$x"; done <<< z', '1:z', 0),
+    # ② 数组切片（按元素切，负偏移/负长度）
+    ('array', 'a=(zero one two three); echo "${a[@]:1:2}"', 'one two', 0),
+    ('array', 'a=(zero one two three); echo "${a[*]: -2}"', 'two three', 0),
+    ('array', 'a=(zero one two); echo "[${a[@]:5:2}][${a[@]: -1}]"', '[][two]', 0),
+    ('array', 'a=(a b c d); IFS=-; echo "${a[*]:1:2}"', 'b-c', 0),
+    # ③ read：-a / -n / -N / -d / -u / -t / 无变量 REPLY / 末变量保留空白 / EOF 语义
+    ('io', 'read -a arr <<< "a b c"; echo "${#arr[@]} ${arr[1]}"', '3 b', 0),
+    ('io', "IFS=: read -ra arr <<< ':a::b:'; echo \"${#arr[@]} [${arr[2]}]\"", '4 []', 0),
+    ('io', 'read x y <<< "a b c"; echo "[$x][$y]"', '[a][b c]', 0),
+    ('io', 'read <<< "  keep  "; echo "[$REPLY]"', '[  keep  ]', 0),
+    ('io', 'read -n 2 x <<< abc; echo $x', 'ab', 0),
+    ('io', 'read -N 2 x <<< abc; echo $x', 'ab', 0),
+    ('io', 'read -n 1 x <<< 猫猫; echo $x', '猫', 0),
+    ('io', 'read -r -d : x <<< "abc:def"; echo $x', 'abc', 0),
+    ('io', "printf '' | { read x; echo \"rc=$? [$x]\"; }", 'rc=1 []', 0),
+    ('io', "printf 'abc' | { read x; echo \"rc=$? [$x]\"; }", 'rc=1 [abc]', 0),
+    ('io', "printf '  x   y  \\n' | { read -r a b; echo \"[$a][$b]\"; }", '[x][y]', 0),
+    ('io', "printf 'x  y   z\\n' | { read -r a b; echo \"[$a][$b]\"; }", '[x][y   z]', 0),
+    # ④ mapfile / readarray
+    ('builtin', "mapfile -t arr <<< $'l1\\nl2'; echo \"${#arr[@]} ${arr[1]}\"", '2 l2', 0),
+    ('builtin', "printf 'a\\nb\\nc\\n' | { mapfile -t -n 2 -s 1 a; echo \"${#a[@]} ${a[0]} ${a[1]}\"; }", '2 b c', 0),
+    ('builtin', "a=(x y z); printf 'p\\nq\\n' | { mapfile -t -O 1 a; echo \"${#a[@]} ${a[0]} ${a[1]} ${a[2]}\"; }", '3 x p q', 0),
+    ('builtin', "readarray -t arr < <(printf 'm\\nn\\n'); echo \"${arr[1]}\"", 'n', 0),
+    # ⑤ FD 重定向（exec 持久 / 数字前缀 / 关闭 / 错误状态）
+    ('io', 'exec 3>/tmp/anb_r28.txt; echo hi >&3; exec 3>&-; cat /tmp/anb_r28.txt; rm -f /tmp/anb_r28.txt', 'hi', 0),
+    ('io', 'exec 3<<< fromfd3; read -r -u 3 v; echo $v', 'fromfd3', 0),
+    ('io', 'exec 3</dev/null; read -r -u 3 v; echo "rc=$? [$v]"', 'rc=1 []', 0),
+    ('io', 'exec 3>&-; echo x >&3; echo "rc=$?"', 'rc=1', 0),
+    ('io', '{ echo out; echo err >&2; } 3>&1 1>&2 2>&3', 'err', 0),
+    # ⑥ 除零 / 进制常量
+    ('expr', 'echo $((16#FF)) $((8#17)) $((2#1010)) $((64#_)) $((36#z))', '255 15 10 63 35', 0),
+    ('expr', 'echo $((2#1010+16#10))', '26', 0),
+    ('expr', 'echo $((1/0)); echo after', '', 1),
+    ('expr', 'x=$((5%0)); echo "x=[$x]"', '', 1),
+    # ⑦ set -o pipefail
+    ('builtin', 'set -o pipefail; false | true; echo $?', '1', 0),
+    ('builtin', 'set -o pipefail; (exit 3) | true; echo $?', '3', 0),
+    ('builtin', 'set -o pipefail; true | (exit 4); echo $?', '4', 0),
+    ('builtin', 'set +o pipefail; false | true; echo $?', '0', 0),
+    ('builtin', 'set -o pipefail; set -o | grep pipefail', 'pipefail       \ton', 0),
+    # ⑧ $'...' ANSI-C 引用
+    ('expand', "printf '%s' $'a\\tb' | od -An -tx1 | tr -d ' \\n'", '610962', 0),
+    ('expand', r"printf '%s' $'\x41\x42\103'", 'ABC', 0),
+    ('expand', r"printf '%s' $'\u732b'", '猫', 0),
+    ('expand', "s=$'\\u732b\\ta'; echo ${#s}", '3', 0),
+    ('expand', "x=$'it\\'s'; echo \"$x\"", "it's", 0),
+    # ⑨ UTF-8 字符长度与切片
+    ('expand', 's=橘猫; echo ${#s} "${s:1:1}" "${s:0:1}"', '2 猫 橘', 0),
+    ('expand', 's=a橘b猫; echo ${#s} "${s:1:2}"', '4 橘b', 0),
+    ('expand', 's=橘子猫; echo "[${s: -2}]"', '[子猫]', 0),
+    # ⑩ 循环/复合命令退出码落 $?（第 28 轮残留：while read 正常 EOF 后 $? 误传最后一次 read 的 1）
+    ('control', "printf 'a\\nb\\n' > /tmp/anb_r28_l.txt; n=0; while read -r l; do n=$((n+1)); done < /tmp/anb_r28_l.txt; echo \"$n:$?\"; rm -f /tmp/anb_r28_l.txt", '2:0', 0),
+    ('control', "n=0; while read -r l; do n=$((n+1)); done < <(printf 'a\\nb\\n'); echo \"$n:$?\"", '2:0', 0),
+    ('control', 'false; while read -r l; do :; done </dev/null; echo $?', '0', 0),
+    ('control', "printf 'a\\nb\\n' > /tmp/anb_r28_l.txt; while read -r l; do false; done < /tmp/anb_r28_l.txt; echo $?; rm -f /tmp/anb_r28_l.txt", '1', 0),
+    ('control', 'for i in 1 2; do false; continue; done; echo $?', '0', 0),
+    ('control', 'false; case x in y) ;; esac; echo $?', '0', 0),
+    ('control', 'false; if false; then :; fi; echo $?', '0', 0),
+    ('control', 'for i in; do :; done; echo $?', '0', 0),
 ]
 
 
@@ -240,7 +340,7 @@ def run(cmd, env=None, stdin=None):
     if isinstance(stdin, bytes):
         stdin = stdin.decode('utf-8', 'replace')
     p = subprocess.run([BIN, '-c', cmd], capture_output=True,
-                       text=True, timeout=15, env=e,
+                       text=True, errors='replace', timeout=15, env=e,
                        input=stdin)
     return p.returncode, p.stdout.rstrip('\n'), p.stderr
 
@@ -274,7 +374,7 @@ def main():
         sp = f.name
     try:
         p = subprocess.run([BIN, sp, 'arg'], capture_output=True,
-                           text=True, timeout=15)
+                           text=True, errors='replace', timeout=15)
         ok = p.stdout.rstrip('\n') == 'script:arg:1\nok' and p.returncode == 0
         groups.setdefault('script', [0, 0])[0 if ok else 1] += 1
         if not ok:
@@ -288,7 +388,7 @@ def main():
         f.write('cat <<HD | wc -c\n%s\nHD\n' % big)
         sp2 = f.name
     try:
-        p = subprocess.run([BIN, sp2], capture_output=True, text=True, timeout=15)
+        p = subprocess.run([BIN, sp2], capture_output=True, text=True, errors='replace', timeout=15)
         ok = p.stdout.strip() == str(len(big) + 1) and p.returncode == 0
         groups.setdefault('heredoc-big', [0, 0])[0 if ok else 1] += 1
         if not ok:
@@ -298,7 +398,7 @@ def main():
 
     # ── stdin 模式 ──
     p = subprocess.run([BIN], input='echo from-stdin\nexit 3\n',
-                       capture_output=True, text=True, timeout=15)
+                       capture_output=True, text=True, errors='replace', timeout=15)
     ok = 'from-stdin' in p.stdout and p.returncode == 3
     groups.setdefault('stdin', [0, 0])[0 if ok else 1] += 1
     if not ok:
@@ -319,7 +419,7 @@ def main():
     ]
     for name, script, want in pipe_cases:
         p = subprocess.run([BIN], input=script,
-                           capture_output=True, text=True, timeout=15)
+                           capture_output=True, text=True, errors='replace', timeout=15)
         got = p.stdout.rstrip('\n')
         ok = got == want and p.returncode == 0
         groups.setdefault('pipe-feed', [0, 0])[0 if ok else 1] += 1
@@ -342,7 +442,7 @@ def main():
                'echo "q  q"; f(){ echo fn; }; f; '
                'case x in x) echo case;; esac')
         p = subprocess.run([BIN, '-c', cmd], capture_output=True,
-                           text=True, timeout=15,
+                           text=True, errors='replace', timeout=15,
                            env={**os.environ, 'PATH': td + ':/usr/bin:/bin'})
         ok = (not os.path.exists(trap)
               and 'native-if' in p.stdout
@@ -358,7 +458,7 @@ def main():
 
     # ── getprop host 回退（明确不是 Android 行为） ──
     p = subprocess.run([BIN, '-c', 'getprop ro.test.key'],
-                       capture_output=True, text=True, timeout=15,
+                       capture_output=True, text=True, errors='replace', timeout=15,
                        env={**os.environ, 'ANBASH_PROP_ro_test_key': 'v18'})
     ok = p.stdout.strip() == 'v18'
     groups.setdefault('android', [0, 0])[0 if ok else 1] += 1
@@ -370,6 +470,52 @@ def main():
     groups.setdefault('interactive', [0, 0])[0 if ok else 1] += 1
     if not ok:
         fails.append(('interactive', 'pty', detail))
+
+    # ── 第 27 轮：CLI 选项 + 无 bash 环境下的嵌套自调 ──
+    # `--help`/`-h` 曾落进「读 stdin」分支：tty 下永远等 → 20s 超时 124。
+    def cli(args, env=None):
+        return subprocess.run([BIN] + args, capture_output=True, text=True, errors='replace',
+                              timeout=15, env=env)
+
+    for nm, args, chk in [
+        ('--help', ['--help'], lambda p: p.returncode == 0
+         and p.stdout.startswith('anbash 0.1.0') and '用法' in p.stdout),
+        ('-h', ['-h'], lambda p: p.returncode == 0 and '用法' in p.stdout),
+        ('--version', ['--version'], lambda p: p.returncode == 0
+         and 'anbash 0.1.0' in p.stdout and p.stderr == ''),
+        ('--bogus', ['--bogus'], lambda p: p.returncode == 2
+         and '未知选项' in p.stderr and p.stdout == ''),
+        ('-c 缺参数', ['-c'], lambda p: p.returncode == 2
+         and '-c' in p.stderr and p.stdout == ''),
+    ]:
+        p = cli(args)
+        ok = chk(p)
+        groups.setdefault('cli', [0, 0])[0 if ok else 1] += 1
+        if not ok:
+            fails.append(('cli', nm, 'rc=%d out=%r err=%r'
+                          % (p.returncode, p.stdout[:120], p.stderr[:120])))
+
+    # 嵌套自调：把 PATH 指向没有 bash 的目录（真机就是这样），`bash -c` / `bash 文件`
+    # 必须走 /proc/self/exe 自执行；旧路径掉进引擎桥抢外层锁 → 20s 超时。
+    nobash = {**os.environ, 'PATH': '/nonexistent'}
+    with tempfile.NamedTemporaryFile('w', suffix='.sh', delete=False) as f:
+        f.write('echo nested-file\n')
+        nf = f.name
+    try:
+        for nm, args, want in [
+            ('nested-noPATH -c', ['-c', 'bash -c "echo nested-self"'], 'nested-self'),
+            ('nested-noPATH file', ['-c', 'bash %s' % nf], 'nested-file'),
+            ('nested-noPATH 两层', ['-c', 'bash -c "bash -c \\"echo deep\\""'], 'deep'),
+        ]:
+            p = subprocess.run([BIN] + args, capture_output=True, text=True, errors='replace',
+                               timeout=15, env=nobash)
+            ok = p.returncode == 0 and p.stdout.rstrip('\n') == want
+            groups.setdefault('nested', [0, 0])[0 if ok else 1] += 1
+            if not ok:
+                fails.append(('nested', nm, 'want %r got %r rc=%d err=%r'
+                              % (want, p.stdout, p.returncode, p.stderr[:200])))
+    finally:
+        os.unlink(nf)
 
     for g in sorted(groups):
         a, b = groups[g]

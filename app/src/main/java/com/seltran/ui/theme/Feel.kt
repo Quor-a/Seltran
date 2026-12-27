@@ -7,7 +7,9 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.Settings
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.TweenSpec
@@ -73,11 +75,52 @@ object Motion {
     /** 进场（首屏一次性）：只允许页面加载时用一次，列表项不要用。 */
     val enter: TweenSpec<Float> = tween(320, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))
 
+    /**
+     * 缓动三档（2026-12-27 动效体系 · 教程「缓动效果」）：
+     * - [easeLinear] 线性：匀速扫光 / 跑马灯 / 循环旋转，不抢注意力；
+     * - [easeOut] 减速：元素进场 / 上浮 / 归位，起步快、贴住终点；
+     * - [easeInFast] 加速退场：元素离开 / 收起，短促不拖尾。
+     * 微交互（按压 / 悬停类）总时长控制在 100~200ms —— 对应 [pressIn] 70ms + [pressOut] 弹簧。
+     */
+    val easeLinear: Easing = LinearEasing
+    val easeOut: Easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+    val easeInFast: Easing = CubicBezierEasing(0.4f, 0f, 0.9f, 0.6f)
+
+    /** 微交互（触摸反馈类）推荐上限：100~200ms 区间中值。 */
+    const val MICRO_MS: Int = 160
+
     /** 开关滑块位移：稍慢于 swap，因为它带着"重量"。 */
     val knob: TweenSpec<Float> = tween(230, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))
 
     /** 镜面高光扫过（按下瞬间掠过一道光）：420ms 正好不抢注意力。 */
     val specular: TweenSpec<Float> = tween(420, easing = LinearOutSlowInEasing)
+
+    /**
+     * 开关拨片：**欠阻尼弹簧**（阻尼 0.56 / 刚度 440）。
+     *
+     * 参考「十种开关」里果冻 / 极简苹果两类的共同点：球钮不是匀速平移过去，
+     * 而是被「拨」过去 —— 落位瞬间多走约 5% 再收回，像有惯性。
+     * 用 tween(230) 的旧版读起来是"图标移了个位置"，不是"开关被拨动"。
+     */
+    val toggle: SpringSpec<Float> = spring(dampingRatio = 0.56f, stiffness = 440f)
+
+    /** 小元素选中 / 落位：轻量过冲（过冲 ~7%），给滑块球钮、新选中标签一类的"弹到位"。 */
+    val pop: SpringSpec<Float> = spring(dampingRatio = 0.42f, stiffness = 540f)
+
+    /** 弹层 / 提示条出现：从下方浮起并带一点过冲（比临界阻尼软一档）。 */
+    val riseIn: SpringSpec<Float> = spring(dampingRatio = 0.72f, stiffness = 380f)
+
+    /** 弹层 / 提示条退场：短促加速，不拖尾（退场比进场快，是通用节奏）。 */
+    val leave: TweenSpec<Float> = tween(160, easing = CubicBezierEasing(0.4f, 0f, 0.9f, 0.6f))
+
+    /** 颜色交叉淡变（选中底色 / 开关轨道 / 标签文字）。 */
+    val color: TweenSpec<Color> = tween(180, easing = LinearOutSlowInEasing)
+
+    /** 环形加载旋转一周的周期（ms）。 */
+    const val SPIN_MS: Int = 1000
+
+    /** 无限呼吸 / 扫光类动效的单程时长（ms）。 */
+    const val BREATHE_MS: Int = 1400
 
     /** 无障碍：系统关掉动画时，所有位移动画退化为瞬切（app-craft-pro 规则 12）。 */
     fun <T> respect(reduced: Boolean, spec: FiniteAnimationSpec<T>): FiniteAnimationSpec<T> =

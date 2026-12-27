@@ -5,6 +5,12 @@ package com.seltran.ui.screens
  * 头像选择复制进应用私有目录（与灵魂卡头像同管线）；保存全局生效。
  */
 
+import com.seltran.ui.theme.GlassLevel
+import com.seltran.ui.theme.frost
+
+import com.seltran.ui.components.GlassTextButton
+import com.seltran.ui.components.GlassTextField
+
 import com.seltran.ui.components.pressableOn
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -37,17 +43,18 @@ import com.seltran.ui.theme.GlassAlertDialog
 @Composable
 fun UserProfileDialog(
     initial: UserProfile,
+    // 🔴 2026-12-27（用户「用户资料删除截图这些然后改成完整Soul，不要删除用户名和头像」）：
+    //    删掉称呼/城市/职业/生日/偏好五个零散字段，改成内嵌「完整 Soul」多行编辑区，
+    //    直接编辑当前灵魂卡的人格内核（SoulCard.soul），保存时落盘到当前灵魂卡。
+    soul: com.seltran.data.SoulCard? = null,
+    onSaveSoul: (String) -> Unit = {},
     onSave: (UserProfile) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf(initial.name) }
-    var nickname by remember { mutableStateOf(initial.nickname) }
-    var city by remember { mutableStateOf(initial.city) }
-    var occupation by remember { mutableStateOf(initial.occupation) }
-    var birthday by remember { mutableStateOf(initial.birthday) }
-    var preferences by remember { mutableStateOf(initial.preferences.joinToString("、")) }
+    var soulText by remember { mutableStateOf(soul?.soul ?: "") }
     var avatarUri by remember { mutableStateOf(initial.avatarUri) }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
@@ -72,7 +79,7 @@ fun UserProfileDialog(
         text = {
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
                 Box(
-                    Modifier.size(72.dp).background(AccentSoft, CircleShape).pressableOn { imagePicker.launch("image/*") },
+                    Modifier.size(72.dp).frost(GlassLevel.Standard, 999.dp, base = AccentSoft, baseAlpha = 0.9f).pressableOn { imagePicker.launch("image/*") },
                     contentAlignment = Alignment.Center
                 ) {
                     val bmp = remember(avatarUri) {
@@ -89,48 +96,45 @@ fun UserProfileDialog(
                         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp))
                 }
                 Spacer(Modifier.height(14.dp))
-                OutlinedTextField(
+                GlassTextField(
                     value = name,
                     onValueChange = { name = it.take(16) },
                     label = { Text("用户名称", fontSize = 13.sp, color = Ink4) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(value = nickname, onValueChange = { nickname = it.take(16) },
-                    label = { Text("希望 AI 怎么称呼你", fontSize = 13.sp) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = city, onValueChange = { city = it.take(24) },
-                    label = { Text("所在城市（选填）", fontSize = 13.sp) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = occupation, onValueChange = { occupation = it.take(32) },
-                    label = { Text("职业 / 身份（选填）", fontSize = 13.sp) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = birthday, onValueChange = { birthday = it.take(24) },
-                    label = { Text("生日 / 纪念日（选填）", fontSize = 13.sp) }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = preferences, onValueChange = { preferences = it.take(200) },
-                    label = { Text("偏好习惯（用「、」分隔，选填）", fontSize = 13.sp) }, modifier = Modifier.fillMaxWidth())
-                if (initial.facts.isNotEmpty()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text("AI 已记住（${initial.facts.size}）：", fontSize = 11.sp, color = Ink2)
-                    initial.facts.takeLast(6).forEach { f -> Text("· $f", fontSize = 10.sp, color = Ink4) }
-                }
+                Spacer(Modifier.height(10.dp))
+                // 🔴 2026-12-27（「改成完整Soul」）：内嵌完整人格内核多行编辑区，
+                //    与 SoulSheet 的「查看完整 Soul」同源，直接改当前灵魂卡的 soul 字段。
+                Text(
+                    soul?.let { "完整 Soul · ${it.name.ifBlank { "当前灵魂" }}" } ?: "完整 Soul",
+                    fontSize = 12.sp, color = Ink2, modifier = Modifier.fillMaxWidth(),
+                )
                 Spacer(Modifier.height(4.dp))
-                Text("留空就是默认：什么都不填时 AI 不会臆造你的信息；填了名字后 AI 会用它称呼你。",
+                GlassTextField(
+                    value = soulText,
+                    onValueChange = { soulText = it },
+                    placeholder = { Text("尚未形成 Soul。可在此编辑当前灵魂的完整人格内核，长期相处亦会自动沉淀", fontSize = 11.sp, color = Ink4) },
+                    textStyle = androidx.compose.ui.text.TextStyle(fontSize = 12.5.sp, color = Ink),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 260.dp),
+                )
+                Spacer(Modifier.height(4.dp))
+                Text("Soul 是当前灵魂卡的人格内核，自动进化沉淀 + 手动编辑，保存后全局生效。",
                     fontSize = 10.sp, color = Ink4)
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                onSave(UserProfile(
-                    name = name.trim(), nickname = nickname.trim(), avatarUri = avatarUri,
-                    city = city.trim(), occupation = occupation.trim(), birthday = birthday.trim(),
-                    preferences = preferences.split(Regex("[、,，]")).map { it.trim() }.filter { it.isNotBlank() },
-                    facts = initial.facts,
-                )); onDismiss()
+            GlassTextButton(onClick = {
+                // 用户资料只保留头像与用户名，其余字段沿旧值不丢；完整 Soul 单独落盘到当前灵魂卡。
+                onSave(initial.copy(name = name.trim(), avatarUri = avatarUri))
+                onSaveSoul(soulText)
+                onDismiss()
             }) {
                 Text("保存", color = Accent)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消", color = Ink2) }
+            GlassTextButton(onClick = onDismiss) { Text("取消", color = Ink2) }
         },
     )
 }

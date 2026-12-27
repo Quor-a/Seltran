@@ -2,6 +2,9 @@
 
 package com.seltran.browser
 
+import com.seltran.ui.theme.GlassLevel
+import com.seltran.ui.theme.frost
+
 import com.seltran.ui.components.pressableOn
 import android.content.Context
 import android.widget.Toast
@@ -62,6 +65,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.seltran.ui.theme.GlassSheet
 import com.seltran.ui.theme.Accent
 import com.seltran.ui.theme.AccentInk
 import com.seltran.ui.theme.AccentSoft
@@ -94,10 +98,9 @@ fun BrowserDevPanel(initialTab: String = "net", onDismiss: () -> Unit) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
 
-    ModalBottomSheet(
+    GlassSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Paper2,
     ) {
         Column(
             Modifier.fillMaxWidth().fillMaxHeight(0.94f)
@@ -135,8 +138,8 @@ fun BrowserDevPanel(initialTab: String = "net", onDismiss: () -> Unit) {
                 tabs.forEach { (key, label) ->
                     val on = key == tab
                     Box(
-                        Modifier.height(28.dp).clip(RoundedCornerShape(8.dp))
-                            .background(if (on) AccentSoft else Paper3)
+                        Modifier.height(28.dp)
+                            .frost(GlassLevel.Standard, 8.dp, base = AccentSoft, baseAlpha = if (on) 0.9f else 0f)
                             .pressableOn { tab = key }.padding(horizontal = 11.dp),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -222,7 +225,7 @@ private fun NetTab(clipboard: androidx.compose.ui.platform.ClipboardManager, con
 private fun NetRow(r: BrowserDevTools.NetRecord, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(vertical = 2.dp)
-            .clip(RoundedCornerShape(8.dp)).background(Paper3)
+            .clip(RoundedCornerShape(8.dp)).frost(GlassLevel.Standard, 8.dp)
             .pressableOn { onClick() }.padding(horizontal = 9.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -748,8 +751,8 @@ private fun SectionTitle(text: String, modifier: Modifier = Modifier) {
 @Composable
 private fun DevChip(text: String, active: Boolean, onClick: () -> Unit) {
     Box(
-        Modifier.height(27.dp).clip(RoundedCornerShape(8.dp))
-            .background(if (active) AccentSoft else Paper3)
+        Modifier.height(27.dp)
+            .frost(GlassLevel.Standard, 8.dp, base = AccentSoft, baseAlpha = if (active) 0.9f else 0f)
             .border(0.5.dp, Line, RoundedCornerShape(8.dp))
             .pressableOn { onClick() }.padding(horizontal = 9.dp),
         contentAlignment = Alignment.Center,
@@ -775,7 +778,7 @@ private fun DevInput(
     onChange: (String) -> Unit,
 ) {
     Box(
-        modifier.height(30.dp).clip(RoundedCornerShape(8.dp)).background(Paper3)
+        modifier.height(30.dp).clip(RoundedCornerShape(8.dp)).frost(GlassLevel.Standard, 8.dp)
             .border(0.5.dp, Line, RoundedCornerShape(8.dp))
             .padding(horizontal = 9.dp),
         contentAlignment = Alignment.CenterStart,
@@ -809,7 +812,7 @@ private fun LabeledInput(
         Spacer(Modifier.height(3.dp))
         Box(
             Modifier.fillMaxWidth().heightIn(min = (minLines * 20 + 16).dp)
-                .clip(RoundedCornerShape(8.dp)).background(Paper3)
+                .clip(RoundedCornerShape(8.dp)).frost(GlassLevel.Standard, 8.dp)
                 .border(0.5.dp, Line, RoundedCornerShape(8.dp))
                 .padding(horizontal = 9.dp, vertical = 7.dp),
         ) {
@@ -832,7 +835,7 @@ private fun LabeledInput(
 @Composable
 private fun KeyValueBlock(map: Map<String, String>) {
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Paper3)
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).frost(GlassLevel.Standard, 8.dp)
             .padding(horizontal = 9.dp, vertical = 7.dp),
     ) {
         map.forEach { (k, v) ->
@@ -849,7 +852,7 @@ private fun KeyValueBlock(map: Map<String, String>) {
 @Composable
 private fun CodeBlock(text: String) {
     Box(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Paper3)
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).frost(GlassLevel.Standard, 8.dp)
             .padding(horizontal = 9.dp, vertical = 7.dp),
     ) {
         Text(text, fontSize = 10.sp, color = Ink2, fontFamily = FontFamily.Monospace, lineHeight = 14.sp)

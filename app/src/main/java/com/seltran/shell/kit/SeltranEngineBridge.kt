@@ -101,7 +101,9 @@ object SeltranEngineBridge {
             val cb = ByteArray(cl); din.readFully(cb)
             val cmd = String(cb, Charsets.UTF_8)
 
-            val r = SeltranShellEngine.runLine(cmd)
+            /* 不走 runLine：外层 `bash` 命令正持着主引擎锁等 anbash 退出，桥线程
+             * 去抢同一把锁会互等到超时（app/hub 挂死）。用独立桥 Shell 执行。 */
+            val r = SeltranShellEngine.runBridgeLine(cmd)
             val full = r.output.toByteArray(Charsets.UTF_8)
             val body = if (full.size > MAX_OUT) full.copyOfRange(0, MAX_OUT) else full
             dout.writeByte(if (r.ok) 1 else 0)

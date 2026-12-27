@@ -1,5 +1,8 @@
 package com.seltran.auto
 
+import com.seltran.ui.theme.frost
+import com.seltran.ui.theme.GlassLevel
+
 import com.seltran.ui.components.pressableOn
 import android.os.Build
 import android.os.Bundle
@@ -131,12 +134,12 @@ private fun ReminderScreen(badge: String, title: String, body: String, onDismiss
                 .widthIn(max = 420.dp)
                 .padding(24.dp)
                 .clip(RoundedCornerShape(24.dp))
-                .background(Paper3)
+                .frost(GlassLevel.Raised, 24.dp)
                 .padding(22.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).background(AccentSoft),
+                    Modifier.size(28.dp).clip(RoundedCornerShape(8.dp)).frost(GlassLevel.Standard, 8.dp, base = AccentSoft, baseAlpha = 0.9f),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.Rounded.Alarm, null, Modifier.size(16.dp), tint = Accent)

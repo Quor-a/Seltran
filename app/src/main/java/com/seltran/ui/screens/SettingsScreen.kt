@@ -2,6 +2,16 @@
 
 package com.seltran.ui.screens
 
+import com.seltran.ui.theme.frost
+import com.seltran.ui.theme.GlassLevel
+
+import com.seltran.ui.components.GlassButton
+import com.seltran.ui.theme.GlassDivider
+import com.seltran.ui.components.GlassIconButton
+import com.seltran.ui.components.GlassOutlinedButton
+import com.seltran.ui.components.GlassTextButton
+import com.seltran.ui.components.GlassTextField
+
 import com.seltran.ui.components.pressableOn
 import com.seltran.ui.components.pressable
 import com.seltran.net.ShizukuBridge
@@ -70,6 +80,8 @@ import com.seltran.ui.components.SettingNavRow
 import com.seltran.ui.components.SettingsGroupTitle
 import com.seltran.ui.theme.*
 import com.seltran.ui.components.GlassSwitch
+import com.seltran.ui.components.GlassSpinner
+import com.seltran.ui.components.GlassSlider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -138,11 +150,11 @@ fun SettingsScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", tint = Ink2) }
+                    GlassIconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "返回", tint = Ink2) }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 actions = {
-                    TextButton(onClick = onOpenPrefs) { Text("对话设置", color = AccentInk) }
+                    GlassTextButton(onClick = onOpenPrefs) { Text("对话设置", color = AccentInk) }
                 }
             )
         }
@@ -168,7 +180,7 @@ fun SettingsScreen(
                     Card(
                         onClick = { vm.applySeltranProfile(profile); cfg = vm.seltranConfig },
                         modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-                        colors = CardDefaults.cardColors(containerColor = if (inUse) Color(0xFFF2F3F5) else Color(0xFFF2F3F5)),
+                        colors = CardDefaults.cardColors(containerColor = if (inUse) Card else Card),
                     ) {
                         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                             ProviderAvatar(profile.name.ifBlank { "?" }.firstOrNull()?.uppercase() ?: "?", 34.dp)
@@ -187,12 +199,12 @@ fun SettingsScreen(
                                     color = Ink3, maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            IconButton(onClick = {
+                            GlassIconButton(onClick = {
                                 editingProfile = profile
                                 editProfileName = profile.name
                                 showEditProfileDialog = true
                             }) { Icon(Icons.Filled.Edit, "编辑", Modifier.size(18.dp), tint = AccentInk) }
-                            IconButton(onClick = { vm.deleteSeltranProfile(profile.id) }) {
+                            GlassIconButton(onClick = { vm.deleteSeltranProfile(profile.id) }) {
                                 Icon(Icons.Filled.Delete, "删除", Modifier.size(18.dp), tint = Err)
                             }
                         }
@@ -200,7 +212,7 @@ fun SettingsScreen(
                 }
             }
             Spacer(Modifier.height(8.dp))
-            androidx.compose.material3.OutlinedButton(
+            GlassOutlinedButton(
                 onClick = { showSaveDialog = true },
                 modifier = Modifier.fillMaxWidth().height(44.dp),
             ) { Text("把当前配置保存为新档案", fontSize = 14.sp, color = AccentInk) }
@@ -233,9 +245,9 @@ fun SettingsScreen(
             SeltranField("模型名称 Model", cfg.model, KeyboardOptions.Default) { v -> update { c -> c.copy(model = v) } }
             Spacer(Modifier.height(6.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(
+                GlassTextButton(
                     onClick = {
-                        if (cfg.baseUrl.isBlank()) { return@TextButton }
+                        if (cfg.baseUrl.isBlank()) { return@GlassTextButton }
                         isFetchingModels = true
                         scope.launch {
                             // 先读缓存（SeltranModelConfigRepository.loadModelListCache，按 baseUrl 失效）
@@ -251,7 +263,7 @@ fun SettingsScreen(
                     },
                     enabled = !isFetchingModels && cfg.baseUrl.isNotBlank()
                 ) { Text(if (isFetchingModels) "获取中…" else "获取服务端模型列表") }
-                if (isFetchingModels) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                if (isFetchingModels) GlassSpinner(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
             }
             Spacer(Modifier.height(14.dp))
 
@@ -261,11 +273,10 @@ fun SettingsScreen(
                 Spacer(Modifier.weight(1f))
                 Text("%.2f".format(cfg.temperature), fontSize = 13.sp, color = AccentInk, fontWeight = FontWeight.SemiBold)
             }
-            Slider(
+            GlassSlider(
                 value = cfg.temperature.coerceIn(0f, 1f),
                 onValueChange = { v -> update { c -> c.copy(temperature = v) } },
                 valueRange = 0f..1f,
-                colors = SliderDefaults.colors(thumbColor = Accent, activeTrackColor = Accent, inactiveTrackColor = Paper2),
             )
             Spacer(Modifier.height(6.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -377,16 +388,16 @@ fun SettingsScreen(
         GlassAlertDialog(
             onDismissRequest = { showSaveDialog = false },
             confirmButton = {
-                Button(onClick = {
+                GlassButton(onClick = {
                     val name = presetName.trim().ifBlank { "预设 ${profiles.size + 1}" }
                     vm.saveSeltranProfile(name)
                     showSaveDialog = false
                 }) { Text("保存") }
             },
-            dismissButton = { TextButton(onClick = { showSaveDialog = false }) { Text("取消") } },
+            dismissButton = { GlassTextButton(onClick = { showSaveDialog = false }) { Text("取消") } },
             title = { Text("保存为预设") },
             text = {
-                OutlinedTextField(value = presetName, onValueChange = { presetName = it },
+                GlassTextField(value = presetName, onValueChange = { presetName = it },
                     label = { Text("预设名称") }, placeholder = { Text("如「我的 DeepSeek」") },
                     singleLine = true, modifier = Modifier.fillMaxWidth())
             },
@@ -399,18 +410,18 @@ fun SettingsScreen(
         GlassAlertDialog(
             onDismissRequest = { showEditProfileDialog = false; editingProfile = null },
             confirmButton = {
-                Button(onClick = {
+                GlassButton(onClick = {
                     val updated = ep.copy(name = editProfileName.trim().ifBlank { ep.name })
                     vm.seltranProfileRepo.save(updated)
                     showEditProfileDialog = false
                     editingProfile = null
                 }, enabled = editProfileName.isNotBlank()) { Text("保存") }
             },
-            dismissButton = { TextButton(onClick = { showEditProfileDialog = false; editingProfile = null }) { Text("取消") } },
+            dismissButton = { GlassTextButton(onClick = { showEditProfileDialog = false; editingProfile = null }) { Text("取消") } },
             title = { Text("编辑预设", style = TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = editProfileName, onValueChange = { editProfileName = it },
+                    GlassTextField(value = editProfileName, onValueChange = { editProfileName = it },
                         label = { Text("预设名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Text("服务商：${ep.provider}", style = MaterialTheme.typography.bodySmall, color = Ink4)
                     Text("模型：${ep.model.ifBlank { "未设置" }}", style = MaterialTheme.typography.bodySmall, color = Ink4)
@@ -432,7 +443,7 @@ fun SettingsScreen(
                         if (ml.models.isEmpty()) Text("接入点未返回任何模型")
                         else LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
                             items(ml.models) { info ->
-                                TextButton(onClick = {
+                                GlassTextButton(onClick = {
                                     update {
                                         // 总开关：把从 /models 接口取到的真实上下文长度写回 contextWindow，
                                         // 不再硬编码；并记入 modelContextLength 作为单次输入硬上限来源。
@@ -456,7 +467,7 @@ fun SettingsScreen(
             }
             is SeltranModelListResult.Error -> {
                 GlassAlertDialog(onDismissRequest = { modelListResult = null },
-                    confirmButton = { TextButton(onClick = { modelListResult = null }) { Text("确定") } },
+                    confirmButton = { GlassTextButton(onClick = { modelListResult = null }) { Text("确定") } },
                     title = { Text("拉取失败") }, text = { Text(ml.message) })
             }
         }
@@ -495,7 +506,7 @@ fun SystemCapabilitySection(context: android.content.Context) {
     }
     LaunchedEffect(Unit) { refresh() }
 
-    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFFF2F3F5))) {
+    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Card)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             // ---- 无障碍屏幕服务（真实能力：屏幕读取 + 全局动作） ----
             var a11yOn by remember { mutableStateOf(com.seltran.service.SeltranAccessibilityService.instance != null) }
@@ -514,7 +525,7 @@ fun SystemCapabilitySection(context: android.content.Context) {
                     }
                 }
             )
-            androidx.compose.material3.HorizontalDivider(color = Line)
+            GlassDivider(color = Line)
             // ---- Shizuku（真实集成：shell 级 pm grant 解锁受限权限） ----
             var shizukuOk by remember { mutableStateOf(ShizukuBridge.granted()) }
             var shizukuAvail by remember { mutableStateOf(ShizukuBridge.available()) }
@@ -564,7 +575,7 @@ fun SystemCapabilitySection(context: android.content.Context) {
                     modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 6.dp),
                 )
             }
-            androidx.compose.material3.HorizontalDivider(color = Line)
+            GlassDivider(color = Line)
             // ---- Root（Magisk / KernelSU / APatch）：完整能力，不是只显示一个绿点 ----
             var rootAvail by remember { mutableStateOf(com.seltran.net.RootBridge.available()) }
             var rootChecking by remember { mutableStateOf(false) }
@@ -628,7 +639,7 @@ fun SystemCapabilitySection(context: android.content.Context) {
                         cap, fontSize = 11.sp,
                         color = if (rootAvail) AccentInk else Ink4,
                         modifier = Modifier
-                            .background(if (rootAvail) AccentSoft else Paper3, RoundedCornerShape(8.dp))
+                            .frost(GlassLevel.Standard, 8.dp, base = AccentSoft, baseAlpha = if (rootAvail) 0.9f else 0f)
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
@@ -640,7 +651,7 @@ fun SystemCapabilitySection(context: android.content.Context) {
                     "未授权时 root_shell 工具不可用；AI 会如实告知，不会假装执行成功。",
                 style = MaterialTheme.typography.bodySmall, color = Ink3,
             )
-            androidx.compose.material3.HorizontalDivider(color = Line)
+            GlassDivider(color = Line)
             val grantedCount = states.count { it.value }
             Text(
                 "运行时权限 · 已授予 $grantedCount / ${states.size}（由「手机能力」工具按需申请，拒绝不影响其他功能）",
@@ -655,10 +666,7 @@ fun SystemCapabilitySection(context: android.content.Context) {
                     pair.forEach { (label, granted) ->
                         Row(
                             Modifier.weight(1f)
-                                .background(
-                                    if (granted) Ok.copy(alpha = 0.10f) else Paper3,
-                                    RoundedCornerShape(8.dp),
-                                )
+                                .frost(GlassLevel.Standard, 8.dp, base = Ok, baseAlpha = if (granted) 0.10f else 0f)
                                 .padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -685,7 +693,7 @@ fun SystemCapabilitySection(context: android.content.Context) {
                     if (pair.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
-            androidx.compose.material3.HorizontalDivider(color = Line)
+            GlassDivider(color = Line)
 
             // ── Seltran 主应用本身的自定义权限（对齐 Shizuku 的 MANAGER / API_V23）──
             // 以前设置页只列 AOSP 运行时权限，用户看不到「本应用自己声明了哪些权限、
@@ -719,11 +727,11 @@ fun SystemCapabilitySection(context: android.content.Context) {
                 modifier = Modifier.padding(vertical = 6.dp),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                androidx.compose.material3.TextButton(onClick = { showHow = !showHow }) {
+                GlassTextButton(onClick = { showHow = !showHow }) {
                     Text(if (showHow) "收起接入说明" else "外部接入说明", fontSize = 11.sp, color = AccentInk)
                 }
                 if (apiGrants.isNotEmpty()) {
-                    androidx.compose.material3.TextButton(onClick = {
+                    GlassTextButton(onClick = {
                         com.seltran.permission.SeltranApiPermission.revokeAll(context)
                         apiTick++
                     }) {
@@ -764,9 +772,9 @@ fun SystemCapabilitySection(context: android.content.Context) {
                         style = MaterialTheme.typography.bodySmall, color = Ink3,
                     )
                 }
-                androidx.compose.material3.TextButton(
+                GlassTextButton(
                     onClick = {
-                        if (permBusy) return@TextButton
+                        if (permBusy) return@GlassTextButton
                         permBusy = true
                         permMsg = "正在通过特权通道开启…"
                         scope.launch {
@@ -808,7 +816,7 @@ fun SystemCapabilitySection(context: android.content.Context) {
             // 不用等 AI：点一下立刻发一条真提醒。
             // 弹得出来 → 三通道通，问题在模型有没有调工具；弹不出来 → 就是权限/通道问题。
             // 以前用户只能靠「对 AI 说提醒我」来试，一次说不清是链路坏还是模型没调。
-            androidx.compose.material3.TextButton(
+            GlassTextButton(
                 onClick = {
                     scope.launch {
                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -826,7 +834,7 @@ fun SystemCapabilitySection(context: android.content.Context) {
             // ── AI 回复完成通知：把「系统弹窗」接进对话框 ──
             // notify 是给模型调的工具；「AI 回完了」是宿主事件，模型不会为此发工具调用，
             // 所以这里给一个独立开关 + 试一下，让用户能确认这条宿主链路到底通不通。
-            androidx.compose.material3.HorizontalDivider(color = Line)
+            GlassDivider(color = Line)
             var replyMode by remember {
                 mutableStateOf(com.seltran.net.ReplyCompletionNotifier.mode(context))
             }
@@ -844,21 +852,17 @@ fun SystemCapabilitySection(context: android.content.Context) {
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 com.seltran.net.ReplyCompletionNotifier.Mode.values().forEach { m ->
-                    androidx.compose.material3.TextButton(
+                    GlassTextButton(
                         onClick = {
                             com.seltran.net.ReplyCompletionNotifier.setMode(context, m)
                             replyMode = m
                         },
                         modifier = Modifier
-                            .border(
-                                width = 1.dp,
-                                color = if (replyMode == m) AccentInk else Line,
-                                shape = RoundedCornerShape(8.dp),
-                            )
-                            .background(
-                                if (replyMode == m) AccentInk.copy(alpha = 0.10f)
-                                else androidx.compose.ui.graphics.Color.Transparent,
-                                RoundedCornerShape(8.dp),
+                            .then(
+                                if (replyMode == m) Modifier
+                                    .frost(GlassLevel.Standard, 8.dp, base = AccentInk, baseAlpha = 0.10f)
+                                    .border(1.dp, AccentInk, RoundedCornerShape(8.dp))
+                                else Modifier.border(1.dp, Line, RoundedCornerShape(8.dp))
                             ),
                     ) {
                         Text(
@@ -874,7 +878,7 @@ fun SystemCapabilitySection(context: android.content.Context) {
                 fontSize = 10.5.sp, color = Ink3,
                 modifier = Modifier.padding(vertical = 2.dp),
             )
-            androidx.compose.material3.TextButton(
+            GlassTextButton(
                 onClick = {
                     scope.launch {
                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -904,7 +908,7 @@ fun SystemCapabilitySection(context: android.content.Context) {
                         .postDelayed({ lockTick++ }, 1500L)
                 },
             )
-            androidx.compose.material3.TextButton(
+            GlassTextButton(
                 onClick = {
                     scope.launch {
                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -916,7 +920,7 @@ fun SystemCapabilitySection(context: android.content.Context) {
             ) {
                 Text("试一下（发一条锁屏通知）", color = AccentInk, fontSize = 12.sp)
             }
-            androidx.compose.material3.HorizontalDivider(color = Line)
+            GlassDivider(color = Line)
             CapabilityRow(
                 name = "权限设置",
                 desc = "前往系统设置手动管理本应用的全部权限",
@@ -951,7 +955,7 @@ private fun CapabilityRow(
             }
             Text(desc, style = MaterialTheme.typography.bodySmall, color = Ink3)
         }
-        TextButton(onClick = onAction) { Text(actionLabel, color = AccentInk, fontSize = 13.sp) }
+        GlassTextButton(onClick = onAction) { Text(actionLabel, color = AccentInk, fontSize = 13.sp) }
     }
 }
 
@@ -1090,7 +1094,8 @@ private fun StepperField(
 private fun InfoBox(text: String, tone: Color = AccentInk) {
     Box(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-            .background(AccentSoft).padding(12.dp),
+            .frost(GlassLevel.Standard, 12.dp, base = AccentSoft, baseAlpha = 0.88f)
+            .padding(12.dp),
     ) {
         Text(text, fontSize = 13.sp, color = tone, lineHeight = 18.sp)
     }
@@ -1099,7 +1104,7 @@ private fun InfoBox(text: String, tone: Color = AccentInk) {
 /** 供应商首字母头像（SeltranModelConfigScreen.ProviderAvatar，头像图片选择略） */
 @Composable
 private fun ProviderAvatar(mark: String, size: androidx.compose.ui.unit.Dp) {
-    Box(Modifier.size(size).clip(CircleShape).background(AccentSoft), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(size).clip(CircleShape).frost(GlassLevel.Standard, 999.dp, base = AccentSoft, baseAlpha = 0.88f), contentAlignment = Alignment.Center) {
         Text(mark.ifBlank { "?" }, fontSize = 14.sp, color = AccentInk, fontWeight = FontWeight.SemiBold)
     }
 }
@@ -1111,8 +1116,7 @@ private fun getProviderDisplayName(provider: ApiProviderType): String =
         ApiProviderType.OPENAI_RESPONSES -> "OpenAI Responses"
         ApiProviderType.OPENAI_RESPONSES_GENERIC -> "OpenAI Responses 通用（自定义端点）"
         ApiProviderType.OPENAI_GENERIC -> "OpenAI 通用（自定义端点）"
-        ApiProviderType.ANTHROPIC -> "Anthropic Claude"
-        ApiProviderType.ANTHROPIC_GENERIC -> "Anthropic 通用（自定义端点）"
+        ApiProviderType.ANTHROPIC_GENERIC -> "Anthropic 兼容（自定义端点）"
         ApiProviderType.GOOGLE -> "Google Gemini"
         ApiProviderType.GEMINI_GENERIC -> "Gemini 通用（自定义端点）"
         ApiProviderType.BAIDU -> "百度 文心一言"
@@ -1184,13 +1188,13 @@ private fun ApiProviderDialogWithCustom(
         GlassAlertDialog(
             onDismissRequest = { showCustomForm = false },
             confirmButton = {
-                Button(enabled = cName.trim().isNotEmpty() && cUrl.trim().isNotEmpty(), onClick = {
+                GlassButton(enabled = cName.trim().isNotEmpty() && cUrl.trim().isNotEmpty(), onClick = {
                     onCustomSaved(cName.trim(), cUrl.trim(), cModel.trim())
                     onCustomSelected(SeltranCustomProvider(name = cName.trim(), baseUrl = cUrl.trim(), defaultModel = cModel.trim()))
                     showCustomForm = false
                 }) { Text("添加") }
             },
-            dismissButton = { TextButton(onClick = { showCustomForm = false }) { Text("取消") } },
+            dismissButton = { GlassTextButton(onClick = { showCustomForm = false }) { Text("取消") } },
             title = { Text("添加供应商", style = TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1199,14 +1203,14 @@ private fun ApiProviderDialogWithCustom(
                         Spacer(Modifier.width(12.dp))
                         Text("保存后出现在供应商列表，点击即回填其端点与默认模型", fontSize = 12.sp, color = Ink4)
                     }
-                    OutlinedTextField(value = cName, onValueChange = { cName = it },
+                    GlassTextField(value = cName, onValueChange = { cName = it },
                         label = { Text("名称") }, placeholder = { Text("如「我的私有服务」") },
                         singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = cUrl, onValueChange = { cUrl = it },
+                    GlassTextField(value = cUrl, onValueChange = { cUrl = it },
                         label = { Text("Base URL（不含 /chat/completions）") },
                         placeholder = { Text("https://api.example.com/v1") },
                         singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = cModel, onValueChange = { cModel = it },
+                    GlassTextField(value = cModel, onValueChange = { cModel = it },
                         label = { Text("默认模型（可空）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
             },
@@ -1215,23 +1219,23 @@ private fun ApiProviderDialogWithCustom(
         GlassAlertDialog(
             onDismissRequest = onDismissRequest,
             confirmButton = {
-                TextButton(onClick = { showCustomForm = true }) {
+                GlassTextButton(onClick = { showCustomForm = true }) {
                     Icon(Icons.Filled.Add, null, Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("添加供应商")
                 }
             },
-            dismissButton = { TextButton(onClick = onDismissRequest) { Text("取消") } },
+            dismissButton = { GlassTextButton(onClick = onDismissRequest) { Text("取消") } },
             title = { Text("选择服务商") },
             text = {
                 Column {
-                    OutlinedTextField(
+                    GlassTextField(
                         value = searchQuery, onValueChange = { searchQuery = it },
                         placeholder = { Text("搜索服务商…", style = MaterialTheme.typography.bodySmall) },
                         singleLine = true, modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
                         shape = RoundedCornerShape(8.dp),
                         trailingIcon = {
-                            if (searchQuery.isNotEmpty()) IconButton({ searchQuery = "" }, Modifier.size(36.dp)) {
+                            if (searchQuery.isNotEmpty()) GlassIconButton({ searchQuery = "" }, Modifier.size(36.dp)) {
                                 Icon(Icons.Filled.Clear, null)
                             }
                         },
@@ -1248,8 +1252,9 @@ private fun ApiProviderDialogWithCustom(
                             }
                             items(filteredCustom) { cp ->
                                 Surface(Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                                    .frost(GlassLevel.Standard, 8.dp)
                                     .pressableOn { onCustomSelected(cp) }, shape = RoundedCornerShape(8.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)) {
+                                    color = Color.Transparent) {
                                     Row(Modifier.padding(vertical = 12.dp, horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                                         ProviderAvatar(cp.name.firstOrNull()?.uppercase() ?: "?", 32.dp)
                                         Spacer(Modifier.width(16.dp))
@@ -1259,7 +1264,7 @@ private fun ApiProviderDialogWithCustom(
                                                 color = Ink3, maxLines = 1)
                                         }
                                         Spacer(Modifier.weight(1f))
-                                        IconButton(onClick = { onCustomDeleted(cp.id) }) {
+                                        GlassIconButton(onClick = { onCustomDeleted(cp.id) }) {
                                             Icon(Icons.Filled.Delete, null, Modifier.size(18.dp), tint = Err)
                                         }
                                     }

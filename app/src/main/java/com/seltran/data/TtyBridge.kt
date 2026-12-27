@@ -11,11 +11,12 @@ import java.nio.file.Paths
  *
  * 完整链路（自研实现）：
  *   1) linkNativeLibs(): nativeLibraryDir 的交叉编译工具链（bash/busybox/proot/loader/talloc）
- *      无条件建链到 usr/bin（静态 ET_EXEC，软链失败退实体拷贝 —— 云手机 FS 兼容）
+ *      只软链到 usr/bin（静态 ET_EXEC；W^X 禁止 filesDir 实体可执行文件，绝不退回拷贝）
  *   2) createBusyboxSymlinks(): usr/bin 下铺 busybox applet 链
  *   3) extractAssets(): Alpine Linux 3.24 aarch64 rootfs tarball 按 lastUpdateTime+ASSET_VERSION 拷入
  *   4) writeCommonScript(): common.sh（install_alpine）
- *   5) prepareGuestRootfs(): 宿主侧用 cy-bash 跑 install_alpine 解压（不开 proot，无 PEEKDATA 问题）
+ *   5) prepareGuestRootfs(): 宿主侧直接执行 nativeLibraryDir/libbash.so 跑 install_alpine
+ *      （apk_data_file，SELinux 允许 exec；不开 proot，无 PEEKDATA 问题）
  *   6) buildProotLaunch(): proot -r rootfs ... /bin/sh -l ...（proot 作为 PTY 直接子进程）
  *   7) Pty.start(proot...) → fallback 600ms 验活 → 回落系统 shell 打屏
  *
@@ -120,21 +121,28 @@ object TtyBridge {
             val src = File(nativeLibDir, libName)
             val dst = File(binDir, linkName)
             if (!src.exists()) return
+            // 🔴 必须软链到 nativeLibraryDir，绝不能实体拷贝到 filesDir：
+            // Android SELinux 禁止 app 域 exec 自己私有目录（app_data_file）里的 ELF，
+            // 哪怕 chmod 755（canExecute()=true），ProcessBuilder.start() 仍报 error=13
+            // Permission denied → prepareGuestRootfs 解压 rootfs 直接失败、终端起不来。
+            // nativeLibraryDir（/data/app/.../lib/arm64，apk_data_file）才是官方允许 exec 的位置，
+            // 软链执行时内核解析到该目标，SELinux 放行。
+            // 🔴 只允许软链，绝不在 filesDir 造实体可执行文件：
+            // 软链是 lnk_file，execve 时内核 follow 到 nativeLibraryDir 的 apk_data_file，W^X 放行；
+            // 一旦退回实体拷贝就落进 app_data_file，被 SELinux 拒为 error=13（血训）。
             val ok = runCatching {
                 Files.deleteIfExists(dst.toPath())
                 src.setExecutable(true, false)
                 Files.createSymbolicLink(dst.toPath(), src.toPath())
                 dst.exists() && dst.canExecute()
             }.getOrDefault(false)
-            if (!ok) runCatching {
-                Files.deleteIfExists(dst.toPath())
-                src.copyTo(dst, overwrite = true)
-                dst.setExecutable(true, false)
-            }
+            if (!ok) lastError = "软链失败（W^X 禁止实体拷贝）：$linkName -> $libName"
         }
 
         linkOne("libbusybox.so", "busybox")
         // cy-bash 是终端自己的 bash，独立命名避免与其它子系统抢路径。
+        // 宿主侧工具链，软链到 nativeLibraryDir（SELinux 允许 exec）；
+        // proot 侧 /seltran/usr/bin/cy-bash 是死链属预期（guest 登录 bash 是 /bin/bash 5.3.9）。
         linkOne("libbash.so", "cy-bash")
         linkOne("libbash.so", "bash")
         linkOne("libproot.so", "proot")
@@ -144,10 +152,27 @@ object TtyBridge {
     }
 
     private fun createBusyboxSymlinks() {
+        // 完整 CLI 命令集：只补 libbusybox.so 里确实编入的 applet，避免生成点了报 "applet not found" 的空链。
         val links = listOf(
             "awk", "ash", "basename", "bzip2", "curl", "cp", "chmod", "cut", "cat", "du", "dd",
             "find", "grep", "gzip", "hexdump", "head", "id", "lscpu", "mkdir", "realpath", "rm",
-            "sed", "stat", "sh", "tr", "tar", "uname", "xargs", "xz", "xxd"
+            "sed", "stat", "sh", "tr", "tar", "uname", "xargs", "xz", "xxd",
+            // 文本 / 文件（全部经 libbusybox.so applet 表核对，避免空链）
+            "tee", "sort", "uniq", "wc", "tail", "less", "more", "vi", "diff", "cmp", "patch",
+            "split", "fold", "nl", "tac", "rev", "expand", "unexpand", "paste", "od", "strings",
+            "printf", "echo", "test", "true", "false", "yes", "seq", "shuf", "factor", "expr", "dc",
+            // 目录 / 权限
+            "mv", "ln", "touch", "rmdir", "chown", "chgrp", "install", "mktemp", "sync", "dirname", "readlink",
+            // 系统 / 进程（jobs/fg/bg/wait 是 bash 内建，不建软链）
+            "env", "printenv", "pwd", "whoami", "hostname", "date", "cal", "sleep", "timeout", "time",
+            "ps", "top", "free", "df", "kill", "killall", "pgrep", "pkill",
+            "nohup", "setsid", "nice", "renice", "crontab", "dmesg", "sysctl", "uptime", "lsof", "stty", "tree",
+            // 网络 / 下载
+            "wget", "nc", "telnet", "tftp", "ping", "traceroute", "nslookup", "whois",
+            "ip", "ifconfig", "route", "netstat", "ftpget", "ftpput",
+            // 压缩 / 校验
+            "unzip", "bunzip2", "unxz", "zcat", "gunzip", "base64", "md5sum", "sha1sum", "sha256sum",
+            "sha512sum", "cksum", "sum", "xxd",
         )
         val busybox = File(binDir, "busybox")
         for (name in links) {
@@ -333,10 +358,22 @@ fetch_bash(){
         File(filesDir, "common.sh").writeText(script)
     }
 
-    /** 宿主侧用 cy-bash 跑 install_alpine（不开 proot，无 PEEKDATA 问题）。 */
+    /**
+     * 宿主侧用 GNU bash 5.2 跑 install_alpine（不开 proot，无 PEEKDATA 问题）。
+     *
+     * 🔴 SELinux W^X 合规（Android 10+ / targetSdk≥29 硬策略）：
+     *   neverallow { all_untrusted_apps -untrusted_app_25 -untrusted_app_27 -runas_app }
+     *               { app_data_file privapp_data_file }:file execute_no_trans;
+     *   filesDir 下的文件标签是 app_data_file，即使 chmod 755（canExecute()=true），
+     *   ProcessBuilder.start() 直接 execve 仍被 SELinux 拒为 error=13 Permission denied。
+     *   唯一官方允许 exec 的位置是 nativeLibraryDir（apk_data_file，允许 execute_no_trans）。
+     *   因此这里**直接执行 nativeLibraryDir/libbash.so**，不经过 filesDir/usr/bin 的软链或实体拷贝
+     *   —— 软链虽能 follow 到 apk_data_file，但实体拷贝会落进 app_data_file 触发 W^X（血训）。
+     *   这与 proot 侧 PROOT_LOADER（指向 nativeLibraryDir）是同一套合规原理。
+     */
     private fun prepareGuestRootfs(): Boolean {
-        val bash = File(binDir, "cy-bash")
-        if (!bash.exists() || !bash.canExecute()) { lastError = "缺 usr/bin/cy-bash（工具链未链接）"; return false }
+        val bash = File(nativeLibDir, "libbash.so")
+        if (!bash.exists() || !bash.canExecute()) { lastError = "缺 nativeLibraryDir/libbash.so（GNU bash 未随包）"; return false }
         return try {
             val pb = ProcessBuilder(bash.absolutePath, "-c", "source \"\$HOME/common.sh\" && install_alpine")
             pb.directory(filesDir)
@@ -349,7 +386,16 @@ fetch_bash(){
             // 幂等写入环境桩：proot 用户空间没有 systemd，与其让 check.sh 之类脚本
             // 报 `systemctl: command not found`（用户误以为终端坏），不如像其它 proot
             // 发行版一样给出明确说明并返回非零，脚本能继续跑完。
-            if (ok) writeEnvShims()
+            if (ok) {
+                writeEnvShims()
+                // ukernel（用户态内核 + 解释器）：宿主侧把静态二进制、12 代策略与示例装进 guest
+                // 的 /usr/local/share/ukernel，并在 /usr/local/bin/ukernel 放包装脚本（自动补 --policy）。
+                // 每次启动都调，内部按「安装时间+资产版本+二进制大小」打戳，戳一致时只刷包装脚本。
+                runCatching {
+                    UkernelRunner.installIntoGuest(
+                        ctx!!, File(usrDir, "var/lib/proot-distro/installed-rootfs/alpine"))
+                }.onFailure { lastError = "ukernel 装入终端失败：${it.message}" }
+            }
             ok
         } catch (e: Throwable) {
             lastError = "rootfs 解压异常：${e::class.simpleName} ${e.message}"
@@ -400,9 +446,18 @@ fetch_bash(){
         for (p in listOf(
             "root", "tmp", "mnt", "mnt/shared", "root/shared",
             "dev", "dev/pts", "dev/shm",
-            "proc", "proc/net", "sys", "storage/emulated", "seltran",
+            "proc", "proc/net", "sys", "storage/emulated", "seltran", "seltran/native-lib",
+            "workspace", "sdcard", "mnt/ext", "mnt/doc", "mnt/host", "mnt/s3", "mnt/vol",
         ))
             File(rootfs, p).mkdirs()
+
+        // 存储挂载（2026-12-26）：共享存储 / SAF 镜像 / 宿主目录 bind / S3 镜像统一在这里变成 proot --bind。
+        // 🔴 目标目录必须先 mkdirs（proot 遇到不存在的 bind 目标会静默跳过甚至退出）。
+        val storageBinds = runCatching { TermStorage.prootBinds(ctx!!) }.getOrDefault(emptyList())
+        for (b in storageBinds) {
+            val guestRel = b.guest.trimStart('/')
+            if (guestRel.isNotEmpty() && !guestRel.contains("..")) File(rootfs, guestRel).mkdirs()
+        }
 
         val cmd = mutableListOf(
             prootBin,
@@ -416,6 +471,15 @@ fetch_bash(){
             "--bind=$tmpDir:/tmp", "--bind=$tmpDir:/dev/shm",
             "--bind=$sharedHome:/mnt/shared", "--bind=$sharedHome:/root/shared",
             "--bind=${filesDir.absolutePath}:/seltran",
+            // nativeLibraryDir（apk_data_file）映进 proot：/seltran/native-lib/libbash.so 等
+            // 工具在终端内可直接访问，绕开 usr/bin 软链指向 /data/app 在 proot 内的死链。
+            "--bind=$nativeLibDir:/seltran/native-lib",
+        )
+        // 存储挂载：共享存储 / SAF 镜像 / 宿主目录 / S3 镜像（见 TermStorage）
+        for (b in storageBinds) {
+            cmd += "--bind=${b.host}:${b.guest}"
+        }
+        cmd += listOf(
             "-0", "-w", "/root",
             "/bin/sh", "-c",
             // readline-8.3.3-r1.apk 已随包内置并解进 rootfs（usr/lib/libreadline.so.8），
@@ -425,19 +489,24 @@ fetch_bash(){
         return cmd.toTypedArray()
     }
 
-    private fun prootEnv(): Map<String, String> = mapOf(
-        "HOME" to "/root",
-        "TERM" to "xterm-256color",
-        "LANG" to "C.UTF-8",
-        "PATH" to "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/root/.cargo/bin:/root/.local/bin",
-        "LD_LIBRARY_PATH" to "$nativeLibDir:${binDir.absolutePath}:/lib:/usr/lib:/usr/local/lib",
-        "TMPDIR" to "/tmp",
-        "PROOT_TMP_DIR" to File(filesDir, "tmp").absolutePath,
-        "PROOT_LOADER" to File(nativeLibDir, "libproot-loader.so").absolutePath
-            .let { if (File(it).exists()) it else File(binDir, "loader").absolutePath },
-        "SSL_CERT_FILE" to "/etc/ssl/certs/ca-certificates.crt",
-        "CURL_CA_BUNDLE" to "/etc/ssl/certs/ca-certificates.crt",
-    )
+    private fun prootEnv(): Map<String, String> = buildMap {
+        put("HOME", "/root")
+        put("TERM", "xterm-256color")
+        put("LANG", "C.UTF-8")
+        // 终端存储桥（TermStorage）：guest 的 selmount 脚本用这两个变量连宿主 127.0.0.1 随机端口
+        if (TermStorage.bridgeReady()) {
+            put("SELTRAN_STORAGE_PORT", TermStorage.bridgePort().toString())
+            put("SELTRAN_STORAGE_TOKEN", TermStorage.bridgeToken())
+        }
+        put("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/root/.cargo/bin:/root/.local/bin")
+        put("LD_LIBRARY_PATH", "$nativeLibDir:${binDir.absolutePath}:/lib:/usr/lib:/usr/local/lib")
+        put("TMPDIR", "/tmp")
+        put("PROOT_TMP_DIR", File(filesDir, "tmp").absolutePath)
+        put("PROOT_LOADER", File(nativeLibDir, "libproot-loader.so").absolutePath
+            .let { if (File(it).exists()) it else File(binDir, "loader").absolutePath })
+        put("SSL_CERT_FILE", "/etc/ssl/certs/ca-certificates.crt")
+        put("CURL_CA_BUNDLE", "/etc/ssl/certs/ca-certificates.crt")
+    }
 
     private fun fallback(reason: String): Array<String> {
         val why = reason.replace("'", "").replace("\n", " ").take(160)
@@ -464,6 +533,9 @@ fetch_bash(){
         // 🔴 rootfs 准备（最长 600s 阻塞）移出锁：旧实现持 lock 阻塞数分钟，
         //    restart/shutdown/其他 run 调用方全部被串行卡死。
         if (!prepareGuestRootfs()) return -10L
+        // 终端存储（TermStorage）：启动宿主桥（127.0.0.1 随机端口 + token）+ 写入 guest 的
+        // /usr/local/bin/selmount 与 /etc/seltran/mounts.tsv；proot bind 在 buildProotLaunch 里取。
+        runCatching { TermStorage.ensureBridge(ctx!!); TermStorage.writeGuestFiles(ctx!!) }
         // DNS 每次启动都从宿主当前网络同步：切 Wi-Fi/流量后名字服务器会变，
         // 只在首次解压写一次会让终端在换网后「看起来断网」。
         refreshResolv()
@@ -513,14 +585,24 @@ fetch_bash(){
                 startingPid = -1
             }
             pty = p
+            // 终端存储自动同步（SAF / S3 镜像）：后台线程、不阻塞终端启动；下载时文件实时出现在 bind 目录里。
+            runCatching {
+                Thread({ runCatching { TermStorage.autoSync(ctx!!) } }, "seltran-term-autosync").apply {
+                    isDaemon = true
+                    start()
+                }
+            }
             append("Seltran terminal ready (Alpine 3.24 musl + bash/ash, via proot + real PTY)\n")
             append("[tip] 首次联网启动会自动从 Alpine 官方源安装 bash（BASH_OK=成功）；python3/gcc 等用 `apk add` 装；下载用 busybox wget\n")
+            append("[storage] 共享存储 /sdcard · 工作区 /workspace · 应用外置 /mnt/ext · SAF 与对象存储见 `selmount ls`（终端页「存储」管理，`selmount sync` 立即同步）\n")
             append("[build] v${runCatching { ctx!!.packageManager.getPackageInfo(ctx!!.packageName, 0) }.getOrNull()?.let { "${it.versionName} (${it.longVersionCode})" } ?: "1.9.48 (48)"} · ${com.seltran.BuildConfig.BUILD_STAMP}\n")
             return 1L
         }
     }
 
     fun run(cmd: String): Long {
+        // 粘贴的命令清单常带 CRLF（\r\n），bash 会把 \r 当命令字符导致 "command not found"
+        val clean = cmd.replace("\r\n", "\n").replace('\r', '\n')
         if (pty == null && ensure() <= 0) return -10L
         // 🔴 busy 检查+置位+seq 自增原子化：旧实现两线程（终端 UI + AI 工具循环）可同时通过
         //    if (busy)，两条命令的哨兵标记交错 → 状态机错乱。
@@ -533,7 +615,7 @@ fetch_bash(){
                 // salt 为随机数：防业务输出（cat/echo）恰好含标记字符串造成假完成。
                 val salt = Integer.toHexString(java.util.concurrent.ThreadLocalRandom.current().nextInt(0x100000))
                 pendingSalt[id] = salt
-                val line = SessionProtocol.wrap(cmd, id, salt)
+                val line = SessionProtocol.wrap(clean, id, salt)
                 pty!!.stdin.write(line.toByteArray())
                 pty!!.stdin.flush()
                 busy = true
@@ -656,8 +738,8 @@ fetch_bash(){
             if (cmdline.isEmpty()) continue
             val argv0 = cmdline.trim().substringBefore(' ')
             val base = argv0.substringAfterLast('/')
-            // 🔴 精确匹配 argv[0]：旧规则 contains("ash") 会命中 cy-bash（自己的 rootfs 准备进程），
-            //    contains("-l") 会命中 "ls -l" 等任意参数——真机会误杀正在解压的 prepareGuestRootfs。
+            // 🔴 精确匹配 argv[0]：旧规则 contains("ash") 会命中 rootfs 准备进程（现为 libbash.so，
+            //    旧名 cy-bash），contains("-l") 会命中 "ls -l" 等任意参数——真机会误杀 prepareGuestRootfs。
             val isOrphan = base == "proot" || base == "libproot.so" ||
                 base == "ash" || base == "sh" || base == "busybox"
             if (isOrphan) {
@@ -710,6 +792,7 @@ fetch_bash(){
         appendLine("[build] v${runCatching { ctx!!.packageManager.getPackageInfo(ctx!!.packageName, 0) }.getOrNull()?.let { "${it.versionName} (${it.longVersionCode})" } ?: "1.9.48 (48)"} · ${com.seltran.BuildConfig.BUILD_STAMP}")
         appendLine("rootfs=${File(usrDir, "var/lib/proot-distro/installed-rootfs/alpine").absolutePath}")
         appendLine("tarball=${File(filesDir, ALPINE_FILENAME).let { "${it.exists()} ${it.length()}" }}")
+        appendLine("hostBash=${File(nativeLibDir, "libbash.so").let { "${it.exists()} ${it.canExecute()}" }}")
         appendLine("cyBash=${File(binDir, "cy-bash").let { "${it.exists()} ${it.canExecute()}" }}")
         appendLine("proot=${File(binDir, "proot").let { "${it.exists()} ${it.canExecute()}" }}")
         appendLine("loader=${File(binDir, "loader").let { "${it.exists()} ${it.canExecute()}" }}")
@@ -717,6 +800,8 @@ fetch_bash(){
         appendLine("--- 会话状态机 ---")
         appendLine("busy=$busy lastExit=$lastExit seq=$seq rawLen=${outBuf.length}")
         appendLine("markerHit=${SessionProtocol.exitCodeOf(outBuf.toString(), seq, pendingSalt[seq].orEmpty()) != null}")
+        appendLine("--- 终端存储（TermStorage）---")
+        appendLine(runCatching { TermStorage.diag(ctx!!) }.getOrDefault("n/a"))
         appendLine("lastError=$lastError")
     }
 

@@ -97,7 +97,7 @@ Seltran 不是一个"套 WebView 的聊天壳"。它是一个**本地优先**（
 
 多数客户端把"思考强度"当成一个开关，Seltran 把它当成**协议翻译问题**：不同服务商对"让模型多想一会儿"的表达方式完全不同。
 
-- **6 种方言**：`reasoning_effort` 字段 / `enable_thinking` 布尔 / `thinking: {type,budget_tokens}` 对象 / Anthropic 风格 / OpenRouter 风格 / 完全自定义 JSON。
+- **6 种方言**：`reasoning_effort` 字段 / `enable_thinking` 布尔 / `thinking: {type}` 对象 / Anthropic 兼容风格（`thinking: {type,budget_tokens}`）/ OpenRouter 风格 / 完全自定义 JSON。
 - **五档亮度**：`auto` `off` `low` `medium` `high`。`auto` 按模型名与 provider 推断方言。
 - **可核对**：改动即时预览**真正会下发的 JSON**；可实测该参数是否被服务商接受；可强制指定方言；可填自定义 JSON 覆盖推断结果。
 - 推断逻辑集中在 `data/ReasoningEngine.kt`，UI 只读结果，不在界面里散落 provider 判断。
@@ -232,7 +232,28 @@ TerminalScreen (Compose)
 2. **静态 ET_EXEC 不能按 PIE 做门控**：这些二进制 `e_type=2` 且无 `PT_INTERP`，内核 `binfmt_elf` 直接映射执行；误判成"需要解释器"就会跳过建链，`exec` 到不存在的文件。
 3. **软链失败必须退化成实体拷贝**：部分云手机 FUSE 文件系统不支持 symlink，只 `Log` 不处理就会缺 `usr/bin/cy-bash`。
 
-细节见 [HANDOFF.md](HANDOFF.md)；原生代码在 `app/src/main/cpp/`（`pty.c` 用 `forkpty` 挂 PTY，`ANDROID_STL=none` 静态链接）。
+细节见 [HANDOFF.md](HANDOFF.md)；PTY 原生库已重写为 Rust（`rust/crates/pty`、`rust/crates/seltran-pty`，`forkpty` 挂 PTY，构建脚本 `scripts/build-rust-native.sh`，Gradle 构建自动调用）；自研 shell `anbash` 的 C 源码在 `app/src/main/cpp/anbash/`。
+
+#### 存储挂载（TermStorage）
+
+终端里的「存储」不是只有 `/seltran`：`TermStorage` 把 Android 侧各种存储接进 proot（终端页快捷键「存储」管理，或终端内 `selmount`）：
+
+| 来源 | guest 路径 | 方式 | 说明 |
+|---|---|---|---|
+| 共享存储 | `/sdcard`、`/storage/emulated/0` | 直接 bind | 需要「所有文件访问」；未授权时只读 `/mnt/ext`（应用外置目录） |
+| 工作区（DocumentsProvider / SAF） | `/workspace`（+`/mnt/doc/workspace`） | 镜像 + 双向增量同步 | 用户在设置里选的 SAF 目录；未选则 bind 应用内 `workspace/` |
+| 自定义 DocumentsProvider 目录 | `/mnt/doc/<名字>` | 镜像 + 双向增量同步 | 终端「存储」→ 添加 SAF 目录；tree URI 持久授权 |
+| 本机目录 bind | `/mnt/host/<名字>` | 直接 bind | 任意 App 可读目录（如 `/sdcard/Download/xxx`） |
+| 对象存储（S3 兼容） | `/mnt/s3/<名字>` | 镜像 + 双向增量同步 | AWS S3 / R2 / MinIO / OSS·COS 的 S3 端点；自实现 SigV4 |
+| 可移动卷（SD/U 盘） | `/mnt/vol/<卷名>` | 直接 bind | 自动探测可读卷 |
+
+- **为什么 SAF / S3 是镜像不是 FUSE**：无 root 拿不到 `/dev/fuse`，proot 不提供内核文件系统接口；宿主侧（Kotlin）负责与 DocumentsProvider / S3 通信，镜像落在 `filesDir/mounts/<id>/` 再 bind 进 guest。终端按普通目录读写即可。
+- **同步语义**（保守、不传播删除）：远端新增/更新 → 下拉；本地新增/改动 → 上传；两边都改 → 本地备份成 `*.local-<时间戳>` 后以远端为准；本地删除不删远端（会被拉回）；单文件上限 SAF 256MB / S3 512MB，超限跳过并计数。
+- **触发**：终端启动后自动同步（`autoSync`）、终端「存储」面板「立即同步 / 全部同步」、终端内 `selmount sync [名字|all]`（走 `127.0.0.1` 随机端口 + 随机 token 的宿主桥，仅经环境变量 `SELTRAN_STORAGE_PORT/TOKEN` 传给终端进程）。
+- **`selmount`**：`ls` 挂载表、`path <名字>` 打印 guest 路径、`sync` 立即同步、`tsv` 原始表（`/etc/seltran/mounts.tsv`）。
+- **生效时机**：proot 的 `--bind` 在启动时固定；新增/删除/停用/改名挂载后面板会自动重建终端（运行中的命令会中断）。
+- **对外暴露（`SeltranDocumentsProvider`）**：Seltran 自己也注册了 SAF 文档提供者（`authority = com.seltran.documents`，`MANAGE_DOCUMENTS` 保护）。系统「文件」App / 任意 SAF 选择器侧栏会出现 **Seltran** 根（摘要「可用空间：xx GB」），下辖「终端主目录」（guest `~` → alpine rootfs `/root`）、「终端共享」（`filesDir/proot_home`，guest `/mnt/shared`）、「工作区」（`filesDir/workspace`）；支持列目录、读写打开、新建文件/目录、删除、重命名。文档 id 为 `root` 或 `terminal|shared|workspace[/相对路径]`，全部做 canonical 包含校验（指向树外的符号链接一律拒绝）；终端 rootfs 未解压时不主动 mkdirs，避免破坏 TtyBridge 的首次解压判定。
+- 已知边界：S3 只支持 path-style / virtual-host 二选一（面板有开关），端点只填协议+主机（可带端口），不支持带路径前缀的反向代理；对象存储大文件同步是整文件读写而非分片；不提供 rename/delete 传播。
 
 ### 3.8 SeltranShell 系统命令台
 
@@ -286,6 +307,27 @@ TerminalScreen (Compose)
   不支持 `<<-` 去 tab、不支持 `<<'EOF'` 禁止变量展开。
   **未实现如实标注**：完整 POSIX 兼容。
   与终端是两条并行通道：要 `apk add` 那种生态用终端，跑一段 shell 逻辑用 `bash`。
+- **`ukernel`：用户态「解释器 + 内核」（android-ukernel 融合进 SeltranShell，不是独立工具 / 独立 App）**。
+  源码 `app/src/main/cpp/ukernel`；静态 arm64 可执行文件 `jniLibs/arm64-v8a/libukernel.so`
+  （`bash scripts/build-ukernel-android.sh` 可重编；`e_type=2` 静态 ET_EXEC，免 root / 免刷机 / 免内核模块）；
+  策略与示例随包 `assets/ukernel/{policies,examples}`（14 个 `.ukp` + 49 个示例，首次用时解到 `filesDir/ukernel`）。
+  两套解释器：`.ukl` 字节码 VM / 标准 AArch64 (A64) 机器码解释器（真实 32 位编码、反汇编、raw 镜像、ELF64 加载）；
+  用户态内核：Linux arm64 asm-generic syscall 子集 + memfs + 进程上下文；
+  SELinux：UKP 策略加载、属性展开、条件布尔、AVC allow/dontaudit/auditallow、neverallow 校验、
+  enforcing/permissive、`type=1400` 审计；Android 8.0(API 26)~17(API 37) 12 代版本画像；私有 syscall 1024..1057。
+  命令：`ukernel profiles` / `ukernel selftest` / `ukernel examples` / `ukernel policy [API]` /
+  `ukernel run [--api N] [--permissive] [--arm64 [--arm64-dis|--arm64-trace|--arm64-emit f|--arm64-bin --arm64-entry a]] <程序>`
+  （`ukernel <程序>` 等价 `run`；示例名可省略 `examples/` 与 `.ukl/.s` 后缀）。
+  **`ukernel exec` 完整 shell 执行器**：`ukernel exec '<shell 脚本>'` / `ukernel exec -f <脚本文件>` 走 anbash
+  （cwd 固定到终端 `/workspace` 宿主目录，注入 `UKERNEL_HOME`/`UKERNEL_EXAMPLES`/`UKERNEL_POLICIES`/`WORKSPACE`），
+  支持 `2>&1` / 管道 / for 循环 / 批量回归 / 退出码统计 / 工具链组合；脚本里可直接调 `ukernel run` 与全部 SeltranShell 命令。
+  `run` 与 `exec` 都认终端 `/workspace`、`/sdcard`、`/mnt/ext` 等 guest 路径（由 `UkernelRunner.mapGuestPath` 映射到宿主），
+  `--arm64-emit /workspace/out.bin` 导出的镜像终端立刻可见 —— `/workspace` 是两端的文件交汇点。
+  **边界**：它不读真机 `/sys/fs/selinux/policy`，回答的是「按该代画像 + 策略，这条访问会不会被拦 / 这个 syscall 返回什么 errno」；
+  查真机当前状态仍用 `sysprop` / `dumpsys` / `service` 等命令。
+  **终端同样内置**：`TtyBridge.prepareGuestRootfs()` 调 `UkernelRunner.installIntoGuest()` 把同一二进制装进 guest
+  `/usr/local/share/ukernel/{bin,policies,examples}`，`/usr/local/bin/ukernel` 包装脚本自动补 `--policy`、
+  并同样支持 `exec`（走 `/bin/bash -c`）；anbash 里找不到的命令经引擎桥转发，也会命中 `ukernel`。
   🔴 运行时要求 Android 9+：bionic 的 `glob(3)` 是 `__INTRODUCED_IN(28)`，
   目标 android-26/27 编译直接 `glob undeclared`，硬跑到低版本会 `cannot locate symbol`。
 - **`rga`：按功能反查入口（不要求记得命令叫什么）**。
@@ -366,8 +408,8 @@ TerminalScreen (Compose)
 
 把「写脚本 → 打包 → 反复运行」搬到手机本地：AI 可以自己写 `.sbox` 脚本包并运行，产物直接回传对话。
 
-- **引擎**：端侧 Rhino 跑 JavaScript，Jsoup 做 CSS / 结构化抽取。`.sbox` = ZIP（根目录 `manifest.json` + 入口 `main.js`）。
-- **依赖锁 `rhino 1.7.15`**（踩过的坑，别乱升级）：
+- **引擎**：端侧自研无 GC Rust JS 引擎 `seltran-js`（`rust/crates/seltran-js` → `libseltran_js.so`，arena 堆、无 GC/无 ART 堆对象）跑 JavaScript，Jsoup 做 CSS / 结构化抽取。工作流 `EXEC{mode:"js"}` 也走同一引擎（WebView 已移除）。`.sbox` = ZIP（根目录 `manifest.json` + 入口 `main.js`）。
+- **JS 引擎历史（Rhino 已整体移除）**：原 `org.mozilla:rhino` 1.7.15 依赖已删除，APK 不再含 Rhino 类；自检改跑 `libseltran_js.so`（`engineProbe` 验证 JNI 回调 + 算术 + JSON，预期 `2:pong:json:6`）。当年 Rhino 的踩坑记录：
   - `1.7.14` 的 `JavaMembers` 在**类初始化阶段**直接引用 `javax.lang.model.SourceVersion`（Java SE 的 `java.compiler`），Android Dex 里没有这个类，且常量池是直接 `Methodref` 不是 `Class.forName` —— `try/catch` 兜不住，一进 `Context.enter()` 就 `NoClassDefFoundError`。
   - `1.7.13` 无该引用，但模板字符串不插值。
   - `1.7.15` 已移除该引用且保留 ES6。升级前先跑 `SeltranBoxRuntime.engineProbe()`。
@@ -493,7 +535,7 @@ Gradle 三个模块：
 | `:showerclient` | 后台虚拟屏客户端（自有代码，独立可复用） | Apache-2.0 |
 | `:kaleidobox` | 工具包运行时（manifest / 引擎 / 端侧编译 / 桥接） | GPL-3.0-or-later |
 
-规模（当前分支）：`:app` 265 个 Kotlin 文件 ≈ 9.35 万行；`:kaleidobox` 39 文件 ≈ 9.7 千行；`:showerclient` 6 文件 ≈ 1.3 千行；另有 Java（`server/` 终端服务、`shell/` 权限网关）与 C（`cpp/pty.c`）。
+规模（当前分支）：`:app` 265 个 Kotlin 文件 ≈ 9.35 万行；`:kaleidobox` 39 文件 ≈ 9.7 千行；`:showerclient` 6 文件 ≈ 1.3 千行；另有 Java（`server/` 终端服务、`shell/` 权限网关）、Rust（`rust/crates/pty`、`rust/crates/seltran-pty`）与 C（`cpp/anbash/`）。
 
 ### 4.2 一次对话的完整链路
 
@@ -510,7 +552,7 @@ Gradle 三个模块：
                  ├─ Tools / PhoneTools / MediaTools / …
                  ├─ HookTools → HookEngine / Autonomous
                  ├─ BrowserTools → BrowserHub → WebView
-                 ├─ SeltranBoxTools → Rhino
+                 ├─ SeltranBoxTools → JsEngine（libseltran_js.so）
                  ├─ McpManager / ConnectorManager / PluginManager
                  └─ 结果回灌为 tool 角色消息
             → 继续下一轮（直到无 tool_calls）
@@ -568,7 +610,7 @@ Gradle 三个模块：
 | 工具注册收口到 `ToolCatalog` | 旧架构"来源 id"与"工具全名"双轨，只选内置工具会导致**整张工具表被清空**；空集合还被 `ifEmpty { null }` 兜底成"全量下发"，把最该报错的状态静默成另一个行为 |
 | 工具执行收口到 `ToolDispatch` | 对话框与语音各写一份 if-链，导致"语音里能不能用工具"变成两份实现 |
 | 浏览器/脚本匣/工具包只暴露一个工具名 | 十几个动作拆成十几个工具会撑爆 token 与选择器；单工具多动作让模型一次调完 |
-| Rhino 锁 1.7.15 | 见 [3.9](#39-脚本匣-seltranbox)；升版本前先跑 `engineProbe()` |
+| JS 引擎自研 Rust 无 GC（`seltran-js`） | 取代 Rhino（JVM 堆 + ART GC）与工作流 WebView（V8 GC）；见 [3.9](#39-脚本匣-seltranbox)；出包前先跑 `scripts/build-rust-native.sh` 与 `engineProbe()` |
 | 主动发言"没有会话就自建" | 旧实现要求已存在会话与人格卡，导致全新安装/清空会话后永远不触发 |
 | 长任务不自动续跑 | 进程被杀后重放有副作用的操作（已发出的消息、已提交的表单）比"没做完"更糟 |
 | 更新检测把 404 与失败分开 | 仓库刚重建时 404 是正常状态，说成"检查失败请重试"会让用户去查自己的网络 |
@@ -611,7 +653,8 @@ app/src/main/java/com/seltran/
 ├── ui/                          Compose：screens/（30+ 屏）、components/、theme/
 └── lib/                         通用工具与自绘控件
 
-app/src/main/cpp/                pty.c（forkpty）、shellserver、CMakeLists
+app/src/main/cpp/                anbash（C11 自研 shell 源码与测试）
+rust/                            Rust 原生库/工具（无 GC）：crates/pty（libpty.so）、crates/seltran-pty（libseltran_pty.so，JNI + 纯 C ABI）、crates/vmfb（guest 显示程序，替代 Go 版）
 app/src/main/assets/             Alpine rootfs、linux_env、docs（离线文档 5.8M）、pets（桌宠素材 23M）、
                                  connectors（连接器清单）、mermaid.min.js、seltran-server.dex
 app/src/main/res/                自适应图标（前景/背景/monochrome）、字体 Noto Sans SC、xml 配置
@@ -619,7 +662,7 @@ app/src/main/res/                自适应图标（前景/背景/monochrome）�
 showerclient/                    后台虚拟屏客户端模块（Apache-2.0）
 kaleidobox/                      工具包运行时：core/（引擎/manifest/registry/security）、android/（桥接/端侧编译）、
                                  samples/（示例包）、libs/（d8_dex.jar、ecj_dex.jar）
-seltranbox/                      脚本匣：PC 侧 Python 运行时、docs/（6 篇引擎文档）、示例 .sbox 包
+seltranbox/                      脚本匣：docs/（6 篇引擎文档）、示例 .sbox 包、启动脚本（PC 运行时在 rust/crates/seltranbox-runtime）
 docs/releases/                   逐版本发布说明
 scripts/                         图标生成（make_icons.py + 源图）、用户空间门禁脚本
 LICENSES/                        第三方许可证全文
@@ -670,7 +713,7 @@ Seltran 申请的权限很宽，但**每一条都对应一个具体功能，且�
 | JDK | 17 |
 | Gradle | 8.7（仓库带 wrapper，无需本机安装） |
 | Android SDK | compileSdk / targetSdk 34，minSdk 26 |
-| NDK / CMake | 用于 `cpp/pty.c`（`ANDROID_STL=none`，静态链接） |
+| Rust / NDK | `rust/`（Rust 2024，stable 1.101，jni 0.22.5，libc 0.2.192，flate2 1.1.11）构建 `libpty.so` / `libseltran_pty.so`；`crates/vmfb` 重写原 Go 版 `tools/vmfb`（静态 aarch64-musl，无 GC）；NDK clang 仅作 aarch64-linux-android26 链接器（`scripts/build-rust-native.sh`，Gradle 自动调用） |
 | ABI | `arm64-v8a` |
 | 签名 | `app/seltran-release.keystore`（alias `seltran`，口令见 `app/build.gradle.kts`）—— **fork 请换成自己的** |
 
@@ -690,19 +733,20 @@ Seltran 申请的权限很宽，但**每一条都对应一个具体功能，且�
 
 | 范围 | 许可证 |
 |---|---|
-| 应用原创代码、构建脚本、技能/连接器数据 | **GPL-3.0-or-later**（[LICENSE](LICENSE)） |
+| 应用原创代码、构建脚本、技能/连接器数据（含 Rust `rust/crates/**` 与 C `cpp/**`） | **GPL-3.0-or-later**（[LICENSE](LICENSE)） |
 | `showerclient/` 后台虚拟屏模块（自有代码） | **Apache-2.0** |
 | 文档 | **CC BY 4.0** |
-| 内嵌 Linux 二进制（bash / proot / Alpine / busybox…） | 各自原协议（GPL-3.0 / GPL-2.0 / MIT / X11） |
-| 第三方依赖（AndroidX / Compose / OkHttp / Shizuku / Apache POI / Rhino / jsoup / Bouncy Castle…） | Apache-2.0 / MIT / MPL-2.0 / Bouncy Castle |
+| 原生库 `jniLibs/arm64-v8a/*.so`（Rust `seltran-js` / `seltran-pty` / `pty`、`anbash`、`ukernel`、`fdosprobe` 为 Seltran 原创，版权与许可归 Seltran；GNU Bash 5.2.37 / BusyBox 1.36.1 / PRoot / talloc / LLVM libc++ 为第三方） | 原创随主体 **GPL-3.0-or-later**；第三方各自原协议（GPL-3.0 / GPL-2.0 / LGPL-3.0 / Apache-2.0 with LLVM Exception / MIT OR Apache-2.0）。`ukernel` 无第三方库链接，仅参考公开规范与事实数据 |
+| 内嵌 Linux 运行时（guest bash 5.3.9 / readline / ncurses / Alpine / proot loader） | 各自原协议（GPL-3.0 / GPL-2.0 / MIT / X11） |
+| 第三方依赖（AndroidX / Compose / OkHttp / Shizuku / Apache POI / jsoup / Bouncy Castle…） | Apache-2.0 / MIT / Bouncy Castle |
 | 内置网页库与字体（PDF.js / Mammoth / SheetJS / Mermaid / R8 / ECJ / Noto Sans SC…） | Apache-2.0 / BSD / **EPL-2.0** / SIL OFL 1.1 |
 | 「Seltran」名称与图标 | **保留商标权，不随代码授权** |
 
 逐项清单与源码获取方式见 **[LICENSE-SCOPE.md](LICENSE-SCOPE.md)**（作用域判定依据）与 **[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)**（组件 × 版本 × 协议 × 获取地址），协议全文在 `LICENSES/`。
 
-> 这两份文件是 **逐项审计的结论**（dex 包名 grep + `:app:dependencies` + assets 版本核对），已经落到仓库里，不需要重新查。新增依赖时按同一格式补一行即可。
+> 这两份文件是 **逐项审计的结论**（dex 包名 grep + `:app:dependencies` + assets 版本核对 + `lib/arm64-v8a/*.so` ELF 与符号核对 + `Cargo.lock`），已经落到仓库里。新增依赖时按同一格式补一行即可。
 
-为什么主体选 GPL-3.0：APK 内随包分发 `bash 5.3.9`（GPL-3.0-or-later）与 PRoot（GPL-2.0+），Apache-2.0 无法覆盖这一事实；而 Apache-2.0 依赖可单向并入 GPLv3，方向成立。
+为什么主体选 GPL-3.0：APK 内随包分发 `bash 5.3.9`（guest）与 `libbash.so` 5.2.37（宿主，均 GPL-3.0-or-later）与 PRoot（GPL-2.0+），Apache-2.0 无法覆盖这一事实；而 Apache-2.0 依赖可单向并入 GPLv3，方向成立。
 
 ---
 

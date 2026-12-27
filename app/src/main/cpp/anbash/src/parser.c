@@ -53,6 +53,8 @@ void node_free(Node *n) {
     free(n->children);
     words_free(&n->words);
     words_free(&n->patterns);
+    words_free(&n->arr_words);
+    free(n->arr_name);
     for (int i = 0; i < n->redirs.n; i++) {
         free(n->redirs.v[i].file);
         free(n->redirs.v[i].heredoc);
@@ -79,7 +81,7 @@ static int is_varname(const char *s) {
     return 1;
 }
 int word_is_assign(const Word *w) {
-    /* 未引用的 '=' 且左侧是合法变量名（NAME= 或 NAME[...]=）。
+    /* 未引用的 '=' 且左侧是合法变量名（NAME= / NAME+= / NAME[...]= / NAME[...]+=）。
      * 赋值右值不做字段拆分（POSIX 2.6.2），exec.c 靠这个判定走不拆分展开。 */
     const char *p = w->text;
     size_t i = 0;
@@ -89,6 +91,10 @@ int word_is_assign(const Word *w) {
     }
     if (p[i] != '=' || w->quoted[i] != 0 || i == 0) return 0;
     size_t nl = i;                       /* '=' 前的长度 */
+    if (nl >= 2 && p[nl - 1] == '+') {   /* NAME+= 追加赋值 */
+        if (w->quoted[nl - 1] != 0) return 0;
+        nl--;
+    }
     if (nl >= 2 && p[nl - 1] == ']') {   /* NAME[...]= 形态 */
         size_t b = nl - 1;
         while (b > 0 && p[b] != '[') b--;
@@ -97,6 +103,7 @@ int word_is_assign(const Word *w) {
             if (w->quoted[k] != 0) return 0;          /* 下标里有引用 → 不是赋值 */
         nl = b;
     }
+    if (nl == 0) return 0;
     char *n = xmalloc(nl + 1);
     memcpy(n, p, nl); n[nl] = 0;
     int ok = is_varname(n);
@@ -200,11 +207,13 @@ static char *read_heredoc(Lexer *lx, const char *delim, int strip_tabs) {
  *    这里统一成白名单：只有表里的操作符才算重定向。 */
 static int is_redir_op(const char *op) {
     static const char *const ops[] = {
-        "<", ">", ">>", "<<", "<<-", "<<<", ">&", "<&", "&>",
-        "2>", "2>>", "2>&", NULL
+        "<", ">", ">>", "<<", "<<-", "<<<", ">&", "<&", "&>", NULL
     };
-    if (!op) return 0;
-    for (int i = 0; ops[i]; i++) if (!strcmp(op, ops[i])) return 1;
+    if (!op || !*op) return 0;
+    const char *q = op;
+    while (isdigit((unsigned char)*q)) q++;     /* 可选的 fd 前缀：3> / 12>> / 3<& */
+    if (q == op + strlen(op)) return 0;         /* 纯数字不是重定向 */
+    for (int i = 0; ops[i]; i++) if (!strcmp(q, ops[i])) return 1;
     return 0;
 }
 
@@ -212,18 +221,23 @@ static void parse_redir(P *p, Node *n) {
     Token t = p->cur;
     Redir r; memset(&r, 0, sizeof(r));
     r.fd = 1; r.flags = 0;
-    if (!strcmp(t.op, "<"))      { r.fd = 0; r.op = 2; }
-    else if (!strcmp(t.op, ">"))  { r.op = 0; }
-    else if (!strcmp(t.op, ">>")) { r.op = 1; }
-    else if (!strcmp(t.op, "<<<")){ r.op = 4; }
-    else if (!strcmp(t.op, "2>")) { r.fd = 2; r.op = 0; }
-    else if (!strcmp(t.op, "2>>")){ r.fd = 2; r.op = 1; }
-    else if (!strcmp(t.op, ">&")) { r.fd = 1; r.op = 3; }   /* >&N / >&- / >&file */
-    else if (!strcmp(t.op, "2>&")){ r.fd = 2; r.op = 3; }
-    else if (!strcmp(t.op, "<&")) { r.fd = 0; r.op = 3; }   /* <&N / <&−：stdin fd 复制 */
-    else if (!strcmp(t.op, "&>")) { r.op = 5; }
-    else if (!strcmp(t.op, "<<-")) { r.op = 6; }
-    else if (!strcmp(t.op, "<<")) { r.op = 6; }
+    /* 拆出 fd 前缀（`3>file` 的 3）与操作符本体 */
+    const char *op = t.op;
+    int explicit_fd = 0;
+    if (isdigit((unsigned char)*op)) {
+        char *e = NULL;
+        long fdnum = strtol(op, &e, 10);
+        if (e && *e && fdnum >= 0 && fdnum < 1024) { r.fd = (int)fdnum; explicit_fd = 1; op = e; }
+    }
+    if (!strcmp(op, "<"))       { if (!explicit_fd) r.fd = 0; r.op = 2; }
+    else if (!strcmp(op, ">"))  { r.op = 0; }
+    else if (!strcmp(op, ">>")) { r.op = 1; }
+    else if (!strcmp(op, "<<<")){ if (!explicit_fd) r.fd = 0; r.op = 4; }
+    else if (!strcmp(op, ">&")) { r.op = 3; }   /* >&N / >&- / >&file */
+    else if (!strcmp(op, "<&")) { if (!explicit_fd) r.fd = 0; r.op = 3; }
+    else if (!strcmp(op, "&>")) { r.fd = 1; r.op = 5; }
+    else if (!strcmp(op, "<<-")){ if (!explicit_fd) r.fd = 0; r.op = 6; }
+    else if (!strcmp(op, "<<")) { if (!explicit_fd) r.fd = 0; r.op = 6; }
     else return;
     pnext(p);
     if (p->cur.kind != T_WORD) { perr("redirection target missing after %s", t.op); p->err = 1; return; }
@@ -251,7 +265,7 @@ static void parse_redir(P *p, Node *n) {
         const char *lineEnd = rest;
         while (*lineEnd && *lineEnd != '\n') lineEnd++;
         int savedLine = lx->line;
-        r.heredoc = read_heredoc(lx, delim, !strcmp(t.op, "<<-"));
+        r.heredoc = read_heredoc(lx, delim, !strcmp(op, "<<-"));
         r.file = NULL;                 /* 没有文件名，只有主体 */
         lx->resume = lx->p;            /* 主体之后 */
         lx->stop = lineEnd;            /* 读到本行换行就跳过去 */
@@ -362,43 +376,72 @@ static Node *parse_dbracket(P *p) {
 }
 
 /**
- * `NAME=(a b c)` —— 数组赋值。
+ * `NAME=(a b c)` / `NAME+=(a b c)` —— 数组赋值。
  *
  * 为什么必须在 parse_simple 里吃掉：`(` 是操作符，如果不在这里接住，
  * `arr=(1 2)` 会被拆成「赋值 arr=」+「子 shell (1 2)」，报的错跟数组毫无关系，
  * 人根本看不出来问题在哪。
  *
- * 元素按普通词保存到 n->words，执行期走正常的展开（含 glob / 变量），
- * 所以 `a=($PWD *.txt)` 与 bash 行为一致。下标赋值 `a[2]=x` 不支持：
- * 那需要先算下标、再决定扩容，与本实现的「整段替换」模型不同，硬塞会半对半错。
+ * 元素按普通词保存（n->words 或 n->arr_words），执行期走正常的展开（含 glob /
+ * 变量），所以 `a=($PWD *.txt)` 与 bash 行为一致。
+ *
+ * 两种落点：
+ *   ① 纯赋值 `a=(...)` / `a+=(...)` → N_ASSIGN arrassign；
+ *   ② 声明类内建前缀 `declare -A m=(...)` / `local a=(...)` → 保留 N_CMD，
+ *      去掉 NAME= 词、补一个纯 NAME 词给内建，括号元素挂到 n->arr_words，
+ *      执行完内建后再做数组赋值（旧实现无条件把首词当 NAME= 删掉，把
+ *      `declare -A` 整条命令词吃没了 —— 2026-12-26 修）。
  */
 static Node *take_array_assign(P *p, Node *n, const char *name_eq) {
     size_t len = strlen(name_eq);
-    char *vname = xmalloc(len);            /* 去掉结尾的 '=' */
-    memcpy(vname, name_eq, len - 1);
-    vname[len - 1] = 0;
+    int append = (len >= 2 && name_eq[len - 2] == '+') ? 1 : 0;
+    size_t nl = len - 1 - (append ? 1 : 0);
+    char *vname = xmalloc(nl + 1);
+    memcpy(vname, name_eq, nl); vname[nl] = 0;
+
+    /* 删掉刚加进来的 NAME=（或 NAME+=）词（它一定是当前最后一个词） */
+    if (n->words.n > 0) {
+        int li = n->words.n - 1;
+        free(n->words.v[li].text);
+        free(n->words.v[li].quoted);
+        n->words.n--;
+    }
+
+    Words els = {0};
     pnext(p);                              /* 吃掉 '(' */
     while (p->cur.kind == T_WORD) {
-        words_add(&n->words, p->cur.word);
+        words_add(&els, p->cur.word);
         memset(&p->cur.word, 0, sizeof(p->cur.word));
         pnext(p);
     }
     if (!is_op(&p->cur, ")")) {
         pmiss(p, "数组赋值 %s=( ... 缺少 )", vname);
+        words_free(&els);
         free(vname);
         return n;
     }
     pnext(p);                              /* 吃掉 ')' */
-    n->kind = N_ASSIGN;
-    n->arrassign = 1;
-    n->name = vname;
-    /* words 里第一个是 "NAME="，执行期要跳过；这里直接删掉更省事 */
-    if (n->words.n > 0) {
-        free(n->words.v[0].text);
-        free(n->words.v[0].quoted);
-        for (int i = 1; i < n->words.n; i++) n->words.v[i - 1] = n->words.v[i];
-        n->words.n--;
+
+    if (n->words.n == 0) {
+        /* 纯赋值 */
+        n->kind = N_ASSIGN;
+        n->arrassign = 1;
+        n->name = vname;
+        n->words = els;
+        n->op = append;
+        return n;
     }
+    /* 声明类内建：把 NAME 作为普通参数补回 argv，元素挂在节点上 */
+    n->arr_name = vname;
+    n->arr_words = els;
+    n->arr_append = append;
+    Word w;
+    memset(&w, 0, sizeof(w));
+    w.text = xstrdup(vname);
+    w.quoted = xmalloc(nl + 1);
+    memset(w.quoted, 'l', nl);
+    w.quoted[nl] = 0;
+    words_add(&n->words, w);
     return n;
 }
 
@@ -410,13 +453,15 @@ static Node *parse_simple(P *p) {
             const char *wt = p->cur.word.text;
             size_t wl = strlen(wt);
             if (wl >= 2 && wt[wl - 1] == '=') {
+                size_t nl = wl - 1;
+                if (nl >= 2 && wt[nl - 1] == '+') nl--;   /* NAME+= 形态 */
                 is_eq_name = 1;
-                for (size_t k = 0; k + 1 < wl; k++) {
+                for (size_t k = 0; k < nl; k++) {
                     char ch = wt[k];
                     if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
                           || (ch >= '0' && ch <= '9') || ch == '_')) { is_eq_name = 0; break; }
                 }
-                if (wt[0] >= '0' && wt[0] <= '9') is_eq_name = 0;
+                if (nl == 0 || (wt[0] >= '0' && wt[0] <= '9')) is_eq_name = 0;
             }
             words_add(&n->words, p->cur.word);
             memset(&p->cur.word, 0, sizeof(p->cur.word));  /* 所有权转给 AST */

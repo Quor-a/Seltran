@@ -1,5 +1,10 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.theme.GlassLevel
+import com.seltran.ui.theme.frost
+
+import com.seltran.ui.components.GlassTextField
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,7 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
+import com.seltran.ui.components.GlassSpinner
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,6 +42,7 @@ import com.seltran.data.skills.OpenSkillHub
 import com.seltran.data.skills.SeltranSkill
 import com.seltran.data.skills.SkillStore
 import com.seltran.ui.components.pressable
+import com.seltran.ui.theme.GlassAlertDialog
 import com.seltran.ui.theme.AccentInk
 import com.seltran.ui.theme.Err
 import com.seltran.ui.theme.Ink
@@ -47,6 +53,8 @@ import com.seltran.ui.theme.Ok
 import com.seltran.ui.theme.Paper
 import com.seltran.ui.theme.Paper3
 import kotlinx.coroutines.launch
+import com.seltran.ui.theme.Paper2
+import com.seltran.ui.theme.liquidWallpaper
 
 /**
  * 技能市场（真正能下载的那个）。
@@ -150,7 +158,7 @@ fun SkillMarketScreen(onInstalled: (Int) -> Unit = {}) {
         if (toast != null) { kotlinx.coroutines.delay(2200); toast = null }
     }
 
-    Column(Modifier.fillMaxSize().background(Paper).padding(horizontal = 14.dp)) {
+    Column(Modifier.fillMaxSize().liquidWallpaper().padding(horizontal = 14.dp)) {
 
         // ── 标题 ──
         Row(
@@ -169,7 +177,7 @@ fun SkillMarketScreen(onInstalled: (Int) -> Unit = {}) {
                 "＋ 导入",
                 fontSize = 11.5.sp, color = AccentInk,
                 modifier = Modifier
-                    .background(Paper3, RoundedCornerShape(8.dp))
+                    .frost(GlassLevel.Standard, 8.dp)
                     .pressable({ showImport = true }, scale = 0.94f)
                     .padding(horizontal = 11.dp, vertical = 6.dp),
             )
@@ -189,7 +197,7 @@ fun SkillMarketScreen(onInstalled: (Int) -> Unit = {}) {
         Spacer(Modifier.height(10.dp))
 
         if (tab != null) {
-            OutlinedTextField(
+            GlassTextField(
                 value = query, onValueChange = { query = it },
                 placeholder = { Text("搜索技能名…", fontSize = 13.sp) },
                 singleLine = true,
@@ -235,7 +243,7 @@ fun SkillMarketScreen(onInstalled: (Int) -> Unit = {}) {
             loading -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = Ink3)
+                        GlassSpinner(Modifier.size(22.dp), strokeWidth = 2.dp, color = Ink3)
                         Spacer(Modifier.height(10.dp))
                         Text("正在读取 GitHub 目录…", fontSize = 12.sp, color = Ink3)
                     }
@@ -255,7 +263,7 @@ fun SkillMarketScreen(onInstalled: (Int) -> Unit = {}) {
                         Text(
                             "重试", fontSize = 13.sp, color = AccentInk,
                             modifier = Modifier
-                                .background(Paper3, RoundedCornerShape(8.dp))
+                                .frost(GlassLevel.Standard, 8.dp)
                                 .pressable({ reloadKey++ }, scale = 0.94f)
                                 .padding(horizontal = 18.dp, vertical = 8.dp),
                         )
@@ -328,7 +336,7 @@ fun SkillMarketScreen(onInstalled: (Int) -> Unit = {}) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 12.dp)
-                    .background(Paper3, RoundedCornerShape(8.dp))
+                    .frost(GlassLevel.Standard, 8.dp)
                     .padding(horizontal = 10.dp, vertical = 7.dp),
             )
         }
@@ -336,9 +344,8 @@ fun SkillMarketScreen(onInstalled: (Int) -> Unit = {}) {
 
     // ── 导入通道：本地 SKILL.md / 技能 ZIP（完整解包）· GitHub 仓库链接 ──
     if (showImport) {
-        androidx.compose.material3.AlertDialog(
+        GlassAlertDialog(
             onDismissRequest = { if (!ghBusy) showImport = false },
-            containerColor = Paper,
             title = {
                 Text("导入技能", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Ink)
             },
@@ -355,13 +362,13 @@ fun SkillMarketScreen(onInstalled: (Int) -> Unit = {}) {
                         "选择文件…",
                         fontSize = 12.sp, color = AccentInk,
                         modifier = Modifier
-                            .background(Paper3, RoundedCornerShape(8.dp))
+                            .frost(GlassLevel.Standard, 8.dp)
                             .pressable({ importLauncher.launch(arrayOf("*/*")) }, scale = 0.94f)
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                     )
                     Spacer(Modifier.height(16.dp))
                     Text("方式二 · GitHub 链接", fontSize = 11.5.sp, color = Ink3)
-                    OutlinedTextField(
+                    GlassTextField(
                         value = ghUrl,
                         onValueChange = { ghUrl = it },
                         singleLine = true,
@@ -419,7 +426,7 @@ private fun MarketChip(label: String, active: Boolean, onClick: () -> Unit) {
         maxLines = 1,
         softWrap = false,
         modifier = Modifier
-            .background(if (active) AccentInk else Paper3, RoundedCornerShape(8.dp))
+            .frost(GlassLevel.Standard, 8.dp, base = if (active) AccentInk else Paper2, baseAlpha = if (active) 0.92f else 0f)
             .pressable(onClick, scale = 0.94f)
             .padding(horizontal = 11.dp, vertical = 6.dp),
     )
@@ -479,7 +486,7 @@ private fun RemoteRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .background(Paper3, RoundedCornerShape(12.dp))
+            .frost(GlassLevel.Standard, 12.dp)
             .pressable(onClick, scale = 0.985f)
             .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -499,17 +506,17 @@ private fun RemoteRow(
         }
         Spacer(Modifier.width(10.dp))
         when {
-            busy -> CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 1.8.dp, color = Ink3)
+            busy -> GlassSpinner(Modifier.size(15.dp), strokeWidth = 1.8.dp, color = Ink3)
             installed -> Text(
                 "已装", fontSize = 11.sp, color = Ok,
                 modifier = Modifier
-                    .background(Paper, RoundedCornerShape(8.dp))
+                    .frost(GlassLevel.Standard, 8.dp)
                     .padding(horizontal = 9.dp, vertical = 4.dp),
             )
             else -> Text(
                 "下载", fontSize = 11.5.sp, color = AccentInk,
                 modifier = Modifier
-                    .background(Paper, RoundedCornerShape(8.dp))
+                    .frost(GlassLevel.Standard, 8.dp)
                     .padding(horizontal = 11.dp, vertical = 4.dp),
             )
         }
@@ -522,7 +529,7 @@ private fun InstalledRow(s: SeltranSkill, onRemove: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
-            .background(Paper3, RoundedCornerShape(12.dp))
+            .frost(GlassLevel.Standard, 12.dp)
             .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -547,7 +554,7 @@ private fun InstalledRow(s: SeltranSkill, onRemove: () -> Unit) {
         Text(
             "卸载", fontSize = 11.sp, color = Err,
             modifier = Modifier
-                .background(Paper, RoundedCornerShape(8.dp))
+                .frost(GlassLevel.Standard, 8.dp)
                 .pressable(onRemove, scale = 0.94f)
                 .padding(horizontal = 10.dp, vertical = 4.dp),
         )

@@ -15,6 +15,9 @@ package com.seltran.ui.components
  * 视觉仍为Seltran原创暖纸×墨×陶土橙。
  */
 
+import com.seltran.ui.theme.GlassLevel
+import com.seltran.ui.theme.frost
+
 import com.seltran.ui.components.pressableOn
 import com.seltran.ui.components.pressable
 import androidx.compose.animation.core.RepeatMode
@@ -327,9 +330,9 @@ fun MessageBubble(
                             }
                             androidx.compose.material3.Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = Color(0xFFF2F3F5),
-                                border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
+                                color = Color.Transparent,
                                 modifier = Modifier.padding(end = 6.dp)
+                                    .frost(GlassLevel.Standard, 12.dp)
                                     .pressableOn(enabled = resolved != null) {
                                         val file = resolved ?: return@pressableOn
                                         // 唯一分派点：图片/视频/网页/文档进应用内，压缩包交外部
@@ -407,7 +410,7 @@ fun MessageBubble(
                     Box(
                         Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(AccentSoft)
+                            .frost(GlassLevel.Standard, 999.dp, base = AccentSoft, baseAlpha = 0.88f)
                             .padding(horizontal = 8.dp, vertical = 2.dp),
                     ) {
                         Text("主动", fontSize = 10.sp, color = AccentInk, fontWeight = FontWeight.Medium)
@@ -536,7 +539,7 @@ fun MessageBubble(
                                                 .windowInsetsPadding(WindowInsets.safeDrawing)
                                                 .padding(14.dp)
                                                 .clip(RoundedCornerShape(16.dp))
-                                                .background(Paper)
+                                                .frost(GlassLevel.Raised, 16.dp)
                                                 .border(0.5.dp, Line, RoundedCornerShape(16.dp)),
                                         ) {
                                             Row(
@@ -555,8 +558,7 @@ fun MessageBubble(
                                                     "关闭", fontSize = 12.sp, color = Ink2,
                                                     modifier = Modifier
                                                         .clip(RoundedCornerShape(8.dp))
-                                                        .background(Paper3)
-                                                        .border(0.5.dp, Line, RoundedCornerShape(8.dp))
+                                                        .frost(GlassLevel.Standard, 8.dp)
                                                         .pressableOn { expand = false }
                                                         .padding(horizontal = 12.dp, vertical = 6.dp),
                                                 )
@@ -688,9 +690,10 @@ fun MessageBubble(
                                 sources.forEach { (title, url, idx) ->
                                     androidx.compose.material3.Surface(
                                         shape = RoundedCornerShape(12.dp),
-                                        color = Color(0xFFF2F3F5),
-                                        border = androidx.compose.foundation.BorderStroke(0.4.dp, Line2),
-                                        modifier = Modifier.padding(end = 6.dp).pressableOn {
+                                        color = Color.Transparent,
+                                        modifier = Modifier.padding(end = 6.dp)
+                                            .frost(GlassLevel.Standard, 12.dp)
+                                            .pressableOn {
                                             // 搜索来源决定落点：内置浏览器 / 系统浏览器
                                             if (com.seltran.data.SearchSource.current == com.seltran.data.SearchSource.BROWSER) {
                                                 com.seltran.browser.BrowserHub.openUrl(url)
@@ -779,7 +782,7 @@ fun MessageBubble(
                     modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
                 )
             },
-            confirmButton = { TextButton(onClick = { thinkOpen = false }) { Text("关闭", color = Ink2) } },
+            confirmButton = { GlassTextButton(onClick = { thinkOpen = false }) { Text("关闭", color = Ink2) } },
         )
     }
 
@@ -805,11 +808,11 @@ private fun MessageHeaderMenu(
     onDelete: () -> Unit,
     onQuote: () -> Unit = {},
 ) {
-    androidx.compose.material3.DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
-        DropdownMenuItem(text = { Text("复制", fontSize = 14.sp) }, onClick = onCopy)
+    GlassMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        GlassMenuItem(text = { Text("复制", fontSize = 14.sp) }, onClick = onCopy)
         // 🔴 引用入口只在操作栏（长按菜单已有复制，再放引用会混淆；用户裁定删掉）
-        if (showEdit) DropdownMenuItem(text = { Text("编辑", fontSize = 14.sp) }, onClick = onEdit)
-        DropdownMenuItem(text = { Text("删除", fontSize = 14.sp, color = Err) }, onClick = onDelete)
+        if (showEdit) GlassMenuItem(text = { Text("编辑", fontSize = 14.sp) }, onClick = onEdit)
+        GlassMenuItem(text = { Text("删除", fontSize = 14.sp, color = Err) }, onClick = onDelete)
     }
 }
 
@@ -899,8 +902,7 @@ private fun ThinkInlineContent(text: String) {
     Column(
         Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(Paper2)
-            .border(0.4.dp, Line.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
+            .frost(GlassLevel.Sunken, 12.dp)
             .padding(10.dp, 8.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -950,7 +952,7 @@ private fun ThinkInlineContent(text: String) {
 
 @Composable
 private fun BubbleActionButton(label: String, tint: Color, onClick: () -> Unit) {
-    TextButton(
+    GlassTextButton(
         onClick = onClick,
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
         modifier = Modifier.height(28.dp),
@@ -965,7 +967,7 @@ private fun BubbleActionButton(label: String, tint: Color, onClick: () -> Unit) 
 @Composable
 private fun AiAvatar(name: String, avatarUri: String, onClick: () -> Unit) {
     Box(
-        Modifier.size(28.dp).background(AccentSoft, RoundedCornerShape(8.dp))
+        Modifier.size(28.dp).frost(GlassLevel.Standard, 8.dp, base = AccentSoft, baseAlpha = 0.9f)
             .border(0.4.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.045f), RoundedCornerShape(8.dp))
             // 点 AI 头像 = 编辑当前灵魂角色资料
             .pressable(onClick),
@@ -978,7 +980,7 @@ private fun AiAvatar(name: String, avatarUri: String, onClick: () -> Unit) {
 @Composable
 private fun UserAvatar(name: String, avatarUri: String, onClick: () -> Unit) {
     Box(
-        Modifier.size(28.dp).background(Paper3, RoundedCornerShape(8.dp))
+        Modifier.size(28.dp).frost(GlassLevel.Standard, 8.dp)
             .border(0.4.dp, Line2, RoundedCornerShape(8.dp))
             // 点自己的头像 = 编辑用户资料
             .pressable(onClick),
@@ -1030,7 +1032,7 @@ private fun ImageThumb(base64: String) {
         Image(
             bitmap = bmp.asImageBitmap(),
             contentDescription = "附图",
-            modifier = Modifier.size(110.dp).background(Paper3, RoundedCornerShape(12.dp)),
+            modifier = Modifier.size(110.dp).frost(GlassLevel.Standard, 12.dp),
             contentScale = androidx.compose.ui.layout.ContentScale.Crop
         )
     }
@@ -1086,8 +1088,8 @@ private fun AttachmentBubble(a: com.seltran.data.Attachment) {
             }
         }
         "video" -> {
-            Surface(shape = RoundedCornerShape(12.dp), color = Color(0xFFF2F3F5),
-                modifier = Modifier.pressableOn { open() }) {
+            Surface(shape = RoundedCornerShape(12.dp), color = Color.Transparent,
+                modifier = Modifier.frost(GlassLevel.Standard, 12.dp).pressableOn { open() }) {
                 Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("▶", fontSize = 20.sp, color = Ink2)
                     Spacer(Modifier.width(8.dp))
@@ -1101,8 +1103,8 @@ private fun AttachmentBubble(a: com.seltran.data.Attachment) {
         "html" -> {
             // AI 生成的网页：点开是**渲染后的页面**（HtmlPageView），不是源码。
             // 卡片上必须写「网页」，否则用户会以为是文档、点开看到排版才反应过来。
-            Surface(shape = RoundedCornerShape(12.dp), color = Color(0xFFF2F3F5),
-                modifier = Modifier.pressableOn { open() }) {
+            Surface(shape = RoundedCornerShape(12.dp), color = Color.Transparent,
+                modifier = Modifier.frost(GlassLevel.Standard, 12.dp).pressableOn { open() }) {
                 Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.Language, null, Modifier.size(16.dp), tint = AccentInk)
                     Spacer(Modifier.width(8.dp))
@@ -1117,8 +1119,8 @@ private fun AttachmentBubble(a: com.seltran.data.Attachment) {
             }
         }
         else -> {
-            Surface(shape = RoundedCornerShape(12.dp), color = Color(0xFFF2F3F5),
-                modifier = Modifier.pressableOn { open() }) {
+            Surface(shape = RoundedCornerShape(12.dp), color = Color.Transparent,
+                modifier = Modifier.frost(GlassLevel.Standard, 12.dp).pressableOn { open() }) {
                 Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(if (a.type == "audio") "♪" else "📄", fontSize = 18.sp)
                     Spacer(Modifier.width(8.dp))
@@ -1209,7 +1211,7 @@ private fun UiCardView(
                         if (card.kind == com.seltran.data.UiCardParser.Kind.CODE) {
                             Box(
                                 Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                                    .background(Paper2).padding(10.dp),
+                                    .frost(GlassLevel.Sunken, 8.dp).padding(10.dp),
                             ) {
                                 Text(
                                     card.body, fontSize = 11.5.sp, color = CodeFg,
@@ -1348,9 +1350,10 @@ private fun UiCardView(
                             card.actions.forEach { a ->
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
-                                    color = accent.copy(alpha = 0.13f),
-                                    border = androidx.compose.foundation.BorderStroke(0.4.dp, accent.copy(alpha = 0.35f)),
-                                    modifier = Modifier.pressableOn { onAction("【界面操作】$a") },
+                                    color = Color.Transparent,
+                                    modifier = Modifier
+                                        .frost(GlassLevel.Standard, 8.dp, base = accent, baseAlpha = 0.14f)
+                                        .pressableOn { onAction("【界面操作】$a") },
                                 ) {
                                     Text(
                                         a, fontSize = 12.sp, color = accent, fontWeight = FontWeight.Medium,
@@ -1400,10 +1403,10 @@ private fun UiCardView(
                             val primary = i == 0
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = if (primary) accent else Paper3,
-                                border = if (primary) null
-                                else androidx.compose.foundation.BorderStroke(0.5.dp, Line),
-                                modifier = Modifier.pressableOn { onAction(b.action.ifBlank { b.label }) },
+                                color = Color.Transparent,
+                                modifier = Modifier
+                                    .frost(GlassLevel.Standard, 8.dp, base = accent, baseAlpha = if (primary) 0.92f else 0f)
+                                    .pressableOn { onAction(b.action.ifBlank { b.label }) },
                             ) {
                                 Text(
                                     b.label, fontSize = 12.sp,
@@ -1422,14 +1425,14 @@ private fun UiCardView(
                     val cols = maxOf(card.headers.size, card.tableRows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
                     Column(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                            .border(0.5.dp, Line, RoundedCornerShape(8.dp)),
+                            .frost(GlassLevel.Standard, 8.dp),
                     ) {
                         if (card.headers.isNotEmpty()) {
-                            Row(Modifier.fillMaxWidth().background(Paper2)) {
+                            Row(Modifier.fillMaxWidth().frost(GlassLevel.Sunken, 8.dp)) {
                                 card.headers.forEach { h ->
                                     Text(
-                                        h, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Ink,
-                                        modifier = Modifier.weight(1f).padding(horizontal = 7.dp, vertical = 6.dp),
+                                        h, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = Ink,
+                                        modifier = Modifier.weight(1f).padding(horizontal = 7.dp, vertical = 5.dp),
                                         maxLines = 2, overflow = TextOverflow.Ellipsis,
                                     )
                                 }
@@ -1475,7 +1478,7 @@ private fun UiCardView(
                             )
                         }
                         Spacer(Modifier.height(5.dp))
-                        Box(Modifier.fillMaxWidth().height(7.dp).background(Paper3, RoundedCornerShape(4.dp))) {
+                        Box(Modifier.fillMaxWidth().height(7.dp).frost(GlassLevel.Sunken, 4.dp)) {
                             Box(
                                 Modifier.fillMaxWidth(frac.coerceAtLeast(0.01f)).height(7.dp)
                                     .background(accent, RoundedCornerShape(4.dp)),
@@ -1660,7 +1663,7 @@ private fun UiCardView(
                         card.sections.forEach { col ->
                             Column(
                                 Modifier.width(148.dp).clip(RoundedCornerShape(12.dp))
-                                    .background(Paper3).padding(9.dp),
+                                    .frost(GlassLevel.Standard, 12.dp).padding(9.dp),
                             ) {
                                 Text(
                                     col.title.ifBlank { "列" }, fontSize = 12.sp,
@@ -1674,7 +1677,7 @@ private fun UiCardView(
                                     Box(
                                         Modifier.fillMaxWidth().padding(bottom = 5.dp)
                                             .clip(RoundedCornerShape(8.dp))
-                                            .background(Paper2).padding(horizontal = 8.dp, vertical = 6.dp),
+                                            .frost(GlassLevel.Sunken, 8.dp).padding(horizontal = 8.dp, vertical = 6.dp),
                                     ) {
                                         Text(it0.title, fontSize = 11.5.sp, color = Ink, lineHeight = 16.sp)
                                     }
@@ -1692,8 +1695,7 @@ private fun UiCardView(
                     // 至少不是一张写着「图组没有地址」的空卡。
                     Box(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                            .border(0.5.dp, Line, RoundedCornerShape(12.dp))
-                            .background(Paper3).padding(12.dp),
+                            .frost(GlassLevel.Standard, 12.dp).padding(12.dp),
                     ) {
                         Text(
                             card.value.ifBlank { "（没有内容）" },
@@ -1873,7 +1875,7 @@ private fun UiCardView(
                                 Spacer(Modifier.height(3.dp))
                                 Box(
                                     Modifier.fillMaxWidth().height(8.dp)
-                                        .background(Paper3, RoundedCornerShape(4.dp)),
+                                        .frost(GlassLevel.Sunken, 4.dp),
                                 ) {
                                     Box(
                                         Modifier.fillMaxWidth((it.value / maxV).toFloat().coerceIn(0.02f, 1f))
@@ -1890,7 +1892,7 @@ private fun UiCardView(
                         val frac = listOf(1f, 0.72f, 0.88f, 0.6f)[i % 4]
                         Box(
                             Modifier.fillMaxWidth(frac).height(11.dp).padding(vertical = 2.dp)
-                                .background(Paper3, RoundedCornerShape(8.dp)),
+                                .frost(GlassLevel.Standard, 8.dp),
                         )
                         Spacer(Modifier.height(6.dp))
                     }
@@ -1918,10 +1920,10 @@ private fun UiCardView(
                         if (card.headers.isNotEmpty() && card.tableRows.isNotEmpty()) {
                             val cols = card.tableRows.maxOfOrNull { it.size } ?: 0
                             Column(Modifier.fillMaxWidth()) {
-                                Row(Modifier.fillMaxWidth().background(Paper2, RoundedCornerShape(8.dp))) {
+                                Row(Modifier.fillMaxWidth().frost(GlassLevel.Sunken, 8.dp)) {
                                     card.headers.take(maxOf(cols, 1)).forEach { h ->
                                         Text(
-                                            h, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = Ink2,
+                                            h, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = Ink,
                                             modifier = Modifier.weight(1f).padding(horizontal = 6.dp, vertical = 5.dp),
                                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                                         )
@@ -1958,7 +1960,7 @@ private fun UiCardView(
                                         )
                                         Box(
                                             Modifier.weight(1f).height(7.dp)
-                                                .background(Paper3, RoundedCornerShape(4.dp)),
+                                                .frost(GlassLevel.Sunken, 4.dp),
                                         ) {
                                             Box(
                                                 Modifier.fillMaxWidth((p.value / maxV).toFloat().coerceIn(0.01f, 1f))
@@ -2019,9 +2021,10 @@ private fun UiCardView(
                                         Modifier.padding(end = 6.dp)
                                             .clip(RoundedCornerShape(8.dp))
                                             .then(
-                                                if (primary) Modifier.background(Accent)
-                                                else Modifier.background(Paper3)
-                                                    .border(0.5.dp, Line, RoundedCornerShape(8.dp)),
+                                                Modifier.frost(
+                                                    GlassLevel.Standard, 8.dp,
+                                                    base = Accent, baseAlpha = if (primary) 0.92f else 0f,
+                                                )
                                             )
                                             .pressableOn { onAction(b.action.ifBlank { b.label }) }
                                             .padding(horizontal = 11.dp, vertical = 7.dp),
@@ -2087,11 +2090,13 @@ private fun UiChipsRow(
             val on = selected.contains(o)
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = if (on) accent.copy(alpha = 0.15f) else Paper3,
-                border = androidx.compose.foundation.BorderStroke(
-                    0.5.dp, if (on) accent.copy(alpha = 0.45f) else Line,
-                ),
-                modifier = if (onPick != null) Modifier.pressableOn { onPick(o) } else Modifier,
+                color = Color.Transparent,
+                modifier = (if (onPick != null) Modifier.pressableOn { onPick(o) } else Modifier)
+                    .frost(
+                        GlassLevel.Standard, 8.dp,
+                        base = if (on) accent else Paper2,
+                        baseAlpha = if (on) 0.16f else 0f,
+                    ),
             ) {
                 Text(
                     o, fontSize = 12.sp, color = if (on) accent else Ink2,
@@ -2266,7 +2271,7 @@ private fun UiWidgetBlock(
                             .pressableOn { v = (v - card.widgetStep).coerceAtLeast(card.widgetMin) }
                             .padding(horizontal = 8.dp, vertical = 2.dp),
                     )
-                    Box(Modifier.weight(1f).height(7.dp).background(Paper3, RoundedCornerShape(4.dp))) {
+                    Box(Modifier.weight(1f).height(7.dp).frost(GlassLevel.Sunken, 4.dp)) {
                         Box(
                             Modifier.fillMaxWidth(frac.coerceAtLeast(0.01f)).height(7.dp)
                                 .background(accent, RoundedCornerShape(4.dp)),
@@ -2294,7 +2299,7 @@ private fun UiWidgetBlock(
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
-                        Modifier.size(26.dp).clip(RoundedCornerShape(8.dp)).background(Paper2)
+                        Modifier.size(26.dp).clip(RoundedCornerShape(8.dp)).frost(GlassLevel.Sunken, 8.dp)
                             .pressableOn { v = (v - card.widgetStep).coerceAtLeast(card.widgetMin) },
                         contentAlignment = Alignment.Center,
                     ) { Text("−", fontSize = 14.sp, color = Ink2) }
@@ -2305,7 +2310,7 @@ private fun UiWidgetBlock(
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                     )
                     Box(
-                        Modifier.size(26.dp).clip(RoundedCornerShape(8.dp)).background(Paper2)
+                        Modifier.size(26.dp).clip(RoundedCornerShape(8.dp)).frost(GlassLevel.Sunken, 8.dp)
                             .pressableOn { v = (v + card.widgetStep).coerceAtMost(card.widgetMax) },
                         contentAlignment = Alignment.Center,
                     ) { Text("＋", fontSize = 14.sp, color = Ink2) }
@@ -2379,7 +2384,7 @@ private fun UiWidgetBlock(
 
         "search" -> {
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Paper3)
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).frost(GlassLevel.Standard, 8.dp)
                     .border(0.5.dp, Line, RoundedCornerShape(8.dp))
                     .padding(horizontal = 10.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2420,7 +2425,7 @@ private fun UiWidgetBlock(
                     Text(f.title.ifBlank { "字段 ${i + 1}" }, fontSize = 11.sp, color = Ink3)
                     Spacer(Modifier.height(3.dp))
                     Box(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Paper3)
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).frost(GlassLevel.Standard, 8.dp)
                             .border(0.5.dp, Line, RoundedCornerShape(8.dp))
                             .padding(horizontal = 9.dp, vertical = 8.dp),
                     ) {
@@ -2525,7 +2530,7 @@ private fun UiCardThumb(url: String, label: String = "") {
             contentScale = androidx.compose.ui.layout.ContentScale.Crop,
         )
         failed -> Box(
-            Modifier.size(112.dp).background(Paper3, RoundedCornerShape(12.dp)).padding(6.dp),
+            Modifier.size(112.dp).frost(GlassLevel.Standard, 12.dp).padding(6.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -2536,7 +2541,7 @@ private fun UiCardThumb(url: String, label: String = "") {
             )
         }
         else -> Box(
-            Modifier.size(112.dp).background(Paper3, RoundedCornerShape(12.dp)),
+            Modifier.size(112.dp).frost(GlassLevel.Standard, 12.dp),
             contentAlignment = Alignment.Center,
         ) { Text("加载中…", fontSize = 10.sp, color = Ink4) }
     }
@@ -2567,7 +2572,7 @@ private fun StoppedNotice(hasBody: Boolean, modifier: Modifier = Modifier) {
             .widthIn(max = 560.dp)
             .height(IntrinsicSize.Min)
             .clip(RoundedCornerShape(12.dp))
-            .background(Paper2)
+            .frost(GlassLevel.Sunken, 12.dp)
             // Line2 在本主题里是全透明（留给需要"只占位不出线"的地方），
             // 这里要的是一条真能看见的发丝线 → 用 Line（8% 黑）。
             .border(0.4.dp, Line, RoundedCornerShape(12.dp)),
@@ -2606,7 +2611,7 @@ private fun RequestErrorCard(raw: String, onRetry: () -> Unit) {
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .frost(GlassLevel.Standard, 8.dp)
-            .padding(start = 10.dp, end = 12.dp, top = 9.dp, bottom = 7.dp),
+            .padding(horizontal = 11.dp, vertical = 8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.width(2.5.dp).height(16.dp).background(Err))
@@ -2627,8 +2632,7 @@ private fun RequestErrorCard(raw: String, onRetry: () -> Unit) {
                 Modifier
                     .fillMaxWidth()
                     .heightIn(max = 220.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                    .frost(GlassLevel.Sunken, 8.dp)
                     .verticalScroll(rememberScrollState())
                     .padding(8.dp),
             ) {
@@ -2638,7 +2642,7 @@ private fun RequestErrorCard(raw: String, onRetry: () -> Unit) {
             }
         }
         Spacer(Modifier.height(2.dp))
-        TextButton(
+        GlassTextButton(
             onClick = onRetry,
             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
             modifier = Modifier.height(26.dp),

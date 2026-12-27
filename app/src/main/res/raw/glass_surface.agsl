@@ -1,0 +1,115 @@
+// ============================================================================
+// Seltran unified liquid glass surface (AGSL RuntimeShader, API 33+)
+//
+// 与 liquid_wallpaper.agsl 共享完全相同的 bgColor() 屏幕坐标公式：
+// 背景是一整块玻璃，组件是这块玻璃上的一处透镜隆起 —— 中心放大透出背景，
+// 边缘沿圆角矩形 SDF 法线向内弯折背景并轻微色散，左上受光侧一条细亮棱，
+// 内缘一圈厚度暗带。没有白板、没有整圈描边、没有圆角爆亮三角。
+// ============================================================================
+
+uniform float2 uRect;       // component size (px)
+uniform float2 uOffset;     // component top-left in window (px)
+uniform float2 uScreen;     // window size (px)
+uniform float  uRadius;     // corner radius (px)
+uniform float  uBevel;      // curvature band width (px)
+uniform float  uRefract;    // edge refraction pull (px)
+uniform float  uDisp;       // chromatic dispersion (px)
+uniform float  uMag;        // centre magnification
+uniform float  uInner;      // inner thickness shading
+uniform float  uShine;      // rim highlight gain
+uniform float  uShadow;     // outer wall / shadow gain
+
+// --- 同一套背景公式，与 liquid_wallpaper.agsl 逐字节一致 -------------------
+float3 baseGradient(float2 s, float2 screen) {
+    float2 d = float2(screen.x * 0.85, screen.y);
+    float t = clamp(dot(s, d) / max(dot(d, d), 1.0), 0.0, 1.0);
+    float3 c0 = float3(0.960, 0.960, 0.960); // #F5F5F5 柔白
+    float3 c1 = float3(0.937, 0.937, 0.937); // #EFEFEF 浅银白
+    float3 c2 = float3(0.894, 0.894, 0.894); // #E4E4E4 银白
+    return t < 0.5 ? mix(c0, c1, t * 2.0) : mix(c1, c2, (t - 0.5) * 2.0);
+}
+
+float3 bgColor(float2 s, float2 screen) {
+    float diag = sqrt(screen.x * screen.x + screen.y * screen.y);
+    float3 col = baseGradient(s, screen);
+    // 左上受光穹顶（克制，避免纯白）
+    float rA = diag * 0.78;
+    float gA = clamp(length(s - float2(screen.x * 0.20, screen.y * 0.14)) / rA, 0.0, 1.0);
+    float aA = gA < 0.5 ? mix(0.45, 0.18, gA * 2.0) : mix(0.18, 0.0, (gA - 0.5) * 2.0);
+    col = mix(col, float3(1.0), aA);
+    // 右下收暗
+    float rB = diag * 0.72;
+    float gB = clamp(length(s - float2(screen.x * 0.84, screen.y * 0.90)) / rB, 0.0, 1.0);
+    float aB = gB < 0.5 ? mix(0.28, 0.08, gB * 2.0) : mix(0.08, 0.0, (gB - 0.5) * 2.0);
+    col = mix(col, float3(0.780, 0.780, 0.780), aB);
+    return col;
+}
+
+// p 以矩形中心为原点（调用方传入 local = fragCoord - halfSize），
+// 因此这里必须是 abs(p)，不能再减 halfSize —— 否则整个 SDF 被平移一个 halfSize，
+// 使「左边缘」落在组件 50% 中线，把左半屏压成深灰、中线出现亮棱。
+float sdRoundBox(float2 p, float2 halfSize, float r) {
+    float2 q = abs(p) - (halfSize - float2(r));
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+half4 main(float2 fragCoord) {
+    float2 halfSize = uRect * 0.5;
+    float2 local = fragCoord - halfSize;
+    float d = sdRoundBox(local, halfSize, uRadius);
+    float bevel = min(uBevel, min(uRect.x, uRect.y) * 0.46);
+
+    // 边缘因子：边缘=1，中心=0；SDF 外法线
+    float edge = 1.0 - smoothstep(0.0, max(bevel, 1.0), -d);
+    float e = 1.0;
+    float fd = sdRoundBox(local, halfSize, uRadius);
+    float2 n = float2(
+        sdRoundBox(local + float2(e, 0.0), halfSize, uRadius) - fd,
+        sdRoundBox(local + float2(0.0, e), halfSize, uRadius) - fd
+    );
+    float nl = length(n);
+    n = nl > 0.00001 ? n / nl : float2(0.0);
+
+    // 中心放大 + 边缘向内弯折（LiquidGlass-Vue 核心光学）
+    float mag = 1.0 / (uMag * bevel + 1.0);
+    float bend = uRefract * 0.62 * pow(edge, 1.35);
+    float2 at = local * mag - n * bend;
+    float2 s = uOffset + halfSize + at;
+
+    // 色散：沿法线 RGB 分离
+    float disp = 0.0;
+    float cr = bgColor(s + n * disp, uScreen).r;
+    float cg = bgColor(s, uScreen).g;
+    float cb = bgColor(s - n * disp, uScreen).b;
+    float3 col = float3(cr, cg, cb);
+
+    // 顶部柔和掠射反光：提亮而非压暗，像厚玻璃表面的一层柔光
+    float nyy = local.y / max(halfSize.y, 1.0);
+    float sheen = (1.0 - smoothstep(-0.05, 0.75, nyy)) * 0.040 * uShine;
+    col += float3(sheen, sheen, sheen);
+
+    // 宽而柔的厚度过渡：不再用窄深暗带把组件像纸片一样从背景里抠出来
+    float up = clamp(-n.y, 0.0, 1.0);
+    float right = clamp(n.x, 0.0, 1.0);
+    float left = clamp(-n.x, 0.0, 1.0);
+    float down = clamp(n.y, 0.0, 1.0);
+    float innerBand = smoothstep(-bevel * 0.26, -bevel * 0.025, d);
+    float inner = innerBand * (up * 0.70 + left * 0.55 + right * 0.28 + down * 0.14) * uInner * 0.09;
+    col *= 1.0 - inner;
+
+    // 受光侧细亮棱：只留一点，不做整圈描边
+    float rimW = 0.7;
+    float rimLine = 1.0 - smoothstep(0.0, rimW * 2.2, abs(d + rimW * 1.5));
+    float lit = clamp(0.5 - 0.5 * (n.x * 0.5 + n.y * 0.72), 0.0, 1.0);
+    float rim = rimLine * pow(lit, 1.6) * 0.35 * uShine;
+    col += float3(rim, rim, rim);
+
+    // 极淡暗收口
+    float wall = (1.0 - smoothstep(0.0, 0.06, -d)) * 0.006 * uShadow;
+    col *= 1.0 - wall;
+
+    // 半透明光学罩：中心透出真实背景，边缘光学更实；即使采样坐标有微小偏差，
+    // 底层真实背景也会把颜色校正回来，不再呈现为不透明白板卡片。
+    float alpha = mix(0.80, 0.88, pow(edge, 0.65));
+    return half4(clamp(col, 0.0, 1.0), alpha);
+}

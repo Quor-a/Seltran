@@ -70,12 +70,18 @@ object AnbashRunner {
      */
     @JvmStatic
     @JvmOverloads
-    fun runScript(ctx: Context, script: String, timeoutMs: Long = 20_000): Result {
+    fun runScript(
+        ctx: Context,
+        script: String,
+        timeoutMs: Long = 20_000,
+        cwd: File? = null,
+        extraEnv: Map<String, String> = emptyMap(),
+    ): Result {
         if (Build.VERSION.SDK_INT < MIN_SDK) return Result(126, "", whyUnavailable(ctx))
         val bin = binary(ctx) ?: return Result(126, "", whyUnavailable(ctx))
         // 少数 ROM 解压后没有执行位；能补就补，补不上也照跑（失败会带明确 errno）
         runCatching { if (!bin.canExecute()) bin.setExecutable(true) }
-        return exec(ctx, listOf(bin.absolutePath, "-c", script), timeoutMs)
+        return exec(ctx, listOf(bin.absolutePath, "-c", script), timeoutMs, cwd = cwd, extraEnv = extraEnv)
     }
 
     /**
@@ -97,9 +103,11 @@ object AnbashRunner {
         argv: List<String>,
         timeoutMs: Long = 20_000,
         stdinText: String? = null,
+        cwd: File? = null,
+        extraEnv: Map<String, String> = emptyMap(),
     ): Result {
         val pb = ProcessBuilder(argv)
-        pb.directory(ctx.filesDir)
+        pb.directory(cwd ?: ctx.filesDir)
         pb.redirectErrorStream(false)
         val env = pb.environment()
         env["HOME"] = ctx.filesDir.absolutePath
@@ -114,6 +122,8 @@ object AnbashRunner {
         com.seltran.shell.kit.SeltranEngineBridge.ensureStarted(ctx)
         env["SELTRAN_ENGINE_PORT"] = com.seltran.shell.kit.SeltranEngineBridge.port().toString()
         env["SELTRAN_ENGINE_TOKEN"] = com.seltran.shell.kit.SeltranEngineBridge.token()
+        // 附加环境（如 ukernel exec 注入 UKERNEL_* / WORKSPACE 变量）
+        env.putAll(extraEnv)
         return try {
             val p = pb.start()
             // 🔴 stdin 必须确定性关闭：脚本走 -c / 文件参数时本就不需要 stdin，

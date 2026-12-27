@@ -1,5 +1,8 @@
 package com.seltran.voicepet.ui
 
+import com.seltran.ui.theme.frost
+import com.seltran.ui.theme.GlassLevel
+
 import com.seltran.ui.components.pressable
 import android.content.Intent
 import androidx.compose.foundation.background
@@ -380,7 +383,7 @@ fun VoiceSettingsContent(
                                 Box(
                                     Modifier
                                         .clip(RoundedCornerShape(8.dp))
-                                        .background(Paper2)
+                                        .frost(GlassLevel.Sunken, 8.dp)
                                         .padding(horizontal = 9.dp, vertical = 4.dp)
                                 ) {
                                     Text(name, fontSize = 11.sp, color = Ink2)
@@ -453,7 +456,7 @@ private fun InfoBox(text: String, tone: Color = AccentInk) {
     Box(
         Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(AccentSoft)
+            .frost(GlassLevel.Standard, 12.dp, base = AccentSoft, baseAlpha = 0.88f)
             .padding(12.dp),
     ) {
         Text(text, fontSize = 11.sp, color = tone, lineHeight = 16.sp)

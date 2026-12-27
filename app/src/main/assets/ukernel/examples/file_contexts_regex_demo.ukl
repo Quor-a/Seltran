@@ -1,0 +1,170 @@
+; file_contexts_regex_demo.ukl — libselinux label_file 四模式路径标签查找 (含真实正则)
+; 用法: ./build/ukernel --api 30 --policy imported_fc.ukp examples/file_contexts_regex_demo.ukl
+; 前置:
+;   python3 tools/make_sepolicy_fixture.py build/sepolicy_fixture.bin
+;   python3 tools/import_sepolicy.py --api 30 --file-contexts-bin policies/file_contexts.bin \
+;       --to-ukp imported_fc.ukp build/sepolicy_fixture.bin
+;
+; 官方依据: libselinux label_file.c compile_regex() 把表达式包成 ^...$ (PCRE_DOTALL),
+; lookup_all() 逆序遍历 least-to-most-specific 的 spec_arr, 最后匹配者胜;
+; label_file.h spec_hasMetaChars() 计算元字符前的固定前缀长度 (compare_regex_spec 的排序键)。
+; 本工程用 POSIX ERE (REG_EXTENDED|REG_NOSUB) 做等价教学近似; 有等价写法的 PCRE
+; 专有构造 ((?: -> (, \\d -> [0-9], \\w -> [A-Za-z0-9_], \\s -> [[:space:]], \\A/\\z 去掉)
+; 经 pcre_to_ere() 降级翻译后进入 UKP 路径表, 无 POSIX 等价的构造仍跳过并报告。
+; 1057 UK_FCONTEXT(path, buf, cap) 返回 exact/最长 prefix/后缀/正则查到的上下文串。
+
+.str p1      "FCONTEXT(/system/bin/sh) -> "
+.str p2      "FCONTEXT(/system/lib/foo.so) -> "
+.str p3      "FCONTEXT(/data/data/com.foo/x) -> "
+.str p4      "FCONTEXT(/system/etc/vold.fstab) -> "
+.str p5      "FCONTEXT(/system/etc) -> "
+.str p6      "FCONTEXT(/vendor/x) -> "
+.str p7      "FCONTEXT(/vendor/foo/libx.so) -> "
+.str p8      "FCONTEXT(/data/misc/123.log) -> "
+.str p9      "FCONTEXT(/data/misc/abc.log) -> "
+.str p10     "FCONTEXT(/vendor/baz/x) -> "
+.str p11     "FCONTEXT(..., cap=4) -> "
+.str a1      "/system/bin/sh"
+.str a2      "/system/lib/foo.so"
+.str a3      "/data/data/com.foo/x"
+.str a4      "/system/etc/vold.fstab"
+.str a5      "/system/etc"
+.str a6      "/vendor/x"
+.str a7      "/vendor/foo/libx.so"
+.str a8      "/data/misc/123.log"
+.str a9      "/data/misc/abc.log"
+.str a10     "/vendor/baz/x"
+.str nl      "\n"
+.str minus   "-"
+
+main:
+  loadi r1, @p1
+  call puts
+  loadi r0, @a1
+  call fcontext
+
+  loadi r1, @p2
+  call puts
+  loadi r0, @a2
+  call fcontext
+
+  loadi r1, @p3
+  call puts
+  loadi r0, @a3
+  call fcontext
+
+  loadi r1, @p4
+  call puts
+  loadi r0, @a4
+  call fcontext
+
+  loadi r1, @p5
+  call puts
+  loadi r0, @a5
+  call fcontext
+
+  loadi r1, @p6
+  call puts
+  loadi r0, @a6
+  call fcontext
+
+  loadi r1, @p7
+  call puts
+  loadi r0, @a7
+  call fcontext
+
+  loadi r1, @p8
+  call puts
+  loadi r0, @a8
+  call fcontext
+
+  loadi r1, @p9
+  call puts
+  loadi r0, @a9
+  call fcontext
+
+  loadi r1, @p10
+  call puts
+  loadi r0, @a10
+  call fcontext
+
+  loadi r1, @p11
+  call puts
+  loadi r0, @a4
+  loadi r1, 9000
+  loadi r2, 4
+  loadi r8, 1057
+  syscall
+  mov r12, r0
+  call printi
+  loadi r1, @nl
+  call puts
+  halt 0
+
+; r0=path
+fcontext:
+  loadi r1, 9000
+  loadi r2, 200
+  loadi r8, 1057          ; UK_FCONTEXT
+  syscall
+  mov r12, r0
+  loadi r11, 0
+  cmp r0, r11
+  jl derr
+  loadi r1, 9000
+  call puts
+  loadi r1, @nl
+  call puts
+  ret
+derr:
+  call printi
+  loadi r1, @nl
+  call puts
+  ret
+
+puts:
+  loadi r0, 1
+  loadi r2, 0
+  loadi r8, 64
+  syscall
+  ret
+
+printi:
+  mov r0, r12
+  loadi r11, 0
+  cmp r0, r11
+  jl neg
+  call printu
+  ret
+neg:
+  loadi r1, @minus
+  call puts
+  loadi r0, 0
+  sub r0, r0, r12
+  call printu
+  ret
+
+printu:
+  loadi r3, 4096
+  loadi r9, 0
+  loadi r11, 0
+numloop:
+  modi r10, r0, 10
+  addi r10, r10, 48
+  store r10, r3, 0
+  addi r3, r3, 1
+  addi r9, r9, 1
+  divi r0, r0, 10
+  cmp r0, r11
+  jnz numloop
+printloop:
+  subi r3, r3, 1
+  loadi r0, 1
+  mov r1, r3
+  loadi r2, 1
+  loadi r8, 64
+  syscall
+  subi r9, r9, 1
+  cmp r9, r11
+  jnz printloop
+  ret

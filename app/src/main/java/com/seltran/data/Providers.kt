@@ -4,12 +4,13 @@ package com.seltran.data
  * 云模型厂商注册表 —— 移植自 Seltran（开源上游）的 ApiProviderType / ApiProviderConfigCollect。
  *
  * 🔴 2026-12-07 修「内置服务商不接线」：
- * 本枚举原来只有 23 个值，是 core.model.ApiProviderType（35 值）的真子集，
- * 而 ModelConfig.providerType 存的是 core.model 的枚举名 —— 百度/讯飞/Anthropic/Google/
- * 百灵/OpenCode Go/MNN/llama.cpp/Responses 系等 12 个名字 valueOf 直接失败，
+ * 本枚举原来只有 23 个值，是 core.model.ApiProviderType 的真子集，
+ * 而 ModelConfig.providerType 存的是 core.model 的枚举名 —— 百度/讯飞/Google/
+ * 百灵/OpenCode Go/MNN/llama.cpp/Responses 系等名字曾经 valueOf 直接失败，
  * 静默回退 OPENAI_GENERIC，服务商相关的请求分支（ReasoningEngine ④ 兜底、MiMo 协议等）
  * 全部失效 = 「内置了不接线，也不给用」。
  * 现在名字集合与 core.model.ApiProviderType 逐一对齐（顺序也一致），valueOf 永不失败。
+ * 2026-12-27 两个枚举同步删除官方 ANTHROPIC 预设；保留 ANTHROPIC_GENERIC 兼容端点。
  * detectFromUrl 主机表与 core.model.ApiProviderConfigs.detectProviderFromUrl 对齐。
  */
 enum class ApiProviderType(val label: String) {
@@ -17,8 +18,7 @@ enum class ApiProviderType(val label: String) {
     OPENAI_RESPONSES("OpenAI Responses"),
     OPENAI_RESPONSES_GENERIC("OpenAI Responses 通用（自定义端点）"),
     OPENAI_GENERIC("OpenAI 通用（自定义端点）"),
-    ANTHROPIC("Anthropic Claude"),
-    ANTHROPIC_GENERIC("Anthropic 通用（自定义端点）"),
+    ANTHROPIC_GENERIC("Anthropic 兼容（自定义端点）"),
     GOOGLE("Google Gemini"),
     GEMINI_GENERIC("Gemini 通用（自定义端点）"),
     BAIDU("百度 文心一言"),
@@ -55,7 +55,6 @@ enum class ApiProviderType(val label: String) {
             val u = url.lowercase()
             return when {
                 u.contains("api.openai.com") -> OPENAI
-                u.contains("api.anthropic.com") -> ANTHROPIC
                 u.contains("generativelanguage.googleapis.com") -> GOOGLE
                 u.contains("api.deepseek.com") -> DEEPSEEK
                 u.contains("aip.baidubce.com") -> BAIDU

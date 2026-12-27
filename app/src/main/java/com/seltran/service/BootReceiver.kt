@@ -13,6 +13,14 @@ class BootReceiver : BroadcastReceiver() {
             // 悬浮宠物服务：恢复上次开启状态由服务自己读偏好决定，
             // 这里只保证进程被系统回收后服务能被重新拉起。
             runCatching { com.seltran.voicepet.service.VoicePetService.start(context) }
+            // 后台唤醒守护：开机后把「退出软件也能唤醒」的服务拉起来
+            runCatching {
+                if (com.seltran.wake.WakePrefs.enabled(context) &&
+                    com.seltran.wake.WakePrefs.guardEnabled(context)
+                ) {
+                    com.seltran.wake.WakeGuardService.start(context)
+                }
+            }
         }
     }
 }

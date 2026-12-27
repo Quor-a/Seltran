@@ -1,5 +1,7 @@
 package com.seltran.ui.screens
 
+import com.seltran.ui.components.GlassTextButton
+
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
@@ -157,7 +159,7 @@ fun OfficialPluginDesktop(onClose: () -> Unit) {
             title = { Text("移除「${victim.name}」？", fontWeight = FontWeight.SemiBold) },
             text = { Text("插件文件和它自己的数据会一起删掉。") },
             confirmButton = {
-                androidx.compose.material3.TextButton(onClick = {
+                GlassTextButton(onClick = {
                     OfficialPluginManager.uninstall(ctx, victim.pkg)
                     confirmUninstall = null
                     notice = "已移除 ${victim.name}"
@@ -165,7 +167,7 @@ fun OfficialPluginDesktop(onClose: () -> Unit) {
                 }) { Text("移除", color = com.seltran.ui.theme.Err) }
             },
             dismissButton = {
-                androidx.compose.material3.TextButton(onClick = { confirmUninstall = null }) { Text("取消") }
+                GlassTextButton(onClick = { confirmUninstall = null }) { Text("取消") }
             },
         )
     }
@@ -421,7 +423,7 @@ private fun DockIcon(
     val ctx = LocalContext.current
     Box(
         Modifier.size(46.dp).clip(RoundedCornerShape(15.dp))
-            .background(Paper3)
+            .frost(GlassLevel.Standard, 15.dp)
             .dropletPress(onClick = onClick, context = ctx),
         contentAlignment = Alignment.Center,
     ) {
