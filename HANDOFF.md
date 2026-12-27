@@ -1,29 +1,31 @@
 # Seltran 终端 — 新环境接手文档
 
-> 最后更新：2026-11-27。目标：另一个环境 clone 后能直接构建、理解架构、继续开发。
-> 工程根：本仓库根目录（GitHub `Quor-a/…`，main 分支）。本地路径随机器不同，文档内一律用仓库相对路径。
+> 最后更新：2026-12-27。目标：另一个环境 clone 后能直接构建、理解架构、继续开发。
+> 工程根：本仓库根目录（GitHub `Quor-a/Seltran`，main 分支）。本地路径随机器不同，文档内一律用仓库相对路径。
+> 当前版本 v1.0.3（versionCode 87）；完整功能全景见 [README.md](README.md)，本文件聚焦终端运行时与交接踩坑。
 
 ## 1. 架构（独立实现）
 
 **终端 = Alpine Linux 3.24 rootfs + proot + 真 PTY**。发行版按用户要求为 Alpine Linux 3.24，运行时独立实现：
 
 ```
-TerminalScreen (Compose UI，保留原样)
+TerminalScreen (Compose UI，多会话标签 + 完整 CLI + 内置 sel/seltranshell)
   → LinuxBridge (兼容层，对外 API 不变)
-  → TtyBridge (完整运行时，本轮重写)
-      ├─ linkNativeLibs()      nativeLibDir 交叉编译工具链 → usr/bin 建链（静态 ET_EXEC，软链失败退实体拷贝）
-      ├─ createBusyboxSymlinks() usr/bin 铺 busybox applet
+  → TtyBridge (完整运行时)
+      ├─ linkNativeLibs()      nativeLibDir 交叉编译工具链 → usr/bin 建软链（跟随到 apk_data_file，绝不实体拷贝）
+      ├─ createBusyboxSymlinks() usr/bin 铺 129 个 busybox applet 软链
       ├─ extractAssets()       Alpine 3.24 aarch64 tarball (3.9MB) 按 lastUpdateTime+ASSET_VERSION 拷入
       ├─ writeCommonScript()   common.sh (install_alpine 解压)
-      ├─ prepareGuestRootfs()  宿主侧 cy-bash 跑 install_alpine（不开 proot）
-      └─ buildProotLaunch()    proot -r rootfs ... /bin/sh -c '...exec /bin/sh -l'（Alpine 默认 ash）
+      ├─ prepareGuestRootfs()  宿主侧直接执行 nativeLibraryDir/libbash.so 跑 install_alpine（不开 proot），
+      │                        并调 UkernelRunner.installIntoGuest() 装进 guest /usr/local/share/ukernel
+      └─ buildProotLaunch()    proot -r rootfs --bind=$nativeLibDir:/seltran/native-lib ... /bin/sh -l（Alpine 默认 ash）
   → Pty.start(proot...)        JNI forkpty → execvpe，proot 是 PTY **直接**子进程
 ```
 
-### 三条铁律（违反就黑屏）
+### 三条铁律（违反就黑屏 / Permission denied）
 1. **proot 必须是 PTY 直接子进程**，不能经宿主 bash 中转 —— 否则 loader 注入 PEEKDATA 失败 → 黑屏。
 2. **静态 ET_EXEC 不能做 PIE 门控**：`libbash.so`/`libbusybox.so`/`libloader.so` 都是 e_type=2 无 PT_INTERP，内核 binfmt_elf 直接映射执行；`isPieElf` 误判跳过建链 → exec 不存在的文件 → 终端必死。
-3. **软链失败必须退实体拷贝**：云手机 FUSE FS 不支持 symlink；只 Log+return 会导致 usr/bin/cy-bash 不存在 → 黑屏。
+3. **宿主侧任何直接 exec 的可执行体必须在 `nativeLibraryDir`（`apk_data_file`），`filesDir` 下只允许软链、绝不实体拷贝 ELF**：`targetSdk 34` 落在 `untrusted_app` 域，AOSP sepolicy `neverallow` 禁止 app 直接执行 `app_data_file`（`filesDir`）下 ELF（Android SELinux W^X），即便 `chmod 755` / `canExecute()=true` 也 `Permission denied`。`prepareGuestRootfs()` 直接执行 `nativeLibraryDir/libbash.so`，proot 侧 `--bind=$nativeLibDir:/seltran/native-lib`。`cy-bash`/`bash` 保持软链；另 bionic 链接的 `libbash.so` 在 musl proot 内不可直接执行，故 guest 登录 bash 用 assets 的 `/bin/bash` 5.3.9。
 
 ## AI 工具调用（节流）
 `ChatViewModel.request()` 的工具执行循环：**逐个执行 + 320ms 间隔 + 每完成一个立即刷新 UI**。
@@ -74,7 +76,10 @@ TerminalScreen (Compose UI，保留原样)
 
 - `app/src/main/assets/alpine-minirootfs-3.24.0-aarch64.tar.gz` — 4,043,766 B，515 文件，sha256 `4b8cd66a6688b2a87276c39843ed89c3a06d9534fc6a5823c586aff2696c1f2a`，VERSION_ID=3.24.0，含 busybox/sh/apk/musl 动态链接器
 - `app/src/main/jniLibs/arm64-v8a/lib{bash,busybox,proot,loader,libtalloc.so.2,sudo}.so` — 交叉编译工具链（全 aarch64）
-- `app/src/main/jniLibs/arm64-v8a/lib{pty,seltran_pty,seltran_js}.so` — Rust 重写（`rust/crates/pty`、`rust/crates/seltran-pty`、`rust/crates/seltran-js`，Rust 2024 + jni 0.22.5 + libc 0.2.192，target aarch64-linux-android26；`scripts/build-rust-native.sh` 产出）
+- `app/src/main/jniLibs/arm64-v8a/lib{pty,seltran_pty,seltran_js}.so` — Rust 重写（`rust/crates/pty`、`rust/crates/seltran-pty`、`rust/crates/seltran-js`，Rust 2024 + jni 0.22.5 + libc 0.2.192 + regex 1.13.2，target aarch64-linux-android26；`scripts/build-rust-native.sh` 产出）
+- `app/src/main/jniLibs/arm64-v8a/libanbash.so`（C11 自研 shell，`scripts/build-anbash-android.sh` 产出）与 `libukernel.so`（android-ukernel 用户态解释器 + 内核，静态 ET_EXEC，纯标准 C99 无第三方库链接，`scripts/build-ukernel-android.sh` 产出；原创版权与许可归 Seltran）
+- `app/src/main/assets/ukernel/` — 14 个 `.ukp` 策略 + 49 个示例；`app/src/main/cpp/ukernel/` — 源码与 upstream 规范/对拍报告；`app/src/main/assets/seltranshell/api.idx` — 132572 行 Android API 索引（API 24-36，来源 `MERGED_API.csv.gz`）
+- `app/src/main/res/raw/{glass_surface,liquid_wallpaper}.agsl` — 全 App 统一液态玻璃着色器（API 33+ AGSL），与 `Glass.kt:liquidWallpaper()` 共享同一套屏幕坐标背景公式
 - `app/src/main/assets/linux_env/libproot-loader.so` — proot loader
 - `rust/` — `libpty.so`（JNI `com.seltran.data.Pty`）、`libseltran_pty.so`（JNI `com.seltran.server.PtyNative` + `seltran_pty_*` 纯 C ABI）、`libseltran_js.so`（JNI `com.seltran.seltranbox.JsEngine`，自研无 GC arena JS 引擎，取代 Rhino 与工作流 WebView）的 Rust 实现；旧 C 版 `pty.c` / `shellserver/` / CMake 已移除，`org.mozilla:rhino` 依赖已移除。PC 侧脚本匣运行时 `crates/seltranbox-runtime`（bin `seltranbox`，复用 `seltran-js`）已整体取代旧 Python/Node 运行时，`seltranbox/runtime/` 与 `requirements.txt` 已删除；构建 `cargo build --release -p seltranbox-runtime` → `rust/target/release/seltranbox[.exe]`
 - `rust/crates/vmfb` — 原 Go 版 `tools/vmfb`（go.mod/main.go/uts_*.go）的 Rust 重写（无 GC、静态链接），产物 `tools/vmfb/vmfb-arm64`（aarch64-unknown-linux-musl）
@@ -83,18 +88,25 @@ TerminalScreen (Compose UI，保留原样)
 
 ```bash
 # 需 Android SDK + NDK 27 + JDK 17（本机 gradle 8.13，阿里云镜像优先）
-./gradlew :app:assembleRelease --no-daemon
-python scripts/gate-userspace.py    # 门禁：验 APK 内全套 so 是 aarch64 ELF + Alpine 3.24 rootfs 3-12MB + 旧内核已删；必须 PASS
+# 改 C/汇编/Rust 源码后打包前必先重编对应原生库（否则 gradle 只打包 jniLibs 里的旧二进制）：
+bash scripts/build-anbash-android.sh     # libanbash.so（须在 Git Bash 跑，WSL 里 Windows NDK 路径 ld.lld 会失败）
+bash scripts/build-ukernel-android.sh    # libukernel.so + 同步 assets/ukernel
+bash scripts/build-rust-native.sh        # libpty.so / libseltran_pty.so / libseltran_js.so
+
+# 发布包（必须带 BUILD_COMMIT，与 GitHub main HEAD 一一对应；禁止用 assembleDebug 出交付包）
+GRADLE_USER_HOME=D:/gradle_cache ./gradlew assembleRelease --no-daemon -PBUILD_COMMIT=<远端完整HEAD>
+bash scripts/check-shell-api.sh          # 命令声明/注册链静态核对，应 119/119
+python scripts/gate-userspace.py         # 门禁：APK 内全套 so 是 aarch64 ELF + Alpine 3.24 rootfs + 旧内核已删
 ```
 
 门禁脚本 `scripts/gate-userspace.py` 是硬门槛，任何资产缺失/架构不符即非零退出，不出包。
 
 ## 4. 当前状态 / 待验证
 
-- APK：`Seltran-v1.9.12-Alpine3.24完整架构-20261127.apk`（35MB，含 3.9MB Alpine rootfs），已放桌面
-- 版本 **1.9.12 / versionCode 12**（未动，按用户铁律）
-- **待真机验证**：这套完整架构尚未真机跑过。首启动会解压 3.9MB Alpine rootfs（秒级），解压完进 Alpine ash 登录 shell。
-- 之前失败的根因已消除：不再用 Ubuntu（用户要求 Alpine 3.24），不再用 830KB 自编译 busybox 拼凑，不再用 ProcessBuilder 管道，proot 直挂真 PTY。
+- 版本 **v1.0.3 / versionCode 87**，签名 `CN=Seltran`（SHA-1 `c186fa7d3e9359660c09e67cb859188bb03075ab`）；交付包 `C:\Users\admin\Desktop\Seltran-android14.apk`，GitHub Release 名 `Seltran-1.0.3.apk`。
+- 发布包必须带 `-PBUILD_COMMIT=<远端完整HEAD>`，包内 `BuildConfig.BUILD_STAMP` 与 GitHub main 一一对应（GPL 分发义务）。
+- **待真机验证**：adb 离线，最近几轮的 SeltranShell/终端融合、内置 `sel` 桥、多会话、液态玻璃 AGSL（失败会自动回退 `frost()`）需覆盖安装后真机复验。
+- 历史失败根因已消除：不再用 Ubuntu、不再用自编译 busybox 拼凑、不再用 ProcessBuilder 管道，proot 直挂真 PTY；`filesDir` 下不再实体拷贝 ELF（SELinux W^X 合规）。
 
 ## 5. 已知坑与修复历史（别重犯）
 
@@ -102,7 +114,7 @@ python scripts/gate-userspace.py    # 门禁：验 APK 内全套 so 是 aarch64 
 |---|---|---|
 | `libtalloc.so.2 not found` | AGP 排除带版本号结尾的 so | jniLibs 用 `liblibtalloc.so.2.so`，链成 `usr/bin/libtalloc.so.2` + LD_LIBRARY_PATH |
 | `'/bin/sh' is not executable` | 解包丢 tar mode | 按 tar header 恢复 chmod |
-| `execve Permission denied` | filesDir noexec | 可执行文件放 nativeLibraryDir（系统给 exec 权限） |
+| `execve Permission denied` | filesDir noexec + SELinux W^X（`untrusted_app` 禁 exec `app_data_file`） | 宿主可执行文件只放 nativeLibraryDir（apk_data_file），filesDir 下只留软链 |
 | `CANNOT LINK EXECUTABLE ... unexpected e_type:2` | 把静态 ET_EXEC 当 PIE / dlopen | 不做 PIE 门控，不做 dlopen，直接 exec |
 | 终端黑屏但环境就绪 | proot 经 bash 中转，PEEKDATA 失败 | proot 直挂 PTY |
 | 修了没变化 | rootfs marker/asset stamp 没升版 | 改资产内容必须升 ASSET_VERSION / marker |

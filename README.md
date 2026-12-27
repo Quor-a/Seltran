@@ -3,9 +3,9 @@
 > 一个住在 Android 设备里的 AI 助手：原生 Kotlin / Jetpack Compose 写成的对话客户端，
 > 把模型、终端、系统 shell、内置浏览器、脚本引擎与设备事件全部接进同一套工具调用循环。
 
-**当前版本 v1.0.2**（versionCode 86） · 包名 `com.seltran` · minSdk 26 / targetSdk 34 · ABI `arm64-v8a` · release 签名 `CN=Seltran`
+**当前版本 v1.0.3**（versionCode 87） · 包名 `com.seltran` · minSdk 26 / targetSdk 34 · ABI `arm64-v8a` · release 签名 `CN=Seltran`
 
-[![Release](https://img.shields.io/badge/release-v1.0.2-8a6a4f)](../../releases/latest)
+[![Release](https://img.shields.io/badge/release-v1.0.3-8a6a4f)](../../releases/latest)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-2f6f4f)](LICENSE)
 [![Compose](https://img.shields.io/badge/UI-Jetpack%20Compose-4285f4)](https://developer.android.com/jetpack/compose)
 [![Kotlin](https://img.shields.io/badge/Kotlin-1.9-7f52ff)](https://kotlinlang.org)
@@ -38,6 +38,7 @@
   - [3.13 网络与外联](#313-网络与外联)
   - [3.14 多媒体、看屏与语音](#314-多媒体看屏与语音)
   - [3.15 文档与工作区](#315-文档与工作区)
+  - [3.16 应用内更新检测](#316-应用内更新检测)
 - [四、技术架构](#四技术架构)
   - [4.1 分层与模块](#41-分层与模块)
   - [4.2 一次对话的完整链路](#42-一次对话的完整链路)
@@ -59,7 +60,7 @@
 Seltran 不是一个"套 WebView 的聊天壳"。它是一个**本地优先**（local-first）的原生 Android 应用：
 
 - **没有我方服务器**。对话、文件、脚本产物、抓包记录全部留在本机应用私有目录；模型请求由客户端直连你自己配置的服务商（DeepSeek / 硅基流动 / 通义千问 / OpenAI / Ollama / 任意 OpenAI 兼容端点）。
-- **UI 全部是原生 Compose**。只有一套视觉体系：**浅雾灰单色磨砂玻璃** —— 全屏就是一块近白的雾面（`#ECEDEF`），卡片只比它亮 4~9 个明度，层级靠明度差而不靠描边和阴影；字阶是深墨四档，颜色只留给语义（成功 / 危险 / 警告）。无 H5、无跨端框架、无远程配置下发；也没有第二套配色 —— 系统切深色不跟着变，因为"朦胧"依赖这块浅雾灰的面，换成纯白或纯黑都不成立。
+- **UI 全部是原生 Compose**。全 App 统一**液态玻璃**（白色奶白玻璃）：背景 `liquidWallpaper()` 是一整块极浅冷白玻璃（`#FCFCFC → #FAFAFA → #F8F8F8`），每个组件由 `glass_surface.agsl`（API 33+ AGSL `RuntimeShader`）按屏幕坐标重算**同一套背景公式**，沿圆角矩形 SDF 法线做中心放大 + 边缘向内折射 + 轻微色散 + 内缘厚度暗带 + 左上亮棱 —— 组件是"背景这块玻璃上的一处局部透镜隆起"，不是盖在背景上的白板卡片；AGSL 不可用时自动回退到 `frost()` 奶白半透明玻璃。字阶深墨四档，颜色只留给语义（成功 / 危险 / 警告）。状态栏 / 导航栏统一不透明白 `BAR_WHITE = #FCFCFC`（与玻璃顶缘受光同源，避免 MIUI/HyperOS 右侧灰圆角底板）。无 H5、无跨端框架、无远程配置下发。
 - **模型能真的动这台手机**。终端、shell、无障碍、悬浮窗、浏览器自动化、定时任务、事件监听都作为工具暴露给模型，走同一套 function calling 循环；每一步调用在界面上都可审计（工具名、参数、耗时、结果）。
 - **能力全部可拆可关**。工具按"来源"分组授权，用户只勾选这次想让 AI 碰的部分；高权限通道（Shizuku / root / ADB）不授权也能正常聊天。
 
@@ -69,7 +70,7 @@ Seltran 不是一个"套 WebView 的聊天壳"。它是一个**本地优先**（
 
 ## 二、安装与升级
 
-- **下载**：见 [Releases](../../releases/latest)。APK 文件名带版本与主题，例如 `Seltran-1.0.2.apk`。
+- **下载**：见 [Releases](../../releases/latest)。APK 文件名为 `Seltran-<版本>.apk`，例如 `Seltran-1.0.3.apk`。
 - **覆盖升级**：release 签名固定为 `CN=Seltran`（SHA-256 `063b982f…19c7`），**可以直接覆盖安装**，不丢数据、不需要卸载。
 - **构建指纹**：包内 `BuildConfig.BUILD_STAMP` 形如 `build-<时间戳> commit-<短哈希>`，与仓库 commit 一一对应 —— GPL 分发义务里的"对应源码"就靠它核对。
 - **应用内更新检测**（v1.0.0 起）：「设置 › 关于 Seltran › 检查更新」直接查 GitHub Releases 公开接口，有新版可下载并校验后交给系统安装器。详见 [3.16](#316-应用内更新检测)。
@@ -218,19 +219,23 @@ Seltran 不是一个"套 WebView 的聊天壳"。它是一个**本地优先**（
 TerminalScreen (Compose)
   → LinuxBridge（兼容层，对外 API 不变）
   → TtyBridge（完整运行时）
-      ├─ linkNativeLibs()     nativeLibDir 里的静态 ELF → usr/bin 建链
-      ├─ createBusyboxSymlinks()  铺 334 个 applet 软链
+      ├─ linkNativeLibs()     nativeLibDir 里的静态 ELF → usr/bin 建软链（跟随到 apk_data_file）
+      ├─ createBusyboxSymlinks()  铺 129 个 applet 软链
       ├─ extractAssets()     Alpine 3.24 aarch64 tarball（3.9 MB）
-      ├─ prepareGuestRootfs() 宿主侧 cy-bash 跑 install_alpine（不开 proot）
-      └─ buildProotLaunch()  proot -r rootfs ... /bin/sh -l
+      ├─ prepareGuestRootfs() 宿主侧直接执行 nativeLibraryDir/libbash.so 跑 install_alpine（不开 proot）
+      └─ buildProotLaunch()  proot -r rootfs ... /bin/sh -l（--bind nativeLibDir:/seltran/native-lib）
   → Pty.start(proot...)   JNI forkpty → execvpe
 ```
 
-**三条铁律（违反就黑屏）**：
+**三条铁律（违反就黑屏 / Permission denied）**：
 
 1. **proot 必须是 PTY 的直接子进程**，不能经宿主 bash 中转 —— 否则 loader 注入 `PEEKDATA` 失败。
 2. **静态 ET_EXEC 不能按 PIE 做门控**：这些二进制 `e_type=2` 且无 `PT_INTERP`，内核 `binfmt_elf` 直接映射执行；误判成"需要解释器"就会跳过建链，`exec` 到不存在的文件。
-3. **软链失败必须退化成实体拷贝**：部分云手机 FUSE 文件系统不支持 symlink，只 `Log` 不处理就会缺 `usr/bin/cy-bash`。
+3. **宿主侧任何直接 exec 的可执行体必须在 `nativeLibraryDir`（`apk_data_file`），`filesDir` 下只允许软链、绝不实体拷贝 ELF**：`targetSdk 34` 落在 `untrusted_app` 域，AOSP sepolicy `neverallow` 禁止 app 直接执行 `app_data_file`（`filesDir`）下的 ELF（Android SELinux W^X），即便 `chmod 755` / `canExecute()=true` 也会 `Permission denied`。因此 `prepareGuestRootfs()` 直接执行 `nativeLibraryDir/libbash.so`，proot 侧加 `--bind=$nativeLibDir:/seltran/native-lib`。
+
+**完整 CLI 交互**：Tab 上下文补全（`CliComplete`）、↑↓ 历史与草稿恢复、快捷键行（`↵ | && > >> " ' # $ * ~ ; \`）、完整 SGR ANSI 渲染、多行/特殊符号粘贴逐条执行（`BasicTextField maxLines=12` + `Shell.splitStatements()` 按 `;` / `\n` 切分、跳过 `#` 注释 + `TtyBridge.run()` 归一化 CRLF）。多会话标签页（`TermSessions`）分别存档输出、历史、草稿，切换会话重建 PTY（底层仍单 PTY，前台进程会终止，输出与历史不丢）。
+
+**内置 Alpine 版 CLI（`sel` / `seltranshell`）**：终端 guest `/usr/local/bin/sel` 与 `seltranshell` 是同一脚本的两个名字，把整行命令做 URL-safe base64 后经 `127.0.0.1:$SELTRAN_STORAGE_PORT/exec?b64=...&token=...` 宿主桥交给进程内 SeltranShell 引擎执行（延迟约 26ms），打通「两套 shell 隔离」：终端脚本可直接编排全部系统能力（`sel settings/exec/dumpsys/pm/content`、`sel ukernel`、`sel bash -c`）。HTTP 状态码透传业务退出码（200/400），输出统一补尾换行；复合命令用 `sel "exec sh -c '...'"` 或 Alpine 本地 `&&` 组合。
 
 细节见 [HANDOFF.md](HANDOFF.md)；PTY 原生库已重写为 Rust（`rust/crates/pty`、`rust/crates/seltran-pty`，`forkpty` 挂 PTY，构建脚本 `scripts/build-rust-native.sh`，Gradle 构建自动调用）；自研 shell `anbash` 的 C 源码在 `app/src/main/cpp/anbash/`。
 
@@ -260,6 +265,8 @@ TerminalScreen (Compose)
 进程内直调 Binder / AIDL 的 shell —— 回答"这台机器现在到底是什么状态"；要真去改系统，用 `exec` 借提权通道跑真实命令。
 
 - **命令族**：`sysprop` `settings` `service` `dumpsys` `binder` `pm` `am` `appops` `provider` `intent` `reflect` `hidden` `svcdeep` `diag` `propwatch` `watch` `death` `iface` `reach` `shelluid` `ssaid` `solib` `sig` `parcel` `keys` `find` `grep` …（`help` 看全部）。
+- **标准 CLI 环境与手册命令**：`env [前缀]` 查看/按前缀筛持久化 shell 变量（重启 App 仍在，存 `Prefs`）、`export KEY=VALUE` 持久化配置、`unset KEY...` 删除、`which <命令>`（`-a`）定位内置命令并给出一句话用法、`man [-l] [命令]` 离线分类手册、`jobs` 查 watch/propwatch 后台任务。配合 Tab 上下文补全、↑↓ 历史、快捷键条、多会话标签与完整 SGR ANSI 渲染，构成完整交互式 CLI。
+- **融合 ADB shell（SeltranShell 页顶栏「融合 / ADB」切换）**：`SeltranShellEngine.runUnified(line, forceAdbShell)` 统一入口 —— 融合模式下内置命令与别名走进程内引擎，其余标准 shell 命令自动借特权通道（Shizuku / root / 无线 ADB / USB ADB）以 shell(2000) 执行；ADB 模式强制整行走该通道。于是 SeltranShell 同时是「系统接口 shell」与「ADB shell 终端」，复合命令用 `exec sh -c '...'` 交给真 sh 解析。
 - **接入面命令族**（public SDK 里本来就有、只是没人接进工具循环的那一层）：
   `content`（联系人/日历/通话记录/短信/媒体，11 个内容别名）、`camera`（列表/特性/手电筒）、
   `keyguard`（锁屏状态 + 解锁）、`pip`（画中画）、`alarm`（下个闹钟/建闹钟/倒计时）、`ime`（输入法列表与切换）、
@@ -593,11 +600,14 @@ Gradle 三个模块：
 
 ### 4.6 UI 层
 
-- **配色**：`ui/theme/Theme.kt` —— 单色体系。底 `Paper #ECEDEF` / `Paper2 #E4E6E9`（下沉）/ `Paper3 #F2F3F5`（提亮），字阶深墨四档 `Ink #17191C → Ink4 #9BA1A9`；强调色就是墨色本身（`Accent #17191C`，主按钮纯墨底近白字），彩色只出现在 `Ok / Err / Warn` 与三个**不透明**浅色面（`TintOk / TintErr / TintWarn`）—— 半透明叠色当"面"会随底色长成不同颜色，这里一律禁用。`Line2` 恒为全透明：0.4dp 的亮描边在雾面上就是"贴片轮廓"，也就是"双层感"的来源。
-- **材质**：`ui/theme/Glass.kt` —— `AppBackdrop` 在全屏最外层只铺**一次**颗粒（`frostGrain`），`frost()` / `FrostCard` / `GlassSheet` / `GlassAlertDialog` / `GlassTag` / `GlassDivider` 共用 `GlassLevel` 三档：`Sunken`（输入槽、代码块，贴面不投影）、`Standard`（卡片、设置分组，离面 0.05）、`Raised`（对话框、弹层，悬空 0.11）。三档之间只差 4~9 个明度，配极柔投影（blur ≥14dp、α ≤12%）—— 差再多就浮成"另一块东西"，用 Material 硬阴影则显脏。
-- **手感**：`ui/theme/Feel.kt` —— 所有动效只能从 `Motion` 取值：按下 70ms 到位、松手 `spring(0.72 / 520)`、状态层 55ms 渐入 / 200ms 渐出、指示块 220ms。按压用 `PressLayer` 4.5% 变暗代替 ripple（ripple 是液体语义，在磨砂面上不成立）。
-- **形状**：圆角收敛到 4 / 6 / 8 / 10 / 12dp，不做药丸大圆角 —— 玻璃要"薄"。
-- **组件库**：`components/` 自绘 —— `MessageBubble`、`Markdown`（含代码高亮/表格/公式）、`A2ui`（富卡片）、`ToolFacts`（工具调用事实条）、`SettingsKit`（设置项原子组件）、`MotionKit`（动效）、`ActivityStream`（工具/事件流）、`BrandMark`（品牌标记）。
+- **配色**：`ui/theme/Theme.kt` —— 单色冷白体系。底 `Paper #ECEDEF` / `Paper2 0xB8E2E7EF`（72% 灰蓝下沉槽）/ `Paper3 0xDBFFFFFF`（86% 白提亮面），字阶深墨四档 `Ink #17191C → Ink4 #9BA1A9`；强调色就是墨色本身（`Accent #17191C`），彩色只出现在 `Ok / Err / Warn` 与三个浅色面（`TintOk / TintErr / TintWarn`）。主窗口与独立 Dialog 的状态栏 / 导航栏统一不透明白 `BAR_WHITE = #FCFCFC`（见 `Glass.kt:applyLightSystemBars`），与玻璃顶缘受光同源，避免 MIUI/HyperOS 状态栏右侧灰圆角底板。
+- **材质（全 App 统一液态玻璃，背景与组件同源 AGSL）**：
+  - 背景 `ui/theme/Glass.kt:liquidWallpaper()` —— 全屏一整块极浅冷白玻璃（`#FCFCFC → #FAFAFA → #F8F8F8` 线性渐变 + 顶缘受光高光承托深色系统图标 + 左上受光穹顶 / 右下极淡收暗，全程 `drawBehind`）。
+  - 组件 `ui/theme/GlassShader.kt:Modifier.glassSurface()` + `res/raw/glass_surface.agsl`（API 33+ AGSL `RuntimeShader`）—— 与 `liquid_wallpaper.agsl` 共享**逐字节一致的 `bgColor()` 屏幕坐标公式**：按组件在窗口中的真实坐标（`uOffset/uScreen`）重算背景，沿圆角矩形 SDF 法线做中心放大 + 边缘向内折射 + 轻微色散 + 内缘厚度暗带 + 左上亮棱，于是每个组件都是"背景这块玻璃上的一处局部透镜隆起"。每个组件各自 `remember` 一个 `RuntimeShader` 实例（uniform 设在实例上，共享会互相覆盖）；SkSL 编译失败自动回退到 `frost()` 奶白半透明玻璃（`GlassLevel` 三档 `Sunken/Standard/Raised` + 柔影 / 顶光幕 / 底回折 / 亮棱 / 暗壁）。改背景公式须同步 `Glass.kt:liquidWallpaper()` 与 `glass_surface.agsl` 两处，否则分层。
+  - `frostGrain()` 已为 no-op；`composerFrame()` 给悬浮输入框 0.75dp 中性灰细描边 + 2.5dp 柔影；圆形玻璃钮按压时 `pressable(..., circle = true)` 把压暗层与扫光裁进正圆，消除方形灰底。主布局用 `Box` 叠加：`ChatArea` 铺满，`ComposerBar` 悬浮 `BottomCenter`，框外透到内容区、框内 `0xFFFCFCFC` α=0.87 半透明；对话框顶部 96dp 多段 `BAR_WHITE` 渐变遮罩柔和过渡。
+- **手感**：`ui/theme/Feel.kt` —— 所有动效只能从 `Motion` 取值：按下 70ms 到位、松手 `spring(0.72 / 520)`、状态层 55ms 渐入 / 200ms 渐出、指示块 220ms。按压用 `PressLayer` 变暗代替 ripple。
+- **形状**：圆角收敛到 12 / 20 / 24dp 等柔圆角，玻璃表面不做硬白描边。
+- **组件库**：`components/` 自绘 —— `MessageBubble`、`Markdown`（含代码高亮/表格/公式）、`A2ui`（富卡片）、`ToolFacts`（工具调用事实条）、`SettingsKit`（设置项原子组件）、`MotionKit`（动效）、`ActivityStream`（工具/事件流）、`BrandMark`（品牌标记）、`GlassKit` / `GlassControls`（液态玻璃按钮与圆形图标钮）。
 - **导航**：`AppSettingsScreen` 内部维护页面栈（`stack.add("update")`），不引 Navigation 库 —— 设置页层级浅、需要"返回到指定页"（如从更新页跳关于页），手写栈更直观。
 - **列表性能**：对话用 `LazyColumn` + 稳定 key（消息 id），流式增量只重绘当前气泡。
 
@@ -614,8 +624,9 @@ Gradle 三个模块：
 | 主动发言"没有会话就自建" | 旧实现要求已存在会话与人格卡，导致全新安装/清空会话后永远不触发 |
 | 长任务不自动续跑 | 进程被杀后重放有副作用的操作（已发出的消息、已提交的表单）比"没做完"更糟 |
 | 更新检测把 404 与失败分开 | 仓库刚重建时 404 是正常状态，说成"检查失败请重试"会让用户去查自己的网络 |
-| 磨砂玻璃当"背景本体"，不当"叠层" | 前几轮一直做"深色底 + 一层半透明白玻璃"，无论透明度调成 7% 还是 12%、有没有亮描边，看上去永远是**两层**。正解是整块屏就是玻璃：单色雾面 + 只亮 4 个明度的卡片 + 不画亮描边 + 颗粒全屏只铺一次 |
-| 不用纯黑、不用阴影表达层级 | 纯黑没有"磨砂"可言，颗粒无处落脚；层级只由 4~10 个明度差表达。唯一允许的投影是磨砂层的极柔投影（blur ≥14dp、α ≤12%），Material 硬阴影在浅灰面上直接显脏 |
+| 全 App 统一液态玻璃，背景与组件同源 AGSL | 每张卡片自建一套"半透明白 + 描边"会与背景分层、显"贴片"；正解是 `liquidWallpaper()` 与 `glass_surface.agsl` 共享**同一套屏幕坐标背景公式**，组件沿 SDF 法线折射这块背景，成为"同一块玻璃上的透镜隆起"，不画整圈描边、不白板、无色散乱色。改公式须同步两处 |
+| 状态栏 / 通知栏用不透明白 `BAR_WHITE` | 主窗口透明状态栏会触发 MIUI/HyperOS 在右侧图标簇下垫 `#ECEDEF` 灰圆角底板；把 `statusBarColor/navigationBarColor` 设为与玻璃顶缘受光同源的不透明白，通知栏背景连续浅白、深色系统图标清晰可见（通知栏图标属系统，app 不可改） |
+| 宿主 exec 的可执行体只放 `nativeLibraryDir` | `targetSdk 34` 的 `untrusted_app` 域受 SELinux W^X 约束，`filesDir`（`app_data_file`）下实体 ELF 一律 `Permission denied`；`prepareGuestRootfs()` 直接执行 `nativeLibraryDir/libbash.so`，`filesDir/usr/bin` 只留跟随到 `apk_data_file` 的软链，proot 侧 `--bind` 该目录 |
 | `jniLibs.useLegacyPackaging = true` + `extractNativeLibs` | so 压缩进 APK、安装时解到 lib 目录，换任何设备/安装器都能 `dlopen`；体积大 ~1MB，换稳定性 |
 | ABI 只出 `arm64-v8a` | 终端与 PTY 的原生二进制只交叉编译了这一套；多 ABI 会让包体翻倍而跑不起来 |
 | 不引 Room / Navigation / DI 框架 | 数据量与页面深度都不需要；少一层抽象，构建更快，排查更直接 |
@@ -641,8 +652,10 @@ app/src/main/java/com/seltran/
 ├── browser/                     内置浏览器：BrowserCore/BrowserScreen/ChromiumEngine、BrowserDevTools、
 │                                BrowserDevPanel、BrowserCrawler、BrowserNet、BrowserCerts、BrowserFloat
 ├── auto/                        自动化：schedule/（定时）、wf/（工作流引擎/触发器/运行历史）、ui/、JsSandbox
-├── shell/                       SeltranShell：kit/（命令引擎）、ShellPrivilege、ShellPermission、Gateway
-├── seltranbox/                  脚本匣端侧：SeltranBoxRuntime、SeltranBoxNet、SeltranBoxCapture
+├── shell/                       SeltranShell：kit/SeltranShellEngine（融合 ADB shell 入口 + 系统提示词能力段）、
+│                                kit/engine/（Shell、CliComplete、CmdsCli、CmdsUkernel、CmdPriv…）、
+│                                ShellPrivilege、ShellPermission、Gateway
+├── seltranbox/                  脚本匣端侧：SeltranBoxRuntime、SeltranBoxNet、SeltranBoxCapture、JsEngine
 ├── vision/                      看屏：MediaProjectionRequester、ScreenCaptureService/Controller/Host
 ├── voicepet/                    语音与桌宠：core/（TTS/STT/音频焦点/皮肤包）、service/、ui/
 ├── shower/                      后台虚拟屏客户端接入
@@ -650,13 +663,17 @@ app/src/main/java/com/seltran/
 ├── service/                     前台保活、MCP 服务端、无线调试配对、无障碍、开机自启
 ├── permission/                  运行时权限申请页与自定义权限声明
 ├── server/                      Java：终端服务端（PTY / ELF / 类目标解析）
-├── ui/                          Compose：screens/（30+ 屏）、components/、theme/
+├── ui/                          Compose：screens/（30+ 屏）、components/、theme/（Theme、Glass、GlassShader、Feel）
 └── lib/                         通用工具与自绘控件
 
-app/src/main/cpp/                anbash（C11 自研 shell 源码与测试）
-rust/                            Rust 原生库/工具（无 GC）：crates/pty（libpty.so）、crates/seltran-pty（libseltran_pty.so，JNI + 纯 C ABI）、crates/vmfb（guest 显示程序，替代 Go 版）
-app/src/main/assets/             Alpine rootfs、linux_env、docs（离线文档 5.8M）、pets（桌宠素材 23M）、
-                                 connectors（连接器清单）、mermaid.min.js、seltran-server.dex
+app/src/main/cpp/                anbash（C11 自研 shell 源码与测试）、ukernel（用户态解释器+内核，纯标准 C99）
+app/src/main/jniLibs/arm64-v8a/  libanbash.so / libukernel.so（原创）；libpty.so / libseltran_pty.so / libseltran_js.so（Rust 原创）；
+                                 libbash.so（GNU bash 5.2.37）/ libbusybox.so / libproot.so / libloader.so / libc++_shared.so 等（第三方）
+app/src/main/res/raw/            glass_surface.agsl、liquid_wallpaper.agsl（全 App 统一液态玻璃着色器）
+rust/                            Rust 原生库/工具（无 GC）：crates/pty（libpty.so）、crates/seltran-pty（libseltran_pty.so，JNI + 纯 C ABI）、
+                                 crates/seltran-js（libseltran_js.so，无 GC arena JS 引擎）、crates/vmfb、crates/seltranbox-runtime（PC 宿主）
+app/src/main/assets/             Alpine rootfs、linux_env、ukernel（14 .ukp 策略 + 49 示例）、seltranshell/api.idx、
+                                 docs（离线文档 5.8M）、pets（桌宠素材 23M）、connectors（连接器清单）、mermaid.min.js、seltran-server.dex
 app/src/main/res/                自适应图标（前景/背景/monochrome）、字体 Noto Sans SC、xml 配置
 
 showerclient/                    后台虚拟屏客户端模块（Apache-2.0）
@@ -711,9 +728,10 @@ Seltran 申请的权限很宽，但**每一条都对应一个具体功能，且�
 | 项 | 值 |
 |---|---|
 | JDK | 17 |
-| Gradle | 8.7（仓库带 wrapper，无需本机安装） |
+| Gradle | 8.13（仓库带 wrapper，无需本机安装） |
 | Android SDK | compileSdk / targetSdk 34，minSdk 26 |
-| Rust / NDK | `rust/`（Rust 2024，stable 1.101，jni 0.22.5，libc 0.2.192，flate2 1.1.11）构建 `libpty.so` / `libseltran_pty.so`；`crates/vmfb` 重写原 Go 版 `tools/vmfb`（静态 aarch64-musl，无 GC）；NDK clang 仅作 aarch64-linux-android26 链接器（`scripts/build-rust-native.sh`，Gradle 自动调用） |
+| Rust / NDK | `rust/`（Rust 2024，stable 1.101，jni 0.22.5，libc 0.2.192，regex 1.13.2）构建 `libpty.so` / `libseltran_pty.so` / `libseltran_js.so`（`scripts/build-rust-native.sh`，Gradle `preBuild` 自动调用）；`crates/vmfb` 重写原 Go 版 `tools/vmfb`（静态 aarch64-musl，无 GC）；NDK clang 编 aarch64-linux-android26 原生库 |
+| 原生重编脚本 | 改 C/汇编源码后打包前必跑对应脚本，否则 gradle 只打包 `jniLibs` 里的旧二进制：`scripts/build-anbash-android.sh`（`libanbash.so`）、`scripts/build-ukernel-android.sh`（`libukernel.so` + 同步 `assets/ukernel`）、`scripts/build-rust-native.sh`（三个 Rust `.so`） |
 | ABI | `arm64-v8a` |
 | 签名 | `app/seltran-release.keystore`（alias `seltran`，口令见 `app/build.gradle.kts`）—— **fork 请换成自己的** |
 
@@ -761,4 +779,4 @@ Seltran 申请的权限很宽，但**每一条都对应一个具体功能，且�
 
 ---
 
-<sub>最近更新：2026-12-15 · v1.0.2 · 发布说明见 [docs/releases/](docs/releases/)</sub>
+<sub>最近更新：2026-12-27 · v1.0.3 · 发布说明见 [docs/releases/](docs/releases/)</sub>

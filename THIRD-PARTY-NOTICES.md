@@ -4,8 +4,8 @@
 作用域划分见 `LICENSE-SCOPE.md`；协议全文见 `LICENSES/`。
 应用内同一份清单在「设置 → 关于 Seltran → 开源许可」里逐项可查（两处由同一份数据派生）。
 
-对应版本：Seltran **v1.0.2**（versionCode 86）。清单是逐项审计的结论：Gradle 依赖与 assets 沿用
-v1.9.79 的核对结果；v1.0.1 → v1.0.2 期间新增的 Rust 原生库、android-ukernel 与宿主执行器见 §3.5，
+对应版本：Seltran **v1.0.3**（versionCode 87）。清单是逐项审计的结论：Gradle 依赖与 assets 沿用
+v1.9.79 的核对结果；新增的 Rust 原生库、android-ukernel 与宿主执行器见 §3.5，
 并已移除 Rhino JavaScript 引擎（改由自研 Rust `seltran-js` 承担）。
 
 ---
@@ -110,7 +110,7 @@ v1.9.79 的核对结果；v1.0.1 → v1.0.2 期间新增的 Rust 原生库、and
 
 ## 3.5 原生库（`app/src/main/jniLibs/arm64-v8a/`，JNI 同进程或独立可执行文件）
 
-> 这一节是 v1.0.1 → v1.0.2 期间补齐的逐项审计：拆开 release APK 对 `lib/arm64-v8a/*.so`
+> 这一节是逐项审计：拆开 release APK 对 `lib/arm64-v8a/*.so`
 > 逐个读 ELF 头（`e_type`）、字符串与符号，再与 `Cargo.lock`、`scripts/build-rust-native.sh`、
 > `scripts/build-anbash-android.sh`、`scripts/build-ukernel-android.sh` 交叉核对。
 
