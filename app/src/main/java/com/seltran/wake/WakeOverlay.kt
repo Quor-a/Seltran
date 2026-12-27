@@ -85,12 +85,13 @@ object WakeOverlay {
         val existing = conversation
         if (composeView != null && existing != null) {
             existing.restartFresh()
+            WakeTrigger.onAssistantShown(from)
             return
         }
         val svc: SeltranAccessibilityService? =
             (ctx as? SeltranAccessibilityService) ?: SeltranAccessibilityService.instance
-        val useA11yLayer = svc != null
-        if (!useA11yLayer && !runCatching { Settings.canDrawOverlays(appCtx) }.getOrDefault(false)) {
+        val canOverlay = runCatching { Settings.canDrawOverlays(appCtx) }.getOrDefault(false)
+        if (svc == null && !canOverlay) {
             // 无无障碍实例、也没有悬浮窗权限：只能用透明底部 Activity（需要前台资格，如从设置页/默认助理进入）
             WakeDiag.log("浮层", "无无障碍实例且无悬浮窗权限，退回透明 Activity")
             WakeTrigger.launchFallbackActivity(appCtx, from)
@@ -133,38 +134,76 @@ object WakeOverlay {
             WakeTrigger.launchFallbackActivity(appCtx, from)
             return
         }
-        val params = buildParams(
-            if (useA11yLayer) WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-            else WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        )
         // 前台的麦克风资格提前到浮层挂载之前：Android 10+ 后台应用不能录音，Android 14 起后台也起不了
         // 麦克风前台服务 —— 无障碍服务在桌面把浮层拉起来时 Seltran 进程并不在前台，先拉透明宿主
         // Activity 把进程提到前台（它不画任何东西，界面仍是压在最上面的悬浮层），录音/识别才拿得到麦克风。
         // （应用级悬浮层路径本来就持有悬浮窗权限，有它才允许从后台启动这个宿主 Activity。）
         startForegroundHost(appCtx)
-        val addErr = runCatching { wm.addView(view, params) }.exceptionOrNull()
-        if (addErr != null) {
-            Log.w(TAG, "悬浮层挂载失败，退回透明底部 Activity：${addErr.message}")
+
+        // 多路径挂载：Android 16 / ColorOS 上无障碍服务的 WindowManager 挂 TYPE_ACCESSIBILITY_OVERLAY
+        // 常因 token=null 抛 BadTokenException（"is your activity running?"）。无障碍层优先，失败后
+        // 逐级降级到应用悬浮层（有悬浮窗权限即可），再用宿主 Activity 的有效 token 兜底，最后才退回透明 Activity。
+        val paths = ArrayList<MountPath>()
+        if (svc != null) {
+            val svcWm = svc.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+            if (svcWm != null) {
+                paths += MountPath(svcWm, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, null, "无障碍层")
+            }
+        }
+        if (canOverlay) {
+            paths += MountPath(wm, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null, "应用悬浮层")
+            // 部分 ROM 连 TYPE_APPLICATION_OVERLAY 也要求有效 app token：借前台宿主 Activity 的 token 再试一次。
+            val hostToken = hostRef?.get()?.let { runCatching { it.window.attributes.token }.getOrNull() }
+            if (hostToken != null) {
+                paths += MountPath(wm, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, hostToken, "应用悬浮层(宿主token)")
+            }
+        }
+        var mountedWm: WindowManager? = null
+        var mountedLayer: String? = null
+        var lastErr: Throwable? = null
+        for (path in paths) {
+            val err = runCatching {
+                path.wm.addView(view, buildParams(path.type, path.token))
+            }.exceptionOrNull()
+            if (err == null) {
+                mountedWm = path.wm
+                mountedLayer = path.label
+                break
+            }
+            lastErr = err
+            WakeDiag.log("浮层", "${path.label} addView 失败（${err.javaClass.simpleName}: ${err.message?.take(80)}）")
+        }
+        if (mountedWm == null) {
+            Log.w(TAG, "悬浮层所有路径挂载失败，退回透明底部 Activity：${lastErr?.message}")
             runCatching { own.destroy() }
             runCatching { conv.release() }
-            WakeDiag.log("浮层", "addView 失败（${addErr.javaClass.simpleName}: ${addErr.message?.take(80)}），退回透明 Activity")
+            WakeDiag.log("浮层", "全部路径失败，退回透明 Activity")
             WakeTrigger.launchFallbackActivity(appCtx, from)
             return
         }
         composeView = view
         owner = own
         conversation = conv
-        windowManager = wm
+        windowManager = mountedWm
         holdAudioFocus(appCtx)
         // 让浮层根视图拿到焦点：返回键能收（第一次按 = 收起浮层），也不会被底层窗口抢走焦点。
         runCatching { view.post { runCatching { view.requestFocus() } } }
-        val layer = if (useA11yLayer) "无障碍层" else "应用悬浮层"
+        val layer = mountedLayer ?: "悬浮层"
         Log.i(TAG, "唤醒浮层已显示（from=${from ?: "手动"} · $layer）")
         WakeDiag.log("浮层", "已显示（from=${from ?: "手动"} · $layer）")
+        WakeTrigger.onAssistantShown(from)
     }
+
+    private data class MountPath(
+        val wm: WindowManager,
+        val type: Int,
+        val token: android.os.IBinder?,
+        val label: String,
+    )
 
     /** 拉起透明宿主 Activity（只为了进程处于前台、合法使用麦克风；不参与界面绘制）。 */
     private fun startForegroundHost(app: Context) {
+        // 已经是宿主壳就不重复拉起；若当前是兜底界面，则下发宿主模式把它转成前台壳（清 UI、保留录音资格）。
         if (hostRef?.get() != null) return
         runCatching {
             val i = Intent(app, WakeAssistantActivity::class.java).apply {
@@ -179,7 +218,7 @@ object WakeOverlay {
         }.onFailure { Log.w(TAG, "前台宿主启动失败（录音可能被后台限制）：${it.message}") }
     }
 
-    private fun buildParams(windowType: Int): WindowManager.LayoutParams {
+    private fun buildParams(windowType: Int, token: android.os.IBinder? = null): WindowManager.LayoutParams {
         val p = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -188,6 +227,7 @@ object WakeOverlay {
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT,
         )
+        if (token != null) p.token = token
         p.gravity = Gravity.TOP or Gravity.START
         p.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
             WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED

@@ -29,12 +29,17 @@ class WakeAssistantActivity : ComponentActivity() {
     companion object {
         const val EXTRA_FROM_PKG = "wake_from_pkg"
         const val EXTRA_FOREGROUND_HOST = "wake_foreground_host"
+
+        /** 当前活跃实例（宿主壳或兜底界面），供 WakeOverlay 判断是否已有前台 Activity 提供录音资格。 */
+        @Volatile var active: WakeAssistantActivity? = null
+            private set
     }
 
     private var hostMode = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        active = this
         // 透明底、不压暗：桌面可见，只有底部浮层（主题已是 Theme.Seltran.Transparent）
         runCatching { window.setDimAmount(0f) }
         hostMode = intent?.getBooleanExtra(EXTRA_FOREGROUND_HOST, false) == true
@@ -43,7 +48,11 @@ class WakeAssistantActivity : ComponentActivity() {
             WakeOverlay.attachHost(this)
             return
         }
-        val from = intent?.getStringExtra(EXTRA_FROM_PKG)
+        renderFallbackUi(intent?.getStringExtra(EXTRA_FROM_PKG))
+    }
+
+    /** 兜底界面：悬浮层所有路径都挂不上时，直接在这个透明 Activity 里画同一套底部面板。 */
+    private fun renderFallbackUi(from: String?) {
         setContent {
             SeltranTheme {
                 val conv = remember { WakeConversation(applicationContext) }
@@ -69,13 +78,30 @@ class WakeAssistantActivity : ComponentActivity() {
                 )
             }
         }
+        WakeTrigger.onAssistantShown(from)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        // 悬浮层已经接管（下发了宿主模式）→ 兜底界面直接退场，避免和浮层叠两层。
-        if (intent.getBooleanExtra(EXTRA_FOREGROUND_HOST, false)) finish()
+        if (intent.getBooleanExtra(EXTRA_FOREGROUND_HOST, false)) {
+            // 悬浮层已接管（下发宿主模式）：把兜底界面转成纯前台壳，清空 UI 只保留前台录音资格，
+            // 避免和悬浮层叠两层、也避免 Activity 退场导致进程失去前台资格。
+            if (!hostMode) {
+                hostMode = true
+                setContent { }
+            }
+            WakeOverlay.attachHost(this)
+            return
+        }
+        // 关键修复：之前 startForegroundHost 起的空壳宿主实例压在栈顶，launchFallbackActivity
+        // 用 singleTop 复用它时只更新了 intent，hostMode 仍是 true、setContent 从未执行 → 空白界面。
+        // 这里检测到「当前是宿主壳、新 intent 要兜底 UI」时，把宿主壳转成真正的兜底界面。
+        if (hostMode) {
+            hostMode = false
+            WakeOverlay.detachHost(this)
+            renderFallbackUi(intent.getStringExtra(EXTRA_FROM_PKG))
+        }
     }
 
     override fun onStop() {
@@ -85,6 +111,7 @@ class WakeAssistantActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        if (active === this) active = null
         if (hostMode) runCatching { WakeOverlay.detachHost(this) }
         super.onDestroy()
     }

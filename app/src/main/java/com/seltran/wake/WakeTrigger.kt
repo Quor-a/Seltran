@@ -31,7 +31,9 @@ import com.seltran.service.SeltranAccessibilityService
  *  - 熄屏 / 锁屏 / 通话中不响应；
  *  - 扫描节流（110ms）并合并尾随事件，避免高频窗口变化把主线程拖死；
  *  - 同一个窗口实例只拦一次，拦截后冷却 1.4s；
- *  - 同一官方助手 10 秒内连续触发超过 3 次就熔断静默 25 秒，防止与系统互相拉锯卡屏。
+ *  - 同一官方助手 10 秒内**成功唤醒**超过 3 次才熔断静默 25 秒，防止与系统互相拉锯卡屏。
+ *    注意：只统计「浮层/兜底界面真正显示成功」的次数，挂载失败不计入，
+ *    否则 Android 16 上浮层挂不上时会反复命中→误熔断→用户彻底唤不出助手。
  */
 object WakeTrigger {
 
@@ -73,6 +75,10 @@ object WakeTrigger {
     @Volatile var lastWakeVia: String? = null
         private set
 
+    /** 本次转接的待确认来源（浮层/兜底真正显示成功后由 [onAssistantShown] 落地统计）。 */
+    @Volatile private var pendingVia: String? = null
+    @Volatile private var pendingFromPkg: String? = null
+
     private val trailingScan = Runnable {
         trailingScheduled = false
         runCatching { SeltranAccessibilityService.instance?.let { scanWindows(it, pureRemoval = false) } }
@@ -110,6 +116,8 @@ object WakeTrigger {
         lastWakeAt = 0L
         lastWakeFromPkg = null
         lastWakeVia = null
+        pendingVia = null
+        pendingFromPkg = null
     }
 
     /**
@@ -302,30 +310,14 @@ object WakeTrigger {
             if (!stillThere) return false
         }
 
-        // 熔断：同一助手 10 秒内连续命中超过阈值，静默 25 秒。
-        if (key != circuitPkg || now - circuitStartAt > CIRCUIT_WINDOW_MS) {
-            circuitPkg = key
-            circuitStartAt = now
-            circuitHits = 1
-        } else {
-            circuitHits++
-            if (circuitHits > CIRCUIT_MAX_HITS) {
-                mutedPkg = key
-                mutedUntil = now + CIRCUIT_MUTE_MS
-                circuitHits = 0
-                Log.w(TAG, "熔断保护：$key 10 秒内触发过密，静默 ${CIRCUIT_MUTE_MS}ms")
-                WakeDiag.log("拦截", "熔断保护：$key 10 秒内触发过密，静默 ${CIRCUIT_MUTE_MS}ms")
-                return false
-            }
-        }
-
         lastInterceptAt = now
         lastInterceptAtForPkg = now
         lastInterceptPkg = key
         lastWindowId = windowId
-        lastWakeAt = System.currentTimeMillis()
-        lastWakeFromPkg = pkg?.takeIf { it.isNotBlank() } ?: WakeOem.packageForTitle(title)
-        lastWakeVia = via
+        // 熔断与「上次转接」都只在浮层/兜底真正显示成功后由 onAssistantShown 计入，
+        // 避免挂载一再失败时被误判成「触发过密」而静默锁死。
+        pendingVia = via
+        pendingFromPkg = pkg?.takeIf { it.isNotBlank() } ?: WakeOem.packageForTitle(title)
 
         // ① 退掉官方助手的语音窗（Activity 形态的助手会被这一下退掉；悬浮窗形态退不掉也没关系，
         //    下一步的悬浮层压在它上面）。
@@ -386,6 +378,35 @@ object WakeTrigger {
         val svc = SeltranAccessibilityService.instance
         if (svc == null) WakeDiag.logDetail("拦截", "无无障碍实例，走无无障碍模式（$source, ${pkg ?: "?"}）")
         return tryIntercept(svc, windowId = -1, pkg = pkg, title = source, sendBack = true, via = "特权轮询")
+    }
+
+    /**
+     * 浮层或兜底界面**真正显示成功**后回调（由 [WakeOverlay.show] / [WakeAssistantActivity] 调用）。
+     * 只有到这里才落地「上次转接」与熔断窗口计数：挂载失败不计入，防止反复命中把用户锁进静默期。
+     */
+    fun onAssistantShown(fromPkg: String? = null) {
+        val pkg = fromPkg ?: pendingFromPkg
+        val via = pendingVia
+        val key = pkg?.takeIf { it.isNotBlank() } ?: "assistant"
+        val now = SystemClock.uptimeMillis()
+        if (key != circuitPkg || now - circuitStartAt > CIRCUIT_WINDOW_MS) {
+            circuitPkg = key
+            circuitStartAt = now
+            circuitHits = 1
+        } else {
+            circuitHits++
+            if (circuitHits > CIRCUIT_MAX_HITS) {
+                mutedPkg = key
+                mutedUntil = now + CIRCUIT_MUTE_MS
+                circuitHits = 0
+                Log.w(TAG, "熔断保护：$key 10 秒内成功唤醒过密，静默 ${CIRCUIT_MUTE_MS}ms")
+                WakeDiag.log("拦截", "熔断保护：$key 10 秒内成功唤醒过密，静默 ${CIRCUIT_MUTE_MS}ms")
+                return
+            }
+        }
+        lastWakeAt = System.currentTimeMillis()
+        lastWakeFromPkg = pkg?.takeIf { it.isNotBlank() }
+        lastWakeVia = via
     }
 
     /**
