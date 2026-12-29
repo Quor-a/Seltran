@@ -61,9 +61,9 @@ cp "$SRC"/examples/* "$ASSETS/examples/"
 # Seltran-specific forge/ scripts. Keeps forge's source tree in lockstep with libukernel.so.
 SRC_ASSETS="$ROOT/app/src/main/assets/ukernel-src"
 if [ -n "$PY" ]; then
-"$PY" - "$SRC" "$SRC_ASSETS" <<'PY'
+"$PY" - "$SRC" "$SRC_ASSETS" "$ROOT" <<'PY'
 import os, shutil, sys
-src, dst = sys.argv[1], sys.argv[2]
+src, dst, root = sys.argv[1], sys.argv[2], sys.argv[3]
 forge = os.path.join(dst, 'forge')
 backup = {}
 if os.path.isdir(forge):
@@ -91,6 +91,18 @@ if backup:
         with open(p, 'wb') as o:
             o.write(data)
         os.chmod(p, 0o755 if exe else 0o644)
+# 许可文件单一事实源 = 仓库根目录（发版核对补入的 AOSP 协议全文等）；
+# 同步 cpp/ukernel 后以根目录权威副本覆盖 assets/ukernel-src，防止 rmtree 丢协议全文。
+lic_dst = os.path.join(dst, 'LICENSES')
+os.makedirs(lic_dst, exist_ok=True)
+for f in os.listdir(os.path.join(root, 'LICENSES')):
+    rp = os.path.join(root, 'LICENSES', f)
+    if os.path.isfile(rp):
+        shutil.copy2(rp, os.path.join(lic_dst, f))
+for f in ('LICENSE-SCOPE.md', 'THIRD-PARTY-NOTICES.md', 'LICENSE'):
+    rp = os.path.join(root, f)
+    if os.path.isfile(rp):
+        shutil.copy2(rp, os.path.join(dst, f))
 PY
 fi
 
