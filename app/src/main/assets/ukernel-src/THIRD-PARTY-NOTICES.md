@@ -125,7 +125,7 @@ v1.9.79 的核对结果；新增的 Rust 原生库、android-ukernel 与宿主�
 | `libbusybox.so` | BusyBox **v1.36.1-osm0sis**（静态可执行文件，约 140 个 applet 软链） | **GPL-2.0-or-later** | https://busybox.net/downloads/ |
 | `libc++_shared.so` | LLVM libc++ / libc++abi（Android NDK r19） | **Apache-2.0 with LLVM Exception** | https://github.com/llvm/llvm-project |
 | `libproot.so`、`libloader.so`、`libmoexec.so` | PRoot 工具链（无 root 用户态 chroot 与 execve 桥） | **GPL-2.0-or-later** | https://github.com/termux/proot |
-| `libtalloc.so` | Samba talloc（PRoot 的分层内存分配依赖；为适配 Android `lib<名>.so` 命名规则，SONAME 与 `libproot.so` 的 DT_NEEDED 统一为 `libtalloc.so`，未改动库功能） | **LGPL-3.0** | https://gitlab.com/samba-team/samba |
+| `liblibtalloc.so.2.so` | Samba talloc（PRoot 的分层内存分配依赖） | **LGPL-3.0** | https://gitlab.com/samba-team/samba |
 
 **静态链接进进包 Rust `.so` 的 crate（依 `rust/Cargo.lock`）**：
 
@@ -158,44 +158,6 @@ v1.9.79 的核对结果；新增的 Rust 原生库、android-ukernel 与宿主�
 
 ---
 
-## 3.6 随包真 AOSP 源码与 Android 安全补丁对照（`assets/aosp/`、`assets/secpatch/`）
-
-这批文件**不链接进 dex、不作为 native library 加载**，是经 USTC AOSP 镜像
-`git show <commit>:<path>` 逐文件精提、原样保留、钉版 commit+sha256 的真实源码与补丁，
-供 `bootchain` / `selinux` / `secpatch` 真机执行编排与源码回显。逐项来源、commit、sha256 见
-`assets/aosp/manifest.json`。许可证**按各自上游仓库 / 子目录逐文件头为准**，全文在 `LICENSES/`：
-
-### AOSP 真源码 476 项（6 代 × 11 类）
-
-| 上游仓库 | 类目 | 协议 | 全文 |
-|---|---|---|---|
-| `kernel/common` | kernel / root / initboot / partition / identity / selinux（内核 LSM hooks / avc / selinuxfs / policydb / services） | **GPL-2.0** | `LICENSES/GPL-2.0.txt` |
-| `platform/system/core` | bootloader / identity / initboot / partition / root | **Apache-2.0** | `LICENSES/Apache-2.0.txt` |
-| `platform/frameworks/native` | binder | **Apache-2.0** | `LICENSES/Apache-2.0.txt` |
-| `platform/system/tools/aidl` | aidl | **Apache-2.0** | `LICENSES/Apache-2.0.txt` |
-| `platform/build/soong` | build | **Apache-2.0** | `LICENSES/Apache-2.0.txt` |
-| `platform/bootable/recovery` | bootloader | **Apache-2.0** | `LICENSES/Apache-2.0.txt` |
-| `platform/system/extras` | root（su.cpp） | **Apache-2.0** | `LICENSES/Apache-2.0.txt` |
-| `platform/external/avb` | avb / identity（avbtool.py 等） | **Apache-2.0** | `LICENSES/Apache-2.0.txt` |
-| `platform/external/selinux` — `libselinux` | root / identity / selinux | **Public Domain（公有领域）**（含 NSA Warranty Exclusion） | `LICENSES/Public-Domain.txt` |
-| `platform/external/selinux` — `libsepol` | selinux | **LGPL-2.1** | `LICENSES/LGPL-2.1.txt` |
-| `platform/external/selinux` — `secilc` | selinux | **FreeBSD / BSD-2-Clause** | `LICENSES/BSD-2-FreeBSD.txt` |
-| `platform/external/selinux` — `checkpolicy`、`policycoreutils` | selinux | **GPL-2.0** | `LICENSES/GPL-2.0.txt` |
-
-### Android 公开安全补丁 275 份（`assets/secpatch/`）
-
-`index.tsv`（348 行 17 列）+ `checksums.sha256` + `patches/<CVE>.patch`，按 CVE 去重的 275 份原始
-git diff，取自 Android Security Bulletin 与 AOSP / Linux kernel 上游提交，严格只读、不含 PoC；
-每份补丁沿用其来源仓库原协议（Apache-2.0 / GPL-2.0 等），逐条 SHA-256 见 `checksums.sha256`。
-
-### 协议全文与源码获取
-
-新增协议全文 `LGPL-2.1.txt` / `BSD-2-FreeBSD.txt` / `Public-Domain.txt` 均原样取自
-`platform/external/selinux` 对应子目录 `LICENSE`，与 `assets/ukernel-src/LICENSES/` 内副本逐字节一致。
-AOSP 源码入口：https://mirrors.ustc.edu.cn/aosp（各仓库 tag 见 `assets/aosp/manifest.json`）。
-
----
-
 ## 4. 独立运行时（`app/src/main/assets/linux_env/`，聚合分发）
 
 > 这些是以**独立可执行文件 / 根文件系统镜像**形式随 APK 分发的第三方程序，与本应用代码不链接、
@@ -209,7 +171,6 @@ AOSP 源码入口：https://mirrors.ustc.edu.cn/aosp（各仓库 tag 见 `assets
 | `readline-8.3.3-r1.apk` | GNU Readline 8.3.3（bash 的行编辑依赖） | **GPL-3.0-or-later** | https://ftp.gnu.org/gnu/readline/ |
 | `libncursesw-6.6_*.apk`、`ncurses-terminfo-base-6.6_*.apk` | ncurses 宽字符库与 terminfo 数据库 | X11 风格（`LICENSES/X11-ncurses.txt`） | https://invisible-island.net/ncurses/ |
 | `libproot-loader.so` | PRoot loader（无 root 用户态 chroot） | **GPL-2.0-or-later** | https://proot-me.github.io/ · https://github.com/termux/proot |
-| `assets/ukernel/userspace/ubuntu2404.tar.gz` | Ubuntu 24.04.5 LTS (noble) 最小用户空间（glibc 2.39 的 ld-linux-aarch64.so.1/libc.so.6/libselinux/libpcre2/libtinfo + coreutils/dash/getent 等 28 个文件；由 ukernel 用户态内核真执行，非 rootfs；不含 bash） | 各包原协议（glibc **LGPL-2.1+**，coreutils/dash **GPL-3.0+**，libselinux **LGPL-2.1+**，libpcre2 **BSD-2-Clause**） | Ubuntu 官方 `/usr/share/doc/*/copyright` 逐条可查；Ubuntu：https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ · ports.ubuntu.com；glibc：https://sourceware.org/glibc/ |
 
 GPL 二进制分发义务：提供或指明对应源码的获取方式（上表已给出）。GPL-2.0 组件为聚合分发，不并入本作品。
 

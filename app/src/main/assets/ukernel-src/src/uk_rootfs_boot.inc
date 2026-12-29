@@ -450,6 +450,22 @@ static int uk_rootfs_boot_discover(const char *explicit_dir,
             return uk_boot_check_interp(bi, host, err, errcap);
         }
     }
+    /* 没有任何可执行 init：若某候选实际存在但缺执行位（公共存储 0660 常见），
+     * 明确报出缺执行位，不笼统报 no init、也不擅自改用户文件权限。 */
+    for (i = 0; init_cands[i]; i++) {
+        char host[1024];
+        if (!uk_boot_guest_resolve(bi->rootfs, init_cands[i],
+                                   host, sizeof(host)) &&
+            !stat(host, &st) && S_ISREG(st.st_mode)) {
+            snprintf(err, errcap,
+                     "rootfs-boot: %s exists in %s but has no execute bit "
+                     "(mode %04o); chmod +x on public rootfs or use "
+                     "private Ubuntu rootfs (`ubuntu run`)",
+                     init_cands[i], bi->rootfs,
+                     (unsigned)(st.st_mode & 07777));
+            return -1;
+        }
+    }
     snprintf(err, errcap,
              "rootfs-boot: no init in %s (tried /sbin/init, "
              "systemd, /bin/uksh, /bin/sh, /bin/bash)",

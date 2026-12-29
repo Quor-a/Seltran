@@ -16947,6 +16947,16 @@ static int uk_arm64_run_native(uk_kernel *k, const uk_arm64_image *img,
     uk_hw_ctx ctx;
     uint32_t nwords, code_nwords;
     int reason = 0, pick, guard, timeouts = 0;
+    clock_t native_t0 = clock();
+    /* 原生通道成功出口统一累计统计：native_blocks/native_insns/native_ms。
+     * 旧实现只在入口/汇总处引用 g_chan_stats，从未累加，导致 req=native 成功
+     * 算出正确结果却报 native_blocks=0/native_insns=0/eff=a64_interp。 */
+#define UK_NATIVE_OK() do { \
+        g_chan_stats.native_blocks++; \
+        g_chan_stats.native_insns += code_nwords; \
+        g_chan_stats.native_ms += (double)(clock() - native_t0) * 1000.0 / CLOCKS_PER_SEC; \
+        return 0; \
+    } while (0)
     uk_hw_probe_cpu(&caps);
     uk_surface_decision("cpu_native", "uk_arm64_run_native", NULL);
     uk_channel_arbitrate(UK_CD_EXEC,
@@ -16984,13 +16994,13 @@ static int uk_arm64_run_native(uk_kernel *k, const uk_arm64_image *img,
         if (ctx.reason == UK_HW_EXIT_RET) {
             *ec = (int)(ctx.x[0] & 0xff);
             uk_hw_block_release(&blk);
-            return 0;
+            UK_NATIVE_OK();
         }
         if (ctx.reason == UK_HW_EXIT_BRK) {
             /* 与解释器一致: BRK/HLT 为 halt, 退出码 = imm 低字节 */
             *ec = (int)(ctx.brk_imm & 0xff);
             uk_hw_block_release(&blk);
-            return 0;
+            UK_NATIVE_OK();
         }
         if (ctx.reason == UK_HW_EXIT_TIMEOUT) {
             if (++timeouts >= 3 && snap) {
@@ -17035,7 +17045,7 @@ static int uk_arm64_run_native(uk_kernel *k, const uk_arm64_image *img,
                 (k->reg[8] == 222 || k->reg[8] == 214 ||
                  k->reg[8] == 216))
                 ctx.x[0] = membase + (uint32_t)r;
-            if (halt) { uk_hw_block_release(&blk); return 0; }
+            if (halt) { uk_hw_block_release(&blk); UK_NATIVE_OK(); }
         }
         if (uk_hw_block_resync(&blk, (const uint32_t *)k->mem)) {
             /* 同步被拒 (新引入特权/数据段 SVC 等): SVC 已服务,
@@ -17052,6 +17062,7 @@ static int uk_arm64_run_native(uk_kernel *k, const uk_arm64_image *img,
     }
     snprintf(err, errcap, "native channel trap limit exceeded");
     uk_hw_block_release(&blk);
+#undef UK_NATIVE_OK
     return 1;
 }
 #include "uk_terminal.inc"
@@ -18313,6 +18324,7 @@ int main(int argc, char **argv) {
         cf.v_out = arm64_regs ? &vout[0][0] : NULL;
         cf.p_out = arm64_regs ? pout : NULL;
         cf.x_out = arm64_regs ? xout : NULL;
+        clock_t interp_t0 = clock();
         rc = -2;
         if (k.hw_chan_req != UK_CHAN_INTERP && !arm64_trace &&
             !arm64_guest_trap && !use_exec) {
@@ -18321,19 +18333,29 @@ int main(int argc, char **argv) {
                                      &ec, err, sizeof(err), &native_snap);
             if (rc == -3) {
                 /* 原生中途故障回退: 快照种子解释模拟续跑 */
+                g_chan_stats.fallback_count++;
                 fprintf(stderr, "ukernel: 机器码直调中途故障, "
                         "回退解释模拟通道续跑\n");
                 cf.init_snapshot = &native_snap;
+                interp_t0 = clock();
                 rc = uk_arm64_run_guarded(&k, &cf, &steps, &ec, err,
                                           sizeof(err));
+                g_chan_stats.interp_ms +=
+                    (double)(clock() - interp_t0) * 1000.0 / CLOCKS_PER_SEC;
             }
         }
         if (rc == -2) {
-            g_chan_stats.fallback_count++;
+            /* 主动请求解释器 (--hw-chan interp) 是正常路径，不算回退；
+             * 仅被动回落（请求 native/auto 却不可用时）才计 fallback_count。 */
+            if (k.hw_chan_req != UK_CHAN_INTERP)
+                g_chan_stats.fallback_count++;
             if (k.hw_chan_req == UK_CHAN_NATIVE)
                 uk_chan_report_fallback(g_chan_stats.fallback_reason);
+            interp_t0 = clock();
             rc = uk_arm64_run_guarded(&k, &cf, &steps, &ec, err,
                                       sizeof(err));
+            g_chan_stats.interp_ms +=
+                (double)(clock() - interp_t0) * 1000.0 / CLOCKS_PER_SEC;
         }
         g_chan_stats.eff = rc ? "?" :
             (g_chan_stats.native_blocks ?

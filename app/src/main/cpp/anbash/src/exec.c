@@ -122,6 +122,10 @@ static char **expand_words_ns(Ctx *c, Words *ws, int *n) {
 static char **expand_words_assign(Ctx *c, Words *ws, int *n) {
     char **v = strvec_new();
     int leading = 1;
+    /* 每条简单/赋值命令重置命令替换状态：capture_source 会在展开 $(...) 时
+     * 记录真实退出码，纯赋值语句据此把状态传给 $?（bash: o=$(false); echo $? = 1）。 */
+    c->subst_seen = 0;
+    c->subst_status = 0;
     for (int i = 0; i < ws->n; i++) {
         int isas = word_is_assign(&ws->v[i]);
         int m = 0;
@@ -635,7 +639,9 @@ static int run_command(Ctx *c, Node *n) {
         fputc('\n', stderr);
     }
     if (nc == 0) {
-        status = 0;                        /* 纯赋值：保留 */
+        /* 纯赋值：bash 语义取右侧命令替换的退出码（o=$(false) -> $?=1），
+         * 无命令替换时保留 0。 */
+        status = c->subst_seen ? c->subst_status : 0;
         free(asv); asv = NULL;
     } else {
         Node *fbody = find_func(cmd[0]);
@@ -737,8 +743,10 @@ static int run_assign(Ctx *c, Node *n) {
     for (int i = 0; i < na; i++) { free(sv[i].name); free(sv[i].old); }
     free(sv);    /* 纯赋值不恢复 */
     strvec_free(argv);
-    c->last_status = 0;
-    return 0;
+    /* 纯赋值语句的 $? = 右侧命令替换退出码（bash：o=$(false); echo $? = 1）。 */
+    int st = c->subst_seen ? c->subst_status : 0;
+    c->last_status = st;
+    return st;
 }
 
 static int run_pipe(Ctx *c, Node *n) {
@@ -1156,6 +1164,9 @@ char *capture_source(Ctx *c, const char *src, int *status) {
     while (n && buf[n - 1] == '\n') buf[--n] = 0;
     int st = wait_status(pid);
     if (status) *status = st;
+    /* 命令替换的真实退出码记入 Ctx，供纯赋值语句（o=$(false)）透传 $?。
+     * 子进程里的 fork 走 _exit，不会污染父进程；这里只在父进程写。 */
+    if (c) { c->subst_status = st; c->subst_seen = 1; }
     return buf;
 }
 

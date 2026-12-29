@@ -6334,6 +6334,11 @@ static int asm_sve5_c(as_t *A, const char *mn, const char *rest) {
     for (k = 0; names[k]; k++) if (!strcmp(mn, names[k])) break;
     if (!names[k]) return 1;
     if (rest[0] == 'v') return 1;  /* AdvSIMD 同名形 (tbl/sdot/udot 等) */
+    /* phase115-118 pairwise/复数/长乘累加同名形：SVE 形必经 z 寄存器；
+     * AdvSIMD 标量/向量形（如 `addp d0, v4.2d`、`addp v0.16b, v1.16b, v2.16b`）
+     * 交回 asm_intreduce_c / asm_ext17_c，不在此误报 SVE5 语法。 */
+    if (!strchr(rest, 'z') && !strchr(rest, 'Z') && !strchr(rest, '/'))
+        return 1;
     snprintf(work, sizeof(work), "%s", rest);
     n = sve_split(work, t, 8);
 

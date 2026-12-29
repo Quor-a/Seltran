@@ -72,6 +72,8 @@ void   scope_dump_var(Scope *s, const char *name, FILE *out);
 typedef struct {
     Scope   *scopes;        /* 作用域栈，底为全局 */
     int      last_status;   /* $? */
+    int      subst_status;  /* 本条命令内最近一次 $(...)/`...` 命令替换的退出码 */
+    int      subst_seen;    /* 本条命令是否发生过命令替换（纯赋值据此定 $?） */
     pid_t    last_bg;       /* $! */
     pid_t    shell_pid;
     int      interactive;

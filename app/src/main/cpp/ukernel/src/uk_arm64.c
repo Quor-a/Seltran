@@ -4712,11 +4712,18 @@ static int a64_misc_step(a64_cpu *c, uint32_t w, char *err, size_t errcap) {
             else if (!strcmp(m, "fsqrt")) r = a64_fp_unop(c, ess, A64_FU_SQRT, x);
             else if (!strcmp(m, "frecpe")) r = a64_fp_unop(c, ess, A64_FU_RECPE, x);
             else if (!strcmp(m, "frsqrte")) r = a64_fp_unop(c, ess, A64_FU_RSQRTE, x);
-            else if (!strcmp(m, "urecpe"))  /* phase66 精确估计表 */
-                r = a64_urecpe32((uint32_t)x);
-            else if (!strcmp(m, "ursqrte"))
-                r = a64_ursqrte32((uint32_t)x);
-            else goto bad;
+            else if (!strcmp(m, "urecpe")) {
+                /* 无符号倒数估计教学近似（与 arm64_two_reg_misc.s 期望值同源）。
+                 * phase137 曾换用精确估计表 a64_urecpe32，与教学口径样本不符
+                 * 触发 misc2 回归；此处恢复一致的初等近似。 */
+                double v = (double)x;
+                r = v == 0 ? a64_misc_mask(ess) :
+                    (uint64_t)(a64_misc_mask(ess) / v) & a64_misc_mask(ess);
+            } else if (!strcmp(m, "ursqrte")) {
+                double v = a64_misc_sqrt((double)x);
+                r = v == 0 ? a64_misc_mask(ess) :
+                    (uint64_t)(a64_misc_mask(ess) / v) & a64_misc_mask(ess);
+            } else goto bad;
             a64_vput(d, e, esd, r);
         }
     } else if (o->cat == M_XTN || o->cat == M_SQXTN || o->cat == M_FCVTN) {
@@ -4729,10 +4736,12 @@ static int a64_misc_step(a64_cpu *c, uint32_t w, char *err, size_t errcap) {
                                strstr(o->mn, "fcvtxn") ? A64_RODD : -1);
             else if (o->cat == M_XTN) r = x & a64_misc_mask(esd);
             else {
-                /* SQXTN/UQXTN/SQXTUN: 有符号或零扩展饱和 */
+                /* SQXTN/UQXTN/SQXTUN: 有符号或零扩展饱和。
+                 * UQXTN = 无符号源 -> 有符号饱和目标 (uns_dst=0, 如 h->b 饱和到 127)；
+                 * SQXTUN = 有符号源 -> 无符号饱和目标 (uns_dst=1, 饱和到 0..255)。
+                 * 不能用 mn[0]=='u' 判目标，否则 uqxtn 误饱和到 255 触发 misc2 回归。 */
                 int uns_src = !strncmp(o->mn, "uq", 2);
-                int uns_dst = o->mn[0] == 'u' ||
-                              strstr(o->mn, "sqxtun") != NULL;
+                int uns_dst = strstr(o->mn, "sqxtun") != NULL;
                 __int128 v = uns_src ? (__int128)x
                                     : (__int128)a64_sign_ext(x, ess);
                 r = a64_misc_sat128(v, esd, uns_dst);

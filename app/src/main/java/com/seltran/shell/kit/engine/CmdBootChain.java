@@ -227,16 +227,35 @@ public final class CmdBootChain {
             // 原样回显真清单（含 repo / ref / commit / sha256 身份来源证明）
             return sb.append(manifest).toString();
         }
+        // 按 files 数组的完整对象块解析，只输出 api 归属一致的条目：
+        // 旧实现按行 grep repo/ref/commit/bytes，会把 generations 段与其它代际的
+        // 字段一并混入（API 36 输出里出现 android-12.0.0_r9 / 连续 bytes 即此因）。
         String[] lines = manifest.split("\n");
         sb.append("API ").append(api).append(" 真文件清单（真实下载 · 原样 · 钉版）:\n");
+        String asset = null, repo = null, ref = null, commit = null, sha = null, bytes = null, path = null;
+        int count = 0;
         for (String ln : lines) {
             String t = ln.trim();
-            if (t.startsWith("\"repo\":") || t.startsWith("\"ref\":") || t.startsWith("\"commit\":")
-                    || t.startsWith("\"asset\": \"" + api + "/") || t.startsWith("\"sha256\":")
-                    || t.startsWith("\"bytes\":")) {
-                sb.append(t).append('\n');
+            if (t.startsWith("\"asset\":")) asset = t.replaceFirst(".*\"asset\":\\s*\"", "").replaceAll("\".*", "");
+            else if (t.startsWith("\"repo\":")) repo = t.replaceFirst(".*\"repo\":\\s*\"", "").replaceAll("\".*", "");
+            else if (t.startsWith("\"ref\":")) ref = t.replaceFirst(".*\"ref\":\\s*\"", "").replaceAll("\".*", "");
+            else if (t.startsWith("\"commit\":")) commit = t.replaceFirst(".*\"commit\":\\s*\"", "").replaceAll("\".*", "");
+            else if (t.startsWith("\"sha256\":")) sha = t.replaceFirst(".*\"sha256\":\\s*\"", "").replaceAll("\".*", "");
+            else if (t.startsWith("\"bytes\":")) bytes = t.replaceFirst(".*\"bytes\":\\s*", "").replaceAll("[,}\\s].*", "");
+            else if (t.startsWith("\"path\":")) path = t.replaceFirst(".*\"path\":\\s*\"", "").replaceAll("\".*", "");
+            else if (t.startsWith("}") && asset != null) {
+                if (asset.startsWith(api + "/")) {
+                    sb.append("  asset: ").append(asset).append('\n')
+                      .append("    repo: ").append(repo).append(" @ ").append(ref).append('\n')
+                      .append("    path: ").append(path).append("  commit: ").append(commit).append('\n')
+                      .append("    sha256: ").append(sha).append("  bytes: ").append(bytes).append('\n');
+                    count++;
+                }
+                asset = repo = ref = commit = sha = bytes = path = null;
             }
         }
+        if (count == 0) sb.append("  （API ").append(api).append(" 无匹配真文件）\n");
+        else sb.append("  共 ").append(count).append(" 项，均属 API ").append(api).append(" 同一 generation。\n");
         return sb.toString();
     }
 

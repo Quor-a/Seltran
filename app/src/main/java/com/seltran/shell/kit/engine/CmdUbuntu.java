@@ -62,6 +62,8 @@ public final class CmdUbuntu {
       + "  ubuntu / ubuntu doctor            一键自检：14 项真跑（含包管理 + python3 -V + uname 精确断言 + DNS/view）\n"
       + "  ubuntu run <程序> [参数...]       真跑单个用户态程序（" + UbuntuUserspace.COMMANDS + "）\n"
       + "  ubuntu sh '<脚本>'                在 /bin/sh(dash) 跑脚本（管道/循环/fork，如 `ubuntu sh 'seq 1 100 | wc -l'`）\n"
+      + "  ubuntu boot [--rootfs DIR]        公共存储 rootfs-boot 引导（第二套 rootfs，与私有 Ubuntu 独立不劫持；\n"
+      + "             [--init PATH] [--check]   默认 /storage/emulated/0/ukernel/rootfs，--check 只校验不 exec）\n"
       + "  ubuntu status                     资产/就绪状态 + 可用命令清单 + 网络/root/持久分层\n"
       + "  ubuntu reset                      强制重解用户态资产并清持久 overlay（并刷新宿主 DNS 视图）\n"
       + "  ubuntu help                       本帮助\n"
@@ -98,6 +100,7 @@ public final class CmdUbuntu {
             "buffer overflow 崩溃（exit 134）。请用 `ubuntu sh '<脚本>'`（/bin/sh=dash，支持管道/循环/fork）。";
         if (first.equals("run")) return run(ctx, argv);
         if (first.equals("sh")) return script(ctx, argv);
+        if (first.equals("boot") || first.equals("public")) return boot(ctx, argv);
         return "✘ 未知子命令：" + first + "\n" + USAGE;
     }
 
@@ -164,6 +167,21 @@ public final class CmdUbuntu {
         UbuntuUserspace.Result r = UbuntuUserspace.run(ctx, "/bin/sh", new ArrayList<String>(),
             script.toString(), 600_000);
         return format(r, "/bin/sh");
+    }
+
+    private static String boot(Context ctx, String[] argv) {
+        List<String> rest = new ArrayList<>();
+        for (int i = 1; i < argv.length; i++) rest.add(argv[i]);
+        UbuntuUserspace.Result r = UbuntuUserspace.bootPublic(ctx, rest);
+        StringBuilder sb = new StringBuilder("[公共存储 rootfs-boot 引导 · UK_ROOTFS_BOOT_DIR / --rootfs-boot]\n");
+        if (!r.out.isEmpty()) sb.append(r.out);
+        if (!r.err.isEmpty()) {
+            if (sb.length() > 0 && sb.charAt(sb.length() - 1) != '\n') sb.append('\n');
+            sb.append(r.err);
+        }
+        if (sb.length() == 0 || sb.charAt(sb.length() - 1) != '\n') sb.append('\n');
+        sb.append("[exit ").append(r.code).append(']');
+        return sb.toString();
     }
 
     private static String format(UbuntuUserspace.Result r, String program) {

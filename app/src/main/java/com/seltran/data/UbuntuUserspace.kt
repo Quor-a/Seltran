@@ -316,10 +316,11 @@ object UbuntuUserspace {
         )
         if (policy != null) argv += listOf("--policy", policy)
         argv += listOf("--rootfs", rootDir.absolutePath)
-        // App 作为 Ubuntu 24.04 rootfs 的持有者/加载器: 内核态真 mount namespace
-        // + pivot_root + MNT_DETACH + dyntransition 到 ubuntu_init (宿主仍是 uid2000/u0_a*,
-        // 无真机 CAP_SYS_ADMIN, 全程内核态自持, 不调宿主 unshare/pivot_root)。
-        argv += listOf("--rootfs-boot")
+        // 🔴 私有 Ubuntu 24.04 rootfs 走直通路径（--rootfs + --guest-prog + --arm64）。
+        //    绝不能传无参 --rootfs-boot：那会把 want_boot=1 置位，内核在 uk_rootfs_boot_run
+        //    分支直接 return brc、跳过下面的 --guest-prog 直通，并去公共存储 discover
+        //    /storage/emulated/0/ukernel/rootfs 找 init（公共 sh 0660 无执行位 → no init，
+        //    doctor 从 14/14 跌到 1/14）。公共 rootfs-boot 是独立的第二套引导，见 bootPublic()。
         // 接入主线持久 overlay：guest 写 /tmp、/etc、/var/lib/apt/lists 等跨调用保留
         val persist = persistDir(ctx)
         runCatching { persist.mkdirs() }
@@ -343,6 +344,41 @@ object UbuntuUserspace {
         argv += listOf("--guest-prog", guestProg, "--arm64", hostProg)
         if (args.isNotEmpty()) argv += listOf("--") + args
         return exec(argv, ctx, timeoutMs)
+    }
+
+    /**
+     * 公共存储 rootfs-boot 引导入口（与私有 Ubuntu 24.04 rootfs 并列的第二套 rootfs）。
+     *
+     * 两套 rootfs 各自独立、都可走，互不劫持：
+     *  - 私有 Ubuntu 24.04 rootfs：见 [run]，走 --rootfs + --guest-prog + --arm64 直通；
+     *  - 公共存储 rootfs：本方法显式走 --rootfs-boot[=DIR]，由 uk_rootfs_boot.inc 在
+     *    公共目录 discover/validate/pivot/init/UID0（默认 /sdcard/ukernel/rootfs ->
+     *    /storage/emulated/0/ukernel/rootfs，uk_boot_is_private 拒绝 app 私有目录）。
+     * 不改用户公共存储中的任何文件；init 无执行位时响亮报错而非静默回退。
+     */
+    @JvmStatic
+    fun bootPublic(ctx: Context, argv: List<String> = emptyList()): Result {
+        val bin = UkernelRunner.binary(ctx) ?: return Result(126, "", UkernelRunner.whyUnavailable(ctx))
+        val bootArgv = mutableListOf(bin.absolutePath, "--api", "37", "--guest-mem-mb", "1024")
+        var i = 0
+        while (i < argv.size) {
+            val a = argv[i]
+            if (a == "--rootfs" || a == "--dir" || a == "-d") {
+                if (i + 1 >= argv.size) return Result(2, "", "用法：ubuntu boot [--rootfs DIR] [--init PATH] [--check]")
+                bootArgv += "--rootfs-boot=${argv[++i]}"
+            } else if (a == "--init") {
+                if (i + 1 >= argv.size) return Result(2, "", "用法：ubuntu boot [--rootfs DIR] [--init PATH] [--check]")
+                bootArgv += listOf("--boot-init", argv[++i])
+            } else if (a == "--check") {
+                bootArgv += "--boot-check"
+            } else {
+                return Result(2, "", "未知参数：$a（ubuntu boot 支持 --rootfs DIR / --init PATH / --check）")
+            }
+            i++
+        }
+        if (!bootArgv.contains("--rootfs-boot") && bootArgv.none { it.startsWith("--rootfs-boot=") })
+            bootArgv += "--rootfs-boot"
+        return exec(bootArgv, ctx, 600_000)
     }
 
     /**

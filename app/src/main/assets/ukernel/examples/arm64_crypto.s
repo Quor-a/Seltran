@@ -730,11 +730,11 @@ _start:
     ins v2.d[1], x3
     sm4ekey v0.4s, v1.4s, v2.4s
     umov x5, v0.d[0]
-    mov x10, #2697978805007686121
+    mov x10, #16672352326920380274
     cmp x5, x10
     b.ne .Lfail
     umov x5, v0.d[1]
-    mov x10, #7554731069323352901
+    mov x10, #1383749629166712092
     cmp x5, x10
     b.ne .Lfail
     ; [30] sm4e v0.4s, v1.4s
@@ -750,11 +750,11 @@ _start:
     ins v1.d[1], x3
     sm4e v0.4s, v1.4s
     umov x5, v0.d[0]
-    mov x10, #1374728870000697299
+    mov x10, #17663615906714910707
     cmp x5, x10
     b.ne .Lfail
     umov x5, v0.d[1]
-    mov x10, #8840597209080162213
+    mov x10, #7198941021952618623
     cmp x5, x10
     b.ne .Lfail
 

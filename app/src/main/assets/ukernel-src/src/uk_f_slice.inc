@@ -3224,7 +3224,7 @@ static int uk_procfs_gen(uk_kernel *k, const char *guest, char *out,
                 "Features\t: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics\n"
                 "CPU architecture: 8\nHardware\t: ukernel arm64-v8a%s%s\n"
                 "ukernel_cpuinfo\t: guest-simulated-profile (NOT host hardware; "
-                "single-core generic ARMv8; real SoC/CPU/GPU via SeltranShell sysinfo/cpu)\n%s",
+                "single-core generic ARMv8; real SoC/CPU/GPU via SeltranShell sysinfo)\n%s",
                 ci, uk_guest_chip ? " chip=" : "",
                 uk_guest_chip ? uk_guest_chip->name : "",
                 ci + 1 < uk_guest_cpus ? "\n" : "");

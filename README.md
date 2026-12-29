@@ -385,6 +385,7 @@ PTY 原生库已重写为 Rust（`rust/crates/pty`、`rust/crates/seltran-pty`�
   **网络/DNS**：`uk_net.inc` 把 socket 族 syscall 宿主透传（guest 网络 = 宿主 App 网络，受 INTERNET 权限与 Android SELinux 约束；非阻塞 connect + poll(POLLOUT) + SO_ERROR），
   `injectNetworkViews` 读宿主 `net.dns1..4` 写 `/etc/resolv.conf` + `/etc/hosts` + `/etc/nsswitch.conf`，`getent`/`getaddrinfo` 真解析；非 guest 独立协议栈。
   实现 `data/UbuntuUserspace.kt` + `shell/kit/engine/CmdUbuntu.java`；命令：`ubuntu run <程序> [参数]`、`ubuntu sh '<脚本>'`、`ubuntu status`、`ubuntu reset`（`ubuntu doctor` 仅作环境诊断，不作为玩法入口）。
+  **两套 rootfs 各自独立、互不劫持**：默认私有 Ubuntu 24.04 rootfs 走 `--rootfs + --guest-prog + --arm64` 直通（不传 `--rootfs-boot`）；公共存储 rootfs（`--rootfs-boot` / `uk_rootfs_boot.inc`，默认 `/storage/emulated/0/ukernel/rootfs`）由 `ubuntu boot [--rootfs DIR] [--init PATH] [--check]` 显式引导，公共 init 缺执行位时明确报错、不擅自改用户文件权限。
   **三通道投递**：root / ADB / Shizuku 特权通道（含 ADB 融合/ADB 模式与 API `exec`）均可直接投递 `ubuntu` 命令，入口识别后路由到 App 进程内 ukernel 真执行（统一分发 `CmdUbuntu.dispatch` ← `UbuntuUserspace.execLine` ← `PrivilegedShell.execTagged`），回显身份 `ukernel`。
   **身份分层**：guest 内 `id=uid0(root)` 是 ukernel 用户态内核模拟的 L3 guest UID0（SELinux allow-only、256MiB~1GiB 动态、可写 guest / 与 /etc，不碰真机 /data、/system），
   宿主真机进程仍是 `u0_a* / u:r:untrusted_app:s0`，无真机 Android root / L0 root，与终端 Alpine proot -0 不同。
