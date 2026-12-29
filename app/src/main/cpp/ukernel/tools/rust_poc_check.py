@@ -25,8 +25,10 @@ import os, sys, re, shutil, subprocess, tempfile, zlib
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 R = lambda *p: os.path.join(ROOT, *p)
 LOCAL_CARGO = R('build', 'rust-toolchain', 'bin', 'cargo')
-NDK_CLANG = '/data/workspace/android-ndk-r25c/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang'
-NDK_READELF = '/data/workspace/android-ndk-r25c/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf'
+import os as _os
+_NDK = _os.environ.get('UK_NDK', _os.environ.get('ANDROID_NDK_HOME',''))
+NDK_CLANG = _NDK + '/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang'
+NDK_READELF = _NDK + '/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf'
 QEMU = R('build', 'qemu-tools', 'bin', 'qemu-aarch64-static')
 
 def rd(p):

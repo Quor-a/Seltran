@@ -1,0 +1,25 @@
+# AOSP 风格 property_contexts（语法见《添加系统属性》）
+# 格式: [key|prefix] u:object_r:[context]:s0 exact|prefix [type]
+# 语义: exact 优先；否则最长前缀；`*` 为未匹配属性的兜底 (default_prop)
+
+# 确切条目（优先于任何前缀）
+ro.audio.status.enabled      u:object_r:system_prop:s0        exact bool
+vold.decrypt.status          u:object_r:vendor_default_prop:s0 exact enum on off unknown
+# 故意与下面的 ro.audio.status. 前缀冲突，用于验证「确切条目优先」
+ro.audio.status.foo          u:object_r:vendor_default_prop:s0 exact
+
+# 前缀条目（libselinux property_lookup 做 longest match）
+ro.audio.status.             u:object_r:system_prop:s0        prefix
+ro.audio.                    u:object_r:vendor_default_prop:s0 prefix
+persist.                     u:object_r:vendor_default_prop:s0 prefix
+
+# 带类型的确切条目：设置属性时 AOSP 会强制执行 type（见《添加系统属性》）
+sys.uk.count                 u:object_r:system_prop:s0        exact int
+sys.uk.uid                   u:object_r:system_prop:s0        exact uint
+sys.uk.ratio                 u:object_r:system_prop:s0        exact double
+sys.uk.flag                  u:object_r:system_prop:s0        exact bool
+sys.uk.mode                  u:object_r:system_prop:s0        exact enum on off unknown
+sys.uk.list                  u:object_r:system_prop:s0        exact string
+
+# 全部匹配：任何未明确标记的属性默认 default_prop
+*                            u:object_r:default_prop:s0

@@ -8,9 +8,9 @@
   python3 tools/ukp_dump.py --check policies/android37.ukp    # 完整性校验
 生成的 CIL 可再交给 ukp_pack.py 编译，形成 编译→反编译→再编译 闭环。
 """
-import argparse, os, sys
+import sys, argparse, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from ukp_format import Policy, UK_NOCOND, UK_ATTR_BIT, UKP_FLAG_XPERM, UKP_FLAG_PROPCTX, UKP_FLAG_KS2CTX, UKP_FLAG_NAMETRANS
+from ukp_format import Policy, UK_NOCOND, UK_ATTR_BIT, UKP_FLAG_XPERM, UKP_FLAG_PROPCTX, UKP_FLAG_KS2CTX, UKP_FLAG_NAMETRANS, UKP_FLAG_RBAC, UKP_FLAG_REGISTRY
 
 def dump_cil(p):
     o = []
@@ -67,6 +67,8 @@ def dump_cil(p):
         o.append('')
         o.append('; ---- filename_trans (libsepol kernel_to_cil typetransition) ----')
         for t in p.nametrans: o.append(p.nametrans_str(t))
+    if p.roles or p.users: o.extend(p.rbac_strs())
+    if p.registry: o.extend(p.registry_strs())
     if p.xperms:
         o.append('')
         o.append('; ---- 扩展权限 (allowxperm / ioctl / nlmsg) ----')
@@ -88,13 +90,15 @@ def summary(p):
     print('  types=%d attrs=%d classes=%d perms=%d bools=%d' % (p.ntype, p.nattr, p.nclass, p.nperm, p.nbool))
     print('  rules=%d (allow=%d neverallow=%d dontaudit=%d auditallow=%d) conds=%d' %
           (p.nrule, kinds.get(1,0), kinds.get(4,0), kinds.get(3,0), kinds.get(2,0), p.ncond))
-    print('  contexts=%d filecons=%d xperm_rules=%d propcons=%d ks2cons=%d nametrans=%d (flags=%d%s%s%s%s)' %
+    print('  contexts=%d filecons=%d xperm_rules=%d propcons=%d ks2cons=%d nametrans=%d (flags=%d%s%s%s%s%s)' %
           (p.nctx, p.npath, len(p.xperms), len(p.propcons), len(p.keystore2cons),
            len(p.nametrans), p.flags,
            ' XPERM' if p.flags & UKP_FLAG_XPERM else '',
            ' PROPCTX' if p.flags & UKP_FLAG_PROPCTX else '',
            ' KS2CTX' if p.flags & UKP_FLAG_KS2CTX else '',
-           ' NAMETRANS' if p.flags & UKP_FLAG_NAMETRANS else ''))
+           ' NAMETRANS' if p.flags & UKP_FLAG_NAMETRANS else '',
+           (' RBAC' if p.flags & UKP_FLAG_RBAC else '') +
+           (' REGISTRY' if p.flags & UKP_FLAG_REGISTRY else '')))
     print('  classes: %s' % ', '.join(nm for nm, _ in p.classes))
     print('  booleans: %s' % ', '.join('%s=%s' % (n, 'true' if v else 'false') for n, v in p.bools))
 
@@ -117,4 +121,9 @@ def main():
         sys.stdout.write(dump_cil(p))
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except (ValueError, IndexError, KeyError, OSError) as e:
+        # 坏输入干净报错, 不抛 traceback (模糊测试发现)
+        print('error: %s' % e, file=sys.stderr)
+        sys.exit(2)

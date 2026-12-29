@@ -1,6 +1,6 @@
 {
   "schema": "uk-profile/1",
-  "note": "Android 8.0(API26) - Android 17(API37) 内核/GKI/SELinux 版本画像。内核分支与 GKI 依据 AOSP 官方 'Android 通用内核'/'GKI release builds'/'产品代号、标记和版本号'；PLATFORM_SEPOLICY_VERSION 为 <SDK>.0 形式；policyvers 为设备典型二进制策略格式版本，实际以 /sys/fs/selinux/policyvers 为准。 注: vndbinder 是 binder 设备/驱动上下文名，不是 SELinux object class（AOSP security_classes 无此项），故不纳入 class 画像。",
+  "note": "Android 8.0(API26) - Android 17(API37) 内核/GKI/SELinux 版本画像。内核分支与 GKI 依据 AOSP 官方 'Android 通用内核'/'GKI release builds'/'产品代号、标记和版本号'；PLATFORM_SEPOLICY_VERSION 为 <SDK>.0 形式；policyvers 为设备典型二进制策略格式版本，实际以 /sys/fs/selinux/policyvers 为准。 注: vndbinder 是 binder 设备/驱动上下文名，不是 SELinux object class（AOSP security_classes 无此项），故不纳入 class 画像。 batch-60/68 逐版本参数已入档: seccomp 允许集=SYSCALLS.TXT(arch含all/arm64/lp64)-block+allow(batch-68钉版实测,src-L2), API26/27命名gen1无后缀已补齐不再降级; sepolicy非attributes层仍缺口; 页大小/HWCAP与API正交不得推导; API37实验档。batch-69: fuel倍率x4/x8与weakness=0.5为src-L3未校准,成本表FREEZE-PARTIAL,无真机证据包(batch-70未连真机)不得升档。",
   "syscall_abi": "asm-generic (arm64)",
   "private_syscall_base": 1024,
   "profiles": [
@@ -32,7 +32,48 @@
         "system_data_file",
         "app_data_file",
         "hal_graphics_allocator"
-      ]
+      ],
+      "aosp_tag": "android-8.0.0_r1",
+      "experimental": false,
+      "page_size": {
+        "default": 4096,
+        "orthogonal_to_api": true,
+        "note": "16KB为设备/构建维度(API35起平台支持),不得由API推导(batch-60 §1)"
+      },
+      "hwcap": {
+        "orthogonal_to_api": true,
+        "note": "AT_HWCAP/HWCAP2由CPU画像决定,缺实现清位不得虚报(batch-60 §1)"
+      },
+      "batch60": {
+        "src": "src-L2(钉版文件实测统计,batch-60)",
+        "syscall_lines": 267,
+        "seccomp_allow_add_lines_all_arch": null,
+        "seccomp_block_lines": null,
+        "libc_map_top_section": "LIBC_O",
+        "sepolicy_public_attr_count": 156,
+        "public_libraries_count": 24,
+        "ld_config_namespaces": 4,
+        "sepolicy_scope": "仅public/attributes钉版,非attributes层缺口未清零",
+        "ld_config_form": "static ld.config.txt"
+      },
+      "seccomp": {
+        "src": "src-L2(batch-68钉版清单实测)",
+        "naming": "gen1-no-suffix: SECCOMP_WHITELIST.TXT/SECCOMP_BLACKLIST.TXT",
+        "base_arm64": 201,
+        "allow_list_arm64_count": 23,
+        "block_common_count": 2,
+        "block_common": [
+          "swapon",
+          "swapoff"
+        ],
+        "common_allow_count": 222,
+        "app_allow_count": null,
+        "system_allow_count": null,
+        "app_system_applicable": false,
+        "diff_add_vs_prev": [],
+        "diff_remove_vs_prev": [],
+        "parser_tolerance": "畸形重复返回类型行取(前最后token(rt_tgsigqueueinfo/restart_syscall/getrandom不得丢); 别名func|alias:syscall取syscall段; API36+去返回类型列,选错解析式空集报错"
+      }
     },
     {
       "api": 27,
@@ -63,7 +104,48 @@
         "system_data_file",
         "app_data_file",
         "hal_graphics_allocator"
-      ]
+      ],
+      "aosp_tag": "android-8.1.0_r1",
+      "experimental": false,
+      "page_size": {
+        "default": 4096,
+        "orthogonal_to_api": true,
+        "note": "16KB为设备/构建维度(API35起平台支持),不得由API推导(batch-60 §1)"
+      },
+      "hwcap": {
+        "orthogonal_to_api": true,
+        "note": "AT_HWCAP/HWCAP2由CPU画像决定,缺实现清位不得虚报(batch-60 §1)"
+      },
+      "batch60": {
+        "src": "src-L2(钉版文件实测统计,batch-60)",
+        "syscall_lines": 265,
+        "seccomp_allow_add_lines_all_arch": null,
+        "seccomp_block_lines": null,
+        "libc_map_top_section": "LIBC_O",
+        "sepolicy_public_attr_count": 163,
+        "public_libraries_count": 25,
+        "ld_config_namespaces": 4,
+        "sepolicy_scope": "仅public/attributes钉版,非attributes层缺口未清零",
+        "ld_config_form": "static ld.config.txt"
+      },
+      "seccomp": {
+        "src": "src-L2(batch-68钉版清单实测)",
+        "naming": "gen1-no-suffix: SECCOMP_WHITELIST.TXT/SECCOMP_BLACKLIST.TXT",
+        "base_arm64": 201,
+        "allow_list_arm64_count": 23,
+        "block_common_count": 2,
+        "block_common": [
+          "swapon",
+          "swapoff"
+        ],
+        "common_allow_count": 222,
+        "app_allow_count": null,
+        "system_allow_count": null,
+        "app_system_applicable": false,
+        "diff_add_vs_prev": [],
+        "diff_remove_vs_prev": [],
+        "parser_tolerance": "畸形重复返回类型行取(前最后token(rt_tgsigqueueinfo/restart_syscall/getrandom不得丢); 别名func|alias:syscall取syscall段; API36+去返回类型列,选错解析式空集报错"
+      }
     },
     {
       "api": 28,
@@ -93,7 +175,54 @@
         "system_data_file",
         "app_data_file",
         "hal_graphics_allocator"
-      ]
+      ],
+      "aosp_tag": "android-9.0.0_r1",
+      "experimental": false,
+      "page_size": {
+        "default": 4096,
+        "orthogonal_to_api": true,
+        "note": "16KB为设备/构建维度(API35起平台支持),不得由API推导(batch-60 §1)"
+      },
+      "hwcap": {
+        "orthogonal_to_api": true,
+        "note": "AT_HWCAP/HWCAP2由CPU画像决定,缺实现清位不得虚报(batch-60 §1)"
+      },
+      "batch60": {
+        "src": "src-L2(钉版文件实测统计,batch-60)",
+        "syscall_lines": 267,
+        "seccomp_allow_add_lines_all_arch": 54,
+        "seccomp_block_lines": 2,
+        "libc_map_top_section": "LIBC_P",
+        "sepolicy_public_attr_count": 70,
+        "public_libraries_count": 25,
+        "ld_config_namespaces": 5,
+        "sepolicy_scope": "仅public/attributes钉版,非attributes层缺口未清零",
+        "ld_config_form": "static ld.config.txt"
+      },
+      "seccomp": {
+        "src": "src-L2(batch-68钉版清单实测)",
+        "naming": "gen2-common-old: SECCOMP_WHITELIST_COMMON.TXT/SECCOMP_BLACKLIST_COMMON.TXT",
+        "base_arm64": 203,
+        "allow_list_arm64_count": 26,
+        "block_common_count": 2,
+        "block_common": [
+          "swapon",
+          "swapoff"
+        ],
+        "common_allow_count": 227,
+        "app_allow_count": null,
+        "system_allow_count": null,
+        "app_system_applicable": false,
+        "diff_add_vs_prev": [
+          "io_setup",
+          "io_submit",
+          "io_getevents",
+          "io_cancel",
+          "io_destroy"
+        ],
+        "diff_remove_vs_prev": [],
+        "parser_tolerance": "畸形重复返回类型行取(前最后token(rt_tgsigqueueinfo/restart_syscall/getrandom不得丢); 别名func|alias:syscall取syscall段; API36+去返回类型列,选错解析式空集报错"
+      }
     },
     {
       "api": 29,
@@ -125,7 +254,50 @@
         "system_data_file",
         "app_data_file",
         "hal_graphics_allocator"
-      ]
+      ],
+      "aosp_tag": "android-10.0.0_r1",
+      "experimental": false,
+      "page_size": {
+        "default": 4096,
+        "orthogonal_to_api": true,
+        "note": "16KB为设备/构建维度(API35起平台支持),不得由API推导(batch-60 §1)"
+      },
+      "hwcap": {
+        "orthogonal_to_api": true,
+        "note": "AT_HWCAP/HWCAP2由CPU画像决定,缺实现清位不得虚报(batch-60 §1)"
+      },
+      "batch60": {
+        "src": "src-L2(钉版文件实测统计,batch-60)",
+        "syscall_lines": 267,
+        "seccomp_allow_add_lines_all_arch": 36,
+        "seccomp_block_lines": 2,
+        "libc_map_top_section": "LIBC_Q",
+        "sepolicy_public_attr_count": 64,
+        "public_libraries_count": 27,
+        "ld_config_namespaces": 10,
+        "sepolicy_scope": "仅public/attributes钉版,非attributes层缺口未清零",
+        "ld_config_form": "static ld.config.txt"
+      },
+      "seccomp": {
+        "src": "src-L2(batch-68钉版清单实测)",
+        "naming": "gen2-common-old: SECCOMP_WHITELIST_COMMON.TXT/SECCOMP_BLACKLIST_COMMON.TXT",
+        "base_arm64": 203,
+        "allow_list_arm64_count": 27,
+        "block_common_count": 2,
+        "block_common": [
+          "swapon",
+          "swapoff"
+        ],
+        "common_allow_count": 228,
+        "app_allow_count": null,
+        "system_allow_count": null,
+        "app_system_applicable": false,
+        "diff_add_vs_prev": [
+          "membarrier"
+        ],
+        "diff_remove_vs_prev": [],
+        "parser_tolerance": "畸形重复返回类型行取(前最后token(rt_tgsigqueueinfo/restart_syscall/getrandom不得丢); 别名func|alias:syscall取syscall段; API36+去返回类型列,选错解析式空集报错"
+      }
     },
     {
       "api": 30,
@@ -158,7 +330,51 @@
         "system_data_file",
         "app_data_file",
         "hal_graphics_allocator"
-      ]
+      ],
+      "aosp_tag": "android-11.0.0_r1",
+      "experimental": false,
+      "page_size": {
+        "default": 4096,
+        "orthogonal_to_api": true,
+        "note": "16KB为设备/构建维度(API35起平台支持),不得由API推导(batch-60 §1)"
+      },
+      "hwcap": {
+        "orthogonal_to_api": true,
+        "note": "AT_HWCAP/HWCAP2由CPU画像决定,缺实现清位不得虚报(batch-60 §1)"
+      },
+      "batch60": {
+        "src": "src-L2(钉版文件实测统计,batch-60)",
+        "syscall_lines": 268,
+        "seccomp_allow_add_lines_all_arch": 47,
+        "seccomp_block_lines": 2,
+        "libc_map_top_section": "LIBC_R",
+        "sepolicy_public_attr_count": 75,
+        "public_libraries_count": 27,
+        "ld_config_namespaces": "gen",
+        "sepolicy_scope": "仅public/attributes钉版,非attributes层缺口未清零",
+        "ld_config_form": "138B deprecated stub, linkerconfig生成(存输入+生成输出)"
+      },
+      "seccomp": {
+        "src": "src-L2(batch-68钉版清单实测)",
+        "naming": "gen2-common-old: SECCOMP_WHITELIST_COMMON.TXT/SECCOMP_BLACKLIST_COMMON.TXT",
+        "base_arm64": 207,
+        "allow_list_arm64_count": 25,
+        "block_common_count": 2,
+        "block_common": [
+          "swapon",
+          "swapoff"
+        ],
+        "common_allow_count": 230,
+        "app_allow_count": null,
+        "system_allow_count": null,
+        "app_system_applicable": false,
+        "diff_add_vs_prev": [
+          "pidfd_open",
+          "statx"
+        ],
+        "diff_remove_vs_prev": [],
+        "parser_tolerance": "畸形重复返回类型行取(前最后token(rt_tgsigqueueinfo/restart_syscall/getrandom不得丢); 别名func|alias:syscall取syscall段; API36+去返回类型列,选错解析式空集报错"
+      }
     },
     {
       "api": 31,
@@ -184,6 +400,7 @@
         "kmi_freeze",
         "keystore2",
         "compat_26.0",
+        "compat_27.0",
         "compat_28.0",
         "compat_29.0",
         "compat_30.0"
@@ -192,7 +409,57 @@
         "system_data_file",
         "app_data_file",
         "hal_graphics_allocator"
-      ]
+      ],
+      "aosp_tag": "android-12.0.0_r1",
+      "experimental": false,
+      "page_size": {
+        "default": 4096,
+        "orthogonal_to_api": true,
+        "note": "16KB为设备/构建维度(API35起平台支持),不得由API推导(batch-60 §1)"
+      },
+      "hwcap": {
+        "orthogonal_to_api": true,
+        "note": "AT_HWCAP/HWCAP2由CPU画像决定,缺实现清位不得虚报(batch-60 §1)"
+      },
+      "batch60": {
+        "src": "src-L2(钉版文件实测统计,batch-60)",
+        "syscall_lines": 272,
+        "seccomp_allow_add_lines_all_arch": 47,
+        "seccomp_block_lines": 2,
+        "libc_map_top_section": "LIBC_S",
+        "sepolicy_public_attr_count": 84,
+        "public_libraries_count": 29,
+        "ld_config_namespaces": "gen",
+        "sepolicy_scope": "仅public/attributes钉版,非attributes层缺口未清零",
+        "ld_config_form": "138B deprecated stub, linkerconfig生成(存输入+生成输出)"
+      },
+      "seccomp": {
+        "src": "src-L2(batch-68钉版清单实测)",
+        "naming": "gen3-common-new+app/system: SECCOMP_ALLOWLIST/BLOCKLIST_COMMON.TXT + ALLOWLIST/BLOCKLIST_APP.TXT + ALLOWLIST_SYSTEM.TXT",
+        "base_arm64": 211,
+        "allow_list_arm64_count": 25,
+        "block_common_count": 2,
+        "block_common": [
+          "swapon",
+          "swapoff"
+        ],
+        "common_allow_count": 234,
+        "app_allow_count": 212,
+        "system_allow_count": 235,
+        "app_system_applicable": true,
+        "diff_add_vs_prev": [
+          "pidfd_getfd",
+          "pidfd_send_signal",
+          "process_madvise",
+          "userfaultfd"
+        ],
+        "diff_remove_vs_prev": [],
+        "parser_tolerance": "畸形重复返回类型行取(前最后token(rt_tgsigqueueinfo/restart_syscall/getrandom不得丢); 别名func|alias:syscall取syscall段; API36+去返回类型列,选错解析式空集报错",
+        "app_block_extra_count": 24,
+        "system_allow_add": [
+          "bpf"
+        ]
+      }
     },
     {
       "api": 32,
@@ -218,7 +485,9 @@
         "kmi_freeze",
         "keystore2",
         "compat_26.0",
+        "compat_27.0",
         "compat_28.0",
+        "compat_29.0",
         "compat_30.0",
         "compat_31.0"
       ],
@@ -226,7 +495,52 @@
         "system_data_file",
         "app_data_file",
         "hal_graphics_allocator"
-      ]
+      ],
+      "aosp_tag": "android-12.1.0_r1",
+      "experimental": false,
+      "page_size": {
+        "default": 4096,
+        "orthogonal_to_api": true,
+        "note": "16KB为设备/构建维度(API35起平台支持),不得由API推导(batch-60 §1)"
+      },
+      "hwcap": {
+        "orthogonal_to_api": true,
+        "note": "AT_HWCAP/HWCAP2由CPU画像决定,缺实现清位不得虚报(batch-60 §1)"
+      },
+      "batch60": {
+        "src": "src-L2(钉版文件实测统计,batch-60)",
+        "syscall_lines": 272,
+        "seccomp_allow_add_lines_all_arch": 47,
+        "seccomp_block_lines": 2,
+        "libc_map_top_section": "LIBC_S",
+        "sepolicy_public_attr_count": 84,
+        "public_libraries_count": 29,
+        "ld_config_namespaces": "gen",
+        "sepolicy_scope": "仅public/attributes钉版,非attributes层缺口未清零",
+        "ld_config_form": "138B deprecated stub, linkerconfig生成(存输入+生成输出)"
+      },
+      "seccomp": {
+        "src": "src-L2(batch-68钉版清单实测)",
+        "naming": "gen3-common-new+app/system: SECCOMP_ALLOWLIST/BLOCKLIST_COMMON.TXT + ALLOWLIST/BLOCKLIST_APP.TXT + ALLOWLIST_SYSTEM.TXT",
+        "base_arm64": 211,
+        "allow_list_arm64_count": 25,
+        "block_common_count": 2,
+        "block_common": [
+          "swapon",
+          "swapoff"
+        ],
+        "common_allow_count": 234,
+        "app_allow_count": 212,
+        "system_allow_count": 235,
+        "app_system_applicable": true,
+        "diff_add_vs_prev": [],
+        "diff_remove_vs_prev": [],
+        "parser_tolerance": "畸形重复返回类型行取(前最后token(rt_tgsigqueueinfo/restart_syscall/getrandom不得丢); 别名func|alias:syscall取syscall段; API36+去返回类型列,选错解析式空集报错",
+        "app_block_extra_count": 24,
+        "system_allow_add": [
+          "bpf"
+        ]
+      }
     },
     {
       "api": 33,
@@ -262,7 +576,53 @@
         "system_data_file",
         "app_data_file",
         "hal_graphics_allocator"
-      ]
+      ],
+      "aosp_tag": "android-13.0.0_r1",
+      "experimental": false,
+      "page_size": {
+        "default": 4096,
+        "orthogonal_to_api": true,
+        "note": "16KB为设备/构建维度(API35起平台支持),不得由API推导(batch-60 §1)"
+      },
+      "hwcap": {
+        "orthogonal_to_api": true,
+        "note": "AT_HWCAP/HWCAP2由CPU画像决定,缺实现清位不得虚报(batch-60 §1)"
+      },
+      "batch60": {
+        "src": "src-L2(钉版文件实测统计,batch-60)",
+        "syscall_lines": 273,
+        "seccomp_allow_add_lines_all_arch": 49,
+        "seccomp_block_lines": 2,
+        "libc_map_top_section": "LIBC_T",
+        "sepolicy_public_attr_count": 92,
+        "public_libraries_count": 29,
+        "ld_config_namespaces": "gen",
+        "sepolicy_scope": "仅public/attributes钉版,非attributes层缺口未清零",
+        "ld_config_form": "138B deprecated stub, linkerconfig生成(存输入+生成输出)"
+      },
+      "seccomp": {
+        "src": "src-L2(batch-68钉版清单实测)",
+        "naming": "gen3-common-new+app/system: SECCOMP_ALLOWLIST/BLOCKLIST_COMMON.TXT + ALLOWLIST/BLOCKLIST_APP.TXT + ALLOWLIST_SYSTEM.TXT",
+        "base_arm64": 214,
+        "allow_list_arm64_count": 26,
+        "block_common_count": 2,
+        "block_common": [
+          "swapon",
+          "swapoff"
+        ],
+        "common_allow_count": 236,
+        "app_allow_count": 214,
+        "system_allow_count": 236,
+        "app_system_applicable": true,
+        "diff_add_vs_prev": [
+          "bpf",
+          "close_range"
+        ],
+        "diff_remove_vs_prev": [],
+        "parser_tolerance": "畸形重复返回类型行取(前最后token(rt_tgsigqueueinfo/restart_syscall/getrandom不得丢); 别名func|alias:syscall取syscall段; API36+去返回类型列,选错解析式空集报错",
+        "count_note": "base214-2+allow清单26=238!=common236, allow清单与base重叠2项,集合运算为准(batch-68表)",
+        "app_block_extra_count": 24
+      }
     },
     {
       "api": 34,
@@ -287,7 +647,6 @@
         "gki_2.0",
         "kmi_freeze",
         "keystore2",
-        "compat_28.0",
         "compat_29.0",
         "compat_30.0",
         "compat_31.0",
@@ -298,7 +657,52 @@
         "system_data_file",
         "app_data_file",
         "hal_graphics_allocator"
-      ]
+      ],
+      "aosp_tag": "android-14.0.0_r1",
+      "experimental": false,
+      "page_size": {
+        "default": 4096,
+        "orthogonal_to_api": true,
+        "note": "16KB为设备/构建维度(API35起平台支持),不得由API推导(batch-60 §1)"
+      },
+      "hwcap": {
+        "orthogonal_to_api": true,
+        "note": "AT_HWCAP/HWCAP2由CPU画像决定,缺实现清位不得虚报(batch-60 §1)"
+      },
+      "batch60": {
+        "src": "src-L2(钉版文件实测统计,batch-60)",
+        "syscall_lines": 277,
+        "seccomp_allow_add_lines_all_arch": 44,
+        "seccomp_block_lines": 2,
+        "libc_map_top_section": "LIBC_U",
+        "sepolicy_public_attr_count": 95,
+        "public_libraries_count": 30,
+        "ld_config_namespaces": "gen",
+        "sepolicy_scope": "仅public/attributes钉版,非attributes层缺口未清零",
+        "ld_config_form": "138B deprecated stub, linkerconfig生成(存输入+生成输出)"
+      },
+      "seccomp": {
+        "src": "src-L2(batch-68钉版清单实测)",
+        "naming": "gen3-common-new+app/system: SECCOMP_ALLOWLIST/BLOCKLIST_COMMON.TXT + ALLOWLIST/BLOCKLIST_APP.TXT + ALLOWLIST_SYSTEM.TXT",
+        "base_arm64": 215,
+        "allow_list_arm64_count": 22,
+        "block_common_count": 2,
+        "block_common": [
+          "swapon",
+          "swapoff"
+        ],
+        "common_allow_count": 235,
+        "app_allow_count": 214,
+        "system_allow_count": 235,
+        "app_system_applicable": true,
+        "diff_add_vs_prev": [],
+        "diff_remove_vs_prev": [
+          "renameat"
+        ],
+        "parser_tolerance": "畸形重复返回类型行取(前最后token(rt_tgsigqueueinfo/restart_syscall/getrandom不得丢); 别名func|alias:syscall取syscall段; API36+去返回类型列,选错解析式空集报错",
+        "diff_note": "renameat common移除转app allow增,app集不变,差分须分档看",
+        "app_block_extra_count": 24
+      }
     },
     {
       "api": 35,
@@ -306,7 +710,7 @@
       "kernel": "6.1 / 6.6",
       "branch": "common-android14-6.1, common-android15-6.6",
       "gki": true,
-      "sepolicy": "35.0",
+      "sepolicy": "202404",
       "policyvers": 33,
       "classes": [
         "file",
@@ -329,13 +733,59 @@
         "compat_31.0",
         "compat_32.0",
         "compat_33.0",
-        "compat_34.0"
+        "compat_34.0",
+        "compat_202404"
       ],
       "types": [
         "system_data_file",
         "app_data_file",
         "hal_graphics_allocator"
-      ]
+      ],
+      "aosp_tag": "android-15.0.0_r1",
+      "experimental": false,
+      "page_size": {
+        "default": 4096,
+        "orthogonal_to_api": true,
+        "note": "16KB为设备/构建维度(API35起平台支持),不得由API推导(batch-60 §1)"
+      },
+      "hwcap": {
+        "orthogonal_to_api": true,
+        "note": "AT_HWCAP/HWCAP2由CPU画像决定,缺实现清位不得虚报(batch-60 §1)"
+      },
+      "batch60": {
+        "src": "src-L2(钉版文件实测统计,batch-60)",
+        "syscall_lines": 279,
+        "seccomp_allow_add_lines_all_arch": 46,
+        "seccomp_block_lines": 2,
+        "libc_map_top_section": "LIBC_V",
+        "sepolicy_public_attr_count": 95,
+        "public_libraries_count": 30,
+        "ld_config_namespaces": "gen",
+        "sepolicy_scope": "仅public/attributes钉版,非attributes层缺口未清零",
+        "ld_config_form": "138B deprecated stub, linkerconfig生成(存输入+生成输出)"
+      },
+      "seccomp": {
+        "src": "src-L2(batch-68钉版清单实测)",
+        "naming": "gen3-common-new+app/system: SECCOMP_ALLOWLIST/BLOCKLIST_COMMON.TXT + ALLOWLIST/BLOCKLIST_APP.TXT + ALLOWLIST_SYSTEM.TXT",
+        "base_arm64": 216,
+        "allow_list_arm64_count": 23,
+        "block_common_count": 2,
+        "block_common": [
+          "swapon",
+          "swapoff"
+        ],
+        "common_allow_count": 237,
+        "app_allow_count": 216,
+        "system_allow_count": 237,
+        "app_system_applicable": true,
+        "diff_add_vs_prev": [
+          "clone3",
+          "epoll_pwait2"
+        ],
+        "diff_remove_vs_prev": [],
+        "parser_tolerance": "畸形重复返回类型行取(前最后token(rt_tgsigqueueinfo/restart_syscall/getrandom不得丢); 别名func|alias:syscall取syscall段; API36+去返回类型列,选错解析式空集报错",
+        "app_block_extra_count": 24
+      }
     },
     {
       "api": 36,
@@ -343,7 +793,7 @@
       "kernel": "6.12",
       "branch": "common-android16-6.12",
       "gki": true,
-      "sepolicy": "36.0",
+      "sepolicy": "202504",
       "policyvers": 33,
       "classes": [
         "file",
@@ -361,18 +811,68 @@
         "kmi_freeze",
         "keystore2",
         "16kb_gki",
+        "compat_29.0",
         "compat_30.0",
         "compat_31.0",
         "compat_32.0",
         "compat_33.0",
         "compat_34.0",
-        "compat_35.0"
+        "compat_202404",
+        "compat_202504"
       ],
       "types": [
         "system_data_file",
         "app_data_file",
         "hal_graphics_allocator"
-      ]
+      ],
+      "aosp_tag": "android-16.0.0_r1",
+      "experimental": false,
+      "page_size": {
+        "default": 4096,
+        "orthogonal_to_api": true,
+        "note": "16KB为设备/构建维度(API35起平台支持),不得由API推导(batch-60 §1)"
+      },
+      "hwcap": {
+        "orthogonal_to_api": true,
+        "note": "AT_HWCAP/HWCAP2由CPU画像决定,缺实现清位不得虚报(batch-60 §1)"
+      },
+      "batch60": {
+        "src": "src-L2(钉版文件实测统计,batch-60)",
+        "syscall_lines": 282,
+        "seccomp_allow_add_lines_all_arch": 47,
+        "seccomp_block_lines": 2,
+        "libc_map_top_section": "LIBC_36",
+        "sepolicy_public_attr_count": 96,
+        "public_libraries_count": 30,
+        "ld_config_namespaces": "gen",
+        "sepolicy_scope": "仅public/attributes钉版,非attributes层缺口未清零",
+        "ld_config_form": "138B deprecated stub, linkerconfig生成(存输入+生成输出)",
+        "libc_map_note": "文件含LIBC_37节,符号按introduced<=档位过滤,36档拒LIBC_37符号"
+      },
+      "seccomp": {
+        "src": "src-L2(batch-68钉版清单实测)",
+        "naming": "gen4-common-new+app/system,no-return-type: SECCOMP_ALLOWLIST/BLOCKLIST_COMMON.TXT + ALLOWLIST/BLOCKLIST_APP.TXT + ALLOWLIST_SYSTEM.TXT (清单去返回类型列)",
+        "base_arm64": 219,
+        "allow_list_arm64_count": 24,
+        "block_common_count": 2,
+        "block_common": [
+          "swapon",
+          "swapoff"
+        ],
+        "common_allow_count": 241,
+        "app_allow_count": 220,
+        "system_allow_count": 241,
+        "app_system_applicable": true,
+        "diff_add_vs_prev": [
+          "landlock_create_ruleset",
+          "landlock_add_rule",
+          "landlock_restrict_self",
+          "mseal"
+        ],
+        "diff_remove_vs_prev": [],
+        "parser_tolerance": "畸形重复返回类型行取(前最后token(rt_tgsigqueueinfo/restart_syscall/getrandom不得丢); 别名func|alias:syscall取syscall段; API36+去返回类型列,选错解析式空集报错",
+        "app_block_extra_count": 24
+      }
     },
     {
       "api": 37,
@@ -380,7 +880,7 @@
       "kernel": "6.18",
       "branch": "common-android17-6.18",
       "gki": true,
-      "sepolicy": "37.0",
+      "sepolicy": "202604",
       "policyvers": 33,
       "classes": [
         "file",
@@ -406,14 +906,80 @@
         "compat_32.0",
         "compat_33.0",
         "compat_34.0",
-        "compat_35.0",
-        "compat_36.0"
+        "compat_202404",
+        "compat_202504",
+        "compat_202604"
       ],
       "types": [
         "system_data_file",
         "app_data_file",
         "hal_graphics_allocator"
-      ]
+      ],
+      "aosp_tag": "android-17.0.0_r1",
+      "experimental": true,
+      "page_size": {
+        "default": 4096,
+        "orthogonal_to_api": true,
+        "note": "16KB为设备/构建维度(API35起平台支持),不得由API推导(batch-60 §1)"
+      },
+      "hwcap": {
+        "orthogonal_to_api": true,
+        "note": "AT_HWCAP/HWCAP2由CPU画像决定,缺实现清位不得虚报(batch-60 §1)"
+      },
+      "batch60": {
+        "src": "src-L2(钉版文件实测统计,batch-60)",
+        "syscall_lines": 274,
+        "seccomp_allow_add_lines_all_arch": 63,
+        "seccomp_block_lines": 2,
+        "libc_map_top_section": "LIBC_37",
+        "sepolicy_public_attr_count": 107,
+        "public_libraries_count": 30,
+        "ld_config_namespaces": "gen",
+        "sepolicy_scope": "仅public/attributes钉版,非attributes层缺口未清零",
+        "ld_config_form": "138B deprecated stub, linkerconfig生成(存输入+生成输出)"
+      },
+      "seccomp": {
+        "src": "src-L2(batch-68钉版清单实测)",
+        "naming": "gen4-common-new+app/system,no-return-type: SECCOMP_ALLOWLIST/BLOCKLIST_COMMON.TXT + ALLOWLIST/BLOCKLIST_APP.TXT + ALLOWLIST_SYSTEM.TXT (清单去返回类型列)",
+        "base_arm64": 219,
+        "allow_list_arm64_count": 31,
+        "block_common_count": 2,
+        "block_common": [
+          "swapon",
+          "swapoff"
+        ],
+        "common_allow_count": 248,
+        "app_allow_count": 227,
+        "system_allow_count": 248,
+        "app_system_applicable": true,
+        "diff_add_vs_prev": [
+          "openat2",
+          "faccessat2",
+          "fchmodat2",
+          "getxattrat",
+          "listxattrat",
+          "setxattrat",
+          "removexattrat"
+        ],
+        "diff_remove_vs_prev": [],
+        "parser_tolerance": "畸形重复返回类型行取(前最后token(rt_tgsigqueueinfo/restart_syscall/getrandom不得丢); 别名func|alias:syscall取syscall段; API36+去返回类型列,选错解析式空集报错",
+        "app_block_extra_count": 24,
+        "system_note": "system清单为空文件(仅注释),与common同集为实测非缺失"
+      }
     }
-  ]
+  ],
+  "seccomp_formula": "allow_set(arm64)=SYSCALLS.TXT[arch in all/arm64/lp64] - BLOCK/BLACKLIST + ALLOW/WHITELIST (batch-68); allow清单计数可与base重叠(API33重叠2),不得用base-block+allow清单数冒充集合运算",
+  "cost_calibration": {
+    "cost_table_version": 2,
+    "fuel_memory_multiplier": 32,
+    "fuel_call_multiplier": 2,
+    "fuel_cap_floor": 512,
+    "fuel_cap_ceil": 8192,
+    "weakness": 0.5,
+    "src": "src-L3",
+    "calibrated": false,
+    "cost_table_state": "FREEZE-PARTIAL",
+    "evidence": "第六阶段切片B成本表v2: 按宿主微基准实测序call<mem<<cap重定版(mem x32/call x2/能力逐项封顶[512,8192], src/uk_ukl.inc); 无真机证据包(batch-70未连真机), 不得宣称已校准或升档",
+    "recheck": "batch-69 §2四步+§3曲线/真机量级带; 改值须递增成本表/画像版本并重跑绑定用例"
+  }
 }

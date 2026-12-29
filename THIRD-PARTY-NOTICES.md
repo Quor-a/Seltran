@@ -4,7 +4,7 @@
 作用域划分见 `LICENSE-SCOPE.md`；协议全文见 `LICENSES/`。
 应用内同一份清单在「设置 → 关于 Seltran → 开源许可」里逐项可查（两处由同一份数据派生）。
 
-对应版本：Seltran **v1.0.3**（versionCode 87）。清单是逐项审计的结论：Gradle 依赖与 assets 沿用
+对应版本：Seltran **v1.0.4**（versionCode 88）。清单是逐项审计的结论：Gradle 依赖与 assets 沿用
 v1.9.79 的核对结果；新增的 Rust 原生库、android-ukernel 与宿主执行器见 §3.5，
 并已移除 Rhino JavaScript 引擎（改由自研 Rust `seltran-js` 承担）。
 
@@ -125,7 +125,7 @@ v1.9.79 的核对结果；新增的 Rust 原生库、android-ukernel 与宿主�
 | `libbusybox.so` | BusyBox **v1.36.1-osm0sis**（静态可执行文件，约 140 个 applet 软链） | **GPL-2.0-or-later** | https://busybox.net/downloads/ |
 | `libc++_shared.so` | LLVM libc++ / libc++abi（Android NDK r19） | **Apache-2.0 with LLVM Exception** | https://github.com/llvm/llvm-project |
 | `libproot.so`、`libloader.so`、`libmoexec.so` | PRoot 工具链（无 root 用户态 chroot 与 execve 桥） | **GPL-2.0-or-later** | https://github.com/termux/proot |
-| `liblibtalloc.so.2.so` | Samba talloc（PRoot 的分层内存分配依赖） | **LGPL-3.0** | https://gitlab.com/samba-team/samba |
+| `libtalloc.so` | Samba talloc（PRoot 的分层内存分配依赖；为适配 Android `lib<名>.so` 命名规则，SONAME 与 `libproot.so` 的 DT_NEEDED 统一为 `libtalloc.so`，未改动库功能） | **LGPL-3.0** | https://gitlab.com/samba-team/samba |
 
 **静态链接进进包 Rust `.so` 的 crate（依 `rust/Cargo.lock`）**：
 
@@ -171,6 +171,7 @@ v1.9.79 的核对结果；新增的 Rust 原生库、android-ukernel 与宿主�
 | `readline-8.3.3-r1.apk` | GNU Readline 8.3.3（bash 的行编辑依赖） | **GPL-3.0-or-later** | https://ftp.gnu.org/gnu/readline/ |
 | `libncursesw-6.6_*.apk`、`ncurses-terminfo-base-6.6_*.apk` | ncurses 宽字符库与 terminfo 数据库 | X11 风格（`LICENSES/X11-ncurses.txt`） | https://invisible-island.net/ncurses/ |
 | `libproot-loader.so` | PRoot loader（无 root 用户态 chroot） | **GPL-2.0-or-later** | https://proot-me.github.io/ · https://github.com/termux/proot |
+| `assets/ukernel/userspace/ubuntu2404.tar.gz` | Ubuntu 24.04.5 LTS (noble) 最小用户空间（glibc 2.39 的 ld-linux-aarch64.so.1/libc.so.6/libselinux/libpcre2/libtinfo + coreutils/dash/getent 等 28 个文件；由 ukernel 用户态内核真执行，非 rootfs；不含 bash） | 各包原协议（glibc **LGPL-2.1+**，coreutils/dash **GPL-3.0+**，libselinux **LGPL-2.1+**，libpcre2 **BSD-2-Clause**） | Ubuntu 官方 `/usr/share/doc/*/copyright` 逐条可查；Ubuntu：https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ · ports.ubuntu.com；glibc：https://sourceware.org/glibc/ |
 
 GPL 二进制分发义务：提供或指明对应源码的获取方式（上表已给出）。GPL-2.0 组件为聚合分发，不并入本作品。
 

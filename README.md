@@ -3,9 +3,9 @@
 > 一个住在 Android 设备里的 AI 助手：原生 Kotlin / Jetpack Compose 写成的对话客户端，
 > 把模型、终端、系统 shell、内置浏览器、脚本引擎与设备事件全部接进同一套工具调用循环。
 
-**当前版本 v1.0.3**（versionCode 87） · 包名 `com.seltran` · minSdk 26 / targetSdk 34 · ABI `arm64-v8a` · release 签名 `CN=Seltran`
+**当前版本 v1.0.4**（versionCode 88） · 包名 `com.seltran` · minSdk 26 / targetSdk 34 · ABI `arm64-v8a` · release 签名 `CN=Seltran`
 
-[![Release](https://img.shields.io/badge/release-v1.0.3-8a6a4f)](../../releases/latest)
+[![Release](https://img.shields.io/badge/release-v1.0.4-8a6a4f)](../../releases/latest)
 [![License](https://img.shields.io/badge/license-GPL--3.0--or--later-2f6f4f)](LICENSE)
 [![Compose](https://img.shields.io/badge/UI-Jetpack%20Compose-4285f4)](https://developer.android.com/jetpack/compose)
 [![Kotlin](https://img.shields.io/badge/Kotlin-1.9-7f52ff)](https://kotlinlang.org)
@@ -70,7 +70,7 @@ Seltran 不是一个"套 WebView 的聊天壳"。它是一个**本地优先**（
 
 ## 二、安装与升级
 
-- **下载**：见 [Releases](../../releases/latest)。APK 文件名为 `Seltran-<版本>.apk`，例如 `Seltran-1.0.3.apk`。
+- **下载**：见 [Releases](../../releases/latest)。APK 文件名为 `Seltran-<版本>.apk`，例如 `Seltran-1.0.4.apk`。
 - **覆盖升级**：release 签名固定为 `CN=Seltran`（SHA-256 `063b982f…19c7`），**可以直接覆盖安装**，不丢数据、不需要卸载。
 - **构建指纹**：包内 `BuildConfig.BUILD_STAMP` 形如 `build-<时间戳> commit-<短哈希>`，与仓库 commit 一一对应 —— GPL 分发义务里的"对应源码"就靠它核对。
 - **应用内更新检测**（v1.0.0 起）：「设置 › 关于 Seltran › 检查更新」直接查 GitHub Releases 公开接口，有新版可下载并校验后交给系统安装器。详见 [3.16](#316-应用内更新检测)。
@@ -88,7 +88,7 @@ Seltran 不是一个"套 WebView 的聊天壳"。它是一个**本地优先**（
 | 多服务商 | 内置预设 + 完全自定义 Base URL / Key / 模型名 / 系统提示词 / 温度 / topP |
 | 400 自愈 | 服务商对历史消息或参数挑剔时，自动裁剪后重发一次，而不是把错误直接甩给用户 |
 | 上下文管理 | 环形占用表显示窗口余量；临近上限自动压缩（保留结论、丢中间过程）；按 token 估算用量 |
-| 富文本 | Markdown、代码高亮、表格、Mermaid、LaTeX 公式、图片与附件预览 |
+| 富文本 | Markdown、代码高亮、表格、离线 Mermaid 思维导图/流程图、LaTeX 公式、图片与附件预览 |
 | A2UI 富卡片 | 模型不只回文字：可返回结构化卡片（列表/表单/按钮），由原生组件渲染 |
 | 反问用户 | 模型遇歧义时弹原生选择项（`ask_user`），而不是在正文里写"你要 A 还是 B" |
 | 子 Agent | `delegate_task` 派发独立任务给子 Agent，主线程立即返回，不阻塞当前回合 |
@@ -237,7 +237,7 @@ TerminalScreen (Compose)
 
 **内置 Alpine 版 CLI（`sel` / `seltranshell`）**：终端 guest `/usr/local/bin/sel` 与 `seltranshell` 是同一脚本的两个名字，把整行命令做 URL-safe base64 后经 `127.0.0.1:$SELTRAN_STORAGE_PORT/exec?b64=...&token=...` 宿主桥交给进程内 SeltranShell 引擎执行（延迟约 26ms），打通「两套 shell 隔离」：终端脚本可直接编排全部系统能力（`sel settings/exec/dumpsys/pm/content`、`sel ukernel`、`sel bash -c`）。HTTP 状态码透传业务退出码（200/400），输出统一补尾换行；复合命令用 `sel "exec sh -c '...'"` 或 Alpine 本地 `&&` 组合。
 
-细节见 [HANDOFF.md](HANDOFF.md)；PTY 原生库已重写为 Rust（`rust/crates/pty`、`rust/crates/seltran-pty`，`forkpty` 挂 PTY，构建脚本 `scripts/build-rust-native.sh`，Gradle 构建自动调用）；自研 shell `anbash` 的 C 源码在 `app/src/main/cpp/anbash/`。
+PTY 原生库已重写为 Rust（`rust/crates/pty`、`rust/crates/seltran-pty`，`forkpty` 挂 PTY，构建脚本 `scripts/build-rust-native.sh`，Gradle 构建自动调用）；自研 shell `anbash` 的 C 源码在 `app/src/main/cpp/anbash/`。
 
 #### 存储挂载（TermStorage）
 
@@ -317,26 +317,84 @@ TerminalScreen (Compose)
 - **`ukernel`：用户态「解释器 + 内核」（android-ukernel 融合进 SeltranShell，不是独立工具 / 独立 App）**。
   源码 `app/src/main/cpp/ukernel`；静态 arm64 可执行文件 `jniLibs/arm64-v8a/libukernel.so`
   （`bash scripts/build-ukernel-android.sh` 可重编；`e_type=2` 静态 ET_EXEC，免 root / 免刷机 / 免内核模块）；
-  策略与示例随包 `assets/ukernel/{policies,examples}`（14 个 `.ukp` + 49 个示例，首次用时解到 `filesDir/ukernel`）。
+  策略与示例随包 `assets/ukernel/{policies,examples}`（24 个策略文件含 `guest_distro.ukp` + 58 个示例，首次用时解到 `filesDir/ukernel`）。
+  2026-12-29 主线大升级（`ukernel-complete-noapk.zip`）：40 个 src 含 x86-64 翻译 / vgpu / GPU ABI2 / persist overlay / 完整 `uk_sock.inc` / SELinux 专线，动态 memfs 256MiB~1GiB（1GiB 虚拟预留、物理页惰性分配），补 `--dump-ksp`/`--dump-distros` 与 `--distro ubuntu2404` 兼容别名。
   两套解释器：`.ukl` 字节码 VM / 标准 AArch64 (A64) 机器码解释器（真实 32 位编码、反汇编、raw 镜像、ELF64 加载）；
-  用户态内核：Linux arm64 asm-generic syscall 子集 + memfs + 进程上下文；
+  用户态内核：Linux arm64 asm-generic syscall 子集（74 个）+ capability/setuid/capget 权限直通 + memfs + 进程上下文；
+  Seccomp：真 Linux 6.6 主线源码锚定的 cBPF 过滤器引擎（动作码 0x7FFF0000=ALLOW / 0x00030000=TRAP，
+  arm64_app/app_zygote/system 三类过滤器代际，先于 syscall 分派与 AVC 执行），`--seccomp app|system|none` 启分代门禁；
+  root 直通：`--root` 给 uid=0 + 全 41 位 capability 绕过 Linux DAC，但 SELinux AVC 在 root 下仍生效；
   SELinux：UKP 策略加载、属性展开、条件布尔、AVC allow/dontaudit/auditallow、neverallow 校验、
-  enforcing/permissive、`type=1400` 审计；Android 8.0(API 26)~17(API 37) 12 代版本画像；私有 syscall 1024..1057。
-  命令：`ukernel profiles` / `ukernel selftest` / `ukernel examples` / `ukernel policy [API]` /
-  `ukernel run [--api N] [--permissive] [--arm64 [--arm64-dis|--arm64-trace|--arm64-emit f|--arm64-bin --arm64-entry a]] <程序>`
+  enforcing/permissive、`type=1400` 审计；Android 8.0(API 26)~17(API 37) 12 代版本画像（含每代 seccomp 拦截数）；私有 syscall 1024..1090。
+  真 Linux 6.6 内核锚定增量：`src/uk_ksp_root.inc` + 三个冻结头（`uk_android_ksp.h`/`uk_linux_distros.h`/`uk_real_seccomp.h`），
+  12 代 KSP 快照、root 直通三层判定（DAC uid0+caps → MAC SELinux AVC → seccomp 过滤器代际）、
+  真实 cBPF 常量/执行器、三套 arm64 发行版画像（Alpine 3.21 / Ubuntu 24.04 / Debian 13），私有 syscall 1081..1090。
+  命令：`ukernel profiles` / `ukernel ksp` / `ukernel distro` / `ukernel selftest` / `ukernel examples` / `ukernel policy [API]` /
+  `ukernel seccomp [API]` / `ukernel cap` /
+  `ukernel run [--api N] [--permissive] [--root-direct] [--distro alpine|ubuntu2404|debian13] [--seccomp app|system|none] [--arm64 [--arm64-dis|--arm64-trace|--arm64-emit f|--arm64-bin --arm64-entry a]] <程序>`
+  （兼容旧开关 `--root` / `--seccomp-auto` / `--seccomp-trace` / `--seccomp <f.bpf>`；诊断开关 `--dump-distros` / `--dump-ksp` / `--ksp-selftest` / `--real-seccomp-selftest`；示例 `linux_distro.ukl` / `real_seccomp.ukl` / `root_direct.ukl`）。
   （`ukernel <程序>` 等价 `run`；示例名可省略 `examples/` 与 `.ukl/.s` 后缀）。
   **`ukernel exec` 完整 shell 执行器**：`ukernel exec '<shell 脚本>'` / `ukernel exec -f <脚本文件>` 走 anbash
   （cwd 固定到终端 `/workspace` 宿主目录，注入 `UKERNEL_HOME`/`UKERNEL_EXAMPLES`/`UKERNEL_POLICIES`/`WORKSPACE`），
   支持 `2>&1` / 管道 / for 循环 / 批量回归 / 退出码统计 / 工具链组合；脚本里可直接调 `ukernel run` 与全部 SeltranShell 命令。
   `run` 与 `exec` 都认终端 `/workspace`、`/sdcard`、`/mnt/ext` 等 guest 路径（由 `UkernelRunner.mapGuestPath` 映射到宿主），
   `--arm64-emit /workspace/out.bin` 导出的镜像终端立刻可见 —— `/workspace` 是两端的文件交汇点。
-  **边界**：它不读真机 `/sys/fs/selinux/policy`，回答的是「按该代画像 + 策略，这条访问会不会被拦 / 这个 syscall 返回什么 errno」；
+  **`ukernel dev`：AI 持续开发 AArch64 机器码工作台**（项目落 `/workspace/a64/<名>/`，与终端同源）：
+  `init → write --b64 → build → cycle(--expect/--exit 一键 build+run+断言给诊断) → install` 闭环，
+  可跨对话反复迭代，产物经 `install <名> <别名>` 注册成常驻命令别名。
+  **`ukernel forge`：AI 自主开发 ukernel 本身**（五子系统：AArch64 汇编/解释器、Linux arm64 syscall ABI、
+  AVC 模拟引擎、SELinux 策略与 12 代画像、真 Linux 6.6 锚定/KSP/root 直通/发行版画像）：完整源码随包 `assets/ukernel-src/`（解到 `/workspace/ukernel-src/`），
+  产物落 `/workspace/ukernel-out/`；闭环 `env → audit(四维缺口/bug + 真机内核对照) → get/patch(--b64 写回，自动备份可 revert/diff)
+  → build(终端 Alpine 原生 gcc -static 编译，验 ELF64 AArch64 + selftest) → test(精简回归) → deploy(全绿才激活+产出可固化 libukernel.so)
+  → exec(真 Linux 内核直跑新引擎)`。利用 arm64-v8a 天然环境与真 Linux 内核（终端 proot `--bind=/proc --bind=/sys`，
+  `apk add gcc musl-dev python3 binutils` 后原生编译），缺什么自行补齐、有 bug 自行修复并投入使用；
+  协议与判据见 `assets/ukernel-src/forge/PROTOCOL.md`。实证：`lseek`(syscall 62) 由 `forge audit` 发现缺口后补齐，
+  示例 `examples/lseek_demo.ukl` 验证 SEEK_SET/CUR/END 与 `-EINVAL`/`-EBADF`；
+  2026-12-28 并入「真 Linux 6.6 内核锚定」分支增量（34 个新资产文件 + `uk_ksp_root.inc` 无冲突移植），
+  `forge quick-test` 19/19 全绿、`--selftest` 0 失败（含 9 项 cBPF/root/AVC 内建断言）、主线回归 791/9（9 项均为环境缺失、零退化）。
+  `ensureSource` 按 assets 内容 CRC32 指纹打戳（非安装时间），覆盖安装/同版本重签时 workspace 源码快照强制重释放，杜绝 forge 静默回退。
+  **可用 targets**：`android-26` / `android-37` 等 AOSP 目标，以及 `ubuntu2404` / `debian13` 等发行版目标；`forge` 会自动补齐缺失的 syscall 并编译验证，全程不依赖真机 root。
+- **`uid0`：无 root 真机「以 UID0 执行」的分层方法矩阵**（SeltranShell 一等公民，不写死单一路径）：
+  先 `uid0` / `uid0 status` 逐层真值探测当前设备哪几层可用，再按目标选层 ——
+  L0 真机内核 uid=0（仅设备已 root/su 经 exec 可达，无 root 拿不到，是内核 + SELinux 硬边界）、
+  L1 shell(2000)（Shizuku / 无线ADB / USB ADB，非 uid0 但能 pm grant / 动系统，多数「以为要 root」的事这条就够）、
+  L2 真机 Linux 内核 + proot -0 虚拟 UID0（终端 Alpine guest 内 `id -u`=0，可 `apk add` / 改 guest 文件系统，跑在真机内核上但真机进程仍是 App uid）、
+  L3 ukernel guest UID0（`--root` / `--root-direct`，uid0 + 41 caps + SELinux AVC 三层判定，纯用户态仿真）。
+  `uid0 run <命令>` 自动选最高可用 UID0 层并回显实际身份与边界，`uid0 proot <命令>` 明确走 L2，
+  `uid0 ukernel [选项] <程序>` 明确走 L3，`uid0 method` 看方法矩阵、`uid0 boundary` 看边界；终端里 `uid0` 经 sel 桥转发。
+  **结论口径**：无 root 时拿不到真机内核 root，别把 proot -0 / ukernel 仿真说成「真机已 root」。
+  **边界**：ukernel 不读真机 `/sys/fs/selinux/policy`，回答的是「按该代画像 + 策略，这条访问会不会被拦 / 这个 syscall 返回什么 errno」；
   查真机当前状态仍用 `sysprop` / `dumpsys` / `service` 等命令。
   **终端同样内置**：`TtyBridge.prepareGuestRootfs()` 调 `UkernelRunner.installIntoGuest()` 把同一二进制装进 guest
   `/usr/local/share/ukernel/{bin,policies,examples}`，`/usr/local/bin/ukernel` 包装脚本自动补 `--policy`、
   并同样支持 `exec`（走 `/bin/bash -c`）；anbash 里找不到的命令经引擎桥转发，也会命中 `ukernel`。
   🔴 运行时要求 Android 9+：bionic 的 `glob(3)` 是 `__INTRODUCED_IN(28)`，
   目标 android-26/27 编译直接 `glob undeclared`，硬跑到低版本会 `cannot locate symbol`。
+- **`ubuntu`：Ubuntu 24.04 LTS 用户空间真执行（含真实 apt/dpkg 包管理）**（SeltranShell 安卓层一等公民，**无 rootfs / 无 proot**）：
+  与终端 Alpine（`linux` 工具）和 `ukernel --distro ubuntu2404` 字符串画像都不同 —— 这里**真执行 Ubuntu 官方 arm64 glibc ELF**。
+  随包 `assets/ukernel/userspace/ubuntu2404.pkg`（38.33MiB / 111 个官方 arm64 包：由 `scripts/build-ubuntu-package-root.py` 下载官方 noble .deb 并校验 SHA256 解包，
+  含 `ld-linux-aarch64.so.1`、`libc.so.6` 2.39、`libstdc++6`、`libapt-pkg6.0t64`、`libgnutls30t64` 等全部运行库，
+  `apt`/`apt-get`/`apt-cache`/`apt-config`/`dpkg`/`dpkg-deb`/`dpkg-query`/`gpgv` + `ca-certificates`（含合并 `/etc/ssl/certs/ca-certificates.crt`）
+  + `python3` 3.12 / `pip3` / `venv`（含 ssl/sqlite3/zlib/json 等 stdlib）+ coreutils/dash/grep/sed/tar/getent 等，
+  `/etc/apt` 配置与 `/var/lib/dpkg/status` 111 包状态库 + `/etc/os-release` + DNS 视图），
+  首次用宿主 `libbusybox.so tar` 解到 `filesDir/ukernel/userspace/ubuntu2404/`，由 `libukernel.so` 用户态内核 + AArch64 解释器
+  （`--guest-mem-mb 1024` 物理页惰性分配，`--distro ubuntu2404 --rootfs <用户态目录> --arm64`）逐条解释执行真实 glibc 二进制：
+  `cat /etc/os-release` = Ubuntu 24.04.5 LTS、`ld-linux --version` = GLIBC 2.39、`uname -r` = 6.8.0-31-generic、`uname -m` = aarch64；
+  `dpkg -l` 列出 111 个官方包、`apt --version`/`apt-get --version`/`apt-cache --version`/`dpkg -s apt`/`apt-config dump` 均真跑 exit 0；`python3 -V` = Python 3.12.3、`import json,sqlite3,ssl,zlib,hashlib,urllib.parse` 真跑通（解释器步数上限 2e9）；
+  `/bin/sh`(dash) 终端会话支持管道/循环/fork（`seq 1 100 | wc -l`=100）。不需要 root / QEMU / ARM 硬件。
+  **网络/DNS**：`uk_net.inc` 把 socket 族 syscall 宿主透传（guest 网络 = 宿主 App 网络，受 INTERNET 权限与 Android SELinux 约束；非阻塞 connect + poll(POLLOUT) + SO_ERROR），
+  `injectNetworkViews` 读宿主 `net.dns1..4` 写 `/etc/resolv.conf` + `/etc/hosts` + `/etc/nsswitch.conf`，`getent`/`getaddrinfo` 真解析；非 guest 独立协议栈。
+  实现 `data/UbuntuUserspace.kt` + `shell/kit/engine/CmdUbuntu.java`；命令：`ubuntu run <程序> [参数]`、`ubuntu sh '<脚本>'`、`ubuntu status`、`ubuntu reset`（`ubuntu doctor` 仅作环境诊断，不作为玩法入口）。
+  **三通道投递**：root / ADB / Shizuku 特权通道（含 ADB 融合/ADB 模式与 API `exec`）均可直接投递 `ubuntu` 命令，入口识别后路由到 App 进程内 ukernel 真执行（统一分发 `CmdUbuntu.dispatch` ← `UbuntuUserspace.execLine` ← `PrivilegedShell.execTagged`），回显身份 `ukernel`。
+  **身份分层**：guest 内 `id=uid0(root)` 是 ukernel 用户态内核模拟的 L3 guest UID0（SELinux allow-only、256MiB~1GiB 动态、可写 guest / 与 /etc，不碰真机 /data、/system），
+  宿主真机进程仍是 `u0_a* / u:r:untrusted_app:s0`，无真机 Android root / L0 root，与终端 Alpine proot -0 不同。
+  **已知降级**：不含 bash —— 其 glibc 2.39 FORTIFY `__strcpy_chk` 在 A64 解释器下固定 `buffer overflow` 崩溃（exit 134），`/bin/sh` 由 dash 承担；
+  apt/dpkg 查询与包管理 ELF 实测 exit 0 跑通。真机 build-1798490138726 复测确认 TCP 透传已通、doctor 13/13、stat/df/du/meminfo SIMD 崩溃修好；build-1798512074682 确认 http 源能下载 256kB InRelease、但仍卡 GPG 验签与 fork 子进程。本轮：全部 /usr/bin ELF 还原 0755 执行位、生成 111 个 `/var/lib/dpkg/info/<pkg>.list`、排除触发语法错的非必需 apt.conf.d、补 `/etc/mtab`、合并 CA bundle（apt https 验签）、默认 envp 加 `PAGER=cat`（修 dpkg -l `pager: not found` 回归、doctor 回 14/14）、过滤 ukernel `guest_policy=` 诊断回显防污染 stdout、内置 python3 3.12/pip/venv、解释器步数上限提到 2e9。同时修复主线 `.ukl` 字节码 VM 退出阶段 139 段错误（`uk_kernel k` 改 static，`atexit` 不再解引用悬空栈帧），x86-64 解释器 / 虚拟 GPU / `--cap-info` / `--hw-chan` 等新能力已完整接入 `ukernel` 命令面与 help。  `apt-get update/install` 完整链路仍受 A64 解释器 fork 子进程并发 mm 竞态限制，不碰真机系统状态；门禁见 `scripts/gate-userspace.py`。
+- **`secpatch`：安卓 8–17 公开安全修复对照（与 ukernel 五能力面一一对应）**。
+  随包 `assets/secpatch/`：`index.tsv`（348 行 × 17 列，清洗对齐的结构化索引）、`patches/<CVE>.patch`（275 份按 CVE 去重的原始公开 diff，跨方向同 CVE 字节一致）、`checksums.sha256`（275 条 SHA-256，与索引最后一列逐条交叉核对一致）。
+  覆盖 Android Security Bulletin 2017-09~2026-12 五方向（AArch64 / SELinux策略 / seccomp / boot链 / root提权，275 CVE 已取回 / 73 未修复 / 2 部分取回），只取回公开提交原始 diff 并校验，不含 PoC / 利用代码；严格只读，不修改真机系统状态。
+  子命令：`secpatch stats` 总览 / `secpatch dirs` 五方向 × ukernel 能力面对照 / `secpatch list [--dir X] [--sev X] [--month YYYY-MM] [--status X] [--limit N] [--offset N]` 过滤 / `secpatch show <CVE>` 全字段元数据（方向/公告月/严重级别/组件/仓库/sha/改动文件数/补丁sha256）/ `secpatch get <CVE>` 输出原始补丁 diff 全文供 AI 分析 / `secpatch verify [CVE]` SHA-256 完整性校验 / `secpatch search <关键词>` 检索 / `secpatch months` 公告月分布 / `secpatch guide` 应用前核对流程（dry-run / git apply / git am）与五方向编译落点。
+  全能力经 SeltranShell 命令表暴露，AI 通过 `content://com.seltran.shell.gateway` 的 `run` 可直接执行；先用 `ukernel profiles/ksp/seccomp/cap` 判某代 Android 画像与策略，再用 `secpatch` 查对应 CVE 与补丁，SPL 基线先 `getprop ro.build.version.security_patch`。
 - **`rga`：按功能反查入口（不要求记得命令叫什么）**。
   一百多条命令、十几万行索引，靠 `help` 翻全表或凭记忆猜都不成立 —— 猜错就是一轮白跑的工具调用。
   `rga 短信` 一次给出命令表、系统提示词口径、权限面归因里的相关行，按相关度排序；
@@ -408,7 +466,11 @@ TerminalScreen (Compose)
 - 声明 `com.seltran.permission.SHELL`（查状态）与 `com.seltran.permission.SHELL_EXEC`（执行命令），保护级别 `signature|development`。
   - `signature`：同签名（`CN=Seltran`）应用安装即授予。
   - `development`：让 `adb shell pm grant` 可用（纯 `signature` 级 grant 会报 `not a changeable permission type`）。
-- 对外入口 `content://com.seltran.shell.gateway`（`ContentProvider.call`）：`ping` / `status` / `exec`。不持权者在 AMS 的 IPC 入口就被拒，provider 内再按方法二次校验。
+- 对外入口 `content://com.seltran.shell.gateway`（`ContentProvider.call`，协议 v2）：
+  - `ping` / `status`（需 `SHELL`）：握手与通道/权限快照。
+  - `exec`（需 `SHELL_EXEC`）：借 root / ADB / Shizuku 特权通道跑真机 shell 命令，且这三条通道都可直接投递 `ubuntu` 命令（入口路由到 App 内 ukernel 真执行，回显身份 `ukernel`，guest uid0 ≠ 真机 root）。
+  - `run`（需 `SHELL_EXEC`）：接通 SeltranShell 进程内**全部能力命令**（ukernel / ubuntu / secpatch / bash / uid0 / api / sysprop / settings / dumpsys / content / web / hub / app / screen / plugin 等 122 条，身份 = 本 App），外部应用由此可调用全部能力面。
+  - 不持权者在 AMS 的 IPC 入口就被拒，provider 内再按方法二次校验；接入方式见 `priv api`。
 - **没有**给 `MainActivity` 与 `ShowerBinderReceiver` 挂 manifest 权限 —— 挂了就断链（前者要 `startActivity`，后者发送方是不持签名权限的 `app_process` 进程）。
 
 ### 3.9 脚本匣 SeltranBox
@@ -631,6 +693,91 @@ Gradle 三个模块：
 | ABI 只出 `arm64-v8a` | 终端与 PTY 的原生二进制只交叉编译了这一套；多 ABI 会让包体翻倍而跑不起来 |
 | 不引 Room / Navigation / DI 框架 | 数据量与页面深度都不需要；少一层抽象，构建更快，排查更直接 |
 
+### 4.8 Seltran视频流看屏工具（连续视频轨，不靠截图/抽帧）
+
+AI 看屏**默认首选**这一层，只有当模型/端点无法消费视频流、权限不够、或工具未被唤醒时才降级到截图（`screenshot` / `virtual_screen_capture` / `vision`）。核心是把屏幕当**连续 H.264 视频轨**实时送出去，全程只搬运编码后的 NALU，不解码成位图、不截图、不抽帧。
+
+```
+                         AI 工具 seltran_video_stream
+                                    │
+                ┌───────────────────┴───────────────────┐
+                │                                       │
+      main（主屏）                            virtual（独立后台虚拟屏）
+  MediaProjection 系统授权                  Shower：app_process(shell uid)
+  + MediaCodec.createInputSurface()         createVirtualDisplay(FLAG_OWN_CONTENT_ONLY)
+  + createVirtualDisplay(AUTO_MIRROR)       + MediaCodec 硬编 H.264
+  → 30fps 级连续 H.264                      → Binder 回传连续 H.264 包（旁路帧监听）
+                │                                       │
+       StreamRelay + ScreenStreamServer(:8890)   StreamRelay + ScreenStreamServer(:8891)
+                └───────────────────┬───────────────────┘
+                      GET /h264（chunked Annex-B 裸流）
+                      GET /stream.sdp（90kHz H.264 RTP）
+                      GET /status（JSON 状态）
+                      action=rtp → 主动推 90kHz RTP 到 go2rtc / mediamtx
+                                    │
+                   go2rtc / mediamtx / live-vlm-webui / 任意 VLM 视频消费端
+```
+
+- **两条通道物理隔离**：`main` 与 `virtual` 各有独立 Display、独立 `StreamRelay`、独立本地端口（8890 / 8891），AI 取哪个地址就只看哪块屏，绝不串屏。
+- **后台虚拟屏绝不镜像主屏**：Shower 在 shell uid 进程内用 `FLAG_OWN_CONTENT_ONLY` 建屏，AI 应用跑在这块屏上；它的 H.264 连续帧经 `IShowerVideoSink` 回传，通过旁路帧监听（`ShowerController.addFrameListener`，与悬浮窗解码 handler 并存不覆盖）喂进 `virtual` 通道。
+- **协议地基**：`AnnexB`（AVCC↔Annex-B / NALU 拆分 / SPS-PPS-IDR 提取 / SPS 宽高解析）、`RtpPacketizer`（RFC 6184 单 NAL / STAP-A / FU-A，90kHz 时钟）、`StreamRelay`（多客户端广播 + 最新关键帧缓存，新端点接入立刻拿到 SPS/PPS/IDR）。
+- **断流隔离**：客户端断开只摘掉该 `Subscriber`，不重建编码器与虚拟屏 —— 断流只重启投流通道。
+- **单屏事实源（消除双工具抢屏）**：`seltran_video_stream` 与 `virtual_screen` 共用同一块后台虚拟屏（`ShowerController.getDisplayId`）。`start(source=virtual)` 与 `ShowerScreen.create` 都会先复用已存在的同尺寸屏，只在桌面模式开着或尺寸变化时才销毁重建，绝不会把已拉进屏的应用连同旧屏一起销毁（避免流录空屏、两个看屏工具互相顶替）。
+- **App 内 AI 直接看画面**：`action=frame` 一条工具即把该通道的实时画面以图片附上并返回连续流健康状态（frames / hasCsd / 帧龄 / URL），零终端、零下载；`/h264` 与 `/stream.sdp` 连续裸流地址是给 go2rtc / mediamtx / live-vlm-webui 等**外部视频消费端**用的。系统提示词明确禁止为看屏去终端 `wget` 拉流、安装 ffmpeg 解码或拼时间序列联系表。
+- **视频流 VLM 模型配置**：设置 › 功能模型配置新增「视频流 VLM」项（`SeltranFunctionType.VIDEO_STREAM_VLM`），单独指定消费连续视频轨的 VLM 端点（baseUrl / apiKey / 模型名，如 live-vlm-webui 后端），必须独立配置、不回落主对话模型。`seltran_video_stream(action=feed)` 是该配置的真实消费方：读取该端点并给出把 8891 `/h264` 或 `/stream.sdp` 对接过去的命令，`status/guide` 回显 `vlmConfig`（含是否已配置、端点、模型名）。这条通道是「连续视频轨直喂 AI」的正式落点，与 App 内 `action=frame` 看静态画面分工明确。
+- **一等公民**：`seltran_video_stream` 归在 `media` 基础能力组，始终下发；系统提示词明确默认先走它，并写清降级三条件。
+
+### 4.9 对话框思维导图 / 流程图（本地离线渲染，一等公民）
+
+对话里表达结构化关系一律走 ` ```mermaid ` 围栏，客户端**完全离线**渲染，不依赖 CDN、飞行模式照常出图：
+
+```
+  AI 输出 ```mermaid                     用户点输入框「导图」按钮
+        │                                        │
+        │                               DiagramEditorSheet（模板 + 源码编辑 + 实时预览）
+        │                                        │ 填入输入框 / 发到对话
+        └──────────────────┬─────────────────────┘
+                           ▼
+                  Markdown.CodeBlock → MermaidCard
+                           │  detectDiagramKind（思维导图/流程图/时序图/…）
+                           ▼
+                  MermaidCanvas（WebViewAssetLoader）
+                  https://appassets.androidplatform.net/assets/mermaid_view.html
+                  + assets/mermaid.min.js（Mermaid 10.9.1, MIT）
+                           │  evaluateJavascript("window.renderSeltran(<JSON quoted>)")
+                           │  document.title 回报 H<px> / ERR<msg>，零转义链、不用 addJavascriptInterface
+                           ▼
+                  SVG 自适应高度 · 源码/图表切换 · 全屏 · 导出 SVG 到 Downloads
+```
+
+- **写图**：`DiagramEditorSheet` 提供思维导图（`mindmap`）、流程图（`flowchart TD`）、时序图（`sequenceDiagram`）三套模板，边写边去抖实时预览，可「填入输入框」补充说明或「发到对话」让 AI 接着改。
+- **渲染**：`MermaidCard` 统一承接 AI 输出与用户写图，按首行图型自动识别中文标签；中文裸标签自动补引号重试一次，避免 `Parse error`。
+- **离线底座**：与 `SeltranDocumentViewer` 共用 `WebViewAssetLoader`，`assets/mermaid.min.js` 经 `https://appassets.androidplatform.net/assets/` 同源加载——许可页「本地渲染不走网络」至此名副其实（旧版走 `cdn.jsdelivr.net` 已删除）。
+- **一等公民**：系统提示词明确「思维导图/流程图等任何图一律用 ` ```mermaid `、结构化关系优先出图」，并写清 `mindmap` / `flowchart` / `sequenceDiagram` 语法与中文标签加引号规则。
+
+### 4.10 模型能力自助 Broker（拉自己的全部模型 + 自定义端点/参数）
+
+AI 需要某个模型能力却没有对应固定工具、或固定工具的参数/端点不支持时，不再退回「去设置里配」或去终端瞎试，而是用两个一等公民工具自助完成：
+
+```
+  my_models(action=list)                    model_call(target=..., path=..., body={...})
+  盘点本机全部已配置模型                      用已配模型或完全自定义端点/参数直接发请求
+        │                                            │
+        ├─ 主模型 / 已保存档案                        ├─ target 解析 base_url/api_key/model
+        ├─ 功能模型配置 14 项（含 extraParams）        ├─ 或完全自定义 base_url/path/api_key/model/method/headers/body
+        ├─ STT / TTS / 声音克隆                       ├─ body 任意 JSON，可写固定工具没暴露的参数
+        └─ 用户自建服务商                            ├─ 返回文本 / 图片（附图给模型）/ 音频（存工作区）
+        │  API Key 一律脱敏、带 target 标识           └─ save_as=<功能枚举> 持久化绑定供固定工具复用
+        └──────────────────────┬─────────────────────┘
+                               ▼
+                  ModelBrokerTools（com.seltran.net）
+```
+
+- **全覆盖**：`my_models` 一次盘点主模型、已保存档案、14 项功能模型绑定（视觉/生图/生视频/翻译/视频流 VLM…）、语音识别 STT、语音合成 TTS、声音克隆、自建服务商；每条给出**真实生效**的端点与 `target` 标识，API Key 只回 `keySet` + 脱敏片段，绝不进对话上下文。
+- **自定义参数**：功能绑定 `SeltranFunctionModelBinding.extraParams`（JSON 对象）在设置页「自定义…」与 `model_call(save_as=...)` 两处可写；`MediaApi.postJson` 统一合并进请求体（extra 覆盖同名键、可加任意新键），固定工具 `image_gen`/`video_gen`/`vision`/`translate` 自动生效，无需改代码。
+- **自定义端点**：`model_call` 支持任意 OpenAI 兼容路径（`/chat/completions`、`/images/generations`、`/videos`、`/audio/speech`、`/audio/transcriptions`…）或自定义路径/完整 URL，路径缺省时按 target 功能推断；`save_as` 白名单只接受 `SeltranFunctionType`，不写任意配置键。
+- **一等公民**：系统提示词明确「固定工具参数/端点不够时先 `my_models` 盘点、再 `model_call` 调用，严禁终端 wget/curl 或装第三方 CLI」；工具归 `media` 基础组始终下发，设置页「工具目录」单列「模型能力」分组。
+
 ---
 
 ## 五、目录结构
@@ -672,7 +819,7 @@ app/src/main/jniLibs/arm64-v8a/  libanbash.so / libukernel.so（原创）；libp
 app/src/main/res/raw/            glass_surface.agsl、liquid_wallpaper.agsl（全 App 统一液态玻璃着色器）
 rust/                            Rust 原生库/工具（无 GC）：crates/pty（libpty.so）、crates/seltran-pty（libseltran_pty.so，JNI + 纯 C ABI）、
                                  crates/seltran-js（libseltran_js.so，无 GC arena JS 引擎）、crates/vmfb、crates/seltranbox-runtime（PC 宿主）
-app/src/main/assets/             Alpine rootfs、linux_env、ukernel（14 .ukp 策略 + 49 示例）、seltranshell/api.idx、
+app/src/main/assets/             Alpine rootfs、linux_env、ukernel（24 个策略文件 + 58 示例）、seltranshell/api.idx、
                                  docs（离线文档 5.8M）、pets（桌宠素材 23M）、connectors（连接器清单）、mermaid.min.js、seltran-server.dex
 app/src/main/res/                自适应图标（前景/背景/monochrome）、字体 Noto Sans SC、xml 配置
 
@@ -779,4 +926,4 @@ Seltran 申请的权限很宽，但**每一条都对应一个具体功能，且�
 
 ---
 
-<sub>最近更新：2026-12-27 · v1.0.3 · 发布说明见 [docs/releases/](docs/releases/)</sub>
+<sub>最近更新：2026-12-27 · v1.0.4 · 发布说明见 [docs/releases/](docs/releases/)</sub>

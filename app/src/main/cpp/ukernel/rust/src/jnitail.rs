@@ -17,13 +17,13 @@
 use std::ffi::{c_char, c_int};
 use std::panic::catch_unwind;
 
-use crate::jnijson::{field_cstr, field_num, field_str, puts, UkRsJbuf};
+use crate::jnijson::{check, field_cstr, field_num, field_num_signed, field_str, puts, UkRsJbuf};
 
 /// 复刻 C `jni_run_tail` 的字段序列。
 ///
 /// - `output`/`trace` 用**显式长度** (可含内嵌 NUL, 由 JSON 转义处理);
 /// - `err` 是 NUL 结尾 C 字符串 (用 strlen 语义, 可为 NULL);
-/// - `exitcode` 按 C 的 `(unsigned)(int)` 先截成 32 位再当 u64 输出。
+/// - `exitcode` 按有符号十进制输出 (-1 就是 -1, 与 C 裁判一致)。
 ///
 /// # Safety
 /// `o` 指向单个 `UkRsJbuf`; `output` 指向至少 `output_len` 字节,
@@ -42,14 +42,18 @@ pub unsafe extern "C" fn uk_rs_jni_run_tail(
     err: *const c_char,
 ) -> c_int {
     catch_unwind(|| {
-        if o.is_null() { return -99; }
+        if !check(o) { return -99; }
+        if (output.is_null() && output_len > 0)
+            || (has_trace != 0 && trace.is_null() && trace_len > 0) {
+            return -99;
+        }
         let b = unsafe { &mut *o };
         field_str(b, c"output".as_ptr(), output, output_len, 1);
         if has_trace != 0 {
             field_str(b, c"trace".as_ptr(), trace, trace_len, 1);
         }
         field_num(b, c"steps".as_ptr(), steps, 1);
-        field_num(b, c"exit".as_ptr(), (exitcode as u32) as u64, 1);
+        field_num_signed(b, c"exit".as_ptr(), exitcode as i64, 1);
         field_cstr(b, c"err".as_ptr(), err, 0);
         puts(b, b"}");
         0
@@ -72,7 +76,7 @@ mod tests {
                                std::ptr::null(), 0, 0, 10, -1,
                                err.as_ptr() as *const c_char);
             let got = CStr::from_ptr(b.p).to_bytes();
-            assert_eq!(got, b"\"output\":\"hi\\n\",\"steps\":10,\"exit\":4294967295,\"err\":\"bad\"}");
+            assert_eq!(got, b"\"output\":\"hi\\n\",\"steps\":10,\"exit\":-1,\"err\":\"bad\"}");
             crate::jnijson::free_buf(&mut b);
         }
     }

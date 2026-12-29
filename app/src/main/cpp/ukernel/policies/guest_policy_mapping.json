@@ -1,0 +1,9399 @@
+{
+ "schema": "ukernel-guest-selinux-policy/1",
+ "allow_only": true,
+ "neverallow": "build-time validation only; never runtime",
+ "stats": {
+  "types": 432,
+  "attrs": 4,
+  "xperms": 4,
+  "nametrans": 5,
+  "booleans": [
+   "guest_debug",
+   "guest_net"
+  ],
+  "classes": 15,
+  "perms": 49,
+  "allow_records": 2671,
+  "neverallow_build_only": 766,
+  "contexts": 432,
+  "filecons": 586
+ },
+ "types": [
+  "guest_accounts_data",
+  "guest_actual_data",
+  "guest_alertmanager_data",
+  "guest_amavis_data",
+  "guest_apache_data",
+  "guest_apiserver_data",
+  "guest_app",
+  "guest_apt_sandbox",
+  "guest_audiobookshelf_data",
+  "guest_auditd_data",
+  "guest_avahi_data",
+  "guest_backlight_data",
+  "guest_bird_data",
+  "guest_bitwarden_data",
+  "guest_blessboot_data",
+  "guest_bluetooth_data",
+  "guest_bookstack_data",
+  "guest_boot",
+  "guest_caddy_data",
+  "guest_calibreweb_data",
+  "guest_cassandra_data",
+  "guest_ceph_data",
+  "guest_cert",
+  "guest_changedetection_data",
+  "guest_clickhouse_data",
+  "guest_connman_data",
+  "guest_consul_data",
+  "guest_containerd_data",
+  "guest_controller_data",
+  "guest_coredns_data",
+  "guest_coredump_data",
+  "guest_crio_data",
+  "guest_cron_data",
+  "guest_cron_spool",
+  "guest_crypt_data",
+  "guest_cryptpad_data",
+  "guest_cups_data",
+  "guest_dbus_socket",
+  "guest_default",
+  "guest_dendrite_data",
+  "guest_dev",
+  "guest_dhcpcd_data",
+  "guest_dhcpd_data",
+  "guest_discourse_data",
+  "guest_dnsmasq_data",
+  "guest_docker_data",
+  "guest_dovecot_data",
+  "guest_ejabberd_data",
+  "guest_elasticsearch_data",
+  "guest_envoy_data",
+  "guest_esphome_data",
+  "guest_etc",
+  "guest_etcd_data",
+  "guest_exec",
+  "guest_exim_data",
+  "guest_file",
+  "guest_filebeat_data",
+  "guest_firefly_data",
+  "guest_firstboot_data",
+  "guest_flatpak_data",
+  "guest_fluentbit_data",
+  "guest_forgejo_data",
+  "guest_freshrss_data",
+  "guest_frigate_data",
+  "guest_frr_data",
+  "guest_fsck_data",
+  "guest_fwupd_data",
+  "guest_gatus_data",
+  "guest_gitea_data",
+  "guest_gitlab_data",
+  "guest_gpsd_data",
+  "guest_gpu_device",
+  "guest_grafana_data",
+  "guest_guix_data",
+  "guest_haproxy_data",
+  "guest_healthchecks_data",
+  "guest_hedgedoc_data",
+  "guest_home",
+  "guest_homeassistant_data",
+  "guest_homed_data",
+  "guest_hostapd_data",
+  "guest_immich_data",
+  "guest_import_data",
+  "guest_incus_data",
+  "guest_influxdb_data",
+  "guest_init",
+  "guest_input_device",
+  "guest_ittools_data",
+  "guest_iwd_data",
+  "guest_jellyfin_data",
+  "guest_joplin_data",
+  "guest_journal",
+  "guest_journalgw_data",
+  "guest_journalremote_data",
+  "guest_kafka_data",
+  "guest_kavita_data",
+  "guest_kea_data",
+  "guest_keepalived_data",
+  "guest_knot_data",
+  "guest_komga_data",
+  "guest_kubelet_data",
+  "guest_lemmy_data",
+  "guest_lib",
+  "guest_lighttpd_data",
+  "guest_linkding_data",
+  "guest_lldpd_data",
+  "guest_log",
+  "guest_log_socket",
+  "guest_login_data",
+  "guest_logind_data",
+  "guest_loki_data",
+  "guest_lxc_data",
+  "guest_machined_data",
+  "guest_maintainer",
+  "guest_mariadb_data",
+  "guest_mastodon_data",
+  "guest_mealie_data",
+  "guest_memcached_data",
+  "guest_mihon_data",
+  "guest_mimir_data",
+  "guest_miniflux_data",
+  "guest_minio_data",
+  "guest_modem_data",
+  "guest_modload_data",
+  "guest_mongodb_data",
+  "guest_mysql_data",
+  "guest_named_data",
+  "guest_nats_data",
+  "guest_navidrome_data",
+  "guest_netbird_data",
+  "guest_netd",
+  "guest_netgen_data",
+  "guest_networkd_data",
+  "guest_nextcloud_data",
+  "guest_nginx_data",
+  "guest_nix_data",
+  "guest_nm_data",
+  "guest_nomad_data",
+  "guest_nspawn_data",
+  "guest_ntpd_data",
+  "guest_oneshot_data",
+  "guest_opendkim_data",
+  "guest_openvpn_data",
+  "guest_ostree_data",
+  "guest_outline_data",
+  "guest_owncloud_data",
+  "guest_paperless_data",
+  "guest_pdns_data",
+  "guest_persist",
+  "guest_photoprism_data",
+  "guest_pkg",
+  "guest_pkg_cache",
+  "guest_pkg_db",
+  "guest_pleroma_data",
+  "guest_plex_data",
+  "guest_podman_data",
+  "guest_polkit_data",
+  "guest_portable_data",
+  "guest_postfix_data",
+  "guest_postgres_data",
+  "guest_proc",
+  "guest_prometheus_data",
+  "guest_prosody_data",
+  "guest_pstore_data",
+  "guest_ptp4l_data",
+  "guest_quotacheck_data",
+  "guest_rabbitmq_data",
+  "guest_radicale_data",
+  "guest_radvd_data",
+  "guest_randseed_data",
+  "guest_redis_data",
+  "guest_repart_data",
+  "guest_resilio_data",
+  "guest_resolved_data",
+  "guest_rfkill_data",
+  "guest_rootfs",
+  "guest_rsshub_data",
+  "guest_scheduler_data",
+  "guest_searxng_data",
+  "guest_service",
+  "guest_shaarli_data",
+  "guest_shadow",
+  "guest_shell",
+  "guest_snapd_data",
+  "guest_socket_file",
+  "guest_spamassassin_data",
+  "guest_squid_data",
+  "guest_ssh_key",
+  "guest_sshd_data",
+  "guest_sshd_session",
+  "guest_sshgen_data",
+  "guest_stirlingpdf_data",
+  "guest_storagetm_data",
+  "guest_strongswan_data",
+  "guest_sudo",
+  "guest_svc_accounts",
+  "guest_svc_actual",
+  "guest_svc_alertmanager",
+  "guest_svc_amavis",
+  "guest_svc_apache",
+  "guest_svc_apiserver",
+  "guest_svc_audiobookshelf",
+  "guest_svc_auditd",
+  "guest_svc_avahi",
+  "guest_svc_backlight",
+  "guest_svc_bird",
+  "guest_svc_bitwarden",
+  "guest_svc_blessboot",
+  "guest_svc_bluetooth",
+  "guest_svc_bookstack",
+  "guest_svc_caddy",
+  "guest_svc_calibreweb",
+  "guest_svc_cassandra",
+  "guest_svc_ceph",
+  "guest_svc_changedetection",
+  "guest_svc_clickhouse",
+  "guest_svc_connman",
+  "guest_svc_consul",
+  "guest_svc_containerd",
+  "guest_svc_controller",
+  "guest_svc_coredns",
+  "guest_svc_coredump",
+  "guest_svc_crio",
+  "guest_svc_cron",
+  "guest_svc_crypt",
+  "guest_svc_cryptpad",
+  "guest_svc_cups",
+  "guest_svc_dbus",
+  "guest_svc_dendrite",
+  "guest_svc_dhcpcd",
+  "guest_svc_dhcpd",
+  "guest_svc_discourse",
+  "guest_svc_dnsmasq",
+  "guest_svc_docker",
+  "guest_svc_dovecot",
+  "guest_svc_ejabberd",
+  "guest_svc_elasticsearch",
+  "guest_svc_envoy",
+  "guest_svc_esphome",
+  "guest_svc_etcd",
+  "guest_svc_exim",
+  "guest_svc_filebeat",
+  "guest_svc_firefly",
+  "guest_svc_firstboot",
+  "guest_svc_flatpak",
+  "guest_svc_fluentbit",
+  "guest_svc_forgejo",
+  "guest_svc_freshrss",
+  "guest_svc_frigate",
+  "guest_svc_frr",
+  "guest_svc_fsck",
+  "guest_svc_fwupd",
+  "guest_svc_gatus",
+  "guest_svc_gitea",
+  "guest_svc_gitlab",
+  "guest_svc_gpsd",
+  "guest_svc_grafana",
+  "guest_svc_guix",
+  "guest_svc_haproxy",
+  "guest_svc_healthchecks",
+  "guest_svc_hedgedoc",
+  "guest_svc_homeassistant",
+  "guest_svc_homed",
+  "guest_svc_hostapd",
+  "guest_svc_hostnamed",
+  "guest_svc_immich",
+  "guest_svc_importd",
+  "guest_svc_incus",
+  "guest_svc_influxdb",
+  "guest_svc_ittools",
+  "guest_svc_iwd",
+  "guest_svc_jellyfin",
+  "guest_svc_joplin",
+  "guest_svc_journalgw",
+  "guest_svc_journalremote",
+  "guest_svc_kafka",
+  "guest_svc_kavita",
+  "guest_svc_kea",
+  "guest_svc_keepalived",
+  "guest_svc_knot",
+  "guest_svc_komga",
+  "guest_svc_kubelet",
+  "guest_svc_lemmy",
+  "guest_svc_lighttpd",
+  "guest_svc_linkding",
+  "guest_svc_lldpd",
+  "guest_svc_login",
+  "guest_svc_logind",
+  "guest_svc_loki",
+  "guest_svc_lxc",
+  "guest_svc_machined",
+  "guest_svc_mariadb",
+  "guest_svc_mastodon",
+  "guest_svc_mealie",
+  "guest_svc_memcached",
+  "guest_svc_mihon",
+  "guest_svc_mimir",
+  "guest_svc_miniflux",
+  "guest_svc_minio",
+  "guest_svc_modem",
+  "guest_svc_modload",
+  "guest_svc_mongodb",
+  "guest_svc_mysql",
+  "guest_svc_named",
+  "guest_svc_nats",
+  "guest_svc_navidrome",
+  "guest_svc_netbird",
+  "guest_svc_netgen",
+  "guest_svc_network",
+  "guest_svc_networkd",
+  "guest_svc_nextcloud",
+  "guest_svc_nginx",
+  "guest_svc_nix",
+  "guest_svc_nm",
+  "guest_svc_nmdisp",
+  "guest_svc_nomad",
+  "guest_svc_nspawn",
+  "guest_svc_ntpd",
+  "guest_svc_oneshot",
+  "guest_svc_oomd",
+  "guest_svc_opendkim",
+  "guest_svc_openvpn",
+  "guest_svc_ostree",
+  "guest_svc_outline",
+  "guest_svc_owncloud",
+  "guest_svc_paperless",
+  "guest_svc_pdns",
+  "guest_svc_photoprism",
+  "guest_svc_pleroma",
+  "guest_svc_plex",
+  "guest_svc_podman",
+  "guest_svc_polkit",
+  "guest_svc_portabled",
+  "guest_svc_postfix",
+  "guest_svc_postgres",
+  "guest_svc_prometheus",
+  "guest_svc_prosody",
+  "guest_svc_pstore",
+  "guest_svc_ptp4l",
+  "guest_svc_quotacheck",
+  "guest_svc_rabbitmq",
+  "guest_svc_radicale",
+  "guest_svc_radvd",
+  "guest_svc_randseed",
+  "guest_svc_redis",
+  "guest_svc_repart",
+  "guest_svc_resilio",
+  "guest_svc_resolved",
+  "guest_svc_rfkill",
+  "guest_svc_rsshub",
+  "guest_svc_scheduler",
+  "guest_svc_searxng",
+  "guest_svc_shaarli",
+  "guest_svc_snapd",
+  "guest_svc_spamassassin",
+  "guest_svc_squid",
+  "guest_svc_sshd",
+  "guest_svc_sshgen",
+  "guest_svc_stirlingpdf",
+  "guest_svc_storagetm",
+  "guest_svc_strongswan",
+  "guest_svc_synapse",
+  "guest_svc_syncthing",
+  "guest_svc_sysctl",
+  "guest_svc_sysext",
+  "guest_svc_syslog",
+  "guest_svc_syslogng",
+  "guest_svc_sysusers",
+  "guest_svc_tailscale",
+  "guest_svc_telegraf",
+  "guest_svc_tempo",
+  "guest_svc_thanos",
+  "guest_svc_timedated",
+  "guest_svc_timesync",
+  "guest_svc_tmpfiles",
+  "guest_svc_traefik",
+  "guest_svc_trilium",
+  "guest_svc_udev",
+  "guest_svc_udisks",
+  "guest_svc_unbound",
+  "guest_svc_uptimekuma",
+  "guest_svc_userdbd",
+  "guest_svc_varnish",
+  "guest_svc_vault",
+  "guest_svc_vaultwarden",
+  "guest_svc_vector",
+  "guest_svc_vmspawn",
+  "guest_svc_wallabag",
+  "guest_svc_whoogle",
+  "guest_svc_wireguard",
+  "guest_svc_wordpress",
+  "guest_svc_wpa",
+  "guest_svc_zerotier",
+  "guest_svc_zoneminder",
+  "guest_svc_zookeeper",
+  "guest_synapse_data",
+  "guest_syncthing_data",
+  "guest_sys",
+  "guest_sysctl_data",
+  "guest_sysext_data",
+  "guest_syslogng_data",
+  "guest_sysusers_data",
+  "guest_tailscale_data",
+  "guest_telegraf_data",
+  "guest_tempo_data",
+  "guest_thanos_data",
+  "guest_timesync_data",
+  "guest_tmp",
+  "guest_tmpfiles_data",
+  "guest_toolchain",
+  "guest_traefik_data",
+  "guest_trilium_data",
+  "guest_tty",
+  "guest_udev_data",
+  "guest_udisks_data",
+  "guest_unbound_data",
+  "guest_uptimekuma_data",
+  "guest_userdb_data",
+  "guest_var",
+  "guest_varnish_data",
+  "guest_vault_data",
+  "guest_vaultwarden_data",
+  "guest_vector_data",
+  "guest_vmspawn_data",
+  "guest_wallabag_data",
+  "guest_whoogle_data",
+  "guest_wireguard_data",
+  "guest_wordpress_data",
+  "guest_wpa_data",
+  "guest_zerotier_data",
+  "guest_zoneminder_data",
+  "guest_zookeeper_data"
+ ],
+ "attributes": [
+  "guest_device_type",
+  "guest_domain",
+  "guest_file_type",
+  "guest_pkg_type"
+ ],
+ "distros": {
+  "alpine": {
+   "pkg": "apk",
+   "init": "openrc",
+   "markers_covered": [
+    "/etc/apk/",
+    "/lib/apk/",
+    "/var/cache/apk/",
+    "/etc/init.d/",
+    "/etc/runlevels/"
+   ],
+   "markers_missing": []
+  },
+  "debian13": {
+   "pkg": "dpkg+apt",
+   "init": "systemd-style",
+   "markers_covered": [
+    "/var/lib/dpkg/",
+    "/var/lib/apt/",
+    "/var/cache/apt/",
+    "/etc/apt/",
+    "/lib/systemd/system/"
+   ],
+   "markers_missing": []
+  },
+  "ubuntu2404": {
+   "pkg": "dpkg+apt",
+   "init": "systemd-style",
+   "markers_covered": [
+    "/var/lib/dpkg/",
+    "/var/lib/apt/",
+    "/var/cache/apt/",
+    "/etc/apt/",
+    "/usr/lib/systemd/system/"
+   ],
+   "markers_missing": []
+  }
+ },
+ "android_profiles": [
+  {
+   "api": 26,
+   "sepolicy": "26.0",
+   "policyvers": 30,
+   "ukp": "policies/android26.ukp",
+   "guest_policy": "policies/guest_distro.cil (same guest surface on every profile; guest policy separate from host sepolicy)"
+  },
+  {
+   "api": 27,
+   "sepolicy": "27.0",
+   "policyvers": 30,
+   "ukp": "policies/android27.ukp",
+   "guest_policy": "policies/guest_distro.cil (same guest surface on every profile; guest policy separate from host sepolicy)"
+  },
+  {
+   "api": 28,
+   "sepolicy": "28.0",
+   "policyvers": 30,
+   "ukp": "policies/android28.ukp",
+   "guest_policy": "policies/guest_distro.cil (same guest surface on every profile; guest policy separate from host sepolicy)"
+  },
+  {
+   "api": 29,
+   "sepolicy": "29.0",
+   "policyvers": 31,
+   "ukp": "policies/android29.ukp",
+   "guest_policy": "policies/guest_distro.cil (same guest surface on every profile; guest policy separate from host sepolicy)"
+  },
+  {
+   "api": 30,
+   "sepolicy": "30.0",
+   "policyvers": 31,
+   "ukp": "policies/android30.ukp",
+   "guest_policy": "policies/guest_distro.cil (same guest surface on every profile; guest policy separate from host sepolicy)"
+  },
+  {
+   "api": 31,
+   "sepolicy": "31.0",
+   "policyvers": 32,
+   "ukp": "policies/android31.ukp",
+   "guest_policy": "policies/guest_distro.cil (same guest surface on every profile; guest policy separate from host sepolicy)"
+  },
+  {
+   "api": 32,
+   "sepolicy": "32.0",
+   "policyvers": 32,
+   "ukp": "policies/android32.ukp",
+   "guest_policy": "policies/guest_distro.cil (same guest surface on every profile; guest policy separate from host sepolicy)"
+  },
+  {
+   "api": 33,
+   "sepolicy": "33.0",
+   "policyvers": 32,
+   "ukp": "policies/android33.ukp",
+   "guest_policy": "policies/guest_distro.cil (same guest surface on every profile; guest policy separate from host sepolicy)"
+  },
+  {
+   "api": 34,
+   "sepolicy": "34.0",
+   "policyvers": 33,
+   "ukp": "policies/android34.ukp",
+   "guest_policy": "policies/guest_distro.cil (same guest surface on every profile; guest policy separate from host sepolicy)"
+  },
+  {
+   "api": 35,
+   "sepolicy": "202404",
+   "policyvers": 33,
+   "ukp": "policies/android35.ukp",
+   "guest_policy": "policies/guest_distro.cil (same guest surface on every profile; guest policy separate from host sepolicy)"
+  },
+  {
+   "api": 36,
+   "sepolicy": "202504",
+   "policyvers": 33,
+   "ukp": "policies/android36.ukp",
+   "guest_policy": "policies/guest_distro.cil (same guest surface on every profile; guest policy separate from host sepolicy)"
+  },
+  {
+   "api": 37,
+   "sepolicy": "202604",
+   "policyvers": 33,
+   "ukp": "policies/android37.ukp",
+   "guest_policy": "policies/guest_distro.cil (same guest surface on every profile; guest policy separate from host sepolicy)"
+  }
+ ],
+ "exec_targets": [
+  {
+   "kind": "prefix",
+   "match": "/var/lib/dpkg/info/",
+   "context": "u:r:guest_maintainer:s0"
+  },
+  {
+   "kind": "prefix",
+   "match": "/usr/libexec/dpkg/",
+   "context": "u:r:guest_maintainer:s0"
+  },
+  {
+   "kind": "prefix",
+   "match": "/var/lib/apk/",
+   "context": "u:r:guest_maintainer:s0"
+  },
+  {
+   "kind": "prefix",
+   "match": "/usr/lib/apt/methods/",
+   "context": "u:r:guest_apt_sandbox:s0"
+  },
+  {
+   "kind": "prefix",
+   "match": "/usr/lib/apt/solvers/",
+   "context": "u:r:guest_apt_sandbox:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "_apt",
+   "context": "u:r:guest_apt_sandbox:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "sudo",
+   "context": "u:r:guest_sudo:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "su",
+   "context": "u:r:guest_sudo:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "doas",
+   "context": "u:r:guest_sudo:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "dpkg",
+   "context": "u:r:guest_pkg:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "apt",
+   "context": "u:r:guest_pkg:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "apt-get",
+   "context": "u:r:guest_pkg:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "apt-cache",
+   "context": "u:r:guest_pkg:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "apk",
+   "context": "u:r:guest_pkg:s0"
+  },
+  {
+   "kind": "basename_prefix",
+   "match": "dpkg-",
+   "context": "u:r:guest_pkg:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "gcc",
+   "context": "u:r:guest_toolchain:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "clang",
+   "context": "u:r:guest_toolchain:s0"
+  },
+  {
+   "kind": "basename_prefix",
+   "match": "gcc-",
+   "context": "u:r:guest_toolchain:s0"
+  },
+  {
+   "kind": "basename_prefix",
+   "match": "clang-",
+   "context": "u:r:guest_toolchain:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "python3",
+   "context": "u:r:guest_toolchain:s0"
+  },
+  {
+   "kind": "basename_prefix",
+   "match": "python3.",
+   "context": "u:r:guest_toolchain:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "sshd",
+   "context": "u:r:guest_svc_sshd:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "cron",
+   "context": "u:r:guest_svc_cron:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "crond",
+   "context": "u:r:guest_svc_cron:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-networkd",
+   "context": "u:r:guest_svc_networkd:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "NetworkManager",
+   "context": "u:r:guest_svc_nm:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "wpa_supplicant",
+   "context": "u:r:guest_svc_wpa:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "dhcpcd",
+   "context": "u:r:guest_svc_dhcpcd:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "chronyd",
+   "context": "u:r:guest_netd:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "rsyslogd",
+   "context": "u:r:guest_svc_syslog:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "syslogd",
+   "context": "u:r:guest_svc_syslog:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-journald",
+   "context": "u:r:guest_svc_syslog:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "dbus-daemon",
+   "context": "u:r:guest_svc_dbus:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "dbus-broker",
+   "context": "u:r:guest_svc_dbus:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-udevd",
+   "context": "u:r:guest_svc_udev:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "udevd",
+   "context": "u:r:guest_svc_udev:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "agetty",
+   "context": "u:r:guest_svc_login:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "getty",
+   "context": "u:r:guest_svc_login:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "login",
+   "context": "u:r:guest_svc_login:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "sshd-session",
+   "context": "u:r:guest_sshd_session:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-timesyncd",
+   "context": "u:r:guest_svc_timesync:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-resolved",
+   "context": "u:r:guest_svc_resolved:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "ModemManager",
+   "context": "u:r:guest_svc_modem:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "polkitd",
+   "context": "u:r:guest_svc_polkit:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-logind",
+   "context": "u:r:guest_svc_logind:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-hostnamed",
+   "context": "u:r:guest_svc_hostnamed:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-timedated",
+   "context": "u:r:guest_svc_timedated:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "accounts-daemon",
+   "context": "u:r:guest_svc_accounts:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-machined",
+   "context": "u:r:guest_svc_machined:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-importd",
+   "context": "u:r:guest_svc_importd:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "udisksd",
+   "context": "u:r:guest_svc_udisks:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-homed",
+   "context": "u:r:guest_svc_homed:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-userdbd",
+   "context": "u:r:guest_svc_userdbd:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-oomd",
+   "context": "u:r:guest_svc_oomd:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "fwupd",
+   "context": "u:r:guest_svc_fwupd:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-portabled",
+   "context": "u:r:guest_svc_portabled:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-sysext",
+   "context": "u:r:guest_svc_sysext:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-confext",
+   "context": "u:r:guest_svc_sysext:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "bluetoothd",
+   "context": "u:r:guest_svc_bluetooth:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "nm-dispatcher",
+   "context": "u:r:guest_svc_nmdisp:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-repart",
+   "context": "u:r:guest_svc_repart:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-cryptsetup",
+   "context": "u:r:guest_svc_crypt:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-cryptenroll",
+   "context": "u:r:guest_svc_crypt:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-storagetm",
+   "context": "u:r:guest_svc_storagetm:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-pstore",
+   "context": "u:r:guest_svc_pstore:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-bless-boot",
+   "context": "u:r:guest_svc_blessboot:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "iwd",
+   "context": "u:r:guest_svc_iwd:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-journal-remote",
+   "context": "u:r:guest_svc_journalremote:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-journal-upload",
+   "context": "u:r:guest_svc_journalremote:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-network-generator",
+   "context": "u:r:guest_svc_netgen:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "connmand",
+   "context": "u:r:guest_svc_connman:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-rfkill",
+   "context": "u:r:guest_svc_rfkill:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-backlight",
+   "context": "u:r:guest_svc_backlight:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-journal-gatewayd",
+   "context": "u:r:guest_svc_journalgw:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-nspawn",
+   "context": "u:r:guest_svc_nspawn:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-vmspawn",
+   "context": "u:r:guest_svc_vmspawn:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-ssh-generator",
+   "context": "u:r:guest_svc_sshgen:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "avahi-daemon",
+   "context": "u:r:guest_svc_avahi:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-sysusers",
+   "context": "u:r:guest_svc_sysusers:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-sysctl",
+   "context": "u:r:guest_svc_sysctl:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-tmpfiles",
+   "context": "u:r:guest_svc_tmpfiles:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-coredump",
+   "context": "u:r:guest_svc_coredump:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-modules-load",
+   "context": "u:r:guest_svc_modload:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-random-seed",
+   "context": "u:r:guest_svc_randseed:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-firstboot",
+   "context": "u:r:guest_svc_firstboot:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-fsck",
+   "context": "u:r:guest_svc_fsck:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "systemd-quotacheck",
+   "context": "u:r:guest_svc_quotacheck:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "cupsd",
+   "context": "u:r:guest_svc_cups:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "snapd",
+   "context": "u:r:guest_svc_snapd:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "sh",
+   "context": "u:r:guest_shell:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "bash",
+   "context": "u:r:guest_shell:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "ash",
+   "context": "u:r:guest_shell:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "dash",
+   "context": "u:r:guest_shell:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "flatpak",
+   "context": "u:r:guest_svc_flatpak:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "ostree",
+   "context": "u:r:guest_svc_ostree:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "docker",
+   "context": "u:r:guest_svc_docker:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "dockerd",
+   "context": "u:r:guest_svc_docker:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "podman",
+   "context": "u:r:guest_svc_podman:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "containerd",
+   "context": "u:r:guest_svc_containerd:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "crio",
+   "context": "u:r:guest_svc_crio:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "lxc",
+   "context": "u:r:guest_svc_lxc:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "incus",
+   "context": "u:r:guest_svc_incus:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "incusd",
+   "context": "u:r:guest_svc_incus:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "nix-daemon",
+   "context": "u:r:guest_svc_nix:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "guix-daemon",
+   "context": "u:r:guest_svc_guix:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "kubelet",
+   "context": "u:r:guest_svc_kubelet:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "etcd",
+   "context": "u:r:guest_svc_etcd:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "vault",
+   "context": "u:r:guest_svc_vault:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "consul",
+   "context": "u:r:guest_svc_consul:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "nomad",
+   "context": "u:r:guest_svc_nomad:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "zookeeper",
+   "context": "u:r:guest_svc_zookeeper:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "kube-apiserver",
+   "context": "u:r:guest_svc_apiserver:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "kube-scheduler",
+   "context": "u:r:guest_svc_scheduler:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "kube-controller-manager",
+   "context": "u:r:guest_svc_controller:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "kafka",
+   "context": "u:r:guest_svc_kafka:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "redis-server",
+   "context": "u:r:guest_svc_redis:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "postgres",
+   "context": "u:r:guest_svc_postgres:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "mysqld",
+   "context": "u:r:guest_svc_mysql:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "mariadbd",
+   "context": "u:r:guest_svc_mariadb:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "mongod",
+   "context": "u:r:guest_svc_mongodb:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "elasticsearch",
+   "context": "u:r:guest_svc_elasticsearch:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "rabbitmq-server",
+   "context": "u:r:guest_svc_rabbitmq:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "nats-server",
+   "context": "u:r:guest_svc_nats:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "memcached",
+   "context": "u:r:guest_svc_memcached:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "cassandra",
+   "context": "u:r:guest_svc_cassandra:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "clickhouse-server",
+   "context": "u:r:guest_svc_clickhouse:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "minio",
+   "context": "u:r:guest_svc_minio:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "ceph-mon",
+   "context": "u:r:guest_svc_ceph:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "influxd",
+   "context": "u:r:guest_svc_influxdb:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "prometheus",
+   "context": "u:r:guest_svc_prometheus:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "grafana-server",
+   "context": "u:r:guest_svc_grafana:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "loki",
+   "context": "u:r:guest_svc_loki:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "traefik",
+   "context": "u:r:guest_svc_traefik:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "envoy",
+   "context": "u:r:guest_svc_envoy:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "alertmanager",
+   "context": "u:r:guest_svc_alertmanager:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "tempo",
+   "context": "u:r:guest_svc_tempo:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "thanos",
+   "context": "u:r:guest_svc_thanos:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "mimir",
+   "context": "u:r:guest_svc_mimir:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "haproxy",
+   "context": "u:r:guest_svc_haproxy:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "caddy",
+   "context": "u:r:guest_svc_caddy:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "vector",
+   "context": "u:r:guest_svc_vector:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "nginx",
+   "context": "u:r:guest_svc_nginx:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "apache2",
+   "context": "u:r:guest_svc_apache:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "lighttpd",
+   "context": "u:r:guest_svc_lighttpd:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "fluent-bit",
+   "context": "u:r:guest_svc_fluentbit:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "filebeat",
+   "context": "u:r:guest_svc_filebeat:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "telegraf",
+   "context": "u:r:guest_svc_telegraf:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "squid",
+   "context": "u:r:guest_svc_squid:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "varnishd",
+   "context": "u:r:guest_svc_varnish:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "named",
+   "context": "u:r:guest_svc_named:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "syslog-ng",
+   "context": "u:r:guest_svc_syslogng:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "auditd",
+   "context": "u:r:guest_svc_auditd:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "unbound",
+   "context": "u:r:guest_svc_unbound:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "knotd",
+   "context": "u:r:guest_svc_knot:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "pdns_server",
+   "context": "u:r:guest_svc_pdns:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "dnsmasq",
+   "context": "u:r:guest_svc_dnsmasq:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "coredns",
+   "context": "u:r:guest_svc_coredns:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "ntpd",
+   "context": "u:r:guest_svc_ntpd:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "ptp4l",
+   "context": "u:r:guest_svc_ptp4l:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "dhcpd",
+   "context": "u:r:guest_svc_dhcpd:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "kea-dhcp4",
+   "context": "u:r:guest_svc_kea:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "gpsd",
+   "context": "u:r:guest_svc_gpsd:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "lldpd",
+   "context": "u:r:guest_svc_lldpd:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "hostapd",
+   "context": "u:r:guest_svc_hostapd:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "radvd",
+   "context": "u:r:guest_svc_radvd:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "bird",
+   "context": "u:r:guest_svc_bird:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "bgpd",
+   "context": "u:r:guest_svc_frr:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "charon",
+   "context": "u:r:guest_svc_strongswan:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "openvpn",
+   "context": "u:r:guest_svc_openvpn:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "wg-quick",
+   "context": "u:r:guest_svc_wireguard:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "tailscaled",
+   "context": "u:r:guest_svc_tailscale:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "zerotier-one",
+   "context": "u:r:guest_svc_zerotier:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "netbird",
+   "context": "u:r:guest_svc_netbird:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "keepalived",
+   "context": "u:r:guest_svc_keepalived:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "exim4",
+   "context": "u:r:guest_svc_exim:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "postfix",
+   "context": "u:r:guest_svc_postfix:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "dovecot",
+   "context": "u:r:guest_svc_dovecot:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "amavisd-new",
+   "context": "u:r:guest_svc_amavis:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "spamd",
+   "context": "u:r:guest_svc_spamassassin:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "opendkim",
+   "context": "u:r:guest_svc_opendkim:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "radicale",
+   "context": "u:r:guest_svc_radicale:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "ejabberd",
+   "context": "u:r:guest_svc_ejabberd:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "prosody",
+   "context": "u:r:guest_svc_prosody:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "synapse",
+   "context": "u:r:guest_svc_synapse:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "dendrite",
+   "context": "u:r:guest_svc_dendrite:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "nextcloud",
+   "context": "u:r:guest_svc_nextcloud:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "owncloud",
+   "context": "u:r:guest_svc_owncloud:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "gitea",
+   "context": "u:r:guest_svc_gitea:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "forgejo",
+   "context": "u:r:guest_svc_forgejo:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "gitlab",
+   "context": "u:r:guest_svc_gitlab:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "wordpress",
+   "context": "u:r:guest_svc_wordpress:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "discourse",
+   "context": "u:r:guest_svc_discourse:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "mastodon",
+   "context": "u:r:guest_svc_mastodon:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "pleroma",
+   "context": "u:r:guest_svc_pleroma:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "lemmy",
+   "context": "u:r:guest_svc_lemmy:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "jellyfin",
+   "context": "u:r:guest_svc_jellyfin:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "plex",
+   "context": "u:r:guest_svc_plex:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "immich",
+   "context": "u:r:guest_svc_immich:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "photoprism",
+   "context": "u:r:guest_svc_photoprism:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "vaultwarden",
+   "context": "u:r:guest_svc_vaultwarden:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "bitwarden",
+   "context": "u:r:guest_svc_bitwarden:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "hass",
+   "context": "u:r:guest_svc_homeassistant:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "esphome",
+   "context": "u:r:guest_svc_esphome:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "frigate",
+   "context": "u:r:guest_svc_frigate:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "zmc",
+   "context": "u:r:guest_svc_zoneminder:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "syncthing",
+   "context": "u:r:guest_svc_syncthing:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "rslsync",
+   "context": "u:r:guest_svc_resilio:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "paperless",
+   "context": "u:r:guest_svc_paperless:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "mealie",
+   "context": "u:r:guest_svc_mealie:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "actual",
+   "context": "u:r:guest_svc_actual:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "firefly",
+   "context": "u:r:guest_svc_firefly:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "bookstack",
+   "context": "u:r:guest_svc_bookstack:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "outline",
+   "context": "u:r:guest_svc_outline:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "searxng",
+   "context": "u:r:guest_svc_searxng:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "whoogle",
+   "context": "u:r:guest_svc_whoogle:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "rsshub",
+   "context": "u:r:guest_svc_rsshub:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "freshrss",
+   "context": "u:r:guest_svc_freshrss:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "joplin",
+   "context": "u:r:guest_svc_joplin:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "trilium",
+   "context": "u:r:guest_svc_trilium:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "shaarli",
+   "context": "u:r:guest_svc_shaarli:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "linkding",
+   "context": "u:r:guest_svc_linkding:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "miniflux",
+   "context": "u:r:guest_svc_miniflux:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "wallabag",
+   "context": "u:r:guest_svc_wallabag:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "hedgedoc",
+   "context": "u:r:guest_svc_hedgedoc:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "cryptpad",
+   "context": "u:r:guest_svc_cryptpad:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "calibre-web",
+   "context": "u:r:guest_svc_calibreweb:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "kavita",
+   "context": "u:r:guest_svc_kavita:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "audiobookshelf",
+   "context": "u:r:guest_svc_audiobookshelf:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "navidrome",
+   "context": "u:r:guest_svc_navidrome:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "uptime-kuma",
+   "context": "u:r:guest_svc_uptimekuma:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "gatus",
+   "context": "u:r:guest_svc_gatus:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "komga",
+   "context": "u:r:guest_svc_komga:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "mihon",
+   "context": "u:r:guest_svc_mihon:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "stirling-pdf",
+   "context": "u:r:guest_svc_stirlingpdf:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "it-tools",
+   "context": "u:r:guest_svc_ittools:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "changedetection",
+   "context": "u:r:guest_svc_changedetection:s0"
+  },
+  {
+   "kind": "basename",
+   "match": "healthchecks",
+   "context": "u:r:guest_svc_healthchecks:s0"
+  }
+ ],
+ "exec_overlaps": [
+  {
+   "earlier": {
+    "kind": "prefix",
+    "match": "/var/lib/dpkg/info/",
+    "context": "u:r:guest_maintainer:s0"
+   },
+   "preempts": [
+    {
+     "context": "u:r:guest_apt_sandbox:s0",
+     "matches": [
+      "_apt"
+     ]
+    },
+    {
+     "context": "u:r:guest_netd:s0",
+     "matches": [
+      "chronyd"
+     ]
+    },
+    {
+     "context": "u:r:guest_pkg:s0",
+     "matches": [
+      "apk",
+      "apt",
+      "apt-cache",
+      "apt-get",
+      "dpkg",
+      "dpkg-"
+     ]
+    },
+    {
+     "context": "u:r:guest_shell:s0",
+     "matches": [
+      "ash",
+      "bash",
+      "dash",
+      "sh"
+     ]
+    },
+    {
+     "context": "u:r:guest_sshd_session:s0",
+     "matches": [
+      "sshd-session"
+     ]
+    },
+    {
+     "context": "u:r:guest_sudo:s0",
+     "matches": [
+      "doas",
+      "su",
+      "sudo"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_accounts:s0",
+     "matches": [
+      "accounts-daemon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_actual:s0",
+     "matches": [
+      "actual"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_alertmanager:s0",
+     "matches": [
+      "alertmanager"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_amavis:s0",
+     "matches": [
+      "amavisd-new"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_apache:s0",
+     "matches": [
+      "apache2"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_apiserver:s0",
+     "matches": [
+      "kube-apiserver"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_audiobookshelf:s0",
+     "matches": [
+      "audiobookshelf"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_auditd:s0",
+     "matches": [
+      "auditd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_avahi:s0",
+     "matches": [
+      "avahi-daemon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_backlight:s0",
+     "matches": [
+      "systemd-backlight"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_bird:s0",
+     "matches": [
+      "bird"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_bitwarden:s0",
+     "matches": [
+      "bitwarden"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_blessboot:s0",
+     "matches": [
+      "systemd-bless-boot"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_bluetooth:s0",
+     "matches": [
+      "bluetoothd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_bookstack:s0",
+     "matches": [
+      "bookstack"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_caddy:s0",
+     "matches": [
+      "caddy"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_calibreweb:s0",
+     "matches": [
+      "calibre-web"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_cassandra:s0",
+     "matches": [
+      "cassandra"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_ceph:s0",
+     "matches": [
+      "ceph-mon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_changedetection:s0",
+     "matches": [
+      "changedetection"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_clickhouse:s0",
+     "matches": [
+      "clickhouse-server"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_connman:s0",
+     "matches": [
+      "connmand"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_consul:s0",
+     "matches": [
+      "consul"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_containerd:s0",
+     "matches": [
+      "containerd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_controller:s0",
+     "matches": [
+      "kube-controller-manager"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_coredns:s0",
+     "matches": [
+      "coredns"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_coredump:s0",
+     "matches": [
+      "systemd-coredump"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_crio:s0",
+     "matches": [
+      "crio"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_cron:s0",
+     "matches": [
+      "cron",
+      "crond"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_crypt:s0",
+     "matches": [
+      "systemd-cryptenroll",
+      "systemd-cryptsetup"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_cryptpad:s0",
+     "matches": [
+      "cryptpad"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_cups:s0",
+     "matches": [
+      "cupsd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_dbus:s0",
+     "matches": [
+      "dbus-broker",
+      "dbus-daemon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_dendrite:s0",
+     "matches": [
+      "dendrite"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_dhcpcd:s0",
+     "matches": [
+      "dhcpcd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_dhcpd:s0",
+     "matches": [
+      "dhcpd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_discourse:s0",
+     "matches": [
+      "discourse"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_dnsmasq:s0",
+     "matches": [
+      "dnsmasq"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_docker:s0",
+     "matches": [
+      "docker",
+      "dockerd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_dovecot:s0",
+     "matches": [
+      "dovecot"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_ejabberd:s0",
+     "matches": [
+      "ejabberd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_elasticsearch:s0",
+     "matches": [
+      "elasticsearch"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_envoy:s0",
+     "matches": [
+      "envoy"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_esphome:s0",
+     "matches": [
+      "esphome"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_etcd:s0",
+     "matches": [
+      "etcd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_exim:s0",
+     "matches": [
+      "exim4"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_filebeat:s0",
+     "matches": [
+      "filebeat"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_firefly:s0",
+     "matches": [
+      "firefly"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_firstboot:s0",
+     "matches": [
+      "systemd-firstboot"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_flatpak:s0",
+     "matches": [
+      "flatpak"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_fluentbit:s0",
+     "matches": [
+      "fluent-bit"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_forgejo:s0",
+     "matches": [
+      "forgejo"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_freshrss:s0",
+     "matches": [
+      "freshrss"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_frigate:s0",
+     "matches": [
+      "frigate"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_frr:s0",
+     "matches": [
+      "bgpd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_fsck:s0",
+     "matches": [
+      "systemd-fsck"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_fwupd:s0",
+     "matches": [
+      "fwupd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_gatus:s0",
+     "matches": [
+      "gatus"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_gitea:s0",
+     "matches": [
+      "gitea"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_gitlab:s0",
+     "matches": [
+      "gitlab"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_gpsd:s0",
+     "matches": [
+      "gpsd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_grafana:s0",
+     "matches": [
+      "grafana-server"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_guix:s0",
+     "matches": [
+      "guix-daemon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_haproxy:s0",
+     "matches": [
+      "haproxy"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_healthchecks:s0",
+     "matches": [
+      "healthchecks"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_hedgedoc:s0",
+     "matches": [
+      "hedgedoc"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_homeassistant:s0",
+     "matches": [
+      "hass"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_homed:s0",
+     "matches": [
+      "systemd-homed"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_hostapd:s0",
+     "matches": [
+      "hostapd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_hostnamed:s0",
+     "matches": [
+      "systemd-hostnamed"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_immich:s0",
+     "matches": [
+      "immich"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_importd:s0",
+     "matches": [
+      "systemd-importd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_incus:s0",
+     "matches": [
+      "incus",
+      "incusd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_influxdb:s0",
+     "matches": [
+      "influxd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_ittools:s0",
+     "matches": [
+      "it-tools"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_iwd:s0",
+     "matches": [
+      "iwd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_jellyfin:s0",
+     "matches": [
+      "jellyfin"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_joplin:s0",
+     "matches": [
+      "joplin"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_journalgw:s0",
+     "matches": [
+      "systemd-journal-gatewayd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_journalremote:s0",
+     "matches": [
+      "systemd-journal-remote",
+      "systemd-journal-upload"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_kafka:s0",
+     "matches": [
+      "kafka"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_kavita:s0",
+     "matches": [
+      "kavita"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_kea:s0",
+     "matches": [
+      "kea-dhcp4"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_keepalived:s0",
+     "matches": [
+      "keepalived"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_knot:s0",
+     "matches": [
+      "knotd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_komga:s0",
+     "matches": [
+      "komga"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_kubelet:s0",
+     "matches": [
+      "kubelet"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_lemmy:s0",
+     "matches": [
+      "lemmy"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_lighttpd:s0",
+     "matches": [
+      "lighttpd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_linkding:s0",
+     "matches": [
+      "linkding"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_lldpd:s0",
+     "matches": [
+      "lldpd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_login:s0",
+     "matches": [
+      "agetty",
+      "getty",
+      "login"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_logind:s0",
+     "matches": [
+      "systemd-logind"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_loki:s0",
+     "matches": [
+      "loki"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_lxc:s0",
+     "matches": [
+      "lxc"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_machined:s0",
+     "matches": [
+      "systemd-machined"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mariadb:s0",
+     "matches": [
+      "mariadbd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mastodon:s0",
+     "matches": [
+      "mastodon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mealie:s0",
+     "matches": [
+      "mealie"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_memcached:s0",
+     "matches": [
+      "memcached"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mihon:s0",
+     "matches": [
+      "mihon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mimir:s0",
+     "matches": [
+      "mimir"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_miniflux:s0",
+     "matches": [
+      "miniflux"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_minio:s0",
+     "matches": [
+      "minio"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_modem:s0",
+     "matches": [
+      "ModemManager"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_modload:s0",
+     "matches": [
+      "systemd-modules-load"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mongodb:s0",
+     "matches": [
+      "mongod"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mysql:s0",
+     "matches": [
+      "mysqld"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_named:s0",
+     "matches": [
+      "named"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nats:s0",
+     "matches": [
+      "nats-server"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_navidrome:s0",
+     "matches": [
+      "navidrome"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_netbird:s0",
+     "matches": [
+      "netbird"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_netgen:s0",
+     "matches": [
+      "systemd-network-generator"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_networkd:s0",
+     "matches": [
+      "systemd-networkd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nextcloud:s0",
+     "matches": [
+      "nextcloud"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nginx:s0",
+     "matches": [
+      "nginx"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nix:s0",
+     "matches": [
+      "nix-daemon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nm:s0",
+     "matches": [
+      "NetworkManager"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nmdisp:s0",
+     "matches": [
+      "nm-dispatcher"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nomad:s0",
+     "matches": [
+      "nomad"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nspawn:s0",
+     "matches": [
+      "systemd-nspawn"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_ntpd:s0",
+     "matches": [
+      "ntpd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_oomd:s0",
+     "matches": [
+      "systemd-oomd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_opendkim:s0",
+     "matches": [
+      "opendkim"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_openvpn:s0",
+     "matches": [
+      "openvpn"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_ostree:s0",
+     "matches": [
+      "ostree"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_outline:s0",
+     "matches": [
+      "outline"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_owncloud:s0",
+     "matches": [
+      "owncloud"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_paperless:s0",
+     "matches": [
+      "paperless"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_pdns:s0",
+     "matches": [
+      "pdns_server"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_photoprism:s0",
+     "matches": [
+      "photoprism"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_pleroma:s0",
+     "matches": [
+      "pleroma"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_plex:s0",
+     "matches": [
+      "plex"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_podman:s0",
+     "matches": [
+      "podman"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_polkit:s0",
+     "matches": [
+      "polkitd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_portabled:s0",
+     "matches": [
+      "systemd-portabled"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_postfix:s0",
+     "matches": [
+      "postfix"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_postgres:s0",
+     "matches": [
+      "postgres"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_prometheus:s0",
+     "matches": [
+      "prometheus"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_prosody:s0",
+     "matches": [
+      "prosody"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_pstore:s0",
+     "matches": [
+      "systemd-pstore"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_ptp4l:s0",
+     "matches": [
+      "ptp4l"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_quotacheck:s0",
+     "matches": [
+      "systemd-quotacheck"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_rabbitmq:s0",
+     "matches": [
+      "rabbitmq-server"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_radicale:s0",
+     "matches": [
+      "radicale"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_radvd:s0",
+     "matches": [
+      "radvd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_randseed:s0",
+     "matches": [
+      "systemd-random-seed"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_redis:s0",
+     "matches": [
+      "redis-server"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_repart:s0",
+     "matches": [
+      "systemd-repart"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_resilio:s0",
+     "matches": [
+      "rslsync"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_resolved:s0",
+     "matches": [
+      "systemd-resolved"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_rfkill:s0",
+     "matches": [
+      "systemd-rfkill"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_rsshub:s0",
+     "matches": [
+      "rsshub"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_scheduler:s0",
+     "matches": [
+      "kube-scheduler"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_searxng:s0",
+     "matches": [
+      "searxng"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_shaarli:s0",
+     "matches": [
+      "shaarli"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_snapd:s0",
+     "matches": [
+      "snapd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_spamassassin:s0",
+     "matches": [
+      "spamd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_squid:s0",
+     "matches": [
+      "squid"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_sshd:s0",
+     "matches": [
+      "sshd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_sshgen:s0",
+     "matches": [
+      "systemd-ssh-generator"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_stirlingpdf:s0",
+     "matches": [
+      "stirling-pdf"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_storagetm:s0",
+     "matches": [
+      "systemd-storagetm"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_strongswan:s0",
+     "matches": [
+      "charon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_synapse:s0",
+     "matches": [
+      "synapse"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_syncthing:s0",
+     "matches": [
+      "syncthing"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_sysctl:s0",
+     "matches": [
+      "systemd-sysctl"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_sysext:s0",
+     "matches": [
+      "systemd-confext",
+      "systemd-sysext"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_syslog:s0",
+     "matches": [
+      "rsyslogd",
+      "syslogd",
+      "systemd-journald"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_syslogng:s0",
+     "matches": [
+      "syslog-ng"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_sysusers:s0",
+     "matches": [
+      "systemd-sysusers"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_tailscale:s0",
+     "matches": [
+      "tailscaled"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_telegraf:s0",
+     "matches": [
+      "telegraf"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_tempo:s0",
+     "matches": [
+      "tempo"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_thanos:s0",
+     "matches": [
+      "thanos"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_timedated:s0",
+     "matches": [
+      "systemd-timedated"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_timesync:s0",
+     "matches": [
+      "systemd-timesyncd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_tmpfiles:s0",
+     "matches": [
+      "systemd-tmpfiles"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_traefik:s0",
+     "matches": [
+      "traefik"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_trilium:s0",
+     "matches": [
+      "trilium"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_udev:s0",
+     "matches": [
+      "systemd-udevd",
+      "udevd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_udisks:s0",
+     "matches": [
+      "udisksd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_unbound:s0",
+     "matches": [
+      "unbound"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_uptimekuma:s0",
+     "matches": [
+      "uptime-kuma"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_userdbd:s0",
+     "matches": [
+      "systemd-userdbd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_varnish:s0",
+     "matches": [
+      "varnishd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_vault:s0",
+     "matches": [
+      "vault"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_vaultwarden:s0",
+     "matches": [
+      "vaultwarden"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_vector:s0",
+     "matches": [
+      "vector"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_vmspawn:s0",
+     "matches": [
+      "systemd-vmspawn"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_wallabag:s0",
+     "matches": [
+      "wallabag"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_whoogle:s0",
+     "matches": [
+      "whoogle"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_wireguard:s0",
+     "matches": [
+      "wg-quick"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_wordpress:s0",
+     "matches": [
+      "wordpress"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_wpa:s0",
+     "matches": [
+      "wpa_supplicant"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_zerotier:s0",
+     "matches": [
+      "zerotier-one"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_zoneminder:s0",
+     "matches": [
+      "zmc"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_zookeeper:s0",
+     "matches": [
+      "zookeeper"
+     ]
+    },
+    {
+     "context": "u:r:guest_toolchain:s0",
+     "matches": [
+      "clang",
+      "clang-",
+      "gcc",
+      "gcc-",
+      "python3",
+      "python3."
+     ]
+    }
+   ],
+   "witness_example": "/var/lib/dpkg/info/_apt"
+  },
+  {
+   "earlier": {
+    "kind": "prefix",
+    "match": "/usr/libexec/dpkg/",
+    "context": "u:r:guest_maintainer:s0"
+   },
+   "preempts": [
+    {
+     "context": "u:r:guest_apt_sandbox:s0",
+     "matches": [
+      "_apt"
+     ]
+    },
+    {
+     "context": "u:r:guest_netd:s0",
+     "matches": [
+      "chronyd"
+     ]
+    },
+    {
+     "context": "u:r:guest_pkg:s0",
+     "matches": [
+      "apk",
+      "apt",
+      "apt-cache",
+      "apt-get",
+      "dpkg",
+      "dpkg-"
+     ]
+    },
+    {
+     "context": "u:r:guest_shell:s0",
+     "matches": [
+      "ash",
+      "bash",
+      "dash",
+      "sh"
+     ]
+    },
+    {
+     "context": "u:r:guest_sshd_session:s0",
+     "matches": [
+      "sshd-session"
+     ]
+    },
+    {
+     "context": "u:r:guest_sudo:s0",
+     "matches": [
+      "doas",
+      "su",
+      "sudo"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_accounts:s0",
+     "matches": [
+      "accounts-daemon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_actual:s0",
+     "matches": [
+      "actual"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_alertmanager:s0",
+     "matches": [
+      "alertmanager"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_amavis:s0",
+     "matches": [
+      "amavisd-new"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_apache:s0",
+     "matches": [
+      "apache2"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_apiserver:s0",
+     "matches": [
+      "kube-apiserver"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_audiobookshelf:s0",
+     "matches": [
+      "audiobookshelf"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_auditd:s0",
+     "matches": [
+      "auditd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_avahi:s0",
+     "matches": [
+      "avahi-daemon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_backlight:s0",
+     "matches": [
+      "systemd-backlight"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_bird:s0",
+     "matches": [
+      "bird"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_bitwarden:s0",
+     "matches": [
+      "bitwarden"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_blessboot:s0",
+     "matches": [
+      "systemd-bless-boot"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_bluetooth:s0",
+     "matches": [
+      "bluetoothd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_bookstack:s0",
+     "matches": [
+      "bookstack"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_caddy:s0",
+     "matches": [
+      "caddy"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_calibreweb:s0",
+     "matches": [
+      "calibre-web"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_cassandra:s0",
+     "matches": [
+      "cassandra"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_ceph:s0",
+     "matches": [
+      "ceph-mon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_changedetection:s0",
+     "matches": [
+      "changedetection"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_clickhouse:s0",
+     "matches": [
+      "clickhouse-server"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_connman:s0",
+     "matches": [
+      "connmand"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_consul:s0",
+     "matches": [
+      "consul"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_containerd:s0",
+     "matches": [
+      "containerd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_controller:s0",
+     "matches": [
+      "kube-controller-manager"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_coredns:s0",
+     "matches": [
+      "coredns"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_coredump:s0",
+     "matches": [
+      "systemd-coredump"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_crio:s0",
+     "matches": [
+      "crio"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_cron:s0",
+     "matches": [
+      "cron",
+      "crond"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_crypt:s0",
+     "matches": [
+      "systemd-cryptenroll",
+      "systemd-cryptsetup"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_cryptpad:s0",
+     "matches": [
+      "cryptpad"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_cups:s0",
+     "matches": [
+      "cupsd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_dbus:s0",
+     "matches": [
+      "dbus-broker",
+      "dbus-daemon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_dendrite:s0",
+     "matches": [
+      "dendrite"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_dhcpcd:s0",
+     "matches": [
+      "dhcpcd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_dhcpd:s0",
+     "matches": [
+      "dhcpd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_discourse:s0",
+     "matches": [
+      "discourse"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_dnsmasq:s0",
+     "matches": [
+      "dnsmasq"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_docker:s0",
+     "matches": [
+      "docker",
+      "dockerd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_dovecot:s0",
+     "matches": [
+      "dovecot"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_ejabberd:s0",
+     "matches": [
+      "ejabberd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_elasticsearch:s0",
+     "matches": [
+      "elasticsearch"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_envoy:s0",
+     "matches": [
+      "envoy"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_esphome:s0",
+     "matches": [
+      "esphome"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_etcd:s0",
+     "matches": [
+      "etcd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_exim:s0",
+     "matches": [
+      "exim4"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_filebeat:s0",
+     "matches": [
+      "filebeat"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_firefly:s0",
+     "matches": [
+      "firefly"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_firstboot:s0",
+     "matches": [
+      "systemd-firstboot"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_flatpak:s0",
+     "matches": [
+      "flatpak"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_fluentbit:s0",
+     "matches": [
+      "fluent-bit"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_forgejo:s0",
+     "matches": [
+      "forgejo"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_freshrss:s0",
+     "matches": [
+      "freshrss"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_frigate:s0",
+     "matches": [
+      "frigate"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_frr:s0",
+     "matches": [
+      "bgpd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_fsck:s0",
+     "matches": [
+      "systemd-fsck"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_fwupd:s0",
+     "matches": [
+      "fwupd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_gatus:s0",
+     "matches": [
+      "gatus"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_gitea:s0",
+     "matches": [
+      "gitea"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_gitlab:s0",
+     "matches": [
+      "gitlab"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_gpsd:s0",
+     "matches": [
+      "gpsd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_grafana:s0",
+     "matches": [
+      "grafana-server"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_guix:s0",
+     "matches": [
+      "guix-daemon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_haproxy:s0",
+     "matches": [
+      "haproxy"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_healthchecks:s0",
+     "matches": [
+      "healthchecks"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_hedgedoc:s0",
+     "matches": [
+      "hedgedoc"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_homeassistant:s0",
+     "matches": [
+      "hass"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_homed:s0",
+     "matches": [
+      "systemd-homed"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_hostapd:s0",
+     "matches": [
+      "hostapd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_hostnamed:s0",
+     "matches": [
+      "systemd-hostnamed"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_immich:s0",
+     "matches": [
+      "immich"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_importd:s0",
+     "matches": [
+      "systemd-importd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_incus:s0",
+     "matches": [
+      "incus",
+      "incusd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_influxdb:s0",
+     "matches": [
+      "influxd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_ittools:s0",
+     "matches": [
+      "it-tools"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_iwd:s0",
+     "matches": [
+      "iwd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_jellyfin:s0",
+     "matches": [
+      "jellyfin"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_joplin:s0",
+     "matches": [
+      "joplin"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_journalgw:s0",
+     "matches": [
+      "systemd-journal-gatewayd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_journalremote:s0",
+     "matches": [
+      "systemd-journal-remote",
+      "systemd-journal-upload"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_kafka:s0",
+     "matches": [
+      "kafka"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_kavita:s0",
+     "matches": [
+      "kavita"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_kea:s0",
+     "matches": [
+      "kea-dhcp4"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_keepalived:s0",
+     "matches": [
+      "keepalived"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_knot:s0",
+     "matches": [
+      "knotd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_komga:s0",
+     "matches": [
+      "komga"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_kubelet:s0",
+     "matches": [
+      "kubelet"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_lemmy:s0",
+     "matches": [
+      "lemmy"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_lighttpd:s0",
+     "matches": [
+      "lighttpd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_linkding:s0",
+     "matches": [
+      "linkding"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_lldpd:s0",
+     "matches": [
+      "lldpd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_login:s0",
+     "matches": [
+      "agetty",
+      "getty",
+      "login"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_logind:s0",
+     "matches": [
+      "systemd-logind"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_loki:s0",
+     "matches": [
+      "loki"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_lxc:s0",
+     "matches": [
+      "lxc"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_machined:s0",
+     "matches": [
+      "systemd-machined"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mariadb:s0",
+     "matches": [
+      "mariadbd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mastodon:s0",
+     "matches": [
+      "mastodon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mealie:s0",
+     "matches": [
+      "mealie"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_memcached:s0",
+     "matches": [
+      "memcached"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mihon:s0",
+     "matches": [
+      "mihon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mimir:s0",
+     "matches": [
+      "mimir"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_miniflux:s0",
+     "matches": [
+      "miniflux"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_minio:s0",
+     "matches": [
+      "minio"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_modem:s0",
+     "matches": [
+      "ModemManager"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_modload:s0",
+     "matches": [
+      "systemd-modules-load"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mongodb:s0",
+     "matches": [
+      "mongod"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mysql:s0",
+     "matches": [
+      "mysqld"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_named:s0",
+     "matches": [
+      "named"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nats:s0",
+     "matches": [
+      "nats-server"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_navidrome:s0",
+     "matches": [
+      "navidrome"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_netbird:s0",
+     "matches": [
+      "netbird"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_netgen:s0",
+     "matches": [
+      "systemd-network-generator"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_networkd:s0",
+     "matches": [
+      "systemd-networkd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nextcloud:s0",
+     "matches": [
+      "nextcloud"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nginx:s0",
+     "matches": [
+      "nginx"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nix:s0",
+     "matches": [
+      "nix-daemon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nm:s0",
+     "matches": [
+      "NetworkManager"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nmdisp:s0",
+     "matches": [
+      "nm-dispatcher"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nomad:s0",
+     "matches": [
+      "nomad"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nspawn:s0",
+     "matches": [
+      "systemd-nspawn"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_ntpd:s0",
+     "matches": [
+      "ntpd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_oomd:s0",
+     "matches": [
+      "systemd-oomd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_opendkim:s0",
+     "matches": [
+      "opendkim"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_openvpn:s0",
+     "matches": [
+      "openvpn"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_ostree:s0",
+     "matches": [
+      "ostree"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_outline:s0",
+     "matches": [
+      "outline"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_owncloud:s0",
+     "matches": [
+      "owncloud"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_paperless:s0",
+     "matches": [
+      "paperless"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_pdns:s0",
+     "matches": [
+      "pdns_server"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_photoprism:s0",
+     "matches": [
+      "photoprism"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_pleroma:s0",
+     "matches": [
+      "pleroma"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_plex:s0",
+     "matches": [
+      "plex"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_podman:s0",
+     "matches": [
+      "podman"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_polkit:s0",
+     "matches": [
+      "polkitd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_portabled:s0",
+     "matches": [
+      "systemd-portabled"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_postfix:s0",
+     "matches": [
+      "postfix"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_postgres:s0",
+     "matches": [
+      "postgres"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_prometheus:s0",
+     "matches": [
+      "prometheus"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_prosody:s0",
+     "matches": [
+      "prosody"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_pstore:s0",
+     "matches": [
+      "systemd-pstore"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_ptp4l:s0",
+     "matches": [
+      "ptp4l"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_quotacheck:s0",
+     "matches": [
+      "systemd-quotacheck"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_rabbitmq:s0",
+     "matches": [
+      "rabbitmq-server"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_radicale:s0",
+     "matches": [
+      "radicale"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_radvd:s0",
+     "matches": [
+      "radvd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_randseed:s0",
+     "matches": [
+      "systemd-random-seed"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_redis:s0",
+     "matches": [
+      "redis-server"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_repart:s0",
+     "matches": [
+      "systemd-repart"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_resilio:s0",
+     "matches": [
+      "rslsync"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_resolved:s0",
+     "matches": [
+      "systemd-resolved"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_rfkill:s0",
+     "matches": [
+      "systemd-rfkill"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_rsshub:s0",
+     "matches": [
+      "rsshub"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_scheduler:s0",
+     "matches": [
+      "kube-scheduler"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_searxng:s0",
+     "matches": [
+      "searxng"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_shaarli:s0",
+     "matches": [
+      "shaarli"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_snapd:s0",
+     "matches": [
+      "snapd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_spamassassin:s0",
+     "matches": [
+      "spamd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_squid:s0",
+     "matches": [
+      "squid"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_sshd:s0",
+     "matches": [
+      "sshd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_sshgen:s0",
+     "matches": [
+      "systemd-ssh-generator"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_stirlingpdf:s0",
+     "matches": [
+      "stirling-pdf"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_storagetm:s0",
+     "matches": [
+      "systemd-storagetm"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_strongswan:s0",
+     "matches": [
+      "charon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_synapse:s0",
+     "matches": [
+      "synapse"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_syncthing:s0",
+     "matches": [
+      "syncthing"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_sysctl:s0",
+     "matches": [
+      "systemd-sysctl"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_sysext:s0",
+     "matches": [
+      "systemd-confext",
+      "systemd-sysext"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_syslog:s0",
+     "matches": [
+      "rsyslogd",
+      "syslogd",
+      "systemd-journald"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_syslogng:s0",
+     "matches": [
+      "syslog-ng"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_sysusers:s0",
+     "matches": [
+      "systemd-sysusers"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_tailscale:s0",
+     "matches": [
+      "tailscaled"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_telegraf:s0",
+     "matches": [
+      "telegraf"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_tempo:s0",
+     "matches": [
+      "tempo"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_thanos:s0",
+     "matches": [
+      "thanos"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_timedated:s0",
+     "matches": [
+      "systemd-timedated"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_timesync:s0",
+     "matches": [
+      "systemd-timesyncd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_tmpfiles:s0",
+     "matches": [
+      "systemd-tmpfiles"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_traefik:s0",
+     "matches": [
+      "traefik"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_trilium:s0",
+     "matches": [
+      "trilium"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_udev:s0",
+     "matches": [
+      "systemd-udevd",
+      "udevd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_udisks:s0",
+     "matches": [
+      "udisksd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_unbound:s0",
+     "matches": [
+      "unbound"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_uptimekuma:s0",
+     "matches": [
+      "uptime-kuma"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_userdbd:s0",
+     "matches": [
+      "systemd-userdbd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_varnish:s0",
+     "matches": [
+      "varnishd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_vault:s0",
+     "matches": [
+      "vault"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_vaultwarden:s0",
+     "matches": [
+      "vaultwarden"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_vector:s0",
+     "matches": [
+      "vector"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_vmspawn:s0",
+     "matches": [
+      "systemd-vmspawn"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_wallabag:s0",
+     "matches": [
+      "wallabag"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_whoogle:s0",
+     "matches": [
+      "whoogle"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_wireguard:s0",
+     "matches": [
+      "wg-quick"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_wordpress:s0",
+     "matches": [
+      "wordpress"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_wpa:s0",
+     "matches": [
+      "wpa_supplicant"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_zerotier:s0",
+     "matches": [
+      "zerotier-one"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_zoneminder:s0",
+     "matches": [
+      "zmc"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_zookeeper:s0",
+     "matches": [
+      "zookeeper"
+     ]
+    },
+    {
+     "context": "u:r:guest_toolchain:s0",
+     "matches": [
+      "clang",
+      "clang-",
+      "gcc",
+      "gcc-",
+      "python3",
+      "python3."
+     ]
+    }
+   ],
+   "witness_example": "/usr/libexec/dpkg/_apt"
+  },
+  {
+   "earlier": {
+    "kind": "prefix",
+    "match": "/var/lib/apk/",
+    "context": "u:r:guest_maintainer:s0"
+   },
+   "preempts": [
+    {
+     "context": "u:r:guest_apt_sandbox:s0",
+     "matches": [
+      "_apt"
+     ]
+    },
+    {
+     "context": "u:r:guest_netd:s0",
+     "matches": [
+      "chronyd"
+     ]
+    },
+    {
+     "context": "u:r:guest_pkg:s0",
+     "matches": [
+      "apk",
+      "apt",
+      "apt-cache",
+      "apt-get",
+      "dpkg",
+      "dpkg-"
+     ]
+    },
+    {
+     "context": "u:r:guest_shell:s0",
+     "matches": [
+      "ash",
+      "bash",
+      "dash",
+      "sh"
+     ]
+    },
+    {
+     "context": "u:r:guest_sshd_session:s0",
+     "matches": [
+      "sshd-session"
+     ]
+    },
+    {
+     "context": "u:r:guest_sudo:s0",
+     "matches": [
+      "doas",
+      "su",
+      "sudo"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_accounts:s0",
+     "matches": [
+      "accounts-daemon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_actual:s0",
+     "matches": [
+      "actual"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_alertmanager:s0",
+     "matches": [
+      "alertmanager"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_amavis:s0",
+     "matches": [
+      "amavisd-new"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_apache:s0",
+     "matches": [
+      "apache2"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_apiserver:s0",
+     "matches": [
+      "kube-apiserver"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_audiobookshelf:s0",
+     "matches": [
+      "audiobookshelf"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_auditd:s0",
+     "matches": [
+      "auditd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_avahi:s0",
+     "matches": [
+      "avahi-daemon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_backlight:s0",
+     "matches": [
+      "systemd-backlight"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_bird:s0",
+     "matches": [
+      "bird"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_bitwarden:s0",
+     "matches": [
+      "bitwarden"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_blessboot:s0",
+     "matches": [
+      "systemd-bless-boot"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_bluetooth:s0",
+     "matches": [
+      "bluetoothd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_bookstack:s0",
+     "matches": [
+      "bookstack"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_caddy:s0",
+     "matches": [
+      "caddy"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_calibreweb:s0",
+     "matches": [
+      "calibre-web"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_cassandra:s0",
+     "matches": [
+      "cassandra"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_ceph:s0",
+     "matches": [
+      "ceph-mon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_changedetection:s0",
+     "matches": [
+      "changedetection"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_clickhouse:s0",
+     "matches": [
+      "clickhouse-server"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_connman:s0",
+     "matches": [
+      "connmand"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_consul:s0",
+     "matches": [
+      "consul"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_containerd:s0",
+     "matches": [
+      "containerd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_controller:s0",
+     "matches": [
+      "kube-controller-manager"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_coredns:s0",
+     "matches": [
+      "coredns"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_coredump:s0",
+     "matches": [
+      "systemd-coredump"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_crio:s0",
+     "matches": [
+      "crio"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_cron:s0",
+     "matches": [
+      "cron",
+      "crond"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_crypt:s0",
+     "matches": [
+      "systemd-cryptenroll",
+      "systemd-cryptsetup"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_cryptpad:s0",
+     "matches": [
+      "cryptpad"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_cups:s0",
+     "matches": [
+      "cupsd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_dbus:s0",
+     "matches": [
+      "dbus-broker",
+      "dbus-daemon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_dendrite:s0",
+     "matches": [
+      "dendrite"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_dhcpcd:s0",
+     "matches": [
+      "dhcpcd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_dhcpd:s0",
+     "matches": [
+      "dhcpd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_discourse:s0",
+     "matches": [
+      "discourse"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_dnsmasq:s0",
+     "matches": [
+      "dnsmasq"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_docker:s0",
+     "matches": [
+      "docker",
+      "dockerd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_dovecot:s0",
+     "matches": [
+      "dovecot"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_ejabberd:s0",
+     "matches": [
+      "ejabberd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_elasticsearch:s0",
+     "matches": [
+      "elasticsearch"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_envoy:s0",
+     "matches": [
+      "envoy"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_esphome:s0",
+     "matches": [
+      "esphome"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_etcd:s0",
+     "matches": [
+      "etcd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_exim:s0",
+     "matches": [
+      "exim4"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_filebeat:s0",
+     "matches": [
+      "filebeat"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_firefly:s0",
+     "matches": [
+      "firefly"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_firstboot:s0",
+     "matches": [
+      "systemd-firstboot"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_flatpak:s0",
+     "matches": [
+      "flatpak"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_fluentbit:s0",
+     "matches": [
+      "fluent-bit"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_forgejo:s0",
+     "matches": [
+      "forgejo"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_freshrss:s0",
+     "matches": [
+      "freshrss"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_frigate:s0",
+     "matches": [
+      "frigate"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_frr:s0",
+     "matches": [
+      "bgpd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_fsck:s0",
+     "matches": [
+      "systemd-fsck"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_fwupd:s0",
+     "matches": [
+      "fwupd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_gatus:s0",
+     "matches": [
+      "gatus"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_gitea:s0",
+     "matches": [
+      "gitea"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_gitlab:s0",
+     "matches": [
+      "gitlab"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_gpsd:s0",
+     "matches": [
+      "gpsd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_grafana:s0",
+     "matches": [
+      "grafana-server"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_guix:s0",
+     "matches": [
+      "guix-daemon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_haproxy:s0",
+     "matches": [
+      "haproxy"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_healthchecks:s0",
+     "matches": [
+      "healthchecks"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_hedgedoc:s0",
+     "matches": [
+      "hedgedoc"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_homeassistant:s0",
+     "matches": [
+      "hass"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_homed:s0",
+     "matches": [
+      "systemd-homed"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_hostapd:s0",
+     "matches": [
+      "hostapd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_hostnamed:s0",
+     "matches": [
+      "systemd-hostnamed"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_immich:s0",
+     "matches": [
+      "immich"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_importd:s0",
+     "matches": [
+      "systemd-importd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_incus:s0",
+     "matches": [
+      "incus",
+      "incusd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_influxdb:s0",
+     "matches": [
+      "influxd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_ittools:s0",
+     "matches": [
+      "it-tools"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_iwd:s0",
+     "matches": [
+      "iwd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_jellyfin:s0",
+     "matches": [
+      "jellyfin"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_joplin:s0",
+     "matches": [
+      "joplin"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_journalgw:s0",
+     "matches": [
+      "systemd-journal-gatewayd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_journalremote:s0",
+     "matches": [
+      "systemd-journal-remote",
+      "systemd-journal-upload"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_kafka:s0",
+     "matches": [
+      "kafka"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_kavita:s0",
+     "matches": [
+      "kavita"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_kea:s0",
+     "matches": [
+      "kea-dhcp4"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_keepalived:s0",
+     "matches": [
+      "keepalived"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_knot:s0",
+     "matches": [
+      "knotd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_komga:s0",
+     "matches": [
+      "komga"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_kubelet:s0",
+     "matches": [
+      "kubelet"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_lemmy:s0",
+     "matches": [
+      "lemmy"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_lighttpd:s0",
+     "matches": [
+      "lighttpd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_linkding:s0",
+     "matches": [
+      "linkding"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_lldpd:s0",
+     "matches": [
+      "lldpd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_login:s0",
+     "matches": [
+      "agetty",
+      "getty",
+      "login"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_logind:s0",
+     "matches": [
+      "systemd-logind"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_loki:s0",
+     "matches": [
+      "loki"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_lxc:s0",
+     "matches": [
+      "lxc"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_machined:s0",
+     "matches": [
+      "systemd-machined"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mariadb:s0",
+     "matches": [
+      "mariadbd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mastodon:s0",
+     "matches": [
+      "mastodon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mealie:s0",
+     "matches": [
+      "mealie"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_memcached:s0",
+     "matches": [
+      "memcached"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mihon:s0",
+     "matches": [
+      "mihon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mimir:s0",
+     "matches": [
+      "mimir"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_miniflux:s0",
+     "matches": [
+      "miniflux"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_minio:s0",
+     "matches": [
+      "minio"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_modem:s0",
+     "matches": [
+      "ModemManager"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_modload:s0",
+     "matches": [
+      "systemd-modules-load"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mongodb:s0",
+     "matches": [
+      "mongod"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mysql:s0",
+     "matches": [
+      "mysqld"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_named:s0",
+     "matches": [
+      "named"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nats:s0",
+     "matches": [
+      "nats-server"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_navidrome:s0",
+     "matches": [
+      "navidrome"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_netbird:s0",
+     "matches": [
+      "netbird"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_netgen:s0",
+     "matches": [
+      "systemd-network-generator"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_networkd:s0",
+     "matches": [
+      "systemd-networkd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nextcloud:s0",
+     "matches": [
+      "nextcloud"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nginx:s0",
+     "matches": [
+      "nginx"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nix:s0",
+     "matches": [
+      "nix-daemon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nm:s0",
+     "matches": [
+      "NetworkManager"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nmdisp:s0",
+     "matches": [
+      "nm-dispatcher"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nomad:s0",
+     "matches": [
+      "nomad"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nspawn:s0",
+     "matches": [
+      "systemd-nspawn"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_ntpd:s0",
+     "matches": [
+      "ntpd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_oomd:s0",
+     "matches": [
+      "systemd-oomd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_opendkim:s0",
+     "matches": [
+      "opendkim"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_openvpn:s0",
+     "matches": [
+      "openvpn"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_ostree:s0",
+     "matches": [
+      "ostree"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_outline:s0",
+     "matches": [
+      "outline"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_owncloud:s0",
+     "matches": [
+      "owncloud"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_paperless:s0",
+     "matches": [
+      "paperless"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_pdns:s0",
+     "matches": [
+      "pdns_server"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_photoprism:s0",
+     "matches": [
+      "photoprism"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_pleroma:s0",
+     "matches": [
+      "pleroma"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_plex:s0",
+     "matches": [
+      "plex"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_podman:s0",
+     "matches": [
+      "podman"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_polkit:s0",
+     "matches": [
+      "polkitd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_portabled:s0",
+     "matches": [
+      "systemd-portabled"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_postfix:s0",
+     "matches": [
+      "postfix"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_postgres:s0",
+     "matches": [
+      "postgres"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_prometheus:s0",
+     "matches": [
+      "prometheus"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_prosody:s0",
+     "matches": [
+      "prosody"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_pstore:s0",
+     "matches": [
+      "systemd-pstore"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_ptp4l:s0",
+     "matches": [
+      "ptp4l"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_quotacheck:s0",
+     "matches": [
+      "systemd-quotacheck"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_rabbitmq:s0",
+     "matches": [
+      "rabbitmq-server"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_radicale:s0",
+     "matches": [
+      "radicale"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_radvd:s0",
+     "matches": [
+      "radvd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_randseed:s0",
+     "matches": [
+      "systemd-random-seed"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_redis:s0",
+     "matches": [
+      "redis-server"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_repart:s0",
+     "matches": [
+      "systemd-repart"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_resilio:s0",
+     "matches": [
+      "rslsync"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_resolved:s0",
+     "matches": [
+      "systemd-resolved"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_rfkill:s0",
+     "matches": [
+      "systemd-rfkill"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_rsshub:s0",
+     "matches": [
+      "rsshub"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_scheduler:s0",
+     "matches": [
+      "kube-scheduler"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_searxng:s0",
+     "matches": [
+      "searxng"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_shaarli:s0",
+     "matches": [
+      "shaarli"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_snapd:s0",
+     "matches": [
+      "snapd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_spamassassin:s0",
+     "matches": [
+      "spamd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_squid:s0",
+     "matches": [
+      "squid"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_sshd:s0",
+     "matches": [
+      "sshd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_sshgen:s0",
+     "matches": [
+      "systemd-ssh-generator"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_stirlingpdf:s0",
+     "matches": [
+      "stirling-pdf"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_storagetm:s0",
+     "matches": [
+      "systemd-storagetm"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_strongswan:s0",
+     "matches": [
+      "charon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_synapse:s0",
+     "matches": [
+      "synapse"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_syncthing:s0",
+     "matches": [
+      "syncthing"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_sysctl:s0",
+     "matches": [
+      "systemd-sysctl"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_sysext:s0",
+     "matches": [
+      "systemd-confext",
+      "systemd-sysext"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_syslog:s0",
+     "matches": [
+      "rsyslogd",
+      "syslogd",
+      "systemd-journald"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_syslogng:s0",
+     "matches": [
+      "syslog-ng"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_sysusers:s0",
+     "matches": [
+      "systemd-sysusers"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_tailscale:s0",
+     "matches": [
+      "tailscaled"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_telegraf:s0",
+     "matches": [
+      "telegraf"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_tempo:s0",
+     "matches": [
+      "tempo"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_thanos:s0",
+     "matches": [
+      "thanos"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_timedated:s0",
+     "matches": [
+      "systemd-timedated"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_timesync:s0",
+     "matches": [
+      "systemd-timesyncd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_tmpfiles:s0",
+     "matches": [
+      "systemd-tmpfiles"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_traefik:s0",
+     "matches": [
+      "traefik"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_trilium:s0",
+     "matches": [
+      "trilium"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_udev:s0",
+     "matches": [
+      "systemd-udevd",
+      "udevd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_udisks:s0",
+     "matches": [
+      "udisksd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_unbound:s0",
+     "matches": [
+      "unbound"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_uptimekuma:s0",
+     "matches": [
+      "uptime-kuma"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_userdbd:s0",
+     "matches": [
+      "systemd-userdbd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_varnish:s0",
+     "matches": [
+      "varnishd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_vault:s0",
+     "matches": [
+      "vault"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_vaultwarden:s0",
+     "matches": [
+      "vaultwarden"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_vector:s0",
+     "matches": [
+      "vector"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_vmspawn:s0",
+     "matches": [
+      "systemd-vmspawn"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_wallabag:s0",
+     "matches": [
+      "wallabag"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_whoogle:s0",
+     "matches": [
+      "whoogle"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_wireguard:s0",
+     "matches": [
+      "wg-quick"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_wordpress:s0",
+     "matches": [
+      "wordpress"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_wpa:s0",
+     "matches": [
+      "wpa_supplicant"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_zerotier:s0",
+     "matches": [
+      "zerotier-one"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_zoneminder:s0",
+     "matches": [
+      "zmc"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_zookeeper:s0",
+     "matches": [
+      "zookeeper"
+     ]
+    },
+    {
+     "context": "u:r:guest_toolchain:s0",
+     "matches": [
+      "clang",
+      "clang-",
+      "gcc",
+      "gcc-",
+      "python3",
+      "python3."
+     ]
+    }
+   ],
+   "witness_example": "/var/lib/apk/_apt"
+  },
+  {
+   "earlier": {
+    "kind": "prefix",
+    "match": "/usr/lib/apt/methods/",
+    "context": "u:r:guest_apt_sandbox:s0"
+   },
+   "preempts": [
+    {
+     "context": "u:r:guest_netd:s0",
+     "matches": [
+      "chronyd"
+     ]
+    },
+    {
+     "context": "u:r:guest_pkg:s0",
+     "matches": [
+      "apk",
+      "apt",
+      "apt-cache",
+      "apt-get",
+      "dpkg",
+      "dpkg-"
+     ]
+    },
+    {
+     "context": "u:r:guest_shell:s0",
+     "matches": [
+      "ash",
+      "bash",
+      "dash",
+      "sh"
+     ]
+    },
+    {
+     "context": "u:r:guest_sshd_session:s0",
+     "matches": [
+      "sshd-session"
+     ]
+    },
+    {
+     "context": "u:r:guest_sudo:s0",
+     "matches": [
+      "doas",
+      "su",
+      "sudo"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_accounts:s0",
+     "matches": [
+      "accounts-daemon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_actual:s0",
+     "matches": [
+      "actual"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_alertmanager:s0",
+     "matches": [
+      "alertmanager"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_amavis:s0",
+     "matches": [
+      "amavisd-new"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_apache:s0",
+     "matches": [
+      "apache2"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_apiserver:s0",
+     "matches": [
+      "kube-apiserver"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_audiobookshelf:s0",
+     "matches": [
+      "audiobookshelf"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_auditd:s0",
+     "matches": [
+      "auditd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_avahi:s0",
+     "matches": [
+      "avahi-daemon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_backlight:s0",
+     "matches": [
+      "systemd-backlight"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_bird:s0",
+     "matches": [
+      "bird"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_bitwarden:s0",
+     "matches": [
+      "bitwarden"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_blessboot:s0",
+     "matches": [
+      "systemd-bless-boot"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_bluetooth:s0",
+     "matches": [
+      "bluetoothd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_bookstack:s0",
+     "matches": [
+      "bookstack"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_caddy:s0",
+     "matches": [
+      "caddy"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_calibreweb:s0",
+     "matches": [
+      "calibre-web"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_cassandra:s0",
+     "matches": [
+      "cassandra"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_ceph:s0",
+     "matches": [
+      "ceph-mon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_changedetection:s0",
+     "matches": [
+      "changedetection"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_clickhouse:s0",
+     "matches": [
+      "clickhouse-server"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_connman:s0",
+     "matches": [
+      "connmand"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_consul:s0",
+     "matches": [
+      "consul"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_containerd:s0",
+     "matches": [
+      "containerd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_controller:s0",
+     "matches": [
+      "kube-controller-manager"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_coredns:s0",
+     "matches": [
+      "coredns"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_coredump:s0",
+     "matches": [
+      "systemd-coredump"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_crio:s0",
+     "matches": [
+      "crio"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_cron:s0",
+     "matches": [
+      "cron",
+      "crond"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_crypt:s0",
+     "matches": [
+      "systemd-cryptenroll",
+      "systemd-cryptsetup"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_cryptpad:s0",
+     "matches": [
+      "cryptpad"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_cups:s0",
+     "matches": [
+      "cupsd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_dbus:s0",
+     "matches": [
+      "dbus-broker",
+      "dbus-daemon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_dendrite:s0",
+     "matches": [
+      "dendrite"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_dhcpcd:s0",
+     "matches": [
+      "dhcpcd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_dhcpd:s0",
+     "matches": [
+      "dhcpd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_discourse:s0",
+     "matches": [
+      "discourse"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_dnsmasq:s0",
+     "matches": [
+      "dnsmasq"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_docker:s0",
+     "matches": [
+      "docker",
+      "dockerd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_dovecot:s0",
+     "matches": [
+      "dovecot"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_ejabberd:s0",
+     "matches": [
+      "ejabberd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_elasticsearch:s0",
+     "matches": [
+      "elasticsearch"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_envoy:s0",
+     "matches": [
+      "envoy"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_esphome:s0",
+     "matches": [
+      "esphome"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_etcd:s0",
+     "matches": [
+      "etcd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_exim:s0",
+     "matches": [
+      "exim4"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_filebeat:s0",
+     "matches": [
+      "filebeat"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_firefly:s0",
+     "matches": [
+      "firefly"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_firstboot:s0",
+     "matches": [
+      "systemd-firstboot"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_flatpak:s0",
+     "matches": [
+      "flatpak"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_fluentbit:s0",
+     "matches": [
+      "fluent-bit"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_forgejo:s0",
+     "matches": [
+      "forgejo"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_freshrss:s0",
+     "matches": [
+      "freshrss"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_frigate:s0",
+     "matches": [
+      "frigate"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_frr:s0",
+     "matches": [
+      "bgpd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_fsck:s0",
+     "matches": [
+      "systemd-fsck"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_fwupd:s0",
+     "matches": [
+      "fwupd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_gatus:s0",
+     "matches": [
+      "gatus"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_gitea:s0",
+     "matches": [
+      "gitea"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_gitlab:s0",
+     "matches": [
+      "gitlab"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_gpsd:s0",
+     "matches": [
+      "gpsd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_grafana:s0",
+     "matches": [
+      "grafana-server"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_guix:s0",
+     "matches": [
+      "guix-daemon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_haproxy:s0",
+     "matches": [
+      "haproxy"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_healthchecks:s0",
+     "matches": [
+      "healthchecks"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_hedgedoc:s0",
+     "matches": [
+      "hedgedoc"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_homeassistant:s0",
+     "matches": [
+      "hass"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_homed:s0",
+     "matches": [
+      "systemd-homed"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_hostapd:s0",
+     "matches": [
+      "hostapd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_hostnamed:s0",
+     "matches": [
+      "systemd-hostnamed"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_immich:s0",
+     "matches": [
+      "immich"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_importd:s0",
+     "matches": [
+      "systemd-importd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_incus:s0",
+     "matches": [
+      "incus",
+      "incusd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_influxdb:s0",
+     "matches": [
+      "influxd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_ittools:s0",
+     "matches": [
+      "it-tools"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_iwd:s0",
+     "matches": [
+      "iwd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_jellyfin:s0",
+     "matches": [
+      "jellyfin"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_joplin:s0",
+     "matches": [
+      "joplin"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_journalgw:s0",
+     "matches": [
+      "systemd-journal-gatewayd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_journalremote:s0",
+     "matches": [
+      "systemd-journal-remote",
+      "systemd-journal-upload"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_kafka:s0",
+     "matches": [
+      "kafka"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_kavita:s0",
+     "matches": [
+      "kavita"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_kea:s0",
+     "matches": [
+      "kea-dhcp4"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_keepalived:s0",
+     "matches": [
+      "keepalived"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_knot:s0",
+     "matches": [
+      "knotd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_komga:s0",
+     "matches": [
+      "komga"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_kubelet:s0",
+     "matches": [
+      "kubelet"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_lemmy:s0",
+     "matches": [
+      "lemmy"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_lighttpd:s0",
+     "matches": [
+      "lighttpd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_linkding:s0",
+     "matches": [
+      "linkding"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_lldpd:s0",
+     "matches": [
+      "lldpd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_login:s0",
+     "matches": [
+      "agetty",
+      "getty",
+      "login"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_logind:s0",
+     "matches": [
+      "systemd-logind"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_loki:s0",
+     "matches": [
+      "loki"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_lxc:s0",
+     "matches": [
+      "lxc"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_machined:s0",
+     "matches": [
+      "systemd-machined"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mariadb:s0",
+     "matches": [
+      "mariadbd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mastodon:s0",
+     "matches": [
+      "mastodon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mealie:s0",
+     "matches": [
+      "mealie"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_memcached:s0",
+     "matches": [
+      "memcached"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mihon:s0",
+     "matches": [
+      "mihon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mimir:s0",
+     "matches": [
+      "mimir"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_miniflux:s0",
+     "matches": [
+      "miniflux"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_minio:s0",
+     "matches": [
+      "minio"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_modem:s0",
+     "matches": [
+      "ModemManager"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_modload:s0",
+     "matches": [
+      "systemd-modules-load"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mongodb:s0",
+     "matches": [
+      "mongod"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mysql:s0",
+     "matches": [
+      "mysqld"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_named:s0",
+     "matches": [
+      "named"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nats:s0",
+     "matches": [
+      "nats-server"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_navidrome:s0",
+     "matches": [
+      "navidrome"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_netbird:s0",
+     "matches": [
+      "netbird"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_netgen:s0",
+     "matches": [
+      "systemd-network-generator"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_networkd:s0",
+     "matches": [
+      "systemd-networkd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nextcloud:s0",
+     "matches": [
+      "nextcloud"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nginx:s0",
+     "matches": [
+      "nginx"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nix:s0",
+     "matches": [
+      "nix-daemon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nm:s0",
+     "matches": [
+      "NetworkManager"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nmdisp:s0",
+     "matches": [
+      "nm-dispatcher"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nomad:s0",
+     "matches": [
+      "nomad"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nspawn:s0",
+     "matches": [
+      "systemd-nspawn"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_ntpd:s0",
+     "matches": [
+      "ntpd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_oomd:s0",
+     "matches": [
+      "systemd-oomd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_opendkim:s0",
+     "matches": [
+      "opendkim"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_openvpn:s0",
+     "matches": [
+      "openvpn"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_ostree:s0",
+     "matches": [
+      "ostree"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_outline:s0",
+     "matches": [
+      "outline"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_owncloud:s0",
+     "matches": [
+      "owncloud"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_paperless:s0",
+     "matches": [
+      "paperless"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_pdns:s0",
+     "matches": [
+      "pdns_server"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_photoprism:s0",
+     "matches": [
+      "photoprism"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_pleroma:s0",
+     "matches": [
+      "pleroma"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_plex:s0",
+     "matches": [
+      "plex"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_podman:s0",
+     "matches": [
+      "podman"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_polkit:s0",
+     "matches": [
+      "polkitd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_portabled:s0",
+     "matches": [
+      "systemd-portabled"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_postfix:s0",
+     "matches": [
+      "postfix"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_postgres:s0",
+     "matches": [
+      "postgres"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_prometheus:s0",
+     "matches": [
+      "prometheus"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_prosody:s0",
+     "matches": [
+      "prosody"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_pstore:s0",
+     "matches": [
+      "systemd-pstore"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_ptp4l:s0",
+     "matches": [
+      "ptp4l"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_quotacheck:s0",
+     "matches": [
+      "systemd-quotacheck"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_rabbitmq:s0",
+     "matches": [
+      "rabbitmq-server"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_radicale:s0",
+     "matches": [
+      "radicale"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_radvd:s0",
+     "matches": [
+      "radvd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_randseed:s0",
+     "matches": [
+      "systemd-random-seed"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_redis:s0",
+     "matches": [
+      "redis-server"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_repart:s0",
+     "matches": [
+      "systemd-repart"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_resilio:s0",
+     "matches": [
+      "rslsync"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_resolved:s0",
+     "matches": [
+      "systemd-resolved"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_rfkill:s0",
+     "matches": [
+      "systemd-rfkill"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_rsshub:s0",
+     "matches": [
+      "rsshub"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_scheduler:s0",
+     "matches": [
+      "kube-scheduler"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_searxng:s0",
+     "matches": [
+      "searxng"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_shaarli:s0",
+     "matches": [
+      "shaarli"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_snapd:s0",
+     "matches": [
+      "snapd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_spamassassin:s0",
+     "matches": [
+      "spamd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_squid:s0",
+     "matches": [
+      "squid"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_sshd:s0",
+     "matches": [
+      "sshd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_sshgen:s0",
+     "matches": [
+      "systemd-ssh-generator"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_stirlingpdf:s0",
+     "matches": [
+      "stirling-pdf"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_storagetm:s0",
+     "matches": [
+      "systemd-storagetm"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_strongswan:s0",
+     "matches": [
+      "charon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_synapse:s0",
+     "matches": [
+      "synapse"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_syncthing:s0",
+     "matches": [
+      "syncthing"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_sysctl:s0",
+     "matches": [
+      "systemd-sysctl"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_sysext:s0",
+     "matches": [
+      "systemd-confext",
+      "systemd-sysext"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_syslog:s0",
+     "matches": [
+      "rsyslogd",
+      "syslogd",
+      "systemd-journald"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_syslogng:s0",
+     "matches": [
+      "syslog-ng"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_sysusers:s0",
+     "matches": [
+      "systemd-sysusers"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_tailscale:s0",
+     "matches": [
+      "tailscaled"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_telegraf:s0",
+     "matches": [
+      "telegraf"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_tempo:s0",
+     "matches": [
+      "tempo"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_thanos:s0",
+     "matches": [
+      "thanos"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_timedated:s0",
+     "matches": [
+      "systemd-timedated"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_timesync:s0",
+     "matches": [
+      "systemd-timesyncd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_tmpfiles:s0",
+     "matches": [
+      "systemd-tmpfiles"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_traefik:s0",
+     "matches": [
+      "traefik"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_trilium:s0",
+     "matches": [
+      "trilium"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_udev:s0",
+     "matches": [
+      "systemd-udevd",
+      "udevd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_udisks:s0",
+     "matches": [
+      "udisksd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_unbound:s0",
+     "matches": [
+      "unbound"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_uptimekuma:s0",
+     "matches": [
+      "uptime-kuma"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_userdbd:s0",
+     "matches": [
+      "systemd-userdbd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_varnish:s0",
+     "matches": [
+      "varnishd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_vault:s0",
+     "matches": [
+      "vault"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_vaultwarden:s0",
+     "matches": [
+      "vaultwarden"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_vector:s0",
+     "matches": [
+      "vector"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_vmspawn:s0",
+     "matches": [
+      "systemd-vmspawn"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_wallabag:s0",
+     "matches": [
+      "wallabag"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_whoogle:s0",
+     "matches": [
+      "whoogle"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_wireguard:s0",
+     "matches": [
+      "wg-quick"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_wordpress:s0",
+     "matches": [
+      "wordpress"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_wpa:s0",
+     "matches": [
+      "wpa_supplicant"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_zerotier:s0",
+     "matches": [
+      "zerotier-one"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_zoneminder:s0",
+     "matches": [
+      "zmc"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_zookeeper:s0",
+     "matches": [
+      "zookeeper"
+     ]
+    },
+    {
+     "context": "u:r:guest_toolchain:s0",
+     "matches": [
+      "clang",
+      "clang-",
+      "gcc",
+      "gcc-",
+      "python3",
+      "python3."
+     ]
+    }
+   ],
+   "witness_example": "/usr/lib/apt/methods/sudo"
+  },
+  {
+   "earlier": {
+    "kind": "prefix",
+    "match": "/usr/lib/apt/solvers/",
+    "context": "u:r:guest_apt_sandbox:s0"
+   },
+   "preempts": [
+    {
+     "context": "u:r:guest_netd:s0",
+     "matches": [
+      "chronyd"
+     ]
+    },
+    {
+     "context": "u:r:guest_pkg:s0",
+     "matches": [
+      "apk",
+      "apt",
+      "apt-cache",
+      "apt-get",
+      "dpkg",
+      "dpkg-"
+     ]
+    },
+    {
+     "context": "u:r:guest_shell:s0",
+     "matches": [
+      "ash",
+      "bash",
+      "dash",
+      "sh"
+     ]
+    },
+    {
+     "context": "u:r:guest_sshd_session:s0",
+     "matches": [
+      "sshd-session"
+     ]
+    },
+    {
+     "context": "u:r:guest_sudo:s0",
+     "matches": [
+      "doas",
+      "su",
+      "sudo"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_accounts:s0",
+     "matches": [
+      "accounts-daemon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_actual:s0",
+     "matches": [
+      "actual"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_alertmanager:s0",
+     "matches": [
+      "alertmanager"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_amavis:s0",
+     "matches": [
+      "amavisd-new"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_apache:s0",
+     "matches": [
+      "apache2"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_apiserver:s0",
+     "matches": [
+      "kube-apiserver"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_audiobookshelf:s0",
+     "matches": [
+      "audiobookshelf"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_auditd:s0",
+     "matches": [
+      "auditd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_avahi:s0",
+     "matches": [
+      "avahi-daemon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_backlight:s0",
+     "matches": [
+      "systemd-backlight"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_bird:s0",
+     "matches": [
+      "bird"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_bitwarden:s0",
+     "matches": [
+      "bitwarden"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_blessboot:s0",
+     "matches": [
+      "systemd-bless-boot"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_bluetooth:s0",
+     "matches": [
+      "bluetoothd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_bookstack:s0",
+     "matches": [
+      "bookstack"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_caddy:s0",
+     "matches": [
+      "caddy"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_calibreweb:s0",
+     "matches": [
+      "calibre-web"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_cassandra:s0",
+     "matches": [
+      "cassandra"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_ceph:s0",
+     "matches": [
+      "ceph-mon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_changedetection:s0",
+     "matches": [
+      "changedetection"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_clickhouse:s0",
+     "matches": [
+      "clickhouse-server"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_connman:s0",
+     "matches": [
+      "connmand"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_consul:s0",
+     "matches": [
+      "consul"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_containerd:s0",
+     "matches": [
+      "containerd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_controller:s0",
+     "matches": [
+      "kube-controller-manager"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_coredns:s0",
+     "matches": [
+      "coredns"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_coredump:s0",
+     "matches": [
+      "systemd-coredump"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_crio:s0",
+     "matches": [
+      "crio"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_cron:s0",
+     "matches": [
+      "cron",
+      "crond"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_crypt:s0",
+     "matches": [
+      "systemd-cryptenroll",
+      "systemd-cryptsetup"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_cryptpad:s0",
+     "matches": [
+      "cryptpad"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_cups:s0",
+     "matches": [
+      "cupsd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_dbus:s0",
+     "matches": [
+      "dbus-broker",
+      "dbus-daemon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_dendrite:s0",
+     "matches": [
+      "dendrite"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_dhcpcd:s0",
+     "matches": [
+      "dhcpcd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_dhcpd:s0",
+     "matches": [
+      "dhcpd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_discourse:s0",
+     "matches": [
+      "discourse"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_dnsmasq:s0",
+     "matches": [
+      "dnsmasq"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_docker:s0",
+     "matches": [
+      "docker",
+      "dockerd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_dovecot:s0",
+     "matches": [
+      "dovecot"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_ejabberd:s0",
+     "matches": [
+      "ejabberd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_elasticsearch:s0",
+     "matches": [
+      "elasticsearch"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_envoy:s0",
+     "matches": [
+      "envoy"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_esphome:s0",
+     "matches": [
+      "esphome"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_etcd:s0",
+     "matches": [
+      "etcd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_exim:s0",
+     "matches": [
+      "exim4"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_filebeat:s0",
+     "matches": [
+      "filebeat"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_firefly:s0",
+     "matches": [
+      "firefly"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_firstboot:s0",
+     "matches": [
+      "systemd-firstboot"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_flatpak:s0",
+     "matches": [
+      "flatpak"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_fluentbit:s0",
+     "matches": [
+      "fluent-bit"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_forgejo:s0",
+     "matches": [
+      "forgejo"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_freshrss:s0",
+     "matches": [
+      "freshrss"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_frigate:s0",
+     "matches": [
+      "frigate"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_frr:s0",
+     "matches": [
+      "bgpd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_fsck:s0",
+     "matches": [
+      "systemd-fsck"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_fwupd:s0",
+     "matches": [
+      "fwupd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_gatus:s0",
+     "matches": [
+      "gatus"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_gitea:s0",
+     "matches": [
+      "gitea"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_gitlab:s0",
+     "matches": [
+      "gitlab"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_gpsd:s0",
+     "matches": [
+      "gpsd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_grafana:s0",
+     "matches": [
+      "grafana-server"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_guix:s0",
+     "matches": [
+      "guix-daemon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_haproxy:s0",
+     "matches": [
+      "haproxy"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_healthchecks:s0",
+     "matches": [
+      "healthchecks"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_hedgedoc:s0",
+     "matches": [
+      "hedgedoc"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_homeassistant:s0",
+     "matches": [
+      "hass"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_homed:s0",
+     "matches": [
+      "systemd-homed"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_hostapd:s0",
+     "matches": [
+      "hostapd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_hostnamed:s0",
+     "matches": [
+      "systemd-hostnamed"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_immich:s0",
+     "matches": [
+      "immich"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_importd:s0",
+     "matches": [
+      "systemd-importd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_incus:s0",
+     "matches": [
+      "incus",
+      "incusd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_influxdb:s0",
+     "matches": [
+      "influxd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_ittools:s0",
+     "matches": [
+      "it-tools"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_iwd:s0",
+     "matches": [
+      "iwd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_jellyfin:s0",
+     "matches": [
+      "jellyfin"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_joplin:s0",
+     "matches": [
+      "joplin"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_journalgw:s0",
+     "matches": [
+      "systemd-journal-gatewayd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_journalremote:s0",
+     "matches": [
+      "systemd-journal-remote",
+      "systemd-journal-upload"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_kafka:s0",
+     "matches": [
+      "kafka"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_kavita:s0",
+     "matches": [
+      "kavita"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_kea:s0",
+     "matches": [
+      "kea-dhcp4"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_keepalived:s0",
+     "matches": [
+      "keepalived"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_knot:s0",
+     "matches": [
+      "knotd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_komga:s0",
+     "matches": [
+      "komga"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_kubelet:s0",
+     "matches": [
+      "kubelet"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_lemmy:s0",
+     "matches": [
+      "lemmy"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_lighttpd:s0",
+     "matches": [
+      "lighttpd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_linkding:s0",
+     "matches": [
+      "linkding"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_lldpd:s0",
+     "matches": [
+      "lldpd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_login:s0",
+     "matches": [
+      "agetty",
+      "getty",
+      "login"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_logind:s0",
+     "matches": [
+      "systemd-logind"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_loki:s0",
+     "matches": [
+      "loki"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_lxc:s0",
+     "matches": [
+      "lxc"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_machined:s0",
+     "matches": [
+      "systemd-machined"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mariadb:s0",
+     "matches": [
+      "mariadbd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mastodon:s0",
+     "matches": [
+      "mastodon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mealie:s0",
+     "matches": [
+      "mealie"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_memcached:s0",
+     "matches": [
+      "memcached"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mihon:s0",
+     "matches": [
+      "mihon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mimir:s0",
+     "matches": [
+      "mimir"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_miniflux:s0",
+     "matches": [
+      "miniflux"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_minio:s0",
+     "matches": [
+      "minio"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_modem:s0",
+     "matches": [
+      "ModemManager"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_modload:s0",
+     "matches": [
+      "systemd-modules-load"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mongodb:s0",
+     "matches": [
+      "mongod"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_mysql:s0",
+     "matches": [
+      "mysqld"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_named:s0",
+     "matches": [
+      "named"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nats:s0",
+     "matches": [
+      "nats-server"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_navidrome:s0",
+     "matches": [
+      "navidrome"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_netbird:s0",
+     "matches": [
+      "netbird"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_netgen:s0",
+     "matches": [
+      "systemd-network-generator"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_networkd:s0",
+     "matches": [
+      "systemd-networkd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nextcloud:s0",
+     "matches": [
+      "nextcloud"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nginx:s0",
+     "matches": [
+      "nginx"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nix:s0",
+     "matches": [
+      "nix-daemon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nm:s0",
+     "matches": [
+      "NetworkManager"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nmdisp:s0",
+     "matches": [
+      "nm-dispatcher"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nomad:s0",
+     "matches": [
+      "nomad"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_nspawn:s0",
+     "matches": [
+      "systemd-nspawn"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_ntpd:s0",
+     "matches": [
+      "ntpd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_oomd:s0",
+     "matches": [
+      "systemd-oomd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_opendkim:s0",
+     "matches": [
+      "opendkim"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_openvpn:s0",
+     "matches": [
+      "openvpn"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_ostree:s0",
+     "matches": [
+      "ostree"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_outline:s0",
+     "matches": [
+      "outline"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_owncloud:s0",
+     "matches": [
+      "owncloud"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_paperless:s0",
+     "matches": [
+      "paperless"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_pdns:s0",
+     "matches": [
+      "pdns_server"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_photoprism:s0",
+     "matches": [
+      "photoprism"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_pleroma:s0",
+     "matches": [
+      "pleroma"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_plex:s0",
+     "matches": [
+      "plex"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_podman:s0",
+     "matches": [
+      "podman"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_polkit:s0",
+     "matches": [
+      "polkitd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_portabled:s0",
+     "matches": [
+      "systemd-portabled"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_postfix:s0",
+     "matches": [
+      "postfix"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_postgres:s0",
+     "matches": [
+      "postgres"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_prometheus:s0",
+     "matches": [
+      "prometheus"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_prosody:s0",
+     "matches": [
+      "prosody"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_pstore:s0",
+     "matches": [
+      "systemd-pstore"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_ptp4l:s0",
+     "matches": [
+      "ptp4l"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_quotacheck:s0",
+     "matches": [
+      "systemd-quotacheck"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_rabbitmq:s0",
+     "matches": [
+      "rabbitmq-server"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_radicale:s0",
+     "matches": [
+      "radicale"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_radvd:s0",
+     "matches": [
+      "radvd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_randseed:s0",
+     "matches": [
+      "systemd-random-seed"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_redis:s0",
+     "matches": [
+      "redis-server"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_repart:s0",
+     "matches": [
+      "systemd-repart"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_resilio:s0",
+     "matches": [
+      "rslsync"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_resolved:s0",
+     "matches": [
+      "systemd-resolved"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_rfkill:s0",
+     "matches": [
+      "systemd-rfkill"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_rsshub:s0",
+     "matches": [
+      "rsshub"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_scheduler:s0",
+     "matches": [
+      "kube-scheduler"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_searxng:s0",
+     "matches": [
+      "searxng"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_shaarli:s0",
+     "matches": [
+      "shaarli"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_snapd:s0",
+     "matches": [
+      "snapd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_spamassassin:s0",
+     "matches": [
+      "spamd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_squid:s0",
+     "matches": [
+      "squid"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_sshd:s0",
+     "matches": [
+      "sshd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_sshgen:s0",
+     "matches": [
+      "systemd-ssh-generator"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_stirlingpdf:s0",
+     "matches": [
+      "stirling-pdf"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_storagetm:s0",
+     "matches": [
+      "systemd-storagetm"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_strongswan:s0",
+     "matches": [
+      "charon"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_synapse:s0",
+     "matches": [
+      "synapse"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_syncthing:s0",
+     "matches": [
+      "syncthing"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_sysctl:s0",
+     "matches": [
+      "systemd-sysctl"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_sysext:s0",
+     "matches": [
+      "systemd-confext",
+      "systemd-sysext"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_syslog:s0",
+     "matches": [
+      "rsyslogd",
+      "syslogd",
+      "systemd-journald"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_syslogng:s0",
+     "matches": [
+      "syslog-ng"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_sysusers:s0",
+     "matches": [
+      "systemd-sysusers"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_tailscale:s0",
+     "matches": [
+      "tailscaled"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_telegraf:s0",
+     "matches": [
+      "telegraf"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_tempo:s0",
+     "matches": [
+      "tempo"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_thanos:s0",
+     "matches": [
+      "thanos"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_timedated:s0",
+     "matches": [
+      "systemd-timedated"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_timesync:s0",
+     "matches": [
+      "systemd-timesyncd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_tmpfiles:s0",
+     "matches": [
+      "systemd-tmpfiles"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_traefik:s0",
+     "matches": [
+      "traefik"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_trilium:s0",
+     "matches": [
+      "trilium"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_udev:s0",
+     "matches": [
+      "systemd-udevd",
+      "udevd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_udisks:s0",
+     "matches": [
+      "udisksd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_unbound:s0",
+     "matches": [
+      "unbound"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_uptimekuma:s0",
+     "matches": [
+      "uptime-kuma"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_userdbd:s0",
+     "matches": [
+      "systemd-userdbd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_varnish:s0",
+     "matches": [
+      "varnishd"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_vault:s0",
+     "matches": [
+      "vault"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_vaultwarden:s0",
+     "matches": [
+      "vaultwarden"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_vector:s0",
+     "matches": [
+      "vector"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_vmspawn:s0",
+     "matches": [
+      "systemd-vmspawn"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_wallabag:s0",
+     "matches": [
+      "wallabag"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_whoogle:s0",
+     "matches": [
+      "whoogle"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_wireguard:s0",
+     "matches": [
+      "wg-quick"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_wordpress:s0",
+     "matches": [
+      "wordpress"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_wpa:s0",
+     "matches": [
+      "wpa_supplicant"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_zerotier:s0",
+     "matches": [
+      "zerotier-one"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_zoneminder:s0",
+     "matches": [
+      "zmc"
+     ]
+    },
+    {
+     "context": "u:r:guest_svc_zookeeper:s0",
+     "matches": [
+      "zookeeper"
+     ]
+    },
+    {
+     "context": "u:r:guest_toolchain:s0",
+     "matches": [
+      "clang",
+      "clang-",
+      "gcc",
+      "gcc-",
+      "python3",
+      "python3."
+     ]
+    }
+   ],
+   "witness_example": "/usr/lib/apt/solvers/sudo"
+  }
+ ],
+ "exec_overlap_review": [
+  {
+   "earlier_match": "/var/lib/dpkg/info/",
+   "winner_context": "u:r:guest_maintainer:s0",
+   "disposition": "retain: maintainer scripts preempt basename domains by directory semantics"
+  },
+  {
+   "earlier_match": "/usr/libexec/dpkg/",
+   "winner_context": "u:r:guest_maintainer:s0",
+   "disposition": "retain: dpkg helpers are maintainer surface, not shell/toolchain"
+  },
+  {
+   "earlier_match": "/var/lib/apk/",
+   "winner_context": "u:r:guest_maintainer:s0",
+   "disposition": "retain: apk script surface preempts basename"
+  },
+  {
+   "earlier_match": "/usr/lib/apt/methods/",
+   "winner_context": "u:r:guest_apt_sandbox:s0",
+   "disposition": "retain: apt methods run in _apt sandbox domain"
+  },
+  {
+   "earlier_match": "/usr/lib/apt/solvers/",
+   "winner_context": "u:r:guest_apt_sandbox:s0",
+   "disposition": "retain: apt solvers run in _apt sandbox domain"
+  }
+ ],
+ "abe_model_reconciliation": {
+  "source": "batch-282 guest_selinux.py (outsourcing 3)",
+  "agreements": [
+   "is_allowed always True (allow-only, lookup reports records)",
+   "neverallow build-time validation only, never runtime",
+   "context longest-prefix wins, default context fallback",
+   "undefined type in context/allow data is a build error"
+  ],
+  "divergences": [
+   {
+    "item": "lookup_allow undefined type",
+    "abe_model": "returns empty list",
+    "ukernel": "raises PolicyBuildError (loud at build/check)",
+    "disposition": "keep ukernel; runtime is_allowed unaffected"
+   },
+   {
+    "item": "root context rule",
+    "abe_model": "'/' context covers all absolute paths, default unreachable",
+    "ukernel": "'/' filecon -> guest_file likewise; guest_default only for non-absolute/unmatched paths",
+    "disposition": "agree in effect; registered"
+   },
+   {
+    "item": "regex filecon",
+    "abe_model": "prefix contexts only",
+    "ukernel": "regex filecon with stem specificity (phase23)",
+    "disposition": "keep ukernel superset"
+   },
+   {
+    "item": "candidate type surface",
+    "abe_model": "guest_terminal/guest_data/guest_device/guest_audio_device/guest_socket/guest_sysfs",
+    "ukernel": "not adopted; guest_shell+guest_tty, guest_home, guest_dev, guest_input_device, guest_socket_file, guest_sys cover the surface",
+    "disposition": "registered, not adopted"
+   }
+  ]
+ },
+ "android_guest_crosswalk": {
+  "combo_count": 53,
+  "complete": true,
+  "profiles": [
+   {
+    "api": 26,
+    "sepolicy": "26.0",
+    "policyvers": 30,
+    "compat_versions": [],
+    "compat_entries": 0,
+    "guest_types": 432,
+    "guest_policy": "policies/guest_distro.cil",
+    "type_mapping": "none: guest namespace disjoint from host sepolicy, no equivalence claimed",
+    "namespace_overlap_with_profile_sample": []
+   },
+   {
+    "api": 27,
+    "sepolicy": "27.0",
+    "policyvers": 30,
+    "compat_versions": [
+     "26.0"
+    ],
+    "compat_entries": 2,
+    "guest_types": 432,
+    "guest_policy": "policies/guest_distro.cil",
+    "type_mapping": "none: guest namespace disjoint from host sepolicy, no equivalence claimed",
+    "namespace_overlap_with_profile_sample": []
+   },
+   {
+    "api": 28,
+    "sepolicy": "28.0",
+    "policyvers": 30,
+    "compat_versions": [
+     "26.0",
+     "27.0"
+    ],
+    "compat_entries": 4,
+    "guest_types": 432,
+    "guest_policy": "policies/guest_distro.cil",
+    "type_mapping": "none: guest namespace disjoint from host sepolicy, no equivalence claimed",
+    "namespace_overlap_with_profile_sample": []
+   },
+   {
+    "api": 29,
+    "sepolicy": "29.0",
+    "policyvers": 31,
+    "compat_versions": [
+     "26.0",
+     "27.0",
+     "28.0"
+    ],
+    "compat_entries": 6,
+    "guest_types": 432,
+    "guest_policy": "policies/guest_distro.cil",
+    "type_mapping": "none: guest namespace disjoint from host sepolicy, no equivalence claimed",
+    "namespace_overlap_with_profile_sample": []
+   },
+   {
+    "api": 30,
+    "sepolicy": "30.0",
+    "policyvers": 31,
+    "compat_versions": [
+     "26.0",
+     "27.0",
+     "28.0",
+     "29.0"
+    ],
+    "compat_entries": 12,
+    "guest_types": 432,
+    "guest_policy": "policies/guest_distro.cil",
+    "type_mapping": "none: guest namespace disjoint from host sepolicy, no equivalence claimed",
+    "namespace_overlap_with_profile_sample": []
+   },
+   {
+    "api": 31,
+    "sepolicy": "31.0",
+    "policyvers": 32,
+    "compat_versions": [
+     "26.0",
+     "27.0",
+     "28.0",
+     "29.0",
+     "30.0"
+    ],
+    "compat_entries": 15,
+    "guest_types": 432,
+    "guest_policy": "policies/guest_distro.cil",
+    "type_mapping": "none: guest namespace disjoint from host sepolicy, no equivalence claimed",
+    "namespace_overlap_with_profile_sample": []
+   },
+   {
+    "api": 32,
+    "sepolicy": "32.0",
+    "policyvers": 32,
+    "compat_versions": [
+     "26.0",
+     "27.0",
+     "28.0",
+     "29.0",
+     "30.0",
+     "31.0"
+    ],
+    "compat_entries": 18,
+    "guest_types": 432,
+    "guest_policy": "policies/guest_distro.cil",
+    "type_mapping": "none: guest namespace disjoint from host sepolicy, no equivalence claimed",
+    "namespace_overlap_with_profile_sample": []
+   },
+   {
+    "api": 33,
+    "sepolicy": "33.0",
+    "policyvers": 32,
+    "compat_versions": [
+     "28.0",
+     "29.0",
+     "30.0",
+     "31.0",
+     "32.0"
+    ],
+    "compat_entries": 15,
+    "guest_types": 432,
+    "guest_policy": "policies/guest_distro.cil",
+    "type_mapping": "none: guest namespace disjoint from host sepolicy, no equivalence claimed",
+    "namespace_overlap_with_profile_sample": []
+   },
+   {
+    "api": 34,
+    "sepolicy": "34.0",
+    "policyvers": 33,
+    "compat_versions": [
+     "29.0",
+     "30.0",
+     "31.0",
+     "32.0",
+     "33.0"
+    ],
+    "compat_entries": 15,
+    "guest_types": 432,
+    "guest_policy": "policies/guest_distro.cil",
+    "type_mapping": "none: guest namespace disjoint from host sepolicy, no equivalence claimed",
+    "namespace_overlap_with_profile_sample": []
+   },
+   {
+    "api": 35,
+    "sepolicy": "202404",
+    "policyvers": 33,
+    "compat_versions": [
+     "29.0",
+     "30.0",
+     "31.0",
+     "32.0",
+     "33.0",
+     "34.0",
+     "202404"
+    ],
+    "compat_entries": 21,
+    "guest_types": 432,
+    "guest_policy": "policies/guest_distro.cil",
+    "type_mapping": "none: guest namespace disjoint from host sepolicy, no equivalence claimed",
+    "namespace_overlap_with_profile_sample": []
+   },
+   {
+    "api": 36,
+    "sepolicy": "202504",
+    "policyvers": 33,
+    "compat_versions": [
+     "29.0",
+     "30.0",
+     "31.0",
+     "32.0",
+     "33.0",
+     "34.0",
+     "202404",
+     "202504"
+    ],
+    "compat_entries": 24,
+    "guest_types": 432,
+    "guest_policy": "policies/guest_distro.cil",
+    "type_mapping": "none: guest namespace disjoint from host sepolicy, no equivalence claimed",
+    "namespace_overlap_with_profile_sample": []
+   },
+   {
+    "api": 37,
+    "sepolicy": "202604",
+    "policyvers": 33,
+    "compat_versions": [
+     "31.0",
+     "32.0",
+     "33.0",
+     "34.0",
+     "202404",
+     "202504",
+     "202604"
+    ],
+    "compat_entries": 21,
+    "guest_types": 432,
+    "guest_policy": "policies/guest_distro.cil",
+    "type_mapping": "none: guest namespace disjoint from host sepolicy, no equivalence claimed",
+    "namespace_overlap_with_profile_sample": []
+   }
+  ]
+ },
+ "domain_transitions": [
+  {
+   "from": "guest_pkg",
+   "to": "guest_maintainer",
+   "via": "maintainer script exec (dpkg info / apk scripts)"
+  },
+  {
+   "from": "guest_pkg",
+   "to": "guest_apt_sandbox",
+   "via": "apt _apt download sandbox drop"
+  },
+  {
+   "from": "guest_shell",
+   "to": "guest_sudo",
+   "via": "sudo/su exec (guest uid view only)"
+  },
+  {
+   "from": "guest_sudo",
+   "to": "guest_shell",
+   "via": "sudo target shell"
+  },
+  {
+   "from": "guest_sudo",
+   "to": "guest_init",
+   "via": "sudo service control"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_sshd",
+   "via": "sshd unit exec (phase24)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_cron",
+   "via": "cron/crond unit exec (phase24)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_syslog",
+   "via": "rsyslogd/syslogd/journald unit exec (phase25)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_dbus",
+   "via": "dbus-daemon/dbus-broker unit exec (phase25)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_network",
+   "via": "NetworkManager/dhcpcd exec (phase24; networkd/wpa phase32 拆独立域)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_udev",
+   "via": "systemd-udevd/udevd unit exec (phase26)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_login",
+   "via": "agetty/getty/login exec (phase26)"
+  },
+  {
+   "from": "guest_svc_sshd",
+   "to": "guest_sshd_session",
+   "via": "sshd-session exec after auth (phase27)"
+  },
+  {
+   "from": "guest_sshd_session",
+   "to": "guest_shell",
+   "via": "session shell exec (phase27)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_timesync",
+   "via": "systemd-timesyncd unit exec (phase27)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_resolved",
+   "via": "systemd-resolved unit exec (phase27)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_modem",
+   "via": "ModemManager unit exec (phase27)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_polkit",
+   "via": "polkitd unit exec (phase27)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_logind",
+   "via": "systemd-logind unit exec (phase28)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_hostnamed",
+   "via": "systemd-hostnamed unit exec (phase28)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_timedated",
+   "via": "systemd-timedated unit exec (phase28)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_accounts",
+   "via": "accounts-daemon unit exec (phase28)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_machined",
+   "via": "systemd-machined unit exec (phase29)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_importd",
+   "via": "systemd-importd unit exec (phase29)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_udisks",
+   "via": "udisksd unit exec (phase29)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_homed",
+   "via": "systemd-homed unit exec (phase30)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_userdbd",
+   "via": "systemd-userdbd unit exec (phase30)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_oomd",
+   "via": "systemd-oomd unit exec (phase30)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_fwupd",
+   "via": "fwupd unit exec (phase30)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_portabled",
+   "via": "systemd-portabled unit exec (phase31)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_sysext",
+   "via": "systemd-sysext/confext unit exec (phase31)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_bluetooth",
+   "via": "bluetoothd unit exec (phase31)"
+  },
+  {
+   "from": "guest_init/guest_service/guest_svc_network",
+   "to": "guest_svc_nmdisp",
+   "via": "nm-dispatcher exec (phase31)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_repart",
+   "via": "systemd-repart exec (phase32)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_crypt",
+   "via": "systemd-cryptsetup/cryptenroll exec (phase32)"
+  },
+  {
+   "from": "guest_init/guest_service/guest_svc_network/guest_svc_networkd",
+   "to": "guest_svc_wpa",
+   "via": "wpa_supplicant exec (phase32)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_networkd",
+   "via": "systemd-networkd exec (phase32)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_storagetm",
+   "via": "systemd-storagetm exec (phase33)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_pstore",
+   "via": "systemd-pstore exec (phase33)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_blessboot",
+   "via": "systemd-bless-boot exec (phase33)"
+  },
+  {
+   "from": "guest_init/guest_service/guest_svc_network",
+   "to": "guest_svc_dhcpcd",
+   "via": "dhcpcd exec (phase33)"
+  },
+  {
+   "from": "guest_init/guest_service/guest_svc_network",
+   "to": "guest_svc_iwd",
+   "via": "iwd exec (phase33)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_journalremote",
+   "via": "systemd-journal-remote/upload exec (phase34)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_netgen",
+   "via": "systemd-network-generator exec (phase34)"
+  },
+  {
+   "from": "guest_init/guest_service/guest_svc_network",
+   "to": "guest_svc_connman",
+   "via": "connmand exec (phase34)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_rfkill",
+   "via": "systemd-rfkill exec (phase34)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_backlight",
+   "via": "systemd-backlight exec (phase34)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_journalgw",
+   "via": "systemd-journal-gatewayd exec (phase35)"
+  },
+  {
+   "from": "guest_init/guest_service/guest_svc_machined",
+   "to": "guest_svc_nspawn",
+   "via": "systemd-nspawn exec (phase35)"
+  },
+  {
+   "from": "guest_init/guest_service/guest_svc_machined",
+   "to": "guest_svc_vmspawn",
+   "via": "systemd-vmspawn exec (phase35)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_sshgen",
+   "via": "systemd-ssh-generator exec (phase35)"
+  },
+  {
+   "from": "guest_init/guest_service/guest_svc_network",
+   "to": "guest_svc_avahi",
+   "via": "avahi-daemon exec (phase35)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_oneshot",
+   "via": "systemd-sysusers/sysctl/tmpfiles exec (phase35)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_coredump",
+   "via": "systemd-coredump exec (phase36)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_modload",
+   "via": "systemd-modules-load exec (phase36)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_randseed",
+   "via": "systemd-random-seed exec (phase36)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_firstboot",
+   "via": "systemd-firstboot exec (phase36)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_fsck",
+   "via": "systemd-fsck exec (phase36)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_quotacheck",
+   "via": "systemd-quotacheck exec (phase36)"
+  },
+  {
+   "from": "guest_init/guest_service/guest_svc_network",
+   "to": "guest_svc_cups",
+   "via": "cupsd exec (phase36)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_snapd",
+   "via": "snapd exec (phase36)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_nm",
+   "via": "NetworkManager exec (phase37 拆自 network)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_flatpak",
+   "via": "flatpak exec (phase37)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_ostree",
+   "via": "ostree exec (phase37)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_docker",
+   "via": "docker/dockerd exec (phase37)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_podman",
+   "via": "podman exec (phase37)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_sysusers",
+   "via": "systemd-sysusers exec (phase37 拆自 oneshot)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_sysctl",
+   "via": "systemd-sysctl exec (phase37 拆自 oneshot)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_tmpfiles",
+   "via": "systemd-tmpfiles exec (phase37 拆自 oneshot)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_containerd",
+   "via": "containerd exec (phase38)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_crio",
+   "via": "crio exec (phase38)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_lxc",
+   "via": "lxc exec (phase38)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_incus",
+   "via": "incus exec (phase38)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_nix",
+   "via": "nix exec (phase38)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_guix",
+   "via": "guix exec (phase38)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_kubelet",
+   "via": "kubelet exec (phase39)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_etcd",
+   "via": "etcd exec (phase39)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_vault",
+   "via": "vault exec (phase39)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_consul",
+   "via": "consul exec (phase39)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_nomad",
+   "via": "nomad exec (phase39)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_zookeeper",
+   "via": "zookeeper exec (phase39)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_apiserver",
+   "via": "kube-apiserver exec (phase40)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_scheduler",
+   "via": "kube-scheduler exec (phase40)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_controller",
+   "via": "kube-controller-manager exec (phase40)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_kafka",
+   "via": "kafka exec (phase40)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_redis",
+   "via": "redis-server exec (phase40)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_postgres",
+   "via": "postgres exec (phase40)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_mysql",
+   "via": "mysqld exec (phase41)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_mariadb",
+   "via": "mariadbd exec (phase41)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_mongodb",
+   "via": "mongod exec (phase41)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_elasticsearch",
+   "via": "elasticsearch exec (phase41)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_rabbitmq",
+   "via": "rabbitmq-server exec (phase41)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_nats",
+   "via": "nats-server exec (phase41)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_memcached",
+   "via": "memcached exec (phase42)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_cassandra",
+   "via": "cassandra exec (phase42)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_clickhouse",
+   "via": "clickhouse-server exec (phase42)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_minio",
+   "via": "minio exec (phase42)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_ceph",
+   "via": "ceph-mon exec (phase42)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_influxdb",
+   "via": "influxd exec (phase42)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_prometheus",
+   "via": "prometheus exec (phase43)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_grafana",
+   "via": "grafana-server exec (phase43)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_loki",
+   "via": "loki exec (phase43)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_traefik",
+   "via": "traefik exec (phase43)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_envoy",
+   "via": "envoy exec (phase43)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_alertmanager",
+   "via": "alertmanager exec (phase43)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_tempo",
+   "via": "tempo exec (phase44)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_thanos",
+   "via": "thanos exec (phase44)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_mimir",
+   "via": "mimir exec (phase44)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_haproxy",
+   "via": "haproxy exec (phase44)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_caddy",
+   "via": "caddy exec (phase44)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_vector",
+   "via": "vector exec (phase44)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_nginx",
+   "via": "nginx exec (phase45)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_apache",
+   "via": "apache2 exec (phase45)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_lighttpd",
+   "via": "lighttpd exec (phase45)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_fluentbit",
+   "via": "fluent-bit exec (phase45)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_filebeat",
+   "via": "filebeat exec (phase45)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_telegraf",
+   "via": "telegraf exec (phase45)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_squid",
+   "via": "squid exec (phase46)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_varnish",
+   "via": "varnishd exec (phase46)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_named",
+   "via": "named exec (phase46)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_syslogng",
+   "via": "syslog-ng exec (phase46)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_auditd",
+   "via": "auditd exec (phase46)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_unbound",
+   "via": "unbound exec (phase46)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_knot",
+   "via": "knotd exec (phase47)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_pdns",
+   "via": "pdns_server exec (phase47)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_dnsmasq",
+   "via": "dnsmasq exec (phase47)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_coredns",
+   "via": "coredns exec (phase47)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_ntpd",
+   "via": "ntpd exec (phase47)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_ptp4l",
+   "via": "ptp4l exec (phase47)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_dhcpd",
+   "via": "dhcpd exec (phase48)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_kea",
+   "via": "kea-dhcp4 exec (phase48)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_gpsd",
+   "via": "gpsd exec (phase48)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_lldpd",
+   "via": "lldpd exec (phase48)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_hostapd",
+   "via": "hostapd exec (phase48)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_radvd",
+   "via": "radvd exec (phase48)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_bird",
+   "via": "bird exec (phase49)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_frr",
+   "via": "bgpd exec (phase49)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_strongswan",
+   "via": "charon exec (phase49)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_openvpn",
+   "via": "openvpn exec (phase49)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_wireguard",
+   "via": "wg-quick exec (phase49)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_tailscale",
+   "via": "tailscaled exec (phase49)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_zerotier",
+   "via": "zerotier-one exec (phase50)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_netbird",
+   "via": "netbird exec (phase50)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_keepalived",
+   "via": "keepalived exec (phase50)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_exim",
+   "via": "exim4 exec (phase50)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_postfix",
+   "via": "postfix exec (phase50)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_dovecot",
+   "via": "dovecot exec (phase50)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_amavis",
+   "via": "amavisd-new exec (phase51)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_spamassassin",
+   "via": "spamd exec (phase51)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_opendkim",
+   "via": "opendkim exec (phase51)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_radicale",
+   "via": "radicale exec (phase51)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_ejabberd",
+   "via": "ejabberd exec (phase51)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_prosody",
+   "via": "prosody exec (phase51)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_synapse",
+   "via": "synapse exec (phase52)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_dendrite",
+   "via": "dendrite exec (phase52)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_nextcloud",
+   "via": "nextcloud exec (phase52)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_owncloud",
+   "via": "owncloud exec (phase52)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_gitea",
+   "via": "gitea exec (phase52)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_forgejo",
+   "via": "forgejo exec (phase52)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_gitlab",
+   "via": "gitlab exec (phase53)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_wordpress",
+   "via": "wordpress exec (phase53)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_discourse",
+   "via": "discourse exec (phase53)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_mastodon",
+   "via": "mastodon exec (phase53)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_pleroma",
+   "via": "pleroma exec (phase53)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_lemmy",
+   "via": "lemmy exec (phase53)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_jellyfin",
+   "via": "jellyfin exec (phase54)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_plex",
+   "via": "plex exec (phase54)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_immich",
+   "via": "immich exec (phase54)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_photoprism",
+   "via": "photoprism exec (phase54)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_vaultwarden",
+   "via": "vaultwarden exec (phase54)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_bitwarden",
+   "via": "bitwarden exec (phase54)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_homeassistant",
+   "via": "hass exec (phase55)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_esphome",
+   "via": "esphome exec (phase55)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_frigate",
+   "via": "frigate exec (phase55)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_zoneminder",
+   "via": "zmc exec (phase55)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_syncthing",
+   "via": "syncthing exec (phase55)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_resilio",
+   "via": "rslsync exec (phase55)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_paperless",
+   "via": "paperless exec (phase56)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_mealie",
+   "via": "mealie exec (phase56)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_actual",
+   "via": "actual exec (phase56)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_firefly",
+   "via": "firefly exec (phase56)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_bookstack",
+   "via": "bookstack exec (phase56)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_outline",
+   "via": "outline exec (phase56)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_searxng",
+   "via": "searxng exec (phase57)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_whoogle",
+   "via": "whoogle exec (phase57)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_rsshub",
+   "via": "rsshub exec (phase57)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_freshrss",
+   "via": "freshrss exec (phase57)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_joplin",
+   "via": "joplin exec (phase57)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_trilium",
+   "via": "trilium exec (phase57)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_shaarli",
+   "via": "shaarli exec (phase58)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_linkding",
+   "via": "linkding exec (phase58)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_miniflux",
+   "via": "miniflux exec (phase58)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_wallabag",
+   "via": "wallabag exec (phase58)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_hedgedoc",
+   "via": "hedgedoc exec (phase58)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_cryptpad",
+   "via": "cryptpad exec (phase58)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_calibreweb",
+   "via": "calibre-web exec (phase59)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_kavita",
+   "via": "kavita exec (phase59)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_audiobookshelf",
+   "via": "audiobookshelf exec (phase59)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_navidrome",
+   "via": "navidrome exec (phase59)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_uptimekuma",
+   "via": "uptime-kuma exec (phase59)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_gatus",
+   "via": "gatus exec (phase59)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_komga",
+   "via": "komga exec (phase60)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_mihon",
+   "via": "mihon exec (phase60)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_stirlingpdf",
+   "via": "stirling-pdf exec (phase60)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_ittools",
+   "via": "it-tools exec (phase60)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_changedetection",
+   "via": "changedetection exec (phase60)"
+  },
+  {
+   "from": "guest_init/guest_service",
+   "to": "guest_svc_healthchecks",
+   "via": "healthchecks exec (phase60)"
+  }
+ ],
+ "runtime": "dual policy: android UKP + guest UKP when --distro; guest would-deny recorded as FINDING, always granted (allow-only)"
+}

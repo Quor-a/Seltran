@@ -17,6 +17,7 @@
   python3 tools/property_contexts.py --lookup ro.audio.status.foo policies/property_contexts
   python3 tools/property_contexts.py --to-cil out.cil policies/property_contexts
 """
+import sys
 import argparse, os, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -216,4 +217,8 @@ def main():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (ValueError, IndexError, KeyError, OSError, RecursionError) as e:
+        print('error: %s' % e, file=sys.stderr)
+        sys.exit(2)

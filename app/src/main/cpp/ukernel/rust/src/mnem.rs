@@ -109,6 +109,9 @@ pub unsafe extern "C" fn uk_rs_mnem_table(
     ("str",3,0),("ldr",3,1),("strb",0,0),("ldrb",0,1),
     ("strh",1,0),("ldrh",1,1),("ldrsw",2,2),("ldrsb",0,2),("ldrsh",1,2),
     ("stur",3,0),("ldur",3,1),
+    ("sttr",3,0),("ldtr",3,1),("sttrb",0,0),("ldtrb",0,1),
+    ("sttrh",1,0),("ldtrh",1,1),("ldtrsw",2,2),("ldtrsb",0,2),
+    ("ldtrsh",1,2),
 ];
 
         const LSE: &[(&str, u32, u32)] = &[

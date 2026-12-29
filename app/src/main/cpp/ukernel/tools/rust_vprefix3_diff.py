@@ -8,7 +8,7 @@
   - Python: 本文件从 C 源独立解析 a64_asm3_ops/a64_misc_ops 两张表 + 决策模型
 
 覆盖: 26 项 three-different 查表 (含 "2" 后缀/排列反推/size 约束)、
-260 项 two-register misc 查表 (含 M_SHLL 回退/排列篡改)。
+285 项 two-register misc 查表 (含 M_SHLL 回退/排列篡改/M_CMP0 #0.0 形式)。
 输入 hex(mn)|hex(rest), 诊断 `--arm64-rs-vprefix3-selftest` 输出 VP3-CASE,
 本工具逐行复算 rc/words/字节/错误文本与 C 侧等价判定。
 
@@ -81,7 +81,7 @@ def load_tables():
     for n,o,u,c,al in re.findall(r'\{"([^"]+)",(\d+),(\d+),(A3_\w+),(0x[0-9A-Fa-f]+)\}', s[a:b]):
         t3.append(dict(n=n, opc=int(o), u=int(u), cat=cat3[c], allow=int(al,16)))
     a = s.index('static const a64_misc_t a64_misc_ops[] = {'); b = s.index('};', a)
-    names = 'M_REV M_PAIR M_SATADD M_BITS M_RINT M_FCVT M_TOFP M_FCVTN M_FCVTL M_XTN M_SQXTN M_FUN1 M_SHLL'.split()
+    names = 'M_REV M_PAIR M_SATADD M_BITS M_RINT M_FCVT M_TOFP M_FCVTN M_FCVTL M_XTN M_SQXTN M_FUN1 M_SHLL M_CMP0'.split()
     mc = {n:i for i,n in enumerate(names)}
     tm = []
     for mn,da,sa,g,u,sz,op,q,c in re.findall(
@@ -90,7 +90,7 @@ def load_tables():
                        opc=int(op), q=int(q), cat=mc[c]))
     return t3, tm
 T3, TM = load_tables()
-M_SHLL, A3_NARROW, A3_LONG = 12, 2, 0
+M_SHLL, M_CMP0, A3_NARROW, A3_LONG = 12, 13, 2, 0
 WIDE = ['8h','4s','2d','1q']
 NAR = [['8b','16b'],['4h','8h'],['2s','4s'],['1d','2d']]
 
@@ -131,8 +131,28 @@ def decide(mn, rest):
             w = ((int(q)<<30) | (o3['u']<<29) | (0x0E<<24) | (size<<22) | (1<<21) |
                  (reg[2]<<16) | (o3['opc']<<12) | (reg[1]<<5) | reg[0]) & M32
             return 0, [w], ''
+        # asm_misc: FCMGT/FCMGE/FCMEQ/FCMLE/FCMLT (zero) #0.0 形式
+        if mn in ('fcmgt', 'fcmge', 'fcmeq', 'fcmle', 'fcmlt'):
+            tok = strtok_comma(rest, 3)
+            if len(tok) == 3 and tok[2].startswith('#'):
+                if tok[2] not in ('#0.0', '#0'):
+                    raise Bad('%s: 向量比较立即数仅支持 #0.0' % mn)
+                z0, z1 = sf_parse_reg(tok[0]), sf_parse_reg(tok[1])
+                if z0 is None or z1 is None or not tok[0].startswith('v') \
+                        or not tok[1].startswith('v'):
+                    raise Bad('%s: 操作数应为 vD.T, vN.T, #0.0' % mn)
+                om = next((x for x in TM if x['mn'] == mn and x['da'] == z0[1]
+                           and x['sa'] == z1[1]), None)
+                if om is None or om['cat'] != M_CMP0:
+                    raise Bad('%s: 排列 %s, %s 不支持' % (mn, z0[1], z1[1]))
+                w = ((om['q']<<30) | (om['u']<<29) | (0x0E<<24) | (om['size']<<22) |
+                     (1<<21) | (om['g']<<16) | (om['opc']<<11) | (z1[0]<<5) | z0[0]) & M32
+                return 0, [w], ''
+            if len(tok) == 3 and not tok[2].startswith('v') and tok[0].startswith('v'):
+                raise Bad('%s: 第三个操作数应为 #0.0' % mn)
+            return 1, [], ''
         # asm_misc
-        tok = strtok_comma(rest, 2)
+        tok = strtok_comma(rest, 3)
         if len(tok) == 2:
             reg = []; arr = []; ok = True
             for k in range(2):
@@ -174,9 +194,16 @@ def samples():
             add('%s v0.8h, v1.8h' % mn)
             add('%s x0, x1, x2' % mn)
             add('%s v0.16b, v1.16b, v2.16b' % mn)
-    # 260 项 misc: 合法 (da,sa) + 篡改 da/sa + 非 v 操作数
+    # 285 项 misc: 合法 (da,sa) + 篡改 da/sa + 非 v 操作数
     for o in TM:
         add('%s v0.%s, v1.%s' % (o['mn'], o['da'], o['sa']))
+        if o['cat'] == M_CMP0:
+            add('%s v0.%s, v1.%s, #0.0' % (o['mn'], o['da'], o['sa']))
+            add('%s v0.%s, v1.%s, #0' % (o['mn'], o['da'], o['sa']))
+            add('%s v0.%s, v1.%s, #1.0' % (o['mn'], o['da'], o['sa']))
+            add('%s v0.8b, v1.8b, #0.0' % o['mn'])
+            add('%s v0.%s, v1.%s, x2' % (o['mn'], o['da'], o['sa']))
+            add('%s v0.%s, v1.%s, v2.%s' % (o['mn'], o['da'], o['sa'], o['sa']))
         add('%s v0.8b, v1.%s' % (o['mn'], o['sa']))
         add('%s v0.%s, v1.16b' % (o['mn'], o['da']))
         add('%s v0.%s' % (o['mn'], o['da']))
@@ -258,7 +285,7 @@ def verify(cases, out):
 
 print('AArch64 SIMD/FP 前置组第三片三方对拍: C / Rust / Python')
 check(os.path.isfile(RS), 'Rust 混合 CLI 已构建')
-check(len(T3) == 26 and len(TM) == 260, '官方 a64_asm3_ops 26 项 / a64_misc_ops 260 项完整解析')
+check(len(T3) == 26 and len(TM) == 285, '官方 a64_asm3_ops 26 项 / a64_misc_ops 285 项完整解析')
 if F: sys.exit(1)
 
 cases = samples()

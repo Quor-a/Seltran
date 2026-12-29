@@ -18,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -103,6 +104,14 @@ fun SeltranShellScreen(onBack: () -> Unit) {
     var elapsedSec by remember { mutableStateOf(0) }
     var cmdCount by remember { mutableStateOf(0) }
     var initErr by remember { mutableStateOf<String?>(null) }
+    // 环境状态条：把「现在是什么环境、是不是 root、各子系统就绪没」一眼摆出来，
+    // 不让用户靠猜 RDY 或翻一堆命令去拼。全部是真实探测，不是写死文案。
+    val ctx = LocalContext.current
+    // null = 探测中；否则是当前真机身份：ROOT(uid0) / SHELL(2000) / APP(仅应用 uid)
+    var envIdentity by remember { mutableStateOf<String?>(null) }
+    var ubuntuReady by remember { mutableStateOf(false) }   // Ubuntu 24.04 最小用户态已解包
+    var ukernelReady by remember { mutableStateOf(false) }  // libukernel.so 在不在
+    var alpineReady by remember { mutableStateOf(false) }   // 终端 Alpine rootfs 已就位
     // 提权通道状态：这一页必须让用户一眼看到"现在是以什么身份在跑"。
     // null = 还在探测；否则是五条通道各自的结果。
     var channels by remember { mutableStateOf<List<com.seltran.shell.ShellPrivilege.Channel>?>(null) }
@@ -137,6 +146,23 @@ fun SeltranShellScreen(onBack: () -> Unit) {
                 else -> 3
             }
         }
+        val ch = channels
+        envIdentity = when {
+            ch == null -> "探测中"
+            ch.any { it.ready && it.short == "Root" } -> "ROOT"
+            ch.any { it.ready } -> "SHELL 2000"
+            else -> "APP uid"
+        }
+        ubuntuReady = withContext(Dispatchers.IO) {
+            runCatching { com.seltran.data.UbuntuUserspace.ready(ctx) }.getOrDefault(false)
+        }
+        ukernelReady = withContext(Dispatchers.IO) {
+            runCatching { com.seltran.data.UkernelRunner.available(ctx) }.getOrDefault(false)
+        }
+        alpineReady = withContext(Dispatchers.IO) {
+            runCatching { java.io.File(ctx.filesDir, "alpine-minirootfs-3.24.0-aarch64.tar.gz").isFile }
+                .getOrDefault(false)
+        }
     }
     LaunchedEffect(entries.size) {
         // scrollTo 而非 animate：动画会连续重组抢主线程（终端页踩过这个坑）
@@ -164,6 +190,23 @@ fun SeltranShellScreen(onBack: () -> Unit) {
                     !com.seltran.net.ShizukuBridge.granted() -> 2
                     else -> 3
                 }
+            }
+            val ch = channels
+            envIdentity = when {
+                ch == null -> "探测中"
+                ch.any { it.ready && it.short == "Root" } -> "ROOT"
+                ch.any { it.ready } -> "SHELL 2000"
+                else -> "APP uid"
+            }
+            ubuntuReady = withContext(Dispatchers.IO) {
+                runCatching { com.seltran.data.UbuntuUserspace.ready(ctx) }.getOrDefault(false)
+            }
+            ukernelReady = withContext(Dispatchers.IO) {
+                runCatching { com.seltran.data.UkernelRunner.available(ctx) }.getOrDefault(false)
+            }
+            alpineReady = withContext(Dispatchers.IO) {
+                runCatching { java.io.File(ctx.filesDir, "alpine-minirootfs-3.24.0-aarch64.tar.gz").isFile }
+                    .getOrDefault(false)
             }
         }
     }
@@ -415,6 +458,23 @@ fun SeltranShellScreen(onBack: () -> Unit) {
                 },
             )
         }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(ShTheme.Line))
+
+        // ---------- 环境状态条（身份 + 就绪，一眼看清"是不是 root"）----------
+        EnvStrip(
+            identity = envIdentity,
+            engineReady = initErr == null && cmdCount > 0,
+            cmdCount = cmdCount,
+            ubuntuReady = ubuntuReady,
+            ukernelReady = ukernelReady,
+            alpineReady = alpineReady,
+            busy = busy,
+            onIdentity = { run("uid0 status") },
+            onEngine = { run("help") },
+            onUbuntu = { run("ubuntu status") },
+            onUkernel = { run("ukernel status") },
+            onAlpine = { run("uid0 status") },
+        )
         Box(Modifier.fillMaxWidth().height(1.dp).background(ShTheme.Line))
 
         // ---------- 提权通道条 ----------
@@ -673,6 +733,101 @@ fun SeltranShellScreen(onBack: () -> Unit) {
             onPick = { cmd -> manualOpen = false; input = cmd },
             onRun = { cmd -> manualOpen = false; runWithHistory(cmd) },
         )
+    }
+}
+
+/**
+ * 环境状态条 —— 把「现在是什么环境、是不是 root、各子系统就绪没」一眼摆出来。
+ *
+ * 用户不该靠顶栏那个只有 RDY/RUN 的灯去猜身份，也不该翻一堆命令才能拼出
+ * 「到底有没有 root」。这里全部是真实探测（不写死文案）：
+ *  - 身份：ROOT（真机 uid0，Root 通道就绪）/ SHELL 2000（有任一提权通道）/ APP uid（仅自身）；
+ *    点它跑 `uid0 status`，看 L0/L1/L2/L3 分层真值（含 proot -0、ukernel guest 的边界）。
+ *  - 引擎 / Ubuntu 24.04 最小用户态 / ukernel / 终端 Alpine：亮=已就绪，暗=未就绪；
+ *    点对应项跑 `ubuntu status` / `ukernel status` 看详情。
+ *    徽标直接标出「哪一层的 root」：Ubuntu·UID0 = ukernel 模拟 L3 guest UID0（allow-only），
+ *    Alpine·proot0 = 终端 proot -0 虚拟 root；两者都不是真机 root。
+ *
+ * 注意身份说的是「这条 shell 能否借通道拿到该身份」，不是「App 进程本身是 root」——
+ * 进程内直调命令仍是应用 uid，通道命令才是 2000/0。详情交给 `uid0 status` / `ubuntu status` 如实分层。
+ */
+@Composable
+private fun EnvStrip(
+    identity: String?,
+    engineReady: Boolean,
+    cmdCount: Int,
+    ubuntuReady: Boolean,
+    ukernelReady: Boolean,
+    alpineReady: Boolean,
+    busy: Boolean,
+    onIdentity: () -> Unit,
+    onEngine: () -> Unit,
+    onUbuntu: () -> Unit,
+    onUkernel: () -> Unit,
+    onAlpine: () -> Unit,
+) {
+    val isRoot = identity == "ROOT"
+    val isShell = identity == "SHELL 2000"
+    val identityColor = when (identity) {
+        "ROOT" -> ShTheme.Ok
+        "SHELL 2000" -> ShTheme.KeyFg
+        "APP uid" -> ShTheme.Dim
+        else -> ShTheme.Dim
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp, vertical = 3.dp)
+            .frost(GlassLevel.Standard, 12.dp)
+            .padding(horizontal = 8.dp, vertical = 5.dp)
+            .horizontalScroll(rememberScrollState()),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("环境", fontSize = 10.sp, color = ShTheme.Dim, fontFamily = FontCJK)
+        Spacer(Modifier.width(6.dp))
+        // 身份徽标：是不是 root 的唯一直观答案
+        Row(
+            Modifier
+                .pressableOn(enabled = !busy) { onIdentity() }
+                .padding(horizontal = 6.dp, vertical = 3.dp)
+                .semantics { contentDescription = "当前身份 $identity，点开看 uid0 分层真值" },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier.size(6.dp).background(
+                    if (isRoot) ShTheme.Ok else if (isShell) ShTheme.KeyFg else ShTheme.Dim,
+                    CircleShape,
+                )
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                when (identity) {
+                    "ROOT" -> "ROOT · uid0"
+                    "SHELL 2000" -> "shell 2000"
+                    "APP uid" -> "非 root · App uid"
+                    else -> "身份探测中…"
+                },
+                fontSize = 10.5.sp, fontFamily = Mono, fontWeight = FontWeight.SemiBold,
+                color = identityColor,
+            )
+        }
+        Spacer(Modifier.width(4.dp))
+        @Composable
+        fun chip(label: String, ready: Boolean, onClick: () -> Unit, desc: String = "") {
+            Text(
+                (if (ready) "✔ " else "· ") + label,
+                fontSize = 10.sp, fontFamily = Mono,
+                color = if (ready) ShTheme.Ok else ShTheme.Dim,
+                modifier = Modifier
+                    .pressableOn(enabled = !busy) { onClick() }
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                    .semantics { contentDescription = "$label ${if (ready) "已就绪" else "未就绪"}$desc" },
+            )
+        }
+        chip("引擎 ${cmdCount}", engineReady, onEngine)
+        chip("Ubuntu·UID0", ubuntuReady, onUbuntu, "，guest UID0 非真机 root，点开看 ubuntu status")
+        chip("ukernel", ukernelReady, onUkernel)
+        chip("Alpine·proot0", alpineReady, onAlpine, "，proot -0 虚拟 root 非真机 root，点开看详情")
     }
 }
 

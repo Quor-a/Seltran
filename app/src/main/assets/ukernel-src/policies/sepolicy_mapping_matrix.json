@@ -1,0 +1,1898 @@
+{
+ "schema": "ukernel-sepolicy-mapping-matrix/1",
+ "source": "AOSP platform/system/sepolicy via android.googlesource.com gitiles ?format=TEXT (base64), tags pinned per platform; Apache-2.0 data input, hashes/bytes only in ledger, originals cached outside repo (build/)",
+ "batch": "batch-71 §2.3/§3 + batch-77 full matrix (153 files); phase5 slice C",
+ "complete": true,
+ "combo_count": 53,
+ "pinned_cil_count": 53,
+ "failures": [],
+ "probe_reproduction": [
+  {
+   "platform_api": 35,
+   "vendor": "29.0",
+   "expected_bytes": 109683,
+   "expected_sha256_prefix": "8e130e15",
+   "match": true
+  },
+  {
+   "platform_api": 35,
+   "vendor": "34.0",
+   "expected_bytes": 156200,
+   "expected_sha256_prefix": "988b6aa5",
+   "match": true
+  },
+  {
+   "platform_api": 37,
+   "vendor": "34.0",
+   "expected_bytes": 156361,
+   "expected_sha256_prefix": "cfdaed83",
+   "match": true
+  }
+ ],
+ "platforms": [
+  {
+   "api": 26,
+   "platform_tag": "android-8.0.0_r1",
+   "compat_versions": [],
+   "entries": [],
+   "layer_counts": {
+    "public/attributes": 162,
+    "private/file_contexts": 434,
+    "private/property_contexts": 82,
+    "private/service_contexts": 172,
+    "private/seapp_contexts": 26
+   },
+   "layer_counts_match": true,
+   "android_bp": {
+    "bytes": 20,
+    "sha256": "9ef300a57a2ee0a0ab1360487ea385c3d6703c09eaa9f57c0cf0f179df793250",
+    "sepolicy_version_observed": null,
+    "date_version_names_observed": []
+   },
+   "compat_dir_status": "404-no-compat-dir"
+  },
+  {
+   "api": 27,
+   "platform_tag": "android-8.1.0_r1",
+   "compat_versions": [
+    "26.0"
+   ],
+   "entries": [
+    {
+     "platform_api": 27,
+     "platform_tag": "android-8.1.0_r1",
+     "vendor_sepolicy_version": "26.0",
+     "kind": "cil",
+     "path": "private/compat/26.0/26.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 41240,
+     "sha256": "53194b5a78ebaa66be08aaaa315bf90f9bbde17bed1adfea3bd70a6f31a8bb18"
+    },
+    {
+     "platform_api": 27,
+     "platform_tag": "android-8.1.0_r1",
+     "vendor_sepolicy_version": "26.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/26.0/26.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 1128,
+     "sha256": "e7495436871205fd208f8ce55d37c7cb330786f5d6585896ab2a6044da92379b"
+    }
+   ],
+   "layer_counts": {
+    "public/attributes": 292,
+    "private/file_contexts": 383,
+    "private/property_contexts": 82,
+    "private/service_contexts": 174,
+    "private/seapp_contexts": 26
+   },
+   "layer_counts_match": true,
+   "android_bp": {
+    "bytes": 20,
+    "sha256": "9ef300a57a2ee0a0ab1360487ea385c3d6703c09eaa9f57c0cf0f179df793250",
+    "sepolicy_version_observed": null,
+    "date_version_names_observed": []
+   },
+   "compat_dir_status": "present"
+  },
+  {
+   "api": 28,
+   "platform_tag": "android-9.0.0_r1",
+   "compat_versions": [
+    "26.0",
+    "27.0"
+   ],
+   "entries": [
+    {
+     "platform_api": 28,
+     "platform_tag": "android-9.0.0_r1",
+     "vendor_sepolicy_version": "26.0",
+     "kind": "cil",
+     "path": "private/compat/26.0/26.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 42172,
+     "sha256": "53881f53935dd21ee4da2bd6a143270a37398c03e26e94c5147460ce3a216c39"
+    },
+    {
+     "platform_api": 28,
+     "platform_tag": "android-9.0.0_r1",
+     "vendor_sepolicy_version": "26.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/26.0/26.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 3940,
+     "sha256": "2c5d71948caa3fd54f08d22331545e3e5555a532e0232426078d7fe149eee47c"
+    },
+    {
+     "platform_api": 28,
+     "platform_tag": "android-9.0.0_r1",
+     "vendor_sepolicy_version": "27.0",
+     "kind": "cil",
+     "path": "private/compat/27.0/27.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 79112,
+     "sha256": "f24b8eefa3b5785e8bb397d3804bda24a5dc78db78167effa493f0e43af281bc"
+    },
+    {
+     "platform_api": 28,
+     "platform_tag": "android-9.0.0_r1",
+     "vendor_sepolicy_version": "27.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/27.0/27.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 3362,
+     "sha256": "7c68e00c4ceff86820fe4b0d1c656a4903bd985c492a2084100e1114139f233d"
+    }
+   ],
+   "layer_counts": {
+    "public/attributes": 143,
+    "private/file_contexts": 433,
+    "private/property_contexts": 109,
+    "private/service_contexts": 188,
+    "private/seapp_contexts": 32
+   },
+   "layer_counts_match": true,
+   "android_bp": {
+    "bytes": 40,
+    "sha256": "f247dadba01d70c0b56a903b870ec064bc27a2de4149c83809e7ad4235ff2c35",
+    "sepolicy_version_observed": null,
+    "date_version_names_observed": []
+   },
+   "compat_dir_status": "present"
+  },
+  {
+   "api": 29,
+   "platform_tag": "android-10.0.0_r1",
+   "compat_versions": [
+    "26.0",
+    "27.0",
+    "28.0"
+   ],
+   "entries": [
+    {
+     "platform_api": 29,
+     "platform_tag": "android-10.0.0_r1",
+     "vendor_sepolicy_version": "26.0",
+     "kind": "cil",
+     "path": "private/compat/26.0/26.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 42657,
+     "sha256": "d5c63886a44f3242f084600766a0e45d84dae27bf541b474380c88d68518d4d7"
+    },
+    {
+     "platform_api": 29,
+     "platform_tag": "android-10.0.0_r1",
+     "vendor_sepolicy_version": "26.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/26.0/26.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 5343,
+     "sha256": "d050f276912d83b12e040a26048ea43e2610bfe7a11f648d21d478746c7fec20"
+    },
+    {
+     "platform_api": 29,
+     "platform_tag": "android-10.0.0_r1",
+     "vendor_sepolicy_version": "27.0",
+     "kind": "cil",
+     "path": "private/compat/27.0/27.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 79597,
+     "sha256": "f199dad56eeb6ab3eb781064b071af448408f9a21e1e5deaeed1ed87a4831bb2"
+    },
+    {
+     "platform_api": 29,
+     "platform_tag": "android-10.0.0_r1",
+     "vendor_sepolicy_version": "27.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/27.0/27.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 4780,
+     "sha256": "dd4345595006ddcb2e8eb6bbb122ba0ca06073a5fb46a0e8f7295eb49c115596"
+    },
+    {
+     "platform_api": 29,
+     "platform_tag": "android-10.0.0_r1",
+     "vendor_sepolicy_version": "28.0",
+     "kind": "cil",
+     "path": "private/compat/28.0/28.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 94297,
+     "sha256": "58c25919dec57c770164996fab29df9ed256e046d25619718f81d5e6f62e0c99"
+    },
+    {
+     "platform_api": 29,
+     "platform_tag": "android-10.0.0_r1",
+     "vendor_sepolicy_version": "28.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/28.0/28.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 3553,
+     "sha256": "9fb721d32534a8d30587a3c86a103e7a776a20f2a35e23ce7e6adb65b47f21bf"
+    }
+   ],
+   "layer_counts": {
+    "public/attributes": 142,
+    "private/file_contexts": 510,
+    "private/property_contexts": 144,
+    "private/service_contexts": 222,
+    "private/seapp_contexts": 37
+   },
+   "layer_counts_match": true,
+   "android_bp": {
+    "bytes": 2085,
+    "sha256": "358967d8e44111935a582446ca24708bc482aaf8a5db8f41843e869a1b1b16a0",
+    "sepolicy_version_observed": 30,
+    "date_version_names_observed": []
+   },
+   "compat_dir_status": "present"
+  },
+  {
+   "api": 30,
+   "platform_tag": "android-11.0.0_r1",
+   "compat_versions": [
+    "26.0",
+    "27.0",
+    "28.0",
+    "29.0"
+   ],
+   "entries": [
+    {
+     "platform_api": 30,
+     "platform_tag": "android-11.0.0_r1",
+     "vendor_sepolicy_version": "26.0",
+     "kind": "cil",
+     "path": "private/compat/26.0/26.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 42688,
+     "sha256": "806106fa6f29b0b1284d01294b7f961805eec698abc8d49fd52576912c417d29"
+    },
+    {
+     "platform_api": 30,
+     "platform_tag": "android-11.0.0_r1",
+     "vendor_sepolicy_version": "26.0",
+     "kind": "compat_cil",
+     "path": "private/compat/26.0/26.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 306,
+     "sha256": "0bd731d104df8e22b19f61ab9ad2828dc4a5b7092c82aa09faf60c01fd6ce6e6"
+    },
+    {
+     "platform_api": 30,
+     "platform_tag": "android-11.0.0_r1",
+     "vendor_sepolicy_version": "26.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/26.0/26.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 5468,
+     "sha256": "1e59c149ccee89c5823d23d25f41c22ada94b7ed54c0dabd3bbd75705eb591e1"
+    },
+    {
+     "platform_api": 30,
+     "platform_tag": "android-11.0.0_r1",
+     "vendor_sepolicy_version": "27.0",
+     "kind": "cil",
+     "path": "private/compat/27.0/27.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 79524,
+     "sha256": "6b0f8207a6514d1a1bcda4c2730bd57e9479279136627440aac16602d03bba5e"
+    },
+    {
+     "platform_api": 30,
+     "platform_tag": "android-11.0.0_r1",
+     "vendor_sepolicy_version": "27.0",
+     "kind": "compat_cil",
+     "path": "private/compat/27.0/27.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 306,
+     "sha256": "0bd731d104df8e22b19f61ab9ad2828dc4a5b7092c82aa09faf60c01fd6ce6e6"
+    },
+    {
+     "platform_api": 30,
+     "platform_tag": "android-11.0.0_r1",
+     "vendor_sepolicy_version": "27.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/27.0/27.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 4905,
+     "sha256": "a32c4a192699227931d153807c1ab7389c8a2abd82826ab1a9b93d0f5366366f"
+    },
+    {
+     "platform_api": 30,
+     "platform_tag": "android-11.0.0_r1",
+     "vendor_sepolicy_version": "28.0",
+     "kind": "cil",
+     "path": "private/compat/28.0/28.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 94178,
+     "sha256": "c2ae86b5d2e246e196b0db36d15841277297132a91c6fdbe06c1933330399fea"
+    },
+    {
+     "platform_api": 30,
+     "platform_tag": "android-11.0.0_r1",
+     "vendor_sepolicy_version": "28.0",
+     "kind": "compat_cil",
+     "path": "private/compat/28.0/28.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 306,
+     "sha256": "0bd731d104df8e22b19f61ab9ad2828dc4a5b7092c82aa09faf60c01fd6ce6e6"
+    },
+    {
+     "platform_api": 30,
+     "platform_tag": "android-11.0.0_r1",
+     "vendor_sepolicy_version": "28.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/28.0/28.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 3748,
+     "sha256": "c71bdc4abec159cdee735831151db7baf2af12088f7dfddf5160abaef3d6f90a"
+    },
+    {
+     "platform_api": 30,
+     "platform_tag": "android-11.0.0_r1",
+     "vendor_sepolicy_version": "29.0",
+     "kind": "cil",
+     "path": "private/compat/29.0/29.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 109152,
+     "sha256": "71327621085b31d500e909ce5ee16c178c5b52afc28d9b894b98b88e6ea4a3e1"
+    },
+    {
+     "platform_api": 30,
+     "platform_tag": "android-11.0.0_r1",
+     "vendor_sepolicy_version": "29.0",
+     "kind": "compat_cil",
+     "path": "private/compat/29.0/29.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 165,
+     "sha256": "70a54391a9cdea7ad7297cae8c3e4dbb89af7ade9aca6d43e9f9e420acb0db37"
+    },
+    {
+     "platform_api": 30,
+     "platform_tag": "android-11.0.0_r1",
+     "vendor_sepolicy_version": "29.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/29.0/29.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 3476,
+     "sha256": "7e0597d7d9c6fff18951c658084292abaa2c46c430183d3603546736ad665733"
+    }
+   ],
+   "layer_counts": {
+    "public/attributes": 161,
+    "private/file_contexts": 577,
+    "private/property_contexts": 181,
+    "private/service_contexts": 249,
+    "private/seapp_contexts": 47
+   },
+   "layer_counts_match": true,
+   "android_bp": {
+    "bytes": 8337,
+    "sha256": "f616f1597492dd06bb3bde7cf1119eb48b7bd2d95bb509d3708b20063aaa8cb5",
+    "sepolicy_version_observed": 30,
+    "date_version_names_observed": []
+   },
+   "compat_dir_status": "present"
+  },
+  {
+   "api": 31,
+   "platform_tag": "android-12.0.0_r1",
+   "compat_versions": [
+    "26.0",
+    "27.0",
+    "28.0",
+    "29.0",
+    "30.0"
+   ],
+   "entries": [
+    {
+     "platform_api": 31,
+     "platform_tag": "android-12.0.0_r1",
+     "vendor_sepolicy_version": "26.0",
+     "kind": "cil",
+     "path": "private/compat/26.0/26.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 42688,
+     "sha256": "806106fa6f29b0b1284d01294b7f961805eec698abc8d49fd52576912c417d29"
+    },
+    {
+     "platform_api": 31,
+     "platform_tag": "android-12.0.0_r1",
+     "vendor_sepolicy_version": "26.0",
+     "kind": "compat_cil",
+     "path": "private/compat/26.0/26.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 987,
+     "sha256": "bd927aaa7c0b10b84dc35f8be3a4f767ae085fb042f0c8a8ddb9319fdef80561"
+    },
+    {
+     "platform_api": 31,
+     "platform_tag": "android-12.0.0_r1",
+     "vendor_sepolicy_version": "26.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/26.0/26.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 5679,
+     "sha256": "97bb0838afc0a2e9bc12a6c23ac4f2a6b772bdd4e43c089ea1779dd60acff93d"
+    },
+    {
+     "platform_api": 31,
+     "platform_tag": "android-12.0.0_r1",
+     "vendor_sepolicy_version": "27.0",
+     "kind": "cil",
+     "path": "private/compat/27.0/27.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 79524,
+     "sha256": "6b0f8207a6514d1a1bcda4c2730bd57e9479279136627440aac16602d03bba5e"
+    },
+    {
+     "platform_api": 31,
+     "platform_tag": "android-12.0.0_r1",
+     "vendor_sepolicy_version": "27.0",
+     "kind": "compat_cil",
+     "path": "private/compat/27.0/27.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 987,
+     "sha256": "bd927aaa7c0b10b84dc35f8be3a4f767ae085fb042f0c8a8ddb9319fdef80561"
+    },
+    {
+     "platform_api": 31,
+     "platform_tag": "android-12.0.0_r1",
+     "vendor_sepolicy_version": "27.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/27.0/27.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 6179,
+     "sha256": "11b139e356eb5552e0d2f9404a0290e84dbb5ae76ea425be8093ee6e55680b56"
+    },
+    {
+     "platform_api": 31,
+     "platform_tag": "android-12.0.0_r1",
+     "vendor_sepolicy_version": "28.0",
+     "kind": "cil",
+     "path": "private/compat/28.0/28.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 94178,
+     "sha256": "c2ae86b5d2e246e196b0db36d15841277297132a91c6fdbe06c1933330399fea"
+    },
+    {
+     "platform_api": 31,
+     "platform_tag": "android-12.0.0_r1",
+     "vendor_sepolicy_version": "28.0",
+     "kind": "compat_cil",
+     "path": "private/compat/28.0/28.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 987,
+     "sha256": "bd927aaa7c0b10b84dc35f8be3a4f767ae085fb042f0c8a8ddb9319fdef80561"
+    },
+    {
+     "platform_api": 31,
+     "platform_tag": "android-12.0.0_r1",
+     "vendor_sepolicy_version": "28.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/28.0/28.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 3777,
+     "sha256": "c22fa151c696579454c41f9b45f48675445973cca4c9ff423aa570727ed4915e"
+    },
+    {
+     "platform_api": 31,
+     "platform_tag": "android-12.0.0_r1",
+     "vendor_sepolicy_version": "29.0",
+     "kind": "cil",
+     "path": "private/compat/29.0/29.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 109549,
+     "sha256": "b1b946fda0a07b60a35e7147ebc07112681611c539fb5762b5925ca53367ca8b"
+    },
+    {
+     "platform_api": 31,
+     "platform_tag": "android-12.0.0_r1",
+     "vendor_sepolicy_version": "29.0",
+     "kind": "compat_cil",
+     "path": "private/compat/29.0/29.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 846,
+     "sha256": "a719324d4059bcff49ea4df6ae74a8f69fb9f5907781a85ecaeb4b78c88626dc"
+    },
+    {
+     "platform_api": 31,
+     "platform_tag": "android-12.0.0_r1",
+     "vendor_sepolicy_version": "29.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/29.0/29.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 3472,
+     "sha256": "88b09b023cb97878ac3c3008da86fb8eae34e28a2b182e184525c485caec522a"
+    },
+    {
+     "platform_api": 31,
+     "platform_tag": "android-12.0.0_r1",
+     "vendor_sepolicy_version": "30.0",
+     "kind": "cil",
+     "path": "private/compat/30.0/30.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 124693,
+     "sha256": "ffb035e7484a855a9baa84c461175c11f7cd77fbd577ab4ea942c2aa26ba13b7"
+    },
+    {
+     "platform_api": 31,
+     "platform_tag": "android-12.0.0_r1",
+     "vendor_sepolicy_version": "30.0",
+     "kind": "compat_cil",
+     "path": "private/compat/30.0/30.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 902,
+     "sha256": "760a5aa8f81926445d48f52fb52edc124f6f51c4c4085d9e6f2ccaecebd38cbb"
+    },
+    {
+     "platform_api": 31,
+     "platform_tag": "android-12.0.0_r1",
+     "vendor_sepolicy_version": "30.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/30.0/30.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 3990,
+     "sha256": "a7f7d2c20c85cb35400f36a4957867a34fdccaf5f68ca33b6c47a38210831ae5"
+    }
+   ],
+   "layer_counts": {
+    "public/attributes": 181,
+    "private/file_contexts": 633,
+    "private/property_contexts": 916,
+    "private/service_contexts": 309,
+    "private/seapp_contexts": 48
+   },
+   "layer_counts_match": true,
+   "android_bp": {
+    "bytes": 25616,
+    "sha256": "e2d01144b38d5b47d2ea397e76cb4e2992c2ea91784835aea05fa7fc5b5d2caf",
+    "sepolicy_version_observed": 30,
+    "date_version_names_observed": []
+   },
+   "compat_dir_status": "present"
+  },
+  {
+   "api": 32,
+   "platform_tag": "android-12.1.0_r1",
+   "compat_versions": [
+    "26.0",
+    "27.0",
+    "28.0",
+    "29.0",
+    "30.0",
+    "31.0"
+   ],
+   "entries": [
+    {
+     "platform_api": 32,
+     "platform_tag": "android-12.1.0_r1",
+     "vendor_sepolicy_version": "26.0",
+     "kind": "cil",
+     "path": "private/compat/26.0/26.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 42688,
+     "sha256": "806106fa6f29b0b1284d01294b7f961805eec698abc8d49fd52576912c417d29"
+    },
+    {
+     "platform_api": 32,
+     "platform_tag": "android-12.1.0_r1",
+     "vendor_sepolicy_version": "26.0",
+     "kind": "compat_cil",
+     "path": "private/compat/26.0/26.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 987,
+     "sha256": "bd927aaa7c0b10b84dc35f8be3a4f767ae085fb042f0c8a8ddb9319fdef80561"
+    },
+    {
+     "platform_api": 32,
+     "platform_tag": "android-12.1.0_r1",
+     "vendor_sepolicy_version": "26.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/26.0/26.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 5679,
+     "sha256": "97bb0838afc0a2e9bc12a6c23ac4f2a6b772bdd4e43c089ea1779dd60acff93d"
+    },
+    {
+     "platform_api": 32,
+     "platform_tag": "android-12.1.0_r1",
+     "vendor_sepolicy_version": "27.0",
+     "kind": "cil",
+     "path": "private/compat/27.0/27.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 79524,
+     "sha256": "6b0f8207a6514d1a1bcda4c2730bd57e9479279136627440aac16602d03bba5e"
+    },
+    {
+     "platform_api": 32,
+     "platform_tag": "android-12.1.0_r1",
+     "vendor_sepolicy_version": "27.0",
+     "kind": "compat_cil",
+     "path": "private/compat/27.0/27.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 987,
+     "sha256": "bd927aaa7c0b10b84dc35f8be3a4f767ae085fb042f0c8a8ddb9319fdef80561"
+    },
+    {
+     "platform_api": 32,
+     "platform_tag": "android-12.1.0_r1",
+     "vendor_sepolicy_version": "27.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/27.0/27.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 6179,
+     "sha256": "11b139e356eb5552e0d2f9404a0290e84dbb5ae76ea425be8093ee6e55680b56"
+    },
+    {
+     "platform_api": 32,
+     "platform_tag": "android-12.1.0_r1",
+     "vendor_sepolicy_version": "28.0",
+     "kind": "cil",
+     "path": "private/compat/28.0/28.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 94178,
+     "sha256": "c2ae86b5d2e246e196b0db36d15841277297132a91c6fdbe06c1933330399fea"
+    },
+    {
+     "platform_api": 32,
+     "platform_tag": "android-12.1.0_r1",
+     "vendor_sepolicy_version": "28.0",
+     "kind": "compat_cil",
+     "path": "private/compat/28.0/28.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 987,
+     "sha256": "bd927aaa7c0b10b84dc35f8be3a4f767ae085fb042f0c8a8ddb9319fdef80561"
+    },
+    {
+     "platform_api": 32,
+     "platform_tag": "android-12.1.0_r1",
+     "vendor_sepolicy_version": "28.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/28.0/28.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 3777,
+     "sha256": "c22fa151c696579454c41f9b45f48675445973cca4c9ff423aa570727ed4915e"
+    },
+    {
+     "platform_api": 32,
+     "platform_tag": "android-12.1.0_r1",
+     "vendor_sepolicy_version": "29.0",
+     "kind": "cil",
+     "path": "private/compat/29.0/29.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 109549,
+     "sha256": "b1b946fda0a07b60a35e7147ebc07112681611c539fb5762b5925ca53367ca8b"
+    },
+    {
+     "platform_api": 32,
+     "platform_tag": "android-12.1.0_r1",
+     "vendor_sepolicy_version": "29.0",
+     "kind": "compat_cil",
+     "path": "private/compat/29.0/29.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 846,
+     "sha256": "a719324d4059bcff49ea4df6ae74a8f69fb9f5907781a85ecaeb4b78c88626dc"
+    },
+    {
+     "platform_api": 32,
+     "platform_tag": "android-12.1.0_r1",
+     "vendor_sepolicy_version": "29.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/29.0/29.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 3472,
+     "sha256": "88b09b023cb97878ac3c3008da86fb8eae34e28a2b182e184525c485caec522a"
+    },
+    {
+     "platform_api": 32,
+     "platform_tag": "android-12.1.0_r1",
+     "vendor_sepolicy_version": "30.0",
+     "kind": "cil",
+     "path": "private/compat/30.0/30.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 124693,
+     "sha256": "ffb035e7484a855a9baa84c461175c11f7cd77fbd577ab4ea942c2aa26ba13b7"
+    },
+    {
+     "platform_api": 32,
+     "platform_tag": "android-12.1.0_r1",
+     "vendor_sepolicy_version": "30.0",
+     "kind": "compat_cil",
+     "path": "private/compat/30.0/30.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 902,
+     "sha256": "760a5aa8f81926445d48f52fb52edc124f6f51c4c4085d9e6f2ccaecebd38cbb"
+    },
+    {
+     "platform_api": 32,
+     "platform_tag": "android-12.1.0_r1",
+     "vendor_sepolicy_version": "30.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/30.0/30.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 4010,
+     "sha256": "2267bfdb89433ebdf8ba4f1b777f8b98db2e0287168c1bc9f07253e9822b6c32"
+    },
+    {
+     "platform_api": 32,
+     "platform_tag": "android-12.1.0_r1",
+     "vendor_sepolicy_version": "31.0",
+     "kind": "cil",
+     "path": "private/compat/31.0/31.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 140511,
+     "sha256": "5cd411e53429bcb0cbee74fd88e0de5236f71fd84aefc31c2bec6f0b83f88cec"
+    },
+    {
+     "platform_api": 32,
+     "platform_tag": "android-12.1.0_r1",
+     "vendor_sepolicy_version": "31.0",
+     "kind": "compat_cil",
+     "path": "private/compat/31.0/31.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 29,
+     "sha256": "8a4ae48ea2fec85e203bad7da59b2953e3b9a616c700eabbb0f5a2877ef9fa41"
+    },
+    {
+     "platform_api": 32,
+     "platform_tag": "android-12.1.0_r1",
+     "vendor_sepolicy_version": "31.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/31.0/31.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 325,
+     "sha256": "8db5953c765d3b950e3d3599e94ab685636d3f7dda39cf81c6f42b0e7ad8bb7b"
+    }
+   ],
+   "layer_counts": {
+    "public/attributes": 181,
+    "private/file_contexts": 635,
+    "private/property_contexts": 930,
+    "private/service_contexts": 309,
+    "private/seapp_contexts": 48
+   },
+   "layer_counts_match": true,
+   "android_bp": {
+    "bytes": 28020,
+    "sha256": "eb5e492d5304760344a5af98beb245374dcbcd9e51922ece5b00bcc17f2eb242",
+    "sepolicy_version_observed": 30,
+    "date_version_names_observed": []
+   },
+   "compat_dir_status": "present"
+  },
+  {
+   "api": 33,
+   "platform_tag": "android-13.0.0_r1",
+   "compat_versions": [
+    "28.0",
+    "29.0",
+    "30.0",
+    "31.0",
+    "32.0"
+   ],
+   "entries": [
+    {
+     "platform_api": 33,
+     "platform_tag": "android-13.0.0_r1",
+     "vendor_sepolicy_version": "28.0",
+     "kind": "cil",
+     "path": "private/compat/28.0/28.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 94178,
+     "sha256": "c2ae86b5d2e246e196b0db36d15841277297132a91c6fdbe06c1933330399fea"
+    },
+    {
+     "platform_api": 33,
+     "platform_tag": "android-13.0.0_r1",
+     "vendor_sepolicy_version": "28.0",
+     "kind": "compat_cil",
+     "path": "private/compat/28.0/28.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 987,
+     "sha256": "bd927aaa7c0b10b84dc35f8be3a4f767ae085fb042f0c8a8ddb9319fdef80561"
+    },
+    {
+     "platform_api": 33,
+     "platform_tag": "android-13.0.0_r1",
+     "vendor_sepolicy_version": "28.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/28.0/28.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 3777,
+     "sha256": "c22fa151c696579454c41f9b45f48675445973cca4c9ff423aa570727ed4915e"
+    },
+    {
+     "platform_api": 33,
+     "platform_tag": "android-13.0.0_r1",
+     "vendor_sepolicy_version": "29.0",
+     "kind": "cil",
+     "path": "private/compat/29.0/29.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 109549,
+     "sha256": "b1b946fda0a07b60a35e7147ebc07112681611c539fb5762b5925ca53367ca8b"
+    },
+    {
+     "platform_api": 33,
+     "platform_tag": "android-13.0.0_r1",
+     "vendor_sepolicy_version": "29.0",
+     "kind": "compat_cil",
+     "path": "private/compat/29.0/29.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 846,
+     "sha256": "a719324d4059bcff49ea4df6ae74a8f69fb9f5907781a85ecaeb4b78c88626dc"
+    },
+    {
+     "platform_api": 33,
+     "platform_tag": "android-13.0.0_r1",
+     "vendor_sepolicy_version": "29.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/29.0/29.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 3472,
+     "sha256": "88b09b023cb97878ac3c3008da86fb8eae34e28a2b182e184525c485caec522a"
+    },
+    {
+     "platform_api": 33,
+     "platform_tag": "android-13.0.0_r1",
+     "vendor_sepolicy_version": "30.0",
+     "kind": "cil",
+     "path": "private/compat/30.0/30.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 124693,
+     "sha256": "ffb035e7484a855a9baa84c461175c11f7cd77fbd577ab4ea942c2aa26ba13b7"
+    },
+    {
+     "platform_api": 33,
+     "platform_tag": "android-13.0.0_r1",
+     "vendor_sepolicy_version": "30.0",
+     "kind": "compat_cil",
+     "path": "private/compat/30.0/30.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 902,
+     "sha256": "760a5aa8f81926445d48f52fb52edc124f6f51c4c4085d9e6f2ccaecebd38cbb"
+    },
+    {
+     "platform_api": 33,
+     "platform_tag": "android-13.0.0_r1",
+     "vendor_sepolicy_version": "30.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/30.0/30.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 4026,
+     "sha256": "7ec3ba30654d17b70304fb195ebed2c7366dc036088c958b2b4c4f8021475266"
+    },
+    {
+     "platform_api": 33,
+     "platform_tag": "android-13.0.0_r1",
+     "vendor_sepolicy_version": "31.0",
+     "kind": "cil",
+     "path": "private/compat/31.0/31.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 140956,
+     "sha256": "8e45f41c2cbcf181f393b4f41f7d853743008c1316aa5abeaacecfccdbb86072"
+    },
+    {
+     "platform_api": 33,
+     "platform_tag": "android-13.0.0_r1",
+     "vendor_sepolicy_version": "31.0",
+     "kind": "compat_cil",
+     "path": "private/compat/31.0/31.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 29,
+     "sha256": "8a4ae48ea2fec85e203bad7da59b2953e3b9a616c700eabbb0f5a2877ef9fa41"
+    },
+    {
+     "platform_api": 33,
+     "platform_tag": "android-13.0.0_r1",
+     "vendor_sepolicy_version": "31.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/31.0/31.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 1414,
+     "sha256": "1dd52080d7dd13b41977d51fc0c593968f56b43017a3bbe63e33d90d1704d462"
+    },
+    {
+     "platform_api": 33,
+     "platform_tag": "android-13.0.0_r1",
+     "vendor_sepolicy_version": "32.0",
+     "kind": "cil",
+     "path": "private/compat/32.0/32.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 141044,
+     "sha256": "a1cf514e476340846ff308474b7c8c3c1137698ebfa121d6d585ade20e64a138"
+    },
+    {
+     "platform_api": 33,
+     "platform_tag": "android-13.0.0_r1",
+     "vendor_sepolicy_version": "32.0",
+     "kind": "compat_cil",
+     "path": "private/compat/32.0/32.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 29,
+     "sha256": "8a4ae48ea2fec85e203bad7da59b2953e3b9a616c700eabbb0f5a2877ef9fa41"
+    },
+    {
+     "platform_api": 33,
+     "platform_tag": "android-13.0.0_r1",
+     "vendor_sepolicy_version": "32.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/32.0/32.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 2190,
+     "sha256": "c39f4ac8aeaaa9b2dade56882350fa92eba6c2c4274e2050635789a0f315f1ac"
+    }
+   ],
+   "layer_counts": {
+    "public/attributes": 193,
+    "private/file_contexts": 661,
+    "private/property_contexts": 1019,
+    "private/service_contexts": 384,
+    "private/seapp_contexts": 53
+   },
+   "layer_counts_match": true,
+   "android_bp": {
+    "bytes": 32530,
+    "sha256": "2d15ed38f888f2554b5d85f3cdafd89b263ed0775f77530e25e59f7f6b3c899e",
+    "sepolicy_version_observed": 30,
+    "date_version_names_observed": []
+   },
+   "compat_dir_status": "present"
+  },
+  {
+   "api": 34,
+   "platform_tag": "android-14.0.0_r1",
+   "compat_versions": [
+    "29.0",
+    "30.0",
+    "31.0",
+    "32.0",
+    "33.0"
+   ],
+   "entries": [
+    {
+     "platform_api": 34,
+     "platform_tag": "android-14.0.0_r1",
+     "vendor_sepolicy_version": "29.0",
+     "kind": "cil",
+     "path": "private/compat/29.0/29.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 109652,
+     "sha256": "e2ed581ff4f98379af6d719624ca333ba721048638dee56782524b5dfaca5afd"
+    },
+    {
+     "platform_api": 34,
+     "platform_tag": "android-14.0.0_r1",
+     "vendor_sepolicy_version": "29.0",
+     "kind": "compat_cil",
+     "path": "private/compat/29.0/29.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 1003,
+     "sha256": "f4946f88fd8b113526daa3f40b04c5836ce52d61dec716863b131b141472a2af"
+    },
+    {
+     "platform_api": 34,
+     "platform_tag": "android-14.0.0_r1",
+     "vendor_sepolicy_version": "29.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/29.0/29.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 3487,
+     "sha256": "18fab6a87d34e179a46af70936ca0877469c906c90ff75b1a3f262b6afdc1002"
+    },
+    {
+     "platform_api": 34,
+     "platform_tag": "android-14.0.0_r1",
+     "vendor_sepolicy_version": "30.0",
+     "kind": "cil",
+     "path": "private/compat/30.0/30.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 124796,
+     "sha256": "cf3f9060beb33a61808a04d06d7793df4864bbf2d533780c9315023a2be9fb3b"
+    },
+    {
+     "platform_api": 34,
+     "platform_tag": "android-14.0.0_r1",
+     "vendor_sepolicy_version": "30.0",
+     "kind": "compat_cil",
+     "path": "private/compat/30.0/30.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 1059,
+     "sha256": "1175e95bee74172cee330fffd8b341a641cfb3dd7229bc618649e87d220b58d9"
+    },
+    {
+     "platform_api": 34,
+     "platform_tag": "android-14.0.0_r1",
+     "vendor_sepolicy_version": "30.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/30.0/30.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 4041,
+     "sha256": "a909f9ea59028c617ee3567db3d77a28325a0af9266136ec42636b2337be2284"
+    },
+    {
+     "platform_api": 34,
+     "platform_tag": "android-14.0.0_r1",
+     "vendor_sepolicy_version": "31.0",
+     "kind": "cil",
+     "path": "private/compat/31.0/31.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 141059,
+     "sha256": "f591f19de00982ca33f01660a98bc707096375c7d0b225cd92c2e07e70403df6"
+    },
+    {
+     "platform_api": 34,
+     "platform_tag": "android-14.0.0_r1",
+     "vendor_sepolicy_version": "31.0",
+     "kind": "compat_cil",
+     "path": "private/compat/31.0/31.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 156,
+     "sha256": "adddc30714cef2ec2beb4eecdc24df86acb145e390a708bd2ae5ac41b6fd7630"
+    },
+    {
+     "platform_api": 34,
+     "platform_tag": "android-14.0.0_r1",
+     "vendor_sepolicy_version": "31.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/31.0/31.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 1397,
+     "sha256": "336b95a5af90221128157f6d73c24b4aa0338c6cef50fc655e153c7b3e6435ef"
+    },
+    {
+     "platform_api": 34,
+     "platform_tag": "android-14.0.0_r1",
+     "vendor_sepolicy_version": "32.0",
+     "kind": "cil",
+     "path": "private/compat/32.0/32.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 141236,
+     "sha256": "868925c095ac11aa1542b7633630de31f00deda5dc4dd16c004d7bd93e5df20c"
+    },
+    {
+     "platform_api": 34,
+     "platform_tag": "android-14.0.0_r1",
+     "vendor_sepolicy_version": "32.0",
+     "kind": "compat_cil",
+     "path": "private/compat/32.0/32.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 156,
+     "sha256": "59648b120ec76f9e4540b9d656e58a353ead9ebac3c69be778532354f84d0c9d"
+    },
+    {
+     "platform_api": 34,
+     "platform_tag": "android-14.0.0_r1",
+     "vendor_sepolicy_version": "32.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/32.0/32.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 2284,
+     "sha256": "7b919e07f9a8fac5de80f0c16b220de7d6e76210f64d486253ac56d07ccea4ac"
+    },
+    {
+     "platform_api": 34,
+     "platform_tag": "android-14.0.0_r1",
+     "vendor_sepolicy_version": "33.0",
+     "kind": "cil",
+     "path": "private/compat/33.0/33.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 149888,
+     "sha256": "6824728fcfac629e31f6754a08cc69b81d51c04166e452ebde63b74e0a906306"
+    },
+    {
+     "platform_api": 34,
+     "platform_tag": "android-14.0.0_r1",
+     "vendor_sepolicy_version": "33.0",
+     "kind": "compat_cil",
+     "path": "private/compat/33.0/33.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 156,
+     "sha256": "526d48f31c919a7b392fdd86ac596eae2b26bdbd4a35e818dd3c920335ea29b8"
+    },
+    {
+     "platform_api": 34,
+     "platform_tag": "android-14.0.0_r1",
+     "vendor_sepolicy_version": "33.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/33.0/33.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 2351,
+     "sha256": "18350780da3cf9227105effeedb545c74ca9d7eedcb97ae05f64339e63eaeb3b"
+    }
+   ],
+   "layer_counts": {
+    "public/attributes": 201,
+    "private/file_contexts": 681,
+    "private/property_contexts": 1177,
+    "private/service_contexts": 437,
+    "private/seapp_contexts": 61
+   },
+   "layer_counts_match": true,
+   "android_bp": {
+    "bytes": 31796,
+    "sha256": "7f3217f6f29707c07a8edb19168307254167a011916882f5ce4a790ebf983c60",
+    "sepolicy_version_observed": 30,
+    "date_version_names_observed": []
+   },
+   "compat_dir_status": "present"
+  },
+  {
+   "api": 35,
+   "platform_tag": "android-15.0.0_r1",
+   "compat_versions": [
+    "29.0",
+    "30.0",
+    "31.0",
+    "32.0",
+    "33.0",
+    "34.0",
+    "202404"
+   ],
+   "entries": [
+    {
+     "platform_api": 35,
+     "platform_tag": "android-15.0.0_r1",
+     "vendor_sepolicy_version": "29.0",
+     "kind": "cil",
+     "path": "private/compat/29.0/29.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 109683,
+     "sha256": "8e130e15cdb5ecd042a293be9854c09996d13f0ad7ec49b762587e0eb000be1c"
+    },
+    {
+     "platform_api": 35,
+     "platform_tag": "android-15.0.0_r1",
+     "vendor_sepolicy_version": "29.0",
+     "kind": "compat_cil",
+     "path": "private/compat/29.0/29.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 2470,
+     "sha256": "db46612f24c75bcd5ddf6d574fa62a7163bc4951620217973d1000a91371d38e"
+    },
+    {
+     "platform_api": 35,
+     "platform_tag": "android-15.0.0_r1",
+     "vendor_sepolicy_version": "29.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/29.0/29.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 3487,
+     "sha256": "18fab6a87d34e179a46af70936ca0877469c906c90ff75b1a3f262b6afdc1002"
+    },
+    {
+     "platform_api": 35,
+     "platform_tag": "android-15.0.0_r1",
+     "vendor_sepolicy_version": "30.0",
+     "kind": "cil",
+     "path": "private/compat/30.0/30.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 125292,
+     "sha256": "37483953b960c5b4cfe7e432a50c18c5afdce6ab6c5d1490c76ed251930e43db"
+    },
+    {
+     "platform_api": 35,
+     "platform_tag": "android-15.0.0_r1",
+     "vendor_sepolicy_version": "30.0",
+     "kind": "compat_cil",
+     "path": "private/compat/30.0/30.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 2526,
+     "sha256": "2b40198379e1bb65ca2af156b25562381273144d94c5ae223b5ed9905d7437cc"
+    },
+    {
+     "platform_api": 35,
+     "platform_tag": "android-15.0.0_r1",
+     "vendor_sepolicy_version": "30.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/30.0/30.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 4041,
+     "sha256": "a909f9ea59028c617ee3567db3d77a28325a0af9266136ec42636b2337be2284"
+    },
+    {
+     "platform_api": 35,
+     "platform_tag": "android-15.0.0_r1",
+     "vendor_sepolicy_version": "31.0",
+     "kind": "cil",
+     "path": "private/compat/31.0/31.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 141059,
+     "sha256": "f591f19de00982ca33f01660a98bc707096375c7d0b225cd92c2e07e70403df6"
+    },
+    {
+     "platform_api": 35,
+     "platform_tag": "android-15.0.0_r1",
+     "vendor_sepolicy_version": "31.0",
+     "kind": "compat_cil",
+     "path": "private/compat/31.0/31.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 156,
+     "sha256": "adddc30714cef2ec2beb4eecdc24df86acb145e390a708bd2ae5ac41b6fd7630"
+    },
+    {
+     "platform_api": 35,
+     "platform_tag": "android-15.0.0_r1",
+     "vendor_sepolicy_version": "31.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/31.0/31.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 1397,
+     "sha256": "336b95a5af90221128157f6d73c24b4aa0338c6cef50fc655e153c7b3e6435ef"
+    },
+    {
+     "platform_api": 35,
+     "platform_tag": "android-15.0.0_r1",
+     "vendor_sepolicy_version": "32.0",
+     "kind": "cil",
+     "path": "private/compat/32.0/32.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 141236,
+     "sha256": "868925c095ac11aa1542b7633630de31f00deda5dc4dd16c004d7bd93e5df20c"
+    },
+    {
+     "platform_api": 35,
+     "platform_tag": "android-15.0.0_r1",
+     "vendor_sepolicy_version": "32.0",
+     "kind": "compat_cil",
+     "path": "private/compat/32.0/32.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 156,
+     "sha256": "59648b120ec76f9e4540b9d656e58a353ead9ebac3c69be778532354f84d0c9d"
+    },
+    {
+     "platform_api": 35,
+     "platform_tag": "android-15.0.0_r1",
+     "vendor_sepolicy_version": "32.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/32.0/32.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 2284,
+     "sha256": "7b919e07f9a8fac5de80f0c16b220de7d6e76210f64d486253ac56d07ccea4ac"
+    },
+    {
+     "platform_api": 35,
+     "platform_tag": "android-15.0.0_r1",
+     "vendor_sepolicy_version": "33.0",
+     "kind": "cil",
+     "path": "private/compat/33.0/33.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 149922,
+     "sha256": "108bc2532b99433553d746c99ac17cc357026945d4a1529009548bdb63be283e"
+    },
+    {
+     "platform_api": 35,
+     "platform_tag": "android-15.0.0_r1",
+     "vendor_sepolicy_version": "33.0",
+     "kind": "compat_cil",
+     "path": "private/compat/33.0/33.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 156,
+     "sha256": "526d48f31c919a7b392fdd86ac596eae2b26bdbd4a35e818dd3c920335ea29b8"
+    },
+    {
+     "platform_api": 35,
+     "platform_tag": "android-15.0.0_r1",
+     "vendor_sepolicy_version": "33.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/33.0/33.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 2593,
+     "sha256": "b1b2f94052628016d59147b6b30b4952f37bdfa0c6939d99b127fc31a0a1b391"
+    },
+    {
+     "platform_api": 35,
+     "platform_tag": "android-15.0.0_r1",
+     "vendor_sepolicy_version": "34.0",
+     "kind": "cil",
+     "path": "private/compat/34.0/34.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 156200,
+     "sha256": "988b6aa579718fad8eaffb366c93e36f41d9f76cce431ef76fd6d7c45cdae3b6"
+    },
+    {
+     "platform_api": 35,
+     "platform_tag": "android-15.0.0_r1",
+     "vendor_sepolicy_version": "34.0",
+     "kind": "compat_cil",
+     "path": "private/compat/34.0/34.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 905,
+     "sha256": "869e218c107cd6a5e2acb3f8e1f608f9089574889689c7b50cf99c07f33a0e3a"
+    },
+    {
+     "platform_api": 35,
+     "platform_tag": "android-15.0.0_r1",
+     "vendor_sepolicy_version": "34.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/34.0/34.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 1559,
+     "sha256": "c88908b249155215996a77b9d99bb5d60651e5bb940405755c8af5adad96a0a0"
+    },
+    {
+     "platform_api": 35,
+     "platform_tag": "android-15.0.0_r1",
+     "vendor_sepolicy_version": "202404",
+     "kind": "cil",
+     "path": "private/compat/202404/202404.cil",
+     "status": "src-L2-pinned",
+     "bytes": 167112,
+     "sha256": "8deb15bd1c12764d322153ce014999bb0e3021d2024229cc1a301e9dcdbee5ff"
+    },
+    {
+     "platform_api": 35,
+     "platform_tag": "android-15.0.0_r1",
+     "vendor_sepolicy_version": "202404",
+     "kind": "compat_cil",
+     "path": "private/compat/202404/202404.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 160,
+     "sha256": "08183a9922da778f9a097e2ddb545e6d3ef386f201b0df198a9d0d9d8aa04beb"
+    },
+    {
+     "platform_api": 35,
+     "platform_tag": "android-15.0.0_r1",
+     "vendor_sepolicy_version": "202404",
+     "kind": "ignore_cil",
+     "path": "private/compat/202404/202404.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 544,
+     "sha256": "8249e66eacee4fdb5442852b27c98dad5ac9f7db8e409f94b15a0c5eedea9c09"
+    }
+   ],
+   "layer_counts": {
+    "public/attributes": 206,
+    "private/file_contexts": 703,
+    "private/property_contexts": 1260,
+    "private/service_contexts": 482,
+    "private/seapp_contexts": 65
+   },
+   "layer_counts_match": true,
+   "android_bp": {
+    "bytes": 28215,
+    "sha256": "d47aa173961b04595a7fff34972ff4e4a1e215eee7f066b4cb47be7dc5423a8c",
+    "sepolicy_version_observed": 30,
+    "date_version_names_observed": []
+   },
+   "compat_dir_status": "present"
+  },
+  {
+   "api": 36,
+   "platform_tag": "android-16.0.0_r1",
+   "compat_versions": [
+    "29.0",
+    "30.0",
+    "31.0",
+    "32.0",
+    "33.0",
+    "34.0",
+    "202404",
+    "202504"
+   ],
+   "entries": [
+    {
+     "platform_api": 36,
+     "platform_tag": "android-16.0.0_r1",
+     "vendor_sepolicy_version": "29.0",
+     "kind": "cil",
+     "path": "private/compat/29.0/29.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 109683,
+     "sha256": "8e130e15cdb5ecd042a293be9854c09996d13f0ad7ec49b762587e0eb000be1c"
+    },
+    {
+     "platform_api": 36,
+     "platform_tag": "android-16.0.0_r1",
+     "vendor_sepolicy_version": "29.0",
+     "kind": "compat_cil",
+     "path": "private/compat/29.0/29.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 2470,
+     "sha256": "db46612f24c75bcd5ddf6d574fa62a7163bc4951620217973d1000a91371d38e"
+    },
+    {
+     "platform_api": 36,
+     "platform_tag": "android-16.0.0_r1",
+     "vendor_sepolicy_version": "29.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/29.0/29.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 3487,
+     "sha256": "18fab6a87d34e179a46af70936ca0877469c906c90ff75b1a3f262b6afdc1002"
+    },
+    {
+     "platform_api": 36,
+     "platform_tag": "android-16.0.0_r1",
+     "vendor_sepolicy_version": "30.0",
+     "kind": "cil",
+     "path": "private/compat/30.0/30.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 125292,
+     "sha256": "37483953b960c5b4cfe7e432a50c18c5afdce6ab6c5d1490c76ed251930e43db"
+    },
+    {
+     "platform_api": 36,
+     "platform_tag": "android-16.0.0_r1",
+     "vendor_sepolicy_version": "30.0",
+     "kind": "compat_cil",
+     "path": "private/compat/30.0/30.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 2526,
+     "sha256": "2b40198379e1bb65ca2af156b25562381273144d94c5ae223b5ed9905d7437cc"
+    },
+    {
+     "platform_api": 36,
+     "platform_tag": "android-16.0.0_r1",
+     "vendor_sepolicy_version": "30.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/30.0/30.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 4090,
+     "sha256": "29ebff2887697e9663c64aaa48df0b3450b0d0c67c260c8d0baaf67e2f076615"
+    },
+    {
+     "platform_api": 36,
+     "platform_tag": "android-16.0.0_r1",
+     "vendor_sepolicy_version": "31.0",
+     "kind": "cil",
+     "path": "private/compat/31.0/31.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 141059,
+     "sha256": "f591f19de00982ca33f01660a98bc707096375c7d0b225cd92c2e07e70403df6"
+    },
+    {
+     "platform_api": 36,
+     "platform_tag": "android-16.0.0_r1",
+     "vendor_sepolicy_version": "31.0",
+     "kind": "compat_cil",
+     "path": "private/compat/31.0/31.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 156,
+     "sha256": "adddc30714cef2ec2beb4eecdc24df86acb145e390a708bd2ae5ac41b6fd7630"
+    },
+    {
+     "platform_api": 36,
+     "platform_tag": "android-16.0.0_r1",
+     "vendor_sepolicy_version": "31.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/31.0/31.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 1397,
+     "sha256": "336b95a5af90221128157f6d73c24b4aa0338c6cef50fc655e153c7b3e6435ef"
+    },
+    {
+     "platform_api": 36,
+     "platform_tag": "android-16.0.0_r1",
+     "vendor_sepolicy_version": "32.0",
+     "kind": "cil",
+     "path": "private/compat/32.0/32.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 141236,
+     "sha256": "868925c095ac11aa1542b7633630de31f00deda5dc4dd16c004d7bd93e5df20c"
+    },
+    {
+     "platform_api": 36,
+     "platform_tag": "android-16.0.0_r1",
+     "vendor_sepolicy_version": "32.0",
+     "kind": "compat_cil",
+     "path": "private/compat/32.0/32.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 156,
+     "sha256": "59648b120ec76f9e4540b9d656e58a353ead9ebac3c69be778532354f84d0c9d"
+    },
+    {
+     "platform_api": 36,
+     "platform_tag": "android-16.0.0_r1",
+     "vendor_sepolicy_version": "32.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/32.0/32.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 2319,
+     "sha256": "39e3e354517e7fa5d355deb4f76ac7b44be319bcae964356cf06e80569159b9e"
+    },
+    {
+     "platform_api": 36,
+     "platform_tag": "android-16.0.0_r1",
+     "vendor_sepolicy_version": "33.0",
+     "kind": "cil",
+     "path": "private/compat/33.0/33.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 149954,
+     "sha256": "839b68a4c64d1fd472ac4c0539910323d1b39877b9ef96f7ecb76fd2863b75b9"
+    },
+    {
+     "platform_api": 36,
+     "platform_tag": "android-16.0.0_r1",
+     "vendor_sepolicy_version": "33.0",
+     "kind": "compat_cil",
+     "path": "private/compat/33.0/33.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 677,
+     "sha256": "d0ee2e4d2d5f0171091425f40b89e1371cb890ccbf78487c717e2d66f460c247"
+    },
+    {
+     "platform_api": 36,
+     "platform_tag": "android-16.0.0_r1",
+     "vendor_sepolicy_version": "33.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/33.0/33.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 2644,
+     "sha256": "760e78bf922a2e965e9f2727c5611e56c0dfb6e6c46bcfc9c2b80046304e33a2"
+    },
+    {
+     "platform_api": 36,
+     "platform_tag": "android-16.0.0_r1",
+     "vendor_sepolicy_version": "34.0",
+     "kind": "cil",
+     "path": "private/compat/34.0/34.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 156200,
+     "sha256": "988b6aa579718fad8eaffb366c93e36f41d9f76cce431ef76fd6d7c45cdae3b6"
+    },
+    {
+     "platform_api": 36,
+     "platform_tag": "android-16.0.0_r1",
+     "vendor_sepolicy_version": "34.0",
+     "kind": "compat_cil",
+     "path": "private/compat/34.0/34.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 905,
+     "sha256": "869e218c107cd6a5e2acb3f8e1f608f9089574889689c7b50cf99c07f33a0e3a"
+    },
+    {
+     "platform_api": 36,
+     "platform_tag": "android-16.0.0_r1",
+     "vendor_sepolicy_version": "34.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/34.0/34.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 1638,
+     "sha256": "e8c4caf3f4c4a90934ce790be638c59e86111c1065bf18d649849394132fb67b"
+    },
+    {
+     "platform_api": 36,
+     "platform_tag": "android-16.0.0_r1",
+     "vendor_sepolicy_version": "202404",
+     "kind": "cil",
+     "path": "private/compat/202404/202404.cil",
+     "status": "src-L2-pinned",
+     "bytes": 167299,
+     "sha256": "43db2e1852dc8b2e15e8f1efabcfd73c963626814c8dd7bf111b41ecfb97a6a7"
+    },
+    {
+     "platform_api": 36,
+     "platform_tag": "android-16.0.0_r1",
+     "vendor_sepolicy_version": "202404",
+     "kind": "compat_cil",
+     "path": "private/compat/202404/202404.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 160,
+     "sha256": "08183a9922da778f9a097e2ddb545e6d3ef386f201b0df198a9d0d9d8aa04beb"
+    },
+    {
+     "platform_api": 36,
+     "platform_tag": "android-16.0.0_r1",
+     "vendor_sepolicy_version": "202404",
+     "kind": "ignore_cil",
+     "path": "private/compat/202404/202404.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 1227,
+     "sha256": "c86db1028e83f752f7adc912fc97d5ab3a2279682eac60c0461d4de645fb2854"
+    },
+    {
+     "platform_api": 36,
+     "platform_tag": "android-16.0.0_r1",
+     "vendor_sepolicy_version": "202504",
+     "kind": "cil",
+     "path": "private/compat/202504/202504.cil",
+     "status": "src-L2-pinned",
+     "bytes": 169934,
+     "sha256": "9a7d558226ce481dedf3a38d43c1373d732b245c209b8b9a64da9237c9325a2c"
+    },
+    {
+     "platform_api": 36,
+     "platform_tag": "android-16.0.0_r1",
+     "vendor_sepolicy_version": "202504",
+     "kind": "compat_cil",
+     "path": "private/compat/202504/202504.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 160,
+     "sha256": "6f165a0759a3c4a3035f513e7ac4897389f576e6057c0fc11f94cd692d7e58e6"
+    },
+    {
+     "platform_api": 36,
+     "platform_tag": "android-16.0.0_r1",
+     "vendor_sepolicy_version": "202504",
+     "kind": "ignore_cil",
+     "path": "private/compat/202504/202504.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 343,
+     "sha256": "b3882061d728f272d4d2b16fdb85163965b2651614b7db08807cb098c60ab2ca"
+    }
+   ],
+   "layer_counts": {
+    "public/attributes": 222,
+    "private/file_contexts": 731,
+    "private/property_contexts": 1350,
+    "private/service_contexts": 518,
+    "private/seapp_contexts": 64
+   },
+   "layer_counts_match": true,
+   "android_bp": {
+    "bytes": 44671,
+    "sha256": "28828e32c7a2031195fb7c164ab7389dc210e63668c9f24893c498ab562e8ba4",
+    "sepolicy_version_observed": 30,
+    "date_version_names_observed": [
+     "202404",
+     "202504"
+    ]
+   },
+   "compat_dir_status": "present"
+  },
+  {
+   "api": 37,
+   "platform_tag": "android-17.0.0_r1",
+   "compat_versions": [
+    "31.0",
+    "32.0",
+    "33.0",
+    "34.0",
+    "202404",
+    "202504",
+    "202604"
+   ],
+   "entries": [
+    {
+     "platform_api": 37,
+     "platform_tag": "android-17.0.0_r1",
+     "vendor_sepolicy_version": "31.0",
+     "kind": "cil",
+     "path": "private/compat/31.0/31.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 141059,
+     "sha256": "f591f19de00982ca33f01660a98bc707096375c7d0b225cd92c2e07e70403df6"
+    },
+    {
+     "platform_api": 37,
+     "platform_tag": "android-17.0.0_r1",
+     "vendor_sepolicy_version": "31.0",
+     "kind": "compat_cil",
+     "path": "private/compat/31.0/31.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 347,
+     "sha256": "59f29c2cd0e88141dab6f3449357c88dea1c23bb1c7593ef4c1f7482835749d0"
+    },
+    {
+     "platform_api": 37,
+     "platform_tag": "android-17.0.0_r1",
+     "vendor_sepolicy_version": "31.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/31.0/31.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 1397,
+     "sha256": "336b95a5af90221128157f6d73c24b4aa0338c6cef50fc655e153c7b3e6435ef"
+    },
+    {
+     "platform_api": 37,
+     "platform_tag": "android-17.0.0_r1",
+     "vendor_sepolicy_version": "32.0",
+     "kind": "cil",
+     "path": "private/compat/32.0/32.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 141236,
+     "sha256": "868925c095ac11aa1542b7633630de31f00deda5dc4dd16c004d7bd93e5df20c"
+    },
+    {
+     "platform_api": 37,
+     "platform_tag": "android-17.0.0_r1",
+     "vendor_sepolicy_version": "32.0",
+     "kind": "compat_cil",
+     "path": "private/compat/32.0/32.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 347,
+     "sha256": "6a178d504d5557adcd614cf924f7d11049a3ba90b5ab8ff1699f31e6a2d26b44"
+    },
+    {
+     "platform_api": 37,
+     "platform_tag": "android-17.0.0_r1",
+     "vendor_sepolicy_version": "32.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/32.0/32.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 2319,
+     "sha256": "39e3e354517e7fa5d355deb4f76ac7b44be319bcae964356cf06e80569159b9e"
+    },
+    {
+     "platform_api": 37,
+     "platform_tag": "android-17.0.0_r1",
+     "vendor_sepolicy_version": "33.0",
+     "kind": "cil",
+     "path": "private/compat/33.0/33.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 149954,
+     "sha256": "839b68a4c64d1fd472ac4c0539910323d1b39877b9ef96f7ecb76fd2863b75b9"
+    },
+    {
+     "platform_api": 37,
+     "platform_tag": "android-17.0.0_r1",
+     "vendor_sepolicy_version": "33.0",
+     "kind": "compat_cil",
+     "path": "private/compat/33.0/33.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 1090,
+     "sha256": "e159029a974f2d9713e011bfae08a924a86fae0dbaae817e5754ab59f33683ef"
+    },
+    {
+     "platform_api": 37,
+     "platform_tag": "android-17.0.0_r1",
+     "vendor_sepolicy_version": "33.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/33.0/33.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 2662,
+     "sha256": "64d4c7e6ef450b99c33cf033c9ac9483461b75cb6c936247eb890661eae55784"
+    },
+    {
+     "platform_api": 37,
+     "platform_tag": "android-17.0.0_r1",
+     "vendor_sepolicy_version": "34.0",
+     "kind": "cil",
+     "path": "private/compat/34.0/34.0.cil",
+     "status": "src-L2-pinned",
+     "bytes": 156361,
+     "sha256": "cfdaed8337a94aaa0249c35ac792323bfde4a1a2873fa1c55361646241cd3221"
+    },
+    {
+     "platform_api": 37,
+     "platform_tag": "android-17.0.0_r1",
+     "vendor_sepolicy_version": "34.0",
+     "kind": "compat_cil",
+     "path": "private/compat/34.0/34.0.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 1317,
+     "sha256": "36eaa39c02638f9c852a4c3d5cbdf8b437a2beefc5bbf4aba056ad54ef3f9a61"
+    },
+    {
+     "platform_api": 37,
+     "platform_tag": "android-17.0.0_r1",
+     "vendor_sepolicy_version": "34.0",
+     "kind": "ignore_cil",
+     "path": "private/compat/34.0/34.0.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 1646,
+     "sha256": "85bacd035dce5bf5fa17cbaf61e8f1ae55d7b4cfe7651014b3d2483624e839a5"
+    },
+    {
+     "platform_api": 37,
+     "platform_tag": "android-17.0.0_r1",
+     "vendor_sepolicy_version": "202404",
+     "kind": "cil",
+     "path": "private/compat/202404/202404.cil",
+     "status": "src-L2-pinned",
+     "bytes": 167299,
+     "sha256": "43db2e1852dc8b2e15e8f1efabcfd73c963626814c8dd7bf111b41ecfb97a6a7"
+    },
+    {
+     "platform_api": 37,
+     "platform_tag": "android-17.0.0_r1",
+     "vendor_sepolicy_version": "202404",
+     "kind": "compat_cil",
+     "path": "private/compat/202404/202404.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 572,
+     "sha256": "801ad38741a5a078e4795feef41dfc6f44fef23d083ee08e4d5095f074b8f344"
+    },
+    {
+     "platform_api": 37,
+     "platform_tag": "android-17.0.0_r1",
+     "vendor_sepolicy_version": "202404",
+     "kind": "ignore_cil",
+     "path": "private/compat/202404/202404.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 1329,
+     "sha256": "63881583b75f5175d64b23f7f82864acdee930e7738aa93231e8e4a8ad697803"
+    },
+    {
+     "platform_api": 37,
+     "platform_tag": "android-17.0.0_r1",
+     "vendor_sepolicy_version": "202504",
+     "kind": "cil",
+     "path": "private/compat/202504/202504.cil",
+     "status": "src-L2-pinned",
+     "bytes": 170261,
+     "sha256": "12a33727f2997d6f2a0f6a58250a002d0fd97c691a80c8a8f680a4d337f6fc3d"
+    },
+    {
+     "platform_api": 37,
+     "platform_tag": "android-17.0.0_r1",
+     "vendor_sepolicy_version": "202504",
+     "kind": "compat_cil",
+     "path": "private/compat/202504/202504.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 1742,
+     "sha256": "0d64f42958274091ff8f88791a5db634fe5a5549d19614a940e29f32211f6a89"
+    },
+    {
+     "platform_api": 37,
+     "platform_tag": "android-17.0.0_r1",
+     "vendor_sepolicy_version": "202504",
+     "kind": "ignore_cil",
+     "path": "private/compat/202504/202504.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 1227,
+     "sha256": "baeccbf6f4407f25ea877ae2fe30106821a7237f9863a8a34778373da9e1b937"
+    },
+    {
+     "platform_api": 37,
+     "platform_tag": "android-17.0.0_r1",
+     "vendor_sepolicy_version": "202604",
+     "kind": "cil",
+     "path": "private/compat/202604/202604.cil",
+     "status": "src-L2-pinned",
+     "bytes": 173943,
+     "sha256": "c454cb373369d427866e66622cf4066ee72fe2a91450339b6115e07aa2c69ecf"
+    },
+    {
+     "platform_api": 37,
+     "platform_tag": "android-17.0.0_r1",
+     "vendor_sepolicy_version": "202604",
+     "kind": "compat_cil",
+     "path": "private/compat/202604/202604.compat.cil",
+     "status": "src-L2-pinned",
+     "bytes": 160,
+     "sha256": "2cc3409e2e6452b33ef2b714c77f2fb2f114547aa0032f7d3be2ba5224859f0c"
+    },
+    {
+     "platform_api": 37,
+     "platform_tag": "android-17.0.0_r1",
+     "vendor_sepolicy_version": "202604",
+     "kind": "ignore_cil",
+     "path": "private/compat/202604/202604.ignore.cil",
+     "status": "src-L2-pinned",
+     "bytes": 327,
+     "sha256": "c1294924c6dba446b69138487104f0d268d1209fc2e4e3c118fec0e3815c24e9"
+    }
+   ],
+   "layer_counts": {
+    "public/attributes": 232,
+    "private/file_contexts": 762,
+    "private/property_contexts": 1429,
+    "private/service_contexts": 570,
+    "private/seapp_contexts": 71
+   },
+   "layer_counts_match": true,
+   "android_bp": {
+    "bytes": 43207,
+    "sha256": "037ba970d4bae28865245366b4f4f9a0e828197c43843f7950a9e18e754aa42b",
+    "sepolicy_version_observed": 30,
+    "date_version_names_observed": [
+     "202404",
+     "202504",
+     "202604"
+    ]
+   },
+   "compat_dir_status": "present"
+  }
+ ]
+}

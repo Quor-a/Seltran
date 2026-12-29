@@ -1728,6 +1728,7 @@ private fun ComposerBar(
     // 图片/视频/文件统一收进一个「+」，点开小卡片三选一
     var showAttachMenu by remember { mutableStateOf(false) }
     var showContextSheet by remember { mutableStateOf(false) }
+    var showDiagramEditor by remember { mutableStateOf(false) }
     var thinkingSheet by remember { mutableStateOf(false) }
     // 工作区入口放在输入框（用户要求：不要再放设置里）
     var showWorkspace by remember { mutableStateOf(false) }
@@ -1745,6 +1746,13 @@ private fun ComposerBar(
     }
     if (showToolPicker) {
         ToolPickerSheet(vm, onDismiss = { showToolPicker = false })
+    }
+    if (showDiagramEditor) {
+        com.seltran.ui.components.DiagramEditorSheet(
+            onDismiss = { showDiagramEditor = false },
+            onInsertToComposer = { fence -> text = fence },
+            onSend = { fence -> vm.send(fence) },
+        )
     }
     // 长文编辑已改为输入框就地拉长（见下方 BasicTextField 的 longForm 分支），不再另开全屏页。
     if (showModelPicker) {
@@ -2094,6 +2102,12 @@ private fun ComposerBar(
                                     ) { showAttachMenu = false; pickFile.launch("*/*") }
                                 }
                             }
+                            // ── 写图：思维导图 / 流程图（边写边离线渲染，一等公民入口）──
+                            ComposerKey(
+                                icon = Icons.Rounded.Schema,
+                                label = "写思维导图 / 流程图",
+                                onClick = { showDiagramEditor = true },
+                            )
                             // ── 思考强度（v1.9.51）──
                             // 🔴 旧版是个 4 项文字的 DropdownMenu：「默认/不思考/低/高」，
                             //    其中「默认」什么都不发、高低只发 reasoning_effort，对绝大多数

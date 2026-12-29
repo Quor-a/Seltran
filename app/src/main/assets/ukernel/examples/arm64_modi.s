@@ -88,20 +88,20 @@ _start:
     b.ne .Lfail
     movi v3.8b, #0x7f
     umov w5, v3.b[0]
-    mov w10, #255
+    mov w10, #127
     cmp w5, w10
     b.ne .Lfail
     umov w5, v3.b[7]
-    mov w10, #0
+    mov w10, #127
     cmp w5, w10
     b.ne .Lfail
     movi v3.16b, #0x1f
     umov w5, v3.b[0]
-    mov w10, #255
+    mov w10, #31
     cmp w5, w10
     b.ne .Lfail
     umov w5, v3.b[15]
-    mov w10, #0
+    mov w10, #31
     cmp w5, w10
     b.ne .Lfail
     movi v4.2d, #0xff00ff00ff00ff00

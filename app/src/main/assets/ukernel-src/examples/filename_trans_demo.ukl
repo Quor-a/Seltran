@@ -1,0 +1,143 @@
+; filename_trans_demo.ukl — policydb filename_trans 表 → typetransition → UKP 尾段 4 决策
+; 用法: ./build/ukernel --api 30 --policy imported.ukp examples/filename_trans_demo.ukl
+; 前置（导入器直接产出含尾段 4 的 UKP）:
+;   python3 tools/make_sepolicy_fixture.py build/sepolicy_fixture.bin --vers 30
+;   python3 tools/import_sepolicy.py --api 30 --to-ukp imported.ukp build/sepolicy_fixture.bin
+;
+; 官方依据: 内核 services.c filename_compute_type 以 (ttype, tclass, name) 为 key、
+; datum->stypes 位 i 对应源类型 i+1, 命中则 newcontext.type = datum->otype；
+; libsepol kernel_to_cil.c 把该表还原成 (typetransition s t c "name" otype)。
+; 夹具规则: (typetransition untrusted_app app_data_file file "data" system_data_file)
+; 1055 UK_NAMETRANS(sctx, tctx, clsname, name, buf, cap) 返回新对象上下文串。
+
+.str sc      "u:r:untrusted_app:s0"
+.str tc      "u:object_r:app_data_file:s0"
+.str cl      "file"
+.str cldir   "dir"
+.str name    "data"
+.str other   "other"
+.str ictx    "u:object_r:system_data_file:s0"
+.str p1      "NAMETRANS(untrusted_app, app_data_file, file, data) -> "
+.str p2      "NAMETRANS(..., other) -> "
+.str p3      "NAMETRANS(..., dir, data) -> "
+.str p4      "NAMETRANS(system_data_file, app_data_file, file, data) -> "
+.str p5      "NAMETRANS(..., cap=4) -> "
+.str nl      "\n"
+.str minus   "-"
+
+main:
+  loadi r1, @p1
+  call puts
+  call nametrans_ok
+
+  loadi r1, @p2
+  call puts
+  loadi r0, @sc
+  loadi r1, @tc
+  loadi r2, @cl
+  loadi r3, @other
+  call nametrans
+
+  loadi r1, @p3
+  call puts
+  loadi r0, @sc
+  loadi r1, @tc
+  loadi r2, @cldir
+  loadi r3, @name
+  call nametrans
+
+  loadi r1, @p4
+  call puts
+  loadi r0, @ictx
+  loadi r1, @tc
+  loadi r2, @cl
+  loadi r3, @name
+  call nametrans
+
+  loadi r1, @p5
+  call puts
+  loadi r0, @sc
+  loadi r1, @tc
+  loadi r2, @cl
+  loadi r3, @name
+  loadi r4, 9000
+  loadi r5, 4
+  loadi r8, 1055
+  syscall
+  mov r12, r0
+  call printi
+  loadi r1, @nl
+  call puts
+  halt 0
+
+nametrans_ok:
+  loadi r0, @sc
+  loadi r1, @tc
+  loadi r2, @cl
+  loadi r3, @name
+nametrans:
+  loadi r4, 9000
+  loadi r5, 200
+  loadi r8, 1055          ; UK_NAMETRANS
+  syscall
+  mov r12, r0
+  loadi r11, 0
+  cmp r0, r11
+  jl nerr
+  loadi r1, 9000
+  call puts
+  loadi r1, @nl
+  call puts
+  ret
+nerr:
+  call printi
+  loadi r1, @nl
+  call puts
+  ret
+
+puts:
+  loadi r0, 1
+  loadi r2, 0
+  loadi r8, 64
+  syscall
+  ret
+
+printi:
+  mov r0, r12
+  loadi r11, 0
+  cmp r0, r11
+  jl neg
+  call printu
+  ret
+neg:
+  loadi r1, @minus
+  call puts
+  loadi r0, 0
+  sub r0, r0, r12
+  call printu
+  ret
+
+printu:
+  loadi r3, 4096
+  loadi r9, 0
+  loadi r11, 0
+numloop:
+  modi r10, r0, 10
+  addi r10, r10, 48
+  store r10, r3, 0
+  addi r3, r3, 1
+  addi r9, r9, 1
+  divi r0, r0, 10
+  cmp r0, r11
+  jnz numloop
+printloop:
+  subi r3, r3, 1
+  loadi r0, 1
+  mov r1, r3
+  loadi r2, 1
+  loadi r8, 64
+  syscall
+  subi r9, r9, 1
+  cmp r9, r11
+  jnz printloop
+  ret

@@ -70,7 +70,8 @@ def parse_num(s):
     if i == st: return 0 if radix == 8 and st == 0 else None
     v = 0
     for c in s[st:i]:
-        v = min(v * radix + int(c, 16 if radix == 16 else radix), U64)
+        v = v * radix + int(c, 16 if radix == 16 else radix)
+        if v > U64: return None  # ERANGE 拒绝
     if inner_neg: v = (-v) & U64
     if neg: v = (-v) & U64
     return v

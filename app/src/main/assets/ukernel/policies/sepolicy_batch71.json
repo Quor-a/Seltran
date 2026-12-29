@@ -1,0 +1,420 @@
+{
+ "schema": "ukernel-sepolicy-batch71/1",
+ "source": "batch-71 sepolicy gap (AOSP platform/system/sepolicy, tags android-8.0.0_r1..android-17.0.0_r1); counts are non-comment lines measured in batch-71, not re-downloaded in phase4; phase5 mapping matrix + platform tags pinned in sepolicy_mapping_matrix.json",
+ "license_note": "Android.bp Apache-2.0 header checked API29+ in batch-71; contexts/attributes no header, repo Apache-2.0, data input only with source registration, do not copy whole tables into product code",
+ "axes": {
+  "sepolicy_version_android_bp": "binary policy version axis (30 for API29-37 per batch-71); distinct from platform_sepolicy_version and from profiles.json policyvers",
+  "platform_sepolicy_version": "26.0..34.0 for API<=34; API>=35 names are date-form (202404/202504/202604 observed) and must not be derived from API number"
+ },
+ "forbidden_layers_404": [
+  "public/file_contexts",
+  "public/technical_debt.cil",
+  "private/compat/<own-api>.0/<own-api>.0.cil (in own tag)"
+ ],
+ "property_contexts_rule": "API28-30 public+private dual layer; API26-27 and API>=31 private only (public 404; API31 count jump 181->916 is public merged into private). Collecting public layer at API>=31 double-counts.",
+ "profiles": [
+  {
+   "api": 26,
+   "platform_tag": "android-8.0.0_r1",
+   "platform_tag_status": "pinned-phase5-matrix (layer counts reproduce batch-71 table)",
+   "platform_sepolicy_version": "26.0",
+   "platform_sepolicy_version_status": "api.0-form-api<=34",
+   "android_bp_observed_version_names": [],
+   "sepolicy_version_android_bp": null,
+   "layers_noncomment_lines": {
+    "public/attributes": 162,
+    "private/file_contexts": 434,
+    "private/property_contexts": 82,
+    "private/service_contexts": 172,
+    "private/seapp_contexts": 26
+   },
+   "extra_layers_present": [
+    "private/mac_permissions.xml",
+    "Android.bp"
+   ],
+   "property_contexts_collection": "private-only",
+   "contexts_attributes_status": "src-L2-pinned-batch71",
+   "compat_versions": []
+  },
+  {
+   "api": 27,
+   "platform_tag": "android-8.1.0_r1",
+   "platform_tag_status": "pinned-phase5-matrix (layer counts reproduce batch-71 table)",
+   "platform_sepolicy_version": "27.0",
+   "platform_sepolicy_version_status": "api.0-form-api<=34",
+   "android_bp_observed_version_names": [],
+   "sepolicy_version_android_bp": null,
+   "layers_noncomment_lines": {
+    "public/attributes": 292,
+    "private/file_contexts": 383,
+    "private/property_contexts": 82,
+    "private/service_contexts": 174,
+    "private/seapp_contexts": 26
+   },
+   "extra_layers_present": [
+    "private/mac_permissions.xml",
+    "Android.bp"
+   ],
+   "property_contexts_collection": "private-only",
+   "contexts_attributes_status": "src-L2-pinned-batch71",
+   "compat_versions": [
+    "26.0"
+   ]
+  },
+  {
+   "api": 28,
+   "platform_tag": "android-9.0.0_r1",
+   "platform_tag_status": "pinned-phase5-matrix (layer counts reproduce batch-71 table)",
+   "platform_sepolicy_version": "28.0",
+   "platform_sepolicy_version_status": "api.0-form-api<=34",
+   "android_bp_observed_version_names": [],
+   "sepolicy_version_android_bp": null,
+   "layers_noncomment_lines": {
+    "public/attributes": 143,
+    "private/file_contexts": 433,
+    "private/property_contexts": 109,
+    "private/service_contexts": 188,
+    "private/seapp_contexts": 32
+   },
+   "extra_layers_present": [
+    "public/property_contexts",
+    "private/mac_permissions.xml",
+    "Android.bp"
+   ],
+   "property_contexts_collection": "dual-layer-public+private",
+   "contexts_attributes_status": "src-L2-pinned-batch71",
+   "compat_versions": [
+    "26.0",
+    "27.0"
+   ]
+  },
+  {
+   "api": 29,
+   "platform_tag": "android-10.0.0_r1",
+   "platform_tag_status": "pinned-phase5-matrix (layer counts reproduce batch-71 table)",
+   "platform_sepolicy_version": "29.0",
+   "platform_sepolicy_version_status": "api.0-form-api<=34",
+   "android_bp_observed_version_names": [],
+   "sepolicy_version_android_bp": 30,
+   "layers_noncomment_lines": {
+    "public/attributes": 142,
+    "private/file_contexts": 510,
+    "private/property_contexts": 144,
+    "private/service_contexts": 222,
+    "private/seapp_contexts": 37
+   },
+   "extra_layers_present": [
+    "public/property_contexts",
+    "private/mac_permissions.xml",
+    "Android.bp"
+   ],
+   "property_contexts_collection": "dual-layer-public+private",
+   "contexts_attributes_status": "src-L2-pinned-batch71",
+   "compat_versions": [
+    "26.0",
+    "27.0",
+    "28.0"
+   ]
+  },
+  {
+   "api": 30,
+   "platform_tag": "android-11.0.0_r1",
+   "platform_tag_status": "pinned-phase5-matrix (layer counts reproduce batch-71 table)",
+   "platform_sepolicy_version": "30.0",
+   "platform_sepolicy_version_status": "api.0-form-api<=34",
+   "android_bp_observed_version_names": [],
+   "sepolicy_version_android_bp": 30,
+   "layers_noncomment_lines": {
+    "public/attributes": 161,
+    "private/file_contexts": 577,
+    "private/property_contexts": 181,
+    "private/service_contexts": 249,
+    "private/seapp_contexts": 47
+   },
+   "extra_layers_present": [
+    "public/property_contexts",
+    "private/mac_permissions.xml",
+    "Android.bp"
+   ],
+   "property_contexts_collection": "dual-layer-public+private",
+   "contexts_attributes_status": "src-L2-pinned-batch71",
+   "compat_versions": [
+    "26.0",
+    "27.0",
+    "28.0",
+    "29.0"
+   ]
+  },
+  {
+   "api": 31,
+   "platform_tag": "android-12.0.0_r1",
+   "platform_tag_status": "pinned-phase5-matrix (layer counts reproduce batch-71 table)",
+   "platform_sepolicy_version": "31.0",
+   "platform_sepolicy_version_status": "api.0-form-api<=34",
+   "android_bp_observed_version_names": [],
+   "sepolicy_version_android_bp": 30,
+   "layers_noncomment_lines": {
+    "public/attributes": 181,
+    "private/file_contexts": 633,
+    "private/property_contexts": 916,
+    "private/service_contexts": 309,
+    "private/seapp_contexts": 48
+   },
+   "extra_layers_present": [
+    "private/mac_permissions.xml",
+    "Android.bp"
+   ],
+   "property_contexts_collection": "private-only",
+   "contexts_attributes_status": "src-L2-pinned-batch71",
+   "compat_versions": [
+    "26.0",
+    "27.0",
+    "28.0",
+    "29.0",
+    "30.0"
+   ]
+  },
+  {
+   "api": 32,
+   "platform_tag": "android-12.1.0_r1",
+   "platform_tag_status": "pinned-phase5-matrix (layer counts reproduce batch-71 table)",
+   "platform_sepolicy_version": "32.0",
+   "platform_sepolicy_version_status": "api.0-form-api<=34",
+   "android_bp_observed_version_names": [],
+   "sepolicy_version_android_bp": 30,
+   "layers_noncomment_lines": {
+    "public/attributes": 181,
+    "private/file_contexts": 635,
+    "private/property_contexts": 930,
+    "private/service_contexts": 309,
+    "private/seapp_contexts": 48
+   },
+   "extra_layers_present": [
+    "private/mac_permissions.xml",
+    "Android.bp"
+   ],
+   "property_contexts_collection": "private-only",
+   "contexts_attributes_status": "src-L2-pinned-batch71",
+   "compat_versions": [
+    "26.0",
+    "27.0",
+    "28.0",
+    "29.0",
+    "30.0",
+    "31.0"
+   ]
+  },
+  {
+   "api": 33,
+   "platform_tag": "android-13.0.0_r1",
+   "platform_tag_status": "pinned-phase5-matrix (layer counts reproduce batch-71 table)",
+   "platform_sepolicy_version": "33.0",
+   "platform_sepolicy_version_status": "api.0-form-api<=34",
+   "android_bp_observed_version_names": [],
+   "sepolicy_version_android_bp": 30,
+   "layers_noncomment_lines": {
+    "public/attributes": 193,
+    "private/file_contexts": 661,
+    "private/property_contexts": 1019,
+    "private/service_contexts": 384,
+    "private/seapp_contexts": 53
+   },
+   "extra_layers_present": [
+    "private/mac_permissions.xml",
+    "Android.bp"
+   ],
+   "property_contexts_collection": "private-only",
+   "contexts_attributes_status": "src-L2-pinned-batch71",
+   "compat_versions": [
+    "28.0",
+    "29.0",
+    "30.0",
+    "31.0",
+    "32.0"
+   ]
+  },
+  {
+   "api": 34,
+   "platform_tag": "android-14.0.0_r1",
+   "platform_tag_status": "pinned-phase5-matrix (layer counts reproduce batch-71 table)",
+   "platform_sepolicy_version": "34.0",
+   "platform_sepolicy_version_status": "api.0-form-api<=34",
+   "android_bp_observed_version_names": [],
+   "sepolicy_version_android_bp": 30,
+   "layers_noncomment_lines": {
+    "public/attributes": 201,
+    "private/file_contexts": 681,
+    "private/property_contexts": 1177,
+    "private/service_contexts": 437,
+    "private/seapp_contexts": 61
+   },
+   "extra_layers_present": [
+    "private/mac_permissions.xml",
+    "Android.bp"
+   ],
+   "property_contexts_collection": "private-only",
+   "contexts_attributes_status": "src-L2-pinned-batch71",
+   "compat_versions": [
+    "29.0",
+    "30.0",
+    "31.0",
+    "32.0",
+    "33.0"
+   ]
+  },
+  {
+   "api": 35,
+   "platform_tag": "android-15.0.0_r1",
+   "platform_tag_status": "pinned-phase5-matrix (layer counts reproduce batch-71 table)",
+   "platform_sepolicy_version": "202404",
+   "platform_sepolicy_version_status": "date-form observed in compat dir + profiles.json; not derived from api",
+   "android_bp_observed_version_names": [],
+   "sepolicy_version_android_bp": 30,
+   "layers_noncomment_lines": {
+    "public/attributes": 206,
+    "private/file_contexts": 703,
+    "private/property_contexts": 1260,
+    "private/service_contexts": 482,
+    "private/seapp_contexts": 65
+   },
+   "extra_layers_present": [
+    "private/mac_permissions.xml",
+    "Android.bp"
+   ],
+   "property_contexts_collection": "private-only",
+   "contexts_attributes_status": "src-L2-pinned-batch71",
+   "compat_versions": [
+    "29.0",
+    "30.0",
+    "31.0",
+    "32.0",
+    "33.0",
+    "34.0",
+    "202404"
+   ]
+  },
+  {
+   "api": 36,
+   "platform_tag": "android-16.0.0_r1",
+   "platform_tag_status": "pinned-phase5-matrix (layer counts reproduce batch-71 table)",
+   "platform_sepolicy_version": "202504",
+   "platform_sepolicy_version_status": "date-form observed in compat dir + profiles.json; not derived from api",
+   "android_bp_observed_version_names": [
+    "202404",
+    "202504"
+   ],
+   "sepolicy_version_android_bp": 30,
+   "layers_noncomment_lines": {
+    "public/attributes": 222,
+    "private/file_contexts": 731,
+    "private/property_contexts": 1350,
+    "private/service_contexts": 518,
+    "private/seapp_contexts": 64
+   },
+   "extra_layers_present": [
+    "private/mac_permissions.xml",
+    "Android.bp"
+   ],
+   "property_contexts_collection": "private-only",
+   "contexts_attributes_status": "src-L2-pinned-batch71",
+   "compat_versions": [
+    "29.0",
+    "30.0",
+    "31.0",
+    "32.0",
+    "33.0",
+    "34.0",
+    "202404",
+    "202504"
+   ]
+  },
+  {
+   "api": 37,
+   "platform_tag": "android-17.0.0_r1",
+   "platform_tag_status": "pinned-phase5-matrix (layer counts reproduce batch-71 table)",
+   "platform_sepolicy_version": "202604",
+   "platform_sepolicy_version_status": "date-form observed in compat dir + profiles.json; not derived from api",
+   "android_bp_observed_version_names": [
+    "202404",
+    "202504",
+    "202604"
+   ],
+   "sepolicy_version_android_bp": 30,
+   "layers_noncomment_lines": {
+    "public/attributes": 232,
+    "private/file_contexts": 762,
+    "private/property_contexts": 1429,
+    "private/service_contexts": 570,
+    "private/seapp_contexts": 71
+   },
+   "extra_layers_present": [
+    "private/mac_permissions.xml",
+    "Android.bp"
+   ],
+   "property_contexts_collection": "private-only",
+   "contexts_attributes_status": "src-L2-pinned-batch71",
+   "compat_versions": [
+    "31.0",
+    "32.0",
+    "33.0",
+    "34.0",
+    "202404",
+    "202504",
+    "202604"
+   ]
+  }
+ ],
+ "mapping_probes": [
+  {
+   "platform_api": 35,
+   "vendor_sepolicy_version": "29.0",
+   "path": "private/compat/29.0/29.0.cil",
+   "bytes": 109683,
+   "sha256_prefix": "8e130e15",
+   "sha256": "8e130e15cdb5ecd042a293be9854c09996d13f0ad7ec49b762587e0eb000be1c",
+   "status": "src-L2-pinned-phase5-matrix",
+   "platform_tag": "android-15.0.0_r1"
+  },
+  {
+   "platform_api": 35,
+   "vendor_sepolicy_version": "34.0",
+   "path": "private/compat/34.0/34.0.cil",
+   "bytes": 156200,
+   "sha256_prefix": "988b6aa5",
+   "sha256": "988b6aa579718fad8eaffb366c93e36f41d9f76cce431ef76fd6d7c45cdae3b6",
+   "status": "src-L2-pinned-phase5-matrix",
+   "platform_tag": "android-15.0.0_r1"
+  },
+  {
+   "platform_api": 37,
+   "vendor_sepolicy_version": "34.0",
+   "path": "private/compat/34.0/34.0.cil",
+   "bytes": 156361,
+   "sha256_prefix": "cfdaed83",
+   "sha256": "cfdaed8337a94aaa0249c35ac792323bfde4a1a2873fa1c55361646241cd3221",
+   "status": "src-L2-pinned-phase5-matrix",
+   "platform_tag": "android-17.0.0_r1"
+  }
+ ],
+ "compat_window_start_vendor": {
+  "26": null,
+  "27": "26.0",
+  "28": "26.0",
+  "29": "26.0",
+  "30": "26.0",
+  "31": "26.0",
+  "32": "26.0",
+  "33": "28.0",
+  "34": "29.0",
+  "35": "29.0",
+  "36": "29.0",
+  "37": "31.0"
+ },
+ "compat_window_note": "Phase5 full matrix downloaded: per-platform compat_versions in profiles[] and policies/sepolicy_mapping_matrix.json (53 combos, cil+ignore.cil full sha256). Window rolls: API33 starts 28.0, API37 starts 31.0; date-form vendor versions 202404/202504/202604 appear from API35/36/37 compat dirs. Vendor version outside the platform compat_versions list = reject, never silent no-mapping load. compat/35.0 and compat/36.0 do not exist.",
+ "mapping_status": "src-L2-pinned: full (platform x vendor) matrix downloaded in phase5 slice C, 53 combos / 153 files (.cil+.ignore.cil all combos, .compat.cil API30+) with (platform tag, vendor version, full sha256) triples in policies/sepolicy_mapping_matrix.json; batch-71 probes and batch-77 153-file table reproduced byte+sha exact. public/compat 404 all platforms (forbidden layer). Combinations outside a platform compat window remain rejected.",
+ "vendor_device_sepolicy_status": "src-L3-experimental: not in platform/system/sepolicy, not downloaded, do not claim",
+ "known_deviations": [
+  "profiles.json policyvers (30..33) is a third axis (device /sys/fs/selinux/policyvers typical) and must not be conflated with Android.bp SEPOLICY_VERSION=30",
+  "batch60 sepolicy_public_attr_count in profiles.json counts a different thing than batch-71 public/attributes non-comment lines; do not compare directly"
+ ]
+}

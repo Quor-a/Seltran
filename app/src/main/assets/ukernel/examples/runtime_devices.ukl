@@ -1,0 +1,129 @@
+; runtime_devices.ukl — 第五阶段 E: 规格模型接入运行时主路径演示
+; property 真存储 + binder 设备节点 + boot 阶段派生。
+; 用法: ./build/ukernel --api 37 --permissive --allow-control examples/runtime_devices.ukl
+; (permissive: servicemanager/set_prop 在出厂策略下属 coredomain;
+;  enforcing 拒绝形态见 tests/runtime_phase5_check.py 第 6 项)
+.str p_binder "/dev/binder"
+.str prop_a "sys.uk.runtime"
+.str prop_v "hello-runtime"
+.str t1 "set_prop -> "
+.str t2 "get_prop -> "
+.str t3 "binder_version -> "
+.str t4 "set_context_mgr -> "
+.str t5 "boot_stage -> "
+.str nl "\n"
+.str minus "-"
+
+main:
+  loadi r1, @t1
+  call puts
+  loadi r0, @prop_a
+  loadi r1, @prop_v
+  loadi r8, 1052          ; UK_SET_PROP 真存储
+  syscall
+  mov r12, r0
+  call printi
+  loadi r1, @nl
+  call puts
+
+  loadi r1, @t2
+  call puts
+  loadi r0, @prop_a
+  loadi r1, 9000
+  loadi r2, 64
+  loadi r8, 1058          ; UK_GET_PROP 读回
+  syscall
+  loadi r1, 9000
+  call puts
+  loadi r1, @nl
+  call puts
+
+  loadi r0, -100
+  loadi r1, @p_binder
+  loadi r2, 2             ; O_RDWR
+  loadi r3, 0
+  loadi r8, 56            ; openat /dev/binder
+  syscall
+  mov r13, r0
+
+  loadi r1, @t3
+  call puts
+  mov r0, r13
+  loadi r1, -1073454583   ; BINDER_VERSION 0xc0046209 有符号形
+  loadi r2, 9000
+  loadi r8, 29            ; ioctl
+  syscall
+  loadi r9, 9000
+  loadw r12, r9, 0
+  call printi
+  loadi r1, @nl
+  call puts
+
+  loadi r1, @t4
+  call puts
+  mov r0, r13
+  loadi r1, 1074029063    ; BINDER_SET_CONTEXT_MGR 0x40046207
+  loadi r2, 0
+  loadi r8, 29
+  syscall
+  mov r12, r0
+  call printi
+  loadi r1, @nl
+  call puts
+
+  loadi r1, @t5
+  call puts
+  loadi r8, 1061          ; UK_BOOT_STAGE
+  syscall
+  mov r12, r0
+  call printi
+  loadi r1, @nl
+  call puts
+  halt 0
+
+puts:
+  loadi r0, 1
+  loadi r2, 0
+  loadi r8, 64
+  syscall
+  ret
+
+printi:
+  mov r0, r12
+  loadi r11, 0
+  cmp r0, r11
+  jl neg
+  call printu
+  ret
+neg:
+  loadi r1, @minus
+  call puts
+  loadi r0, 0
+  sub r0, r0, r12
+  call printu
+  ret
+
+printu:
+  loadi r3, 4096
+  loadi r9, 0
+  loadi r11, 0
+numloop:
+  modi r10, r0, 10
+  addi r10, r10, 48
+  store r10, r3, 0
+  addi r3, r3, 1
+  addi r9, r9, 1
+  divi r0, r0, 10
+  cmp r0, r11
+  jnz numloop
+printloop:
+  subi r3, r3, 1
+  loadi r0, 1
+  mov r1, r3
+  loadi r2, 1
+  loadi r8, 64
+  syscall
+  subi r9, r9, 1
+  cmp r9, r11
+  jnz printloop
+  ret

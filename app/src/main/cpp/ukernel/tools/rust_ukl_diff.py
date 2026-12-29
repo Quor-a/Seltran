@@ -40,13 +40,13 @@ check(b[0] == 0, '纯 C 参照二进制由当前源码编译成功')
 CASES = [
     (['--api', '37', '--policy', POL, 'examples/hello.ukl'], 'hello / api37'),
     (['--api', '26', '--policy', R('build/policies/android26.ukp'), 'examples/hello.ukl'], 'hello / api26'),
-    (['--api', '37', '--policy', POL, 'examples/selinux_demo.ukl'], 'selinux_demo'),
-    (['--api', '37', '--policy', POL, 'examples/hooks_demo.ukl'], 'hooks_demo / api37'),
-    (['--api', '26', '--policy', R('build/policies/android26.ukp'), 'examples/hooks_demo.ukl'], 'hooks_demo / api26'),
+    (['--api', '37', '--policy', POL, '--allow-control', 'examples/selinux_demo.ukl'], 'selinux_demo'),
+    (['--api', '37', '--policy', POL, '--allow-control', 'examples/hooks_demo.ukl'], 'hooks_demo / api37'),
+    (['--api', '26', '--policy', R('build/policies/android26.ukp'), '--allow-control', 'examples/hooks_demo.ukl'], 'hooks_demo / api26'),
     (['--api', '37', 'examples/aosp_hooks.ukl'], 'aosp_hooks / api37'),
     (['--api', '26', 'examples/aosp_hooks.ukl'], 'aosp_hooks / api26'),
     (['--api', '37', '--policy', POL, 'examples/cross_version.ukl'], 'cross_version'),
-    (['--api', '37', '--permissive', '--policy', POL, 'examples/selinux_demo.ukl'], 'selinux_demo / permissive'),
+    (['--api', '37', '--permissive', '--policy', POL, '--allow-control', 'examples/selinux_demo.ukl'], 'selinux_demo / permissive'),
     (['--api', '37', 'examples/exec_demo.ukl'], 'exec_demo (neverallow/EXEC 负向路径)'),
 ]
 
@@ -54,7 +54,7 @@ print('业务路径端到端对拍: 纯 C 参照 vs AVC/汇编器走 Rust 的混
 # 追加全部 .ukl 示例 (相同参数, 允许非零退出但两边必须逐字一致)
 for f in sorted(os.listdir(R('examples'))):
     if f.endswith('.ukl') and not any(('examples/'+f) in a for a,_ in CASES):
-        CASES.append((['--api','37','--policy',POL,'examples/'+f], 'examples/'+f))
+        CASES.append((['--api','37','--allow-control','--policy',POL,'examples/'+f], 'examples/'+f))
 okn = 0
 for args, name in CASES:
     a = run([C] + args)

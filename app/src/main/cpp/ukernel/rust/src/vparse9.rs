@@ -147,12 +147,12 @@ pub(crate) fn sf_imm8(val: f64, esz: u32) -> Option<u32> {
             (a, bb, b, rep, low, chk)
         }
         _ => {
-            if bits & 0xF != 0 { return None; }
+            if bits & 0x3F != 0 { return None; }
             let a = (bits >> 15) & 1; let bb = (bits >> 14) & 1; let b = 1 - bb;
-            let rep = (bits >> 10) & 0xF; let low = (bits >> 4) & 0x3F;
-            if rep != if b != 0 { 0xF } else { 0 } { return None; }
+            let rep = (bits >> 12) & 0x3; let low = (bits >> 6) & 0x3F;
+            if rep != if b != 0 { 0x3 } else { 0 } { return None; }
             let chk = (a << 15) | (bb << 14)
-                | ((if b != 0 { 0xFu64 } else { 0 }) << 10) | (low << 4);
+                | ((if b != 0 { 0x3u64 } else { 0 }) << 12) | (low << 6);
             (a, bb, b, rep, low, chk)
         }
     };
@@ -230,7 +230,10 @@ pub(crate) fn decide9(mn: &str, rest: &str) -> (i32, Vec<u32>, String) {
     if !tok[0].starts_with('v') && !(is_movi && is_dreg) {
         return (1, vec![], String::new());
     }
-    if !tok[1].starts_with('#') { return bad(format!("{}: 需要 #立即数", mn)); }
+    if !tok[1].starts_with('#') {
+        if is_orr || is_bic { return (1, vec![], String::new()); }
+        return bad(format!("{}: 需要 #立即数", mn));
+    }
     if n > 3 { return bad(format!("{}: 操作数过多", mn)); }
     // vN.T / dN -> (Rd, arr)
     let (rd, arr) = if tok[0].starts_with('v') {

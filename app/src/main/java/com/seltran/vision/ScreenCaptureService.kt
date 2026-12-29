@@ -61,6 +61,7 @@ class ScreenCaptureService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             runCatching { ScreenCaptureController.shared(this).release() }
+            runCatching { com.seltran.vision.stream.LiveScreenStream.stopAll() }
             stopSelf()
             return START_NOT_STICKY
         }
@@ -82,14 +83,22 @@ class ScreenCaptureService : Service() {
             // 此刻本服务已是 mediaProjection 前台服务，调用合规
             val mp = mpm.getMediaProjection(resultCode, data)
                 ?: throw IllegalStateException("系统返回了空的 MediaProjection")
-            val ok = ScreenCaptureController.shared(this).attachAndStart(mp)
-            if (ok) toast("屏幕捕获已开启，AI 现在能看到屏幕画面")
-            else {
-                toast(
-                    "屏幕捕获开启失败：" +
-                        ScreenCaptureController.shared(this).lastError.ifBlank { "未知原因" }
-                )
-                stopSelf()
+            val isStream = intent?.getBooleanExtra(EXTRA_STREAM_MODE, false) == true
+            if (isStream) {
+                // 「Seltran视频流看屏工具」主屏连续 H.264 流通道
+                val ok = com.seltran.vision.stream.LiveScreenStream.attachMainProjection(this, mp)
+                if (ok) toast("Seltran视频流看屏工具已开启：主屏连续 H.264 视频流已送出")
+                else { toast("主屏连续视频流启动失败"); stopSelf() }
+            } else {
+                val ok = ScreenCaptureController.shared(this).attachAndStart(mp)
+                if (ok) toast("屏幕捕获已开启，AI 现在能看到屏幕画面")
+                else {
+                    toast(
+                        "屏幕捕获开启失败：" +
+                            ScreenCaptureController.shared(this).lastError.ifBlank { "未知原因" }
+                    )
+                    stopSelf()
+                }
             }
         }.onFailure { e ->
             toast("屏幕捕获启动失败：${e.message}")
@@ -158,16 +167,24 @@ class ScreenCaptureService : Service() {
         /** 系统授权回调的 data Intent（含投影 token）。 */
         const val EXTRA_DATA = "extra_data"
 
+        /** 授权回调用于「Seltran视频流看屏工具」主屏连续流而非截图抓帧。 */
+        const val EXTRA_STREAM_MODE = "extra_stream_mode"
+
         const val ACTION_STOP = "com.seltran.vision.STOP"
 
         private const val NOTIF_ID = 8902
         private const val CHANNEL_ID = "seltran_screen_capture"
 
-        /** 授权成功后由 [ScreenCaptureHost] 拉起本服务。 */
-        fun start(context: Context, resultCode: Int, data: Intent) {
+        /** 授权成功后由 [ScreenCaptureHost] 拉起本服务（截图抓帧模式）。 */
+        fun start(context: Context, resultCode: Int, data: Intent) =
+            start(context, resultCode, data, streamMode = false)
+
+        /** 授权成功后拉起本服务（streamMode=true 走主屏连续 H.264 视频流）。 */
+        fun start(context: Context, resultCode: Int, data: Intent, streamMode: Boolean) {
             val i = Intent(context, ScreenCaptureService::class.java).apply {
                 putExtra(EXTRA_RESULT_CODE, resultCode)
                 putExtra(EXTRA_DATA, data)
+                putExtra(EXTRA_STREAM_MODE, streamMode)
             }
             runCatching { androidx.core.content.ContextCompat.startForegroundService(context, i) }
         }

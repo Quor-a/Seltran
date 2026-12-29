@@ -47,7 +47,11 @@ public final class CliComplete {
         ENUMS.put("script", new String[]{"list", "show", "run", "add", "rm", "exec"});
         ENUMS.put("init", new String[]{"show", "set", "clear", "run"});
         ENUMS.put("bash", new String[]{"-c", "help", "version", "selapi"});
-        ENUMS.put("ukernel", new String[]{"profiles", "selftest", "examples", "policy", "run", "exec", "help"});
+        ENUMS.put("ukernel", new String[]{"profiles", "ksp", "distro", "selftest", "caps", "gpu", "x86", "hash", "persist", "examples", "policy", "run", "exec", "dev", "forge", "seccomp", "cap", "help"});
+        ENUMS.put("uid0", new String[]{"status", "run", "proot", "ukernel", "method", "boundary", "help"});
+        ENUMS.put("ubuntu", new String[]{"doctor", "run", "sh", "bash", "status", "reset", "help"});
+        ENUMS.put("dev", new String[]{"status", "ls", "init", "write", "cat", "goal", "build", "dis", "run", "cycle", "log", "install", "uninstall", "installed", "help"});
+        ENUMS.put("forge", new String[]{"env", "src", "audit", "get", "patch", "revert", "diff", "build", "test", "deploy", "exec", "status", "protocol", "help"});
         ENUMS.put("rga", new String[]{"--src", "--path", "--re", "--case", "--ctx", "--limit", "--count", "--flat", "--full", "list"});
         ENUMS.put("find", new String[]{"all", "cmd", "svc", "iface", "method", "const", "prop", "pkg", "hidden"});
         ENUMS.put("fn", new String[]{"list", "probe", "call", "all", "find"});

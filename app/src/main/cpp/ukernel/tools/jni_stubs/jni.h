@@ -9,11 +9,15 @@
 #include <string.h>
 
 typedef int jint;
+typedef long long jlong;
+typedef double jdouble;
+typedef float jfloat;
 typedef int jsize;
 typedef unsigned char jboolean;
 typedef signed char jbyte;
 typedef void *jobject;
 typedef void *jclass;
+typedef void *jmethodID; /* phase20 deviceCall 回调面 */
 
 typedef struct _jstring { const char *s; } *jstring;
 typedef struct _jbyteArray { jbyte *data; jsize len; } *jbyteArray;
@@ -26,6 +30,16 @@ typedef struct _jbyteArray { jbyte *data; jsize len; } *jbyteArray;
 
 struct JNINativeInterface_;
 typedef const struct JNINativeInterface_ *JNIEnv;
+struct JNIInvokeInterface_;
+typedef const struct JNIInvokeInterface_ *JavaVM;
+#define JNI_VERSION_1_6 0x00010006
+#define JNI_OK 0
+#define JNI_EDETACHED (-2)
+struct JNIInvokeInterface_ {
+    jint (*GetEnv)(JavaVM *, void **, jint);
+    jint (*AttachCurrentThread)(JavaVM *, JNIEnv **, void *);
+    jint (*DetachCurrentThread)(JavaVM *);
+};
 struct JNINativeInterface_ {
     const char *(*GetStringUTFChars)(JNIEnv *, jstring, void *);
     void (*ReleaseStringUTFChars)(JNIEnv *, jstring, const char *);
@@ -33,6 +47,15 @@ struct JNINativeInterface_ {
     jsize (*GetArrayLength)(JNIEnv *, jbyteArray);
     jbyte *(*GetByteArrayElements)(JNIEnv *, jbyteArray, void *);
     void (*ReleaseByteArrayElements)(JNIEnv *, jbyteArray, jbyte *, jint);
+    jboolean (*ExceptionCheck)(JNIEnv *);
+    /* phase20 设备宿主回调注册面 (真 NDK 同名同形) */
+    jclass (*GetObjectClass)(JNIEnv *, jobject);
+    jmethodID (*GetMethodID)(JNIEnv *, jclass, const char *, const char *);
+    jobject (*CallObjectMethod)(JNIEnv *, jobject, jmethodID, ...);
+    jobject (*NewGlobalRef)(JNIEnv *, jobject);
+    void (*DeleteGlobalRef)(JNIEnv *, jobject);
+    void (*DeleteLocalRef)(JNIEnv *, jobject);
+    void (*ExceptionClear)(JNIEnv *);
 };
 
 #endif /* UK_STUB_JNI_H */

@@ -100,10 +100,12 @@
 (filecon "/.*" u:object_r:rootfs:s0)
 
 ; ---- TE 规则: 文件 / 目录 / 进程 ----
-(allow domain app_data_file (file (open read write getattr append execute map)))
+(allow domain app_data_file (file (open read write getattr append execute map setattr)))
 (allow domain app_data_file_type (file (getattr)))
 (allow domain data_file_type (file (getattr open)))
-(allow domain system_data_file (file (open read getattr)))
+; 阶段3 收紧: untrusted_app 不得读 system_data_file (AOSP 口径);
+; coredomain 另有完整规则, 此处只给 getattr。
+(allow coredomain system_data_file (file (getattr)))
 (allow domain vendor_data_file (file (open read getattr)))
 (allow domain file_type (dir (search getattr)))
 (allow domain rootfs (dir (search getattr read)))
@@ -111,7 +113,7 @@
 (allow domain appdomain (fd (use)))
 (allow untrusted_app untrusted_app (process (transition signal getattr fork)))
 (allow init domain (process (transition)))
-(allow coredomain system_data_file (file (open read write create getattr append)))
+(allow coredomain system_data_file (file (open read write create getattr append setattr)))
 
 ; ---- TE 规则: property_service / 属性读取 ----
 ; AOSP 官方: property_service 只有 set；读属性由 property_contexts 标签上的
@@ -139,5 +141,38 @@
 (neverallow appdomain service_manager_type (service_manager (add)))
 
 ; ---- 条件规则 (布尔值可在运行时通过 UK_SETBOOL 切换) ----
+; 阶段3 裁决 (三选一取最严): uk_debug 条件 allow 不再指向 neverallow
+; 保护的 system_data_file:write, 改指 tmpfs:write; neverallow 保留,
+; 出厂语料审计违规清零, 条件布尔演示语义保留。
 (boolean uk_debug false)
-(if uk_debug (allow untrusted_app system_data_file (file (write))))
+(if uk_debug (allow untrusted_app tmpfs (file (write))))
+
+; ---- 第五阶段 E: 设备节点标签与 property_contexts 最小表 ----
+; binder/input/periph/display 节点此前落 rootfs 且无 allow, guest 在
+; enforcing 下打不开 (规格模型未接入主路径的一环)。标签形借 AOSP
+; binder_device/input_device 语义, 原创最小表非全量 file_contexts。
+(type binder_device)
+(type input_device)
+(type periph_device)
+(type display_device)
+(context u:object_r:binder_device:s0 binder_device)
+(context u:object_r:input_device:s0 input_device)
+(context u:object_r:periph_device:s0 periph_device)
+(context u:object_r:display_device:s0 display_device)
+(filecon "/dev/binder" u:object_r:binder_device:s0)
+(filecon "/dev/hwbinder" u:object_r:binder_device:s0)
+(filecon "/dev/vndbinder" u:object_r:binder_device:s0)
+(filecon "/dev/input/event0" u:object_r:input_device:s0)
+(filecon "/dev/uk_periph" u:object_r:periph_device:s0)
+(filecon "/dev/uk_display" u:object_r:display_device:s0)
+(filecon "/sys/class/power_supply/.*" u:object_r:periph_device:s0)
+(filecon "/sys/class/thermal/.*" u:object_r:periph_device:s0)
+(allow domain binder_device (file (open read write ioctl getattr map)))
+(allow domain input_device (file (open read write ioctl getattr)))
+(allow domain periph_device (file (open read ioctl getattr)))
+(allow domain display_device (file (open read write ioctl getattr)))
+(allow domain domain (binder (call transfer)))
+(propertycon "ro." "u:object_r:system_prop:s0" prefix)
+(propertycon "sys." "u:object_r:system_prop:s0" prefix)
+(propertycon "persist." "u:object_r:vendor_default_prop:s0" prefix)
+(propertycon "*" "u:object_r:vendor_default_prop:s0" catchall)

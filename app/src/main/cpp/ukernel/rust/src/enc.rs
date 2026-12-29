@@ -20,8 +20,9 @@ use std::panic::catch_unwind;
 /// args 统一为 u64: 无符号字段直接放, 有符号 off 按位模式放 (Rust 侧 as i64)。
 // ---- DecodeBitMask 反查 (对齐 src/uk_arm64_int.h) ----
 fn ror(x: u64, r: u32, width: u32) -> u64 {
-    // 对齐 src/uk_arm64_int.h 的 a64_ror: width>=64 时原样返回 (不旋转)
-    if width == 0 || width >= 64 { return x; }
+    // 对齐 src/uk_arm64_int.h 的 a64_ror: width==64 真旋转 (len=6 位掩码)
+    if width == 0 || width > 64 { return x; }
+    if width == 64 { let r = r & 63; return if r == 0 { x } else { (x >> r) | (x << (64 - r)) }; }
     let r = r & (width - 1);
     if r == 0 { return x; }
     let m = (1u64 << width) - 1;

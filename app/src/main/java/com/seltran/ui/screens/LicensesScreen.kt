@@ -239,7 +239,7 @@ internal fun licenseCatalog(): LicenseCatalog {
         ),
         LibLic(
             "Mermaid", "10.9.1", "MIT", kind = LibKind.Web,
-            note = "assets/mermaid.min.js，聊天里的流程图/时序图本地渲染，不走网络。",
+            note = "assets/mermaid.min.js，聊天与写图编辑器里的思维导图/流程图/时序图本地离线渲染，不走网络。",
         ),
         LibLic(
             "Liberation Sans", "", "SIL OFL 1.1", kind = LibKind.Web,
@@ -284,6 +284,13 @@ internal fun licenseCatalog(): LicenseCatalog {
                 "源码见 app/src/main/cpp/ukernel，assets/ukernel/ 为策略与示例。",
         ),
         LibLic(
+            "Ubuntu 24.04.5 用户空间", "24.04.5 (noble)", "GPL/LGPL 等（各包自有协议）", kind = LibKind.Linux,
+            note = "assets/ukernel/userspace/ubuntu2404.pkg（38.33MiB：111 个官方 arm64 .deb，含 glibc 2.39 的 " +
+                "ld-linux-aarch64.so.1/libc.so.6、libstdc++6、libapt-pkg6.0t64，以及 apt/dpkg 包管理、ca-certificates、python3 3.12/pip/venv、coreutils/dash/getent 等，" +
+                "由 ukernel 用户态内核真执行，非 rootfs，不含 bash）。" +
+                "各包版权见 Ubuntu 官方 /usr/share/doc/*/copyright；源码：ports.ubuntu.com/ubuntu-ports",
+        ),
+        LibLic(
             "GNU Bash（宿主执行器）", "5.2.37(1)", "GPL-3.0", kind = LibKind.Native,
             note = "libbash.so，clang 编的 Android 原生 bionic 版，TtyBridge 宿主侧执行 common.sh 等用；" +
                 "与 assets/linux_env/bash-5.3.9-r1.apk（guest 内 /bin/bash）是两份不同构建。" +
@@ -307,7 +314,7 @@ internal fun licenseCatalog(): LicenseCatalog {
         ),
         LibLic(
             "Samba talloc", "", "LGPL-3.0", kind = LibKind.Native,
-            note = "liblibtalloc.so.2.so，PRoot 工具链的分层内存分配依赖。源码：gitlab.com/samba-team/samba",
+            note = "libtalloc.so，PRoot 工具链的分层内存分配依赖（SONAME 与 libproot.so 的 DT_NEEDED 统一为 libtalloc.so 以适配 Android 命名规则）。源码：gitlab.com/samba-team/samba",
         ),
         LibLic(
             "anbash / fdosprobe（自研原生层）", "", "GPL-3.0", kind = LibKind.Native,
@@ -380,7 +387,7 @@ internal fun licenseCatalog(): LicenseCatalog {
         "应用代码、构建脚本、技能与连接器数据" to "GPL-3.0",
         "showerclient 虚拟屏模块" to "Apache-2.0",
         "文档与说明" to "CC BY 4.0",
-        "内嵌 Linux 二进制与原生库（bash / busybox / proot / Alpine / Rust .so / ukernel）" to "各自原协议",
+        "内嵌 Linux 二进制与原生库（bash / busybox / proot / Alpine / Ubuntu 最小用户态 / Rust .so / ukernel）" to "各自原协议",
         "名称与图标" to "保留权利",
     )
     return LicenseCatalog(libs, selfScopes)

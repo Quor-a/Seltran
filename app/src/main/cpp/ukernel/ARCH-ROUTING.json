@@ -1,0 +1,2538 @@
+{
+ "arch": "arm64 asm-generic + ukernel private",
+ "handled": 409,
+ "linux_handled": 341,
+ "private_handled": 68,
+ "host": 24,
+ "self": 377,
+ "fail_explicit": 8,
+ "reserved_holes": 126,
+ "unhandled_default_enosys": 0,
+ "unhandled": [],
+ "private": [
+  1024,
+  1025,
+  1026,
+  1027,
+  1028,
+  1029,
+  1030,
+  1031,
+  1032,
+  1033,
+  1034,
+  1035,
+  1036,
+  1037,
+  1038,
+  1039,
+  1040,
+  1041,
+  1042,
+  1043,
+  1044,
+  1045,
+  1046,
+  1047,
+  1048,
+  1049,
+  1050,
+  1051,
+  1052,
+  1053,
+  1054,
+  1055,
+  1056,
+  1057,
+  1058,
+  1059,
+  1060,
+  1061,
+  1062,
+  1063,
+  1064,
+  1065,
+  1066,
+  1067,
+  1068,
+  1069,
+  1070,
+  1071,
+  1072,
+  1073,
+  1074,
+  1075,
+  1076,
+  1077,
+  1078,
+  1079,
+  1080,
+  1081,
+  1082,
+  1083,
+  1084,
+  1085,
+  1086,
+  1087,
+  1088,
+  1089,
+  1090,
+  1091
+ ],
+ "rows": [
+  {
+   "nr": 0,
+   "name": "io_setup",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 1,
+   "name": "io_destroy",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 2,
+   "name": "io_submit",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 3,
+   "name": "io_cancel",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 4,
+   "name": "io_getevents",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 5,
+   "name": "setxattr",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 6,
+   "name": "lsetxattr",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 7,
+   "name": "fsetxattr",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 8,
+   "name": "getxattr",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 9,
+   "name": "lgetxattr",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 10,
+   "name": "fgetxattr",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 11,
+   "name": "listxattr",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 12,
+   "name": "llistxattr",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 13,
+   "name": "flistxattr",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 14,
+   "name": "removexattr",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 15,
+   "name": "lremovexattr",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 16,
+   "name": "fremovexattr",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 17,
+   "name": "getcwd",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 18,
+   "name": "lookup_dcookie",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 19,
+   "name": "eventfd2",
+   "route": "HOST",
+   "via": "sock"
+  },
+  {
+   "nr": 20,
+   "name": "epoll_create1",
+   "route": "HOST",
+   "via": "sock"
+  },
+  {
+   "nr": 21,
+   "name": "epoll_ctl",
+   "route": "HOST",
+   "via": "sock"
+  },
+  {
+   "nr": 22,
+   "name": "epoll_pwait",
+   "route": "HOST",
+   "via": "sock"
+  },
+  {
+   "nr": 23,
+   "name": "dup",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 24,
+   "name": "dup3",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 25,
+   "name": "fcntl",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 26,
+   "name": "inotify_init1",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 27,
+   "name": "inotify_add_watch",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 28,
+   "name": "inotify_rm_watch",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 29,
+   "name": "ioctl",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 30,
+   "name": "ioprio_set",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 31,
+   "name": "ioprio_get",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 32,
+   "name": "flock",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 33,
+   "name": "mknodat",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 34,
+   "name": "mkdirat",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 35,
+   "name": "unlinkat",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 36,
+   "name": "symlinkat",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 37,
+   "name": "linkat",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 38,
+   "name": "renameat",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 39,
+   "name": "umount2",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 40,
+   "name": "mount",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 41,
+   "name": "pivot_root",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 42,
+   "name": "nfsservctl",
+   "route": "FAIL",
+   "via": "extra"
+  },
+  {
+   "nr": 43,
+   "name": "statfs",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 44,
+   "name": "fstatfs",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 45,
+   "name": "truncate",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 46,
+   "name": "ftruncate",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 47,
+   "name": "fallocate",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 48,
+   "name": "faccessat",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 49,
+   "name": "chdir",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 50,
+   "name": "fchdir",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 51,
+   "name": "chroot",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 52,
+   "name": "fchmod",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 53,
+   "name": "fchmodat",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 54,
+   "name": "fchownat",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 55,
+   "name": "fchown",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 56,
+   "name": "openat",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 57,
+   "name": "close",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 58,
+   "name": "vhangup",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 59,
+   "name": "pipe2",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 60,
+   "name": "quotactl",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 61,
+   "name": "getdents64",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 62,
+   "name": "lseek",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 63,
+   "name": "read",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 64,
+   "name": "write",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 65,
+   "name": "readv",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 66,
+   "name": "writev",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 67,
+   "name": "pread64",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 68,
+   "name": "pwrite64",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 69,
+   "name": "preadv",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 70,
+   "name": "pwritev",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 71,
+   "name": "sendfile",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 72,
+   "name": "pselect6",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 73,
+   "name": "ppoll",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 74,
+   "name": "signalfd4",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 75,
+   "name": "vmsplice",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 76,
+   "name": "splice",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 77,
+   "name": "tee",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 78,
+   "name": "readlinkat",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 79,
+   "name": "fstatat",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 80,
+   "name": "fstat",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 81,
+   "name": "sync",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 82,
+   "name": "fsync",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 83,
+   "name": "fdatasync",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 84,
+   "name": "sync_file_range",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 85,
+   "name": "timerfd_create",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 86,
+   "name": "timerfd_settime",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 87,
+   "name": "timerfd_gettime",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 88,
+   "name": "utimensat",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 89,
+   "name": "acct",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 90,
+   "name": "capget",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 91,
+   "name": "capset",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 92,
+   "name": "personality",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 93,
+   "name": "exit",
+   "route": "SELF",
+   "via": "thread"
+  },
+  {
+   "nr": 94,
+   "name": "exit_group",
+   "route": "SELF",
+   "via": "thread"
+  },
+  {
+   "nr": 95,
+   "name": "waitid",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 96,
+   "name": "set_tid_address",
+   "route": "SELF",
+   "via": "thread"
+  },
+  {
+   "nr": 97,
+   "name": "unshare",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 98,
+   "name": "futex",
+   "route": "SELF",
+   "via": "thread"
+  },
+  {
+   "nr": 99,
+   "name": "set_robust_list",
+   "route": "SELF",
+   "via": "thread"
+  },
+  {
+   "nr": 100,
+   "name": "get_robust_list",
+   "route": "SELF",
+   "via": "thread"
+  },
+  {
+   "nr": 101,
+   "name": "nanosleep",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 102,
+   "name": "getitimer",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 103,
+   "name": "setitimer",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 104,
+   "name": "kexec_load",
+   "route": "FAIL",
+   "via": "extra"
+  },
+  {
+   "nr": 105,
+   "name": "init_module",
+   "route": "FAIL",
+   "via": "extra"
+  },
+  {
+   "nr": 106,
+   "name": "delete_module",
+   "route": "FAIL",
+   "via": "extra"
+  },
+  {
+   "nr": 107,
+   "name": "timer_create",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 108,
+   "name": "timer_gettime",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 109,
+   "name": "timer_getoverrun",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 110,
+   "name": "timer_settime",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 111,
+   "name": "timer_delete",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 112,
+   "name": "clock_settime",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 113,
+   "name": "clock_gettime",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 114,
+   "name": "clock_getres",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 115,
+   "name": "clock_nanosleep",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 116,
+   "name": "syslog",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 117,
+   "name": "ptrace",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 118,
+   "name": "sched_setparam",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 119,
+   "name": "sched_setscheduler",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 120,
+   "name": "sched_getscheduler",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 121,
+   "name": "sched_getparam",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 122,
+   "name": "sched_setaffinity",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 123,
+   "name": "sched_getaffinity",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 124,
+   "name": "sched_yield",
+   "route": "SELF",
+   "via": "thread"
+  },
+  {
+   "nr": 125,
+   "name": "sched_get_priority_max",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 126,
+   "name": "sched_get_priority_min",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 127,
+   "name": "sched_rr_get_interval",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 128,
+   "name": "restart_syscall",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 129,
+   "name": "kill",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 130,
+   "name": "tkill",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 131,
+   "name": "tgkill",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 132,
+   "name": "sigaltstack",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 133,
+   "name": "rt_sigsuspend",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 134,
+   "name": "rt_sigaction",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 135,
+   "name": "rt_sigprocmask",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 136,
+   "name": "rt_sigpending",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 137,
+   "name": "rt_sigtimedwait",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 138,
+   "name": "rt_sigqueueinfo",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 139,
+   "name": "rt_sigreturn",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 140,
+   "name": "setpriority",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 141,
+   "name": "getpriority",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 142,
+   "name": "reboot",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 143,
+   "name": "setregid",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 144,
+   "name": "setgid",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 145,
+   "name": "setreuid",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 146,
+   "name": "setuid",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 147,
+   "name": "setresuid",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 148,
+   "name": "getresuid",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 149,
+   "name": "setresgid",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 150,
+   "name": "getresgid",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 151,
+   "name": "setfsuid",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 152,
+   "name": "setfsgid",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 153,
+   "name": "times",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 154,
+   "name": "setpgid",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 155,
+   "name": "getpgid",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 156,
+   "name": "getsid",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 157,
+   "name": "setsid",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 158,
+   "name": "getgroups",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 159,
+   "name": "setgroups",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 160,
+   "name": "uname",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 161,
+   "name": "sethostname",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 162,
+   "name": "setdomainname",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 163,
+   "name": "getrlimit",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 164,
+   "name": "setrlimit",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 165,
+   "name": "getrusage",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 166,
+   "name": "umask",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 167,
+   "name": "prctl",
+   "route": "SELF",
+   "via": "thread"
+  },
+  {
+   "nr": 168,
+   "name": "getcpu",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 169,
+   "name": "gettimeofday",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 170,
+   "name": "settimeofday",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 171,
+   "name": "adjtimex",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 172,
+   "name": "getpid",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 173,
+   "name": "getppid",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 174,
+   "name": "getuid",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 175,
+   "name": "geteuid",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 176,
+   "name": "getgid",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 177,
+   "name": "getegid",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 178,
+   "name": "gettid",
+   "route": "SELF",
+   "via": "thread"
+  },
+  {
+   "nr": 179,
+   "name": "sysinfo",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 180,
+   "name": "mq_open",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 181,
+   "name": "mq_unlink",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 182,
+   "name": "mq_timedsend",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 183,
+   "name": "mq_timedreceive",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 184,
+   "name": "mq_notify",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 185,
+   "name": "mq_getsetattr",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 186,
+   "name": "msgget",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 187,
+   "name": "msgctl",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 188,
+   "name": "msgrcv",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 189,
+   "name": "msgsnd",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 190,
+   "name": "semget",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 191,
+   "name": "semctl",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 192,
+   "name": "semtimedop",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 193,
+   "name": "semop",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 194,
+   "name": "shmget",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 195,
+   "name": "shmctl",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 196,
+   "name": "shmat",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 197,
+   "name": "shmdt",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 198,
+   "name": "socket",
+   "route": "HOST",
+   "via": "sock"
+  },
+  {
+   "nr": 199,
+   "name": "socketpair",
+   "route": "HOST",
+   "via": "sock"
+  },
+  {
+   "nr": 200,
+   "name": "bind",
+   "route": "HOST",
+   "via": "sock"
+  },
+  {
+   "nr": 201,
+   "name": "listen",
+   "route": "HOST",
+   "via": "sock"
+  },
+  {
+   "nr": 202,
+   "name": "accept",
+   "route": "HOST",
+   "via": "sock"
+  },
+  {
+   "nr": 203,
+   "name": "connect",
+   "route": "HOST",
+   "via": "sock"
+  },
+  {
+   "nr": 204,
+   "name": "getsockname",
+   "route": "HOST",
+   "via": "sock"
+  },
+  {
+   "nr": 205,
+   "name": "getpeername",
+   "route": "HOST",
+   "via": "sock"
+  },
+  {
+   "nr": 206,
+   "name": "sendto",
+   "route": "HOST",
+   "via": "sock"
+  },
+  {
+   "nr": 207,
+   "name": "recvfrom",
+   "route": "HOST",
+   "via": "sock"
+  },
+  {
+   "nr": 208,
+   "name": "setsockopt",
+   "route": "HOST",
+   "via": "sock"
+  },
+  {
+   "nr": 209,
+   "name": "getsockopt",
+   "route": "HOST",
+   "via": "sock"
+  },
+  {
+   "nr": 210,
+   "name": "shutdown",
+   "route": "HOST",
+   "via": "sock"
+  },
+  {
+   "nr": 211,
+   "name": "sendmsg",
+   "route": "HOST",
+   "via": "sock"
+  },
+  {
+   "nr": 212,
+   "name": "recvmsg",
+   "route": "HOST",
+   "via": "sock"
+  },
+  {
+   "nr": 213,
+   "name": "readahead",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 214,
+   "name": "brk",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 215,
+   "name": "munmap",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 216,
+   "name": "mremap",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 217,
+   "name": "add_key",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 218,
+   "name": "request_key",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 219,
+   "name": "keyctl",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 220,
+   "name": "clone",
+   "route": "SELF",
+   "via": "thread"
+  },
+  {
+   "nr": 221,
+   "name": "execve",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 222,
+   "name": "mmap",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 223,
+   "name": "fadvise64",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 224,
+   "name": "swapon",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 225,
+   "name": "swapoff",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 226,
+   "name": "mprotect",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 227,
+   "name": "msync",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 228,
+   "name": "mlock",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 229,
+   "name": "munlock",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 230,
+   "name": "mlockall",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 231,
+   "name": "munlockall",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 232,
+   "name": "mincore",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 233,
+   "name": "madvise",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 234,
+   "name": "remap_file_pages",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 235,
+   "name": "mbind",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 236,
+   "name": "get_mempolicy",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 237,
+   "name": "set_mempolicy",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 238,
+   "name": "migrate_pages",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 239,
+   "name": "move_pages",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 240,
+   "name": "rt_tgsigqueueinfo",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 241,
+   "name": "perf_event_open",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 242,
+   "name": "accept4",
+   "route": "HOST",
+   "via": "sock"
+  },
+  {
+   "nr": 243,
+   "name": "recvmmsg",
+   "route": "HOST",
+   "via": "sock"
+  },
+  {
+   "nr": 244,
+   "name": "arch_specific_syscall",
+   "route": "FAIL",
+   "via": "extra"
+  },
+  {
+   "nr": 260,
+   "name": "wait4",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 261,
+   "name": "prlimit64",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 262,
+   "name": "fanotify_init",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 263,
+   "name": "fanotify_mark",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 266,
+   "name": "clock_adjtime",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 267,
+   "name": "syncfs",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 268,
+   "name": "setns",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 269,
+   "name": "sendmmsg",
+   "route": "HOST",
+   "via": "sock"
+  },
+  {
+   "nr": 270,
+   "name": "process_vm_readv",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 271,
+   "name": "process_vm_writev",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 272,
+   "name": "kcmp",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 273,
+   "name": "finit_module",
+   "route": "FAIL",
+   "via": "extra"
+  },
+  {
+   "nr": 274,
+   "name": "sched_setattr",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 275,
+   "name": "sched_getattr",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 276,
+   "name": "renameat2",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 277,
+   "name": "seccomp",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 278,
+   "name": "getrandom",
+   "route": "HOST",
+   "via": "inner"
+  },
+  {
+   "nr": 279,
+   "name": "memfd_create",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 280,
+   "name": "bpf",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 281,
+   "name": "execveat",
+   "route": "SELF",
+   "via": "fslice"
+  },
+  {
+   "nr": 282,
+   "name": "userfaultfd",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 283,
+   "name": "membarrier",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 284,
+   "name": "mlock2",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 285,
+   "name": "copy_file_range",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 286,
+   "name": "preadv2",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 287,
+   "name": "pwritev2",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 288,
+   "name": "pkey_mprotect",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 289,
+   "name": "pkey_alloc",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 290,
+   "name": "pkey_free",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 291,
+   "name": "statx",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 292,
+   "name": "io_pgetevents",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 293,
+   "name": "rseq",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 294,
+   "name": "kexec_file_load",
+   "route": "FAIL",
+   "via": "extra"
+  },
+  {
+   "nr": 403,
+   "name": "clock_gettime64",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 404,
+   "name": "clock_settime64",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 405,
+   "name": "clock_adjtime64",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 406,
+   "name": "clock_getres_time64",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 407,
+   "name": "clock_nanosleep_time64",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 408,
+   "name": "timer_gettime64",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 409,
+   "name": "timer_settime64",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 410,
+   "name": "timerfd_gettime64",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 411,
+   "name": "timerfd_settime64",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 412,
+   "name": "utimensat_time64",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 413,
+   "name": "pselect6_time64",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 414,
+   "name": "ppoll_time64",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 416,
+   "name": "io_pgetevents_time64",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 417,
+   "name": "recvmmsg_time64",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 418,
+   "name": "mq_timedsend_time64",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 419,
+   "name": "mq_timedreceive_time64",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 420,
+   "name": "semtimedop_time64",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 421,
+   "name": "rt_sigtimedwait_time64",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 422,
+   "name": "futex_time64",
+   "route": "SELF",
+   "via": "thread"
+  },
+  {
+   "nr": 423,
+   "name": "sched_rr_get_interval_time64",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 424,
+   "name": "pidfd_send_signal",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 425,
+   "name": "io_uring_setup",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 426,
+   "name": "io_uring_enter",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 427,
+   "name": "io_uring_register",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 428,
+   "name": "open_tree",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 429,
+   "name": "move_mount",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 430,
+   "name": "fsopen",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 431,
+   "name": "fsconfig",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 432,
+   "name": "fsmount",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 433,
+   "name": "fspick",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 434,
+   "name": "pidfd_open",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 435,
+   "name": "clone3",
+   "route": "SELF",
+   "via": "thread"
+  },
+  {
+   "nr": 436,
+   "name": "close_range",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 437,
+   "name": "openat2",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 438,
+   "name": "pidfd_getfd",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 439,
+   "name": "faccessat2",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 440,
+   "name": "process_madvise",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 441,
+   "name": "epoll_pwait2",
+   "route": "HOST",
+   "via": "sock"
+  },
+  {
+   "nr": 442,
+   "name": "mount_setattr",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 443,
+   "name": "quotactl_fd",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 444,
+   "name": "landlock_create_ruleset",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 445,
+   "name": "landlock_add_rule",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 446,
+   "name": "landlock_restrict_self",
+   "route": "FAIL",
+   "via": "extra"
+  },
+  {
+   "nr": 447,
+   "name": "memfd_secret",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 448,
+   "name": "process_mrelease",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 449,
+   "name": "futex_waitv",
+   "route": "SELF",
+   "via": "thread"
+  },
+  {
+   "nr": 450,
+   "name": "set_mempolicy_home_node",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 451,
+   "name": "cachestat",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 452,
+   "name": "fchmodat2",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 453,
+   "name": "map_shadow_stack",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 454,
+   "name": "futex_wake",
+   "route": "SELF",
+   "via": "thread"
+  },
+  {
+   "nr": 455,
+   "name": "futex_wait",
+   "route": "SELF",
+   "via": "thread"
+  },
+  {
+   "nr": 456,
+   "name": "futex_requeue",
+   "route": "SELF",
+   "via": "thread"
+  },
+  {
+   "nr": 457,
+   "name": "listmount",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 458,
+   "name": "statmount",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 459,
+   "name": "lsm_get_self_attr",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 460,
+   "name": "lsm_set_self_attr",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 461,
+   "name": "lsm_list_modules",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 462,
+   "name": "mseal",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 463,
+   "name": "setxattrat",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 464,
+   "name": "getxattrat",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 465,
+   "name": "listxattrat",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 466,
+   "name": "removexattrat",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 1024,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1025,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1026,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1027,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1028,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1029,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1030,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1031,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1032,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1033,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1034,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1035,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1036,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1037,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1038,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1039,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1040,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1041,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1042,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1043,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1044,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1045,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1046,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1047,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1048,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1049,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1050,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1051,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1052,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1053,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1054,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1055,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1056,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1057,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1058,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1059,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1060,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1061,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1062,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1063,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1064,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1065,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1066,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1067,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1068,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1069,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1070,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1071,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1072,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1073,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1074,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1075,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1076,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1077,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1078,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1079,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1080,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1081,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1082,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1083,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1084,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1085,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1086,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1087,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1088,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1089,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1090,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  },
+  {
+   "nr": 1091,
+   "name": "uk_private",
+   "route": "SELF",
+   "via": "inner"
+  }
+ ]
+}

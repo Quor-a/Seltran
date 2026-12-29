@@ -2,7 +2,7 @@
 //!
 //! 最后一组 `asm_simd_fp` (356 行 / 17 个编码族 / 12 个 cls 分支) 的
 //! 解析与决策搬进 Rust; C 包装 `asm_vprefix10_wrap` 只剩 `emit32`。
-//! 复用 `enc2::encode2` 的 kind 26..40 与 30/31 (共 17 个), 9 张官方表
+//! 复用 `enc2::encode2` 的 kind 26..40 与 30/31 (共 17 个), 10 张官方表
 //! 由脚本从 C 源确定性生成; `sf_parse_reg`/`sf_arrange` 复用 vparse,
 //! `cond_code`/`parse_expr` 复用 parse, `sf_fpimm`/`sf_imm8`/`c_g`
 //! 复用 vparse9 (不复制实现)。
@@ -22,14 +22,32 @@ use crate::parse::{cond_code, parse_expr, Sym};
 use crate::vparse::{bad, hit, parse_c_ulong, sf_arrange, sf_parse_reg};
 use crate::vparse9::{c_g, sf_fpimm, sf_imm8};
 
-#[derive(Clone, Copy)] pub struct ADV3 { pub n: &'static str, pub u: u32, pub op5: u32 }
+#[derive(Clone, Copy)] pub struct ADV3 { pub n: &'static str, pub u: u32, pub op5: u32, pub sub: u32 }
 fn adv3_ops() -> &'static [ADV3] { &[
-    ADV3 { n: "add", u: 0, op5: 16 },
-    ADV3 { n: "sub", u: 1, op5: 16 },
-    ADV3 { n: "mla", u: 0, op5: 18 },
-    ADV3 { n: "mls", u: 1, op5: 18 },
-    ADV3 { n: "mul", u: 0, op5: 19 },
-    ADV3 { n: "pmul", u: 1, op5: 19 },
+    ADV3 { n: "shadd", u: 0, op5: 0, sub: 0 }, ADV3 { n: "uhadd", u: 1, op5: 0, sub: 0 },
+    ADV3 { n: "sqadd", u: 0, op5: 1, sub: 0 }, ADV3 { n: "uqadd", u: 1, op5: 1, sub: 0 },
+    ADV3 { n: "srhadd", u: 0, op5: 2, sub: 0 }, ADV3 { n: "urhadd", u: 1, op5: 2, sub: 0 },
+    ADV3 { n: "and", u: 0, op5: 3, sub: 0 }, ADV3 { n: "bic", u: 0, op5: 3, sub: 1 },
+    ADV3 { n: "orr", u: 0, op5: 3, sub: 2 }, ADV3 { n: "orn", u: 0, op5: 3, sub: 3 },
+    ADV3 { n: "eor", u: 1, op5: 3, sub: 0 }, ADV3 { n: "bsl", u: 1, op5: 3, sub: 1 },
+    ADV3 { n: "bit", u: 1, op5: 3, sub: 2 }, ADV3 { n: "bif", u: 1, op5: 3, sub: 3 },
+    ADV3 { n: "shsub", u: 0, op5: 4, sub: 0 }, ADV3 { n: "uhsub", u: 1, op5: 4, sub: 0 },
+    ADV3 { n: "sqsub", u: 0, op5: 5, sub: 0 }, ADV3 { n: "uqsub", u: 1, op5: 5, sub: 0 },
+    ADV3 { n: "cmgt", u: 0, op5: 6, sub: 0 }, ADV3 { n: "cmhi", u: 1, op5: 6, sub: 0 },
+    ADV3 { n: "cmge", u: 0, op5: 7, sub: 0 }, ADV3 { n: "cmhs", u: 1, op5: 7, sub: 0 },
+    ADV3 { n: "sshl", u: 0, op5: 8, sub: 0 }, ADV3 { n: "ushl", u: 1, op5: 8, sub: 0 },
+    ADV3 { n: "sqshl", u: 0, op5: 9, sub: 0 }, ADV3 { n: "uqshl", u: 1, op5: 9, sub: 0 },
+    ADV3 { n: "srshl", u: 0, op5: 10, sub: 0 }, ADV3 { n: "urshl", u: 1, op5: 10, sub: 0 },
+    ADV3 { n: "sqrshl", u: 0, op5: 11, sub: 0 }, ADV3 { n: "uqrshl", u: 1, op5: 11, sub: 0 },
+    ADV3 { n: "smax", u: 0, op5: 12, sub: 0 }, ADV3 { n: "umax", u: 1, op5: 12, sub: 0 },
+    ADV3 { n: "smin", u: 0, op5: 13, sub: 0 }, ADV3 { n: "umin", u: 1, op5: 13, sub: 0 },
+    ADV3 { n: "sabd", u: 0, op5: 14, sub: 0 }, ADV3 { n: "uabd", u: 1, op5: 14, sub: 0 },
+    ADV3 { n: "saba", u: 0, op5: 15, sub: 0 }, ADV3 { n: "uaba", u: 1, op5: 15, sub: 0 },
+    ADV3 { n: "add", u: 0, op5: 16, sub: 0 }, ADV3 { n: "sub", u: 1, op5: 16, sub: 0 },
+    ADV3 { n: "cmtst", u: 0, op5: 17, sub: 0 }, ADV3 { n: "cmeq", u: 1, op5: 17, sub: 0 },
+    ADV3 { n: "mla", u: 0, op5: 18, sub: 0 }, ADV3 { n: "mls", u: 1, op5: 18, sub: 0 },
+    ADV3 { n: "mul", u: 0, op5: 19, sub: 0 }, ADV3 { n: "pmul", u: 1, op5: 19, sub: 0 },
+    ADV3 { n: "sqdmulh", u: 0, op5: 22, sub: 0 }, ADV3 { n: "sqrdmulh", u: 1, op5: 22, sub: 0 },
 ] }
 #[derive(Clone, Copy)] pub struct FP2 { pub n: &'static str, pub opc4: u32 }
 fn fp2() -> &'static [FP2] { &[
@@ -49,6 +67,39 @@ fn fp1() -> &'static [FP1] { &[
     FP1 { n: "fabs", opc6: 1 },
     FP1 { n: "fneg", opc6: 2 },
     FP1 { n: "fsqrt", opc6: 3 },
+    FP1 { n: "frintn", opc6: 8 },
+    FP1 { n: "frintp", opc6: 9 },
+    FP1 { n: "frintm", opc6: 10 },
+    FP1 { n: "frintz", opc6: 11 },
+    FP1 { n: "frinta", opc6: 12 },
+    FP1 { n: "frintx", opc6: 14 },
+    FP1 { n: "frinti", opc6: 15 },
+] }
+#[derive(Clone, Copy)] pub struct FPVEC { pub n: &'static str, pub u: u32, pub b23: u32, pub opc5: u32 }
+fn fpvec_ops() -> &'static [FPVEC] { &[
+    FPVEC { n: "fadd", u: 0, b23: 0, opc5: 26 },
+    FPVEC { n: "fsub", u: 0, b23: 1, opc5: 26 },
+    FPVEC { n: "faddp", u: 1, b23: 0, opc5: 26 },
+    FPVEC { n: "fmul", u: 1, b23: 0, opc5: 27 },
+    FPVEC { n: "fmulx", u: 0, b23: 0, opc5: 27 },
+    FPVEC { n: "fmla", u: 0, b23: 0, opc5: 25 },
+    FPVEC { n: "fmls", u: 0, b23: 1, opc5: 25 },
+    FPVEC { n: "fdiv", u: 1, b23: 0, opc5: 31 },
+    FPVEC { n: "fmax", u: 0, b23: 0, opc5: 30 },
+    FPVEC { n: "fmin", u: 0, b23: 1, opc5: 30 },
+    FPVEC { n: "fmaxp", u: 1, b23: 0, opc5: 30 },
+    FPVEC { n: "fminp", u: 1, b23: 1, opc5: 30 },
+    FPVEC { n: "fmaxnm", u: 0, b23: 0, opc5: 24 },
+    FPVEC { n: "fminnm", u: 0, b23: 1, opc5: 24 },
+    FPVEC { n: "fmaxnmp", u: 1, b23: 0, opc5: 24 },
+    FPVEC { n: "fminnmp", u: 1, b23: 1, opc5: 24 },
+    FPVEC { n: "fcmeq", u: 0, b23: 0, opc5: 28 },
+    FPVEC { n: "fcmge", u: 1, b23: 0, opc5: 28 },
+    FPVEC { n: "fcmgt", u: 1, b23: 1, opc5: 28 },
+    FPVEC { n: "facge", u: 1, b23: 0, opc5: 29 },
+    FPVEC { n: "facgt", u: 1, b23: 1, opc5: 29 },
+    FPVEC { n: "frecps", u: 0, b23: 0, opc5: 31 },
+    FPVEC { n: "frsqrts", u: 0, b23: 1, opc5: 31 },
 ] }
 #[derive(Clone, Copy)] pub struct CVT { pub n: &'static str, pub opc3: u32, pub rmode: u32, pub to_fp: u32 }
 fn cvt() -> &'static [CVT] { &[
@@ -81,6 +132,10 @@ fn shimm_ops() -> &'static [SHIMM] { &[
     SHIMM { n: "sqshlu", u: 1, opc5: 12, right: 0 },
     SHIMM { n: "sqshl", u: 0, opc5: 14, right: 0 },
     SHIMM { n: "uqshl", u: 1, opc5: 14, right: 0 },
+    SHIMM { n: "scvtf", u: 0, opc5: 28, right: 2 },
+    SHIMM { n: "ucvtf", u: 1, opc5: 28, right: 2 },
+    SHIMM { n: "fcvtzs", u: 0, opc5: 31, right: 2 },
+    SHIMM { n: "fcvtzu", u: 1, opc5: 31, right: 2 },
 ] }
 #[derive(Clone, Copy)] pub struct FPPAIR { pub n: &'static str, pub min: u32, pub opc: u32 }
 fn fppair_ops() -> &'static [FPPAIR] { &[
@@ -127,6 +182,8 @@ fn fp16v_ops() -> &'static [FP16V] { &[
     FP16V { n: "fmaxp", a: 1, u: 0, opc: 13 },
     FP16V { n: "fminp", a: 1, u: 1, opc: 13 },
     FP16V { n: "fdiv", a: 1, u: 0, opc: 15 },
+    FP16V { n: "facge", a: 1, u: 0, opc: 11 },
+    FP16V { n: "facgt", a: 1, u: 1, opc: 11 },
 ] }
 
 fn encw(kind: u32, a: &[u64]) -> Result<Vec<u32>, String> { encode2(kind, a).map(|w| vec![w]) }
@@ -167,15 +224,18 @@ pub(crate) fn decide10(mn: &str, rest: &str, syms: &[Sym], pass: i32) -> (i32, V
 
     /* 表查助记符 */
     let mut cls = 0u32; let mut opc = 0u32; let mut u_ = 0u32; let mut cvt_t = 0u32;
+    let mut adv3_sub = 0u32;
     let mut imm4 = 0u32; let mut shimm_idx: i32 = -1;
-    if n == 3 && vec && tok[1].starts_with('v') && tok[2].starts_with('#') {
+    if n == 3 && tok[2].starts_with('#') &&
+        ((vec && tok[1].starts_with('v')) ||
+         (!vec && matches!(t0(0), b'b'|b'h'|b's'|b'd'))) {
         for (k, o) in shimm_ops().iter().enumerate() {
             if o.n == mn { shimm_idx = k as i32; break; }
         }
     }
     if vec {
         for o in adv3_ops() {
-            if o.n == mn { cls = 1; u_ = o.u; opc = o.op5; break; }
+            if o.n == mn { cls = 1; u_ = o.u; opc = o.op5; adv3_sub = o.sub; break; }
         }
     }
     if cls == 0 && mn == "fmov" && n == 2 {
@@ -186,6 +246,22 @@ pub(crate) fn decide10(mn: &str, rest: &str, syms: &[Sym], pass: i32) -> (i32, V
     }
     if cls == 0 && (mn == "ins" || mn == "umov" || mn == "smov") {
         cls = 3; imm4 = if mn == "ins" { 3 } else if mn == "smov" { 5 } else { 7 };
+    } else if cls == 0 && mn == "mov" && n == 2 &&
+              ((tok[0].starts_with('v') && tok[0].contains('[') &&
+                matches!(t0(1), b'w'|b'x')) ||
+               (matches!(t0(0), b'w'|b'x') &&
+                tok[1].starts_with('v') && tok[1].contains('['))) {
+        /* MOV lane 别名: mov vN.T[i], wN = INS; mov wN, vN.s[i] /
+         * mov xN, vN.d[i] = UMOV; B/H 元素到 GPR 无 MOV 别名。 */
+        cls = 3;
+        imm4 = if tok[0].starts_with('v') { 3 } else { 7 };
+        if imm4 == 7 && !tok[1].contains(".s[") && !tok[1].contains(".d[") {
+            return bad("mov: B/H lane 到 GPR 无 MOV 别名, 请用 umov".to_string());
+        }
+    } else if cls == 0 && mn == "mov" && n == 2 &&
+              matches!(t0(0), b'b'|b'h'|b's'|b'd') &&
+              tok[1].starts_with('v') && tok[1].contains('[') {
+        cls = 3; imm4 = 17;          /* mov 标量别名 = 标量 DUP (element) */
     } else if mn == "fcmp" || mn == "fcmpe" { cls = 8; }
     else if mn == "fcsel" { cls = 9; }
     else if mn == "fccmp" || mn == "fccmpe" { cls = 10; }
@@ -196,9 +272,15 @@ pub(crate) fn decide10(mn: &str, rest: &str, syms: &[Sym], pass: i32) -> (i32, V
             cls = 6; cvt_t = o.to_fp; opc = o.opc3 | (o.rmode << 8); break;
         } } }
     }
+    if cls == 0 && (mn == "frecpe" || mn == "frsqrte") && !vec { cls = 15; }
+    if cls == 0 && mn == "fcvt" { cls = 13; }
+    if cls == 0 && mn == "fcvtxn" { cls = 14; }
     if cls == 0 {
         for o in fp16v_ops() { if o.n == mn { cls = 12; break; } }
         if cls == 0 { for o in fp16red_ops() { if o.n == mn { cls = 12; break; } } }
+    }
+    if cls == 0 && vec {
+        for o in fpvec_ops() { if o.n == mn { cls = 16; break; } }
     }
     if cls == 0 && shimm_idx < 0 { return (1, vec![], String::new()); }
 
@@ -249,6 +331,33 @@ pub(crate) fn decide10(mn: &str, rest: &str, syms: &[Sym], pass: i32) -> (i32, V
     /* --- AdvSIMD shift by immediate --- */
     if shimm_idx >= 0 {
         let o = &shimm_ops()[shimm_idx as usize];
+        if !vec {                       /* 标量形 (phase34) */
+            if arr[0] != arr[1] || arr[0].len() != 1 {
+                return bad(format!("{}: 标量形寄存器应同宽 '{}, {}'", mn, tok[0], tok[1]));
+            }
+            let esize = match a0(0) { b'b' => 8u64, b'h' => 16, b's' => 32, _ => 64 };
+            if o.opc5 <= 10 && esize != 64 {
+                return bad(format!("{}: 标量 core 形仅 dN (官方)", mn));
+            }
+            if o.right == 2 && esize < 16 {
+                return bad(format!("{}: 定点转换标量形应为 hN/sN/dN", mn));
+            }
+            let sh = match strtoul0(&tok[2][1..]) {
+                Some(x) => x,
+                None => return bad(format!("{}: 非法移位立即数 '{}'", mn, tok[2])),
+            };
+            if sh > 64 { return bad(format!("{}: 非法移位立即数 '{}'", mn, tok[2])); }
+            let immval = if o.right != 0 {
+                if sh < 1 || sh > esize { return bad(format!("{}: 右移量应为 1..{}", mn, esize)); }
+                2*esize - sh
+            } else {
+                if sh >= esize { return bad(format!("{}: 左移量应为 0..{}", mn, esize - 1)); }
+                esize + sh
+            };
+            return hit(encw(30, &[1, o.u as u64, (immval >> 3) as u64, (immval & 7) as u64,
+                                  o.opc5 as u64, reg[1] as u64, reg[0] as u64])
+                       .map(|v| vec![v[0] | (1u32 << 28)]));
+        }
         let z = match sf_arrange(&arr[0]) { Some(x) => x, None => (0,0) };
         if sf_arrange(&arr[0]).is_none() || z.1 > 3 || arr[0] != arr[1] {
             return bad(format!("{}: 不支持或不一致的向量排列 '{}'", mn, arr[0]));
@@ -260,6 +369,9 @@ pub(crate) fn decide10(mn: &str, rest: &str, syms: &[Sym], pass: i32) -> (i32, V
         };
         if sh > 64 { return bad(format!("{}: 非法移位立即数 '{}'", mn, tok[2])); }
         let esize = 8u64 << sz2;
+        if o.right == 2 && esize < 16 {
+            return bad(format!("{}: 定点转换排列应为 4h/8h/2s/4s/2d", mn));
+        }
         let immval = if o.right != 0 {
             if sh < 1 || sh > esize { return bad(format!("{}: 右移量应为 1..{}", mn, esize)); }
             2*esize - sh
@@ -348,6 +460,90 @@ pub(crate) fn decide10(mn: &str, rest: &str, syms: &[Sym], pass: i32) -> (i32, V
         }
     }
 
+    /* --- S/D by element (向量 2s/4s/2d / 标量 sN/dN 变索引) --- */
+    if n == 3 && tok[2].starts_with('v') && idx[2] >= 0 &&
+       (arr[2] == "s" || arr[2] == "d") &&
+       matches!(mn, "fmla" | "fmls" | "fmul" | "fmulx") {
+        let is_d = arr[2] == "d";
+        let (scalar, q) = if tok[0].starts_with('v') {
+            if arr[0] != arr[1] ||
+               (if is_d { arr[0] != "2d" } else { arr[0] != "2s" && arr[0] != "4s" }) {
+                return bad(format!("{}: by-element 排列应一致的 {}", mn,
+                                   if is_d { "2d" } else { "2s/4s" }));
+            }
+            (false, if arr[0] != "2s" { 1u32 } else { 0 })
+        } else {
+            if a0(0) != a0(2) || a0(1) != a0(2) || arr[0].len() > 1 || arr[1].len() > 1 {
+                return bad(format!("{}: 标量 by-element 操作数宽度须一致", mn));
+            }
+            (true, 0u32)
+        };
+        if idx[2] as u32 > if is_d { 1 } else { 3 } {
+            return bad(format!("{}: 元素索引越界", mn));
+        }
+        let opc4 = if mn == "fmla" { 1u32 } else if mn == "fmls" { 5 } else { 9 };
+        let uu = if mn == "fmulx" { 1u32 } else { 0 };
+        let h = if is_d { idx[2] as u32 } else { (idx[2] as u32) >> 1 };
+        let l = if is_d { 0u32 } else { (idx[2] as u32) & 1 };
+        let m = reg[2] >> 4;
+        let w = (if scalar { 0x5F000000u32 } else { 0x0F000000u32 }) |
+                (q << 30) | (uu << 29) | ((if is_d { 3u32 } else { 2 }) << 22) |
+                (l << 21) | (m << 20) | ((reg[2] & 15) << 16) |
+                (opc4 << 12) | (h << 11) | (reg[1] << 5) | reg[0];
+        return hit(Ok(vec![w]));
+    }
+
+    /* --- S/D 向量 FP three-same (2s/4s/2d) --- */
+    if vec && n == 3 && matches!(arr[0].as_str(), "2s" | "4s" | "2d") {
+        let mut found = None;
+        for o in fpvec_ops() { if o.n == mn { found = Some(o); break; } }
+        if let Some(o) = found {
+            let qv = if arr[0] != "2s" { 1u32 } else { 0 };
+            let szv = if arr[0] == "2d" { 1u32 } else { 0 };
+            if arr[0] != arr[1] || arr[0] != arr[2] {
+                return bad(format!("{}: 向量 FP 排列必须一致", mn));
+            }
+            let w = (qv << 30) | (o.u << 29) | 0x0E200000u32 |
+                    (o.b23 << 23) | (szv << 22) | (1 << 21) |
+                    (reg[2] << 16) | (o.opc5 << 11) | (1 << 10) |
+                    (reg[1] << 5) | reg[0];
+            return hit(Ok(vec![w]));
+        }
+        if mn == "fnmul" {
+            return bad("fnmul: 无向量形式 (官方仅标量)".to_string());
+        }
+    }
+
+    /* --- phase36: 标量 FP three-same hN/sN/dN (官方九形子集) --- */
+    if !vec && n == 3 &&
+       matches!(mn, "fcmeq" | "fcmge" | "fcmgt" | "facge" | "facgt" |
+                    "fmulx" | "frecps" | "frsqrts") {
+        if arr[0].len() != 1 || arr[0] != arr[1] || arr[0] != arr[2] ||
+           !matches!(a0(0), b'h'|b's'|b'd') ||
+           idx[0] >= 0 || idx[1] >= 0 || idx[2] >= 0 {
+            return bad(format!("{}: 标量 three-same 应为同宽 hN/sN/dN 三操作数", mn));
+        }
+        if arr[0] == "h" {
+            for o in fp16v_ops() {
+                if o.n == mn {
+                    let w = (o.a << 29) | 0x5E400000u32 | (o.u << 23) |
+                            (reg[2] << 16) | (o.opc << 10) |
+                            (reg[1] << 5) | reg[0];
+                    return hit(Ok(vec![w]));
+                }
+            }
+        }
+        for o in fpvec_ops() {
+            if o.n == mn {
+                let w = (o.u << 29) | 0x5E200000u32 | (o.b23 << 23) |
+                        ((if arr[0] == "d" { 1u32 } else { 0 }) << 22) |
+                        (1 << 21) | (reg[2] << 16) | (o.opc5 << 11) |
+                        (1 << 10) | (reg[1] << 5) | reg[0];
+                return hit(Ok(vec![w]));
+            }
+        }
+    }
+
     /* --- FMOV (scalar, immediate) --- */
     if cls == 5 && n == 2 && tok[1].starts_with('#') {
         let val = match sf_fpimm(&tok[1]) {
@@ -413,10 +609,24 @@ pub(crate) fn decide10(mn: &str, rest: &str, syms: &[Sym], pass: i32) -> (i32, V
             return bad(format!("{}: 不支持或非法的向量排列 '{}'", mn, arr[0]));
         }
         if cls == 1 {
-            if sz == 3 && opc != 16 { return bad(format!("{}: 整数乘加/乘 size=11 官方 RESERVED", mn)); }
+            if opc == 3 {
+                if sz != 0 { return bad(format!("{}: 逻辑组排列仅 8B/16B (官方)", mn)); }
+                return hit(encw(31, &[q as u64, u_ as u64, adv3_sub as u64, 3,
+                                      reg[2] as u64, reg[1] as u64, reg[0] as u64]));
+            }
+            if sz == 3 && !(opc == 1 || opc == 5 || (6..=11).contains(&opc) ||
+                            opc == 16 || opc == 17) {
+                return bad(format!("{}: size=11 (2D) 官方 RESERVED", mn));
+            }
+            if opc == 22 && sz != 1 && sz != 2 {
+                return bad(format!("{}: SQDMULH/SQRDMULH 仅 4H/8H/2S/4S (官方 size=01/10)", mn));
+            }
             if opc == 19 && u_ != 0 && sz != 0 { return bad(format!("{}: PMUL 仅支持 8B/16B (官方 size=00)", mn)); }
             return hit(encw(31, &[q as u64, u_ as u64, sz as u64, opc as u64,
                                   reg[2] as u64, reg[1] as u64, reg[0] as u64]));
+        }
+        if mn != "fadd" && mn != "fsub" {
+            return bad(format!("{}: 不支持的向量 FP 排列 '{}'", mn, arr[0]));
         }
         return hit(encw(32, &[q as u64, (mn == "fsub") as u64, sz as u64,
                               reg[2] as u64, reg[1] as u64, reg[0] as u64]));
@@ -425,6 +635,19 @@ pub(crate) fn decide10(mn: &str, rest: &str, syms: &[Sym], pass: i32) -> (i32, V
     /* --- Advanced SIMD copy: INS / SMOV / UMOV --- */
     if cls == 3 {
         if n != 2 { return bad(format!("{}: 需要 2 个操作数", mn)); }
+        if imm4 == 17 {
+            let el = a0(0);
+            if !matches!(el, b'b'|b'h'|b's'|b'd') || idx[0] >= 0 ||
+               !tok[1].starts_with('v') || idx[1] < 0 ||
+               a0(1) != el || arr[1].len() != 1 {
+                return bad("mov: 标量目标应为 b/h/s/dD, vN.E[idx] 且宽度一致".to_string());
+            }
+            let esz = if el == b'b' { 8u32 } else if el == b'h' { 16 } else if el == b's' { 32 } else { 64 };
+            if idx[1] as u32 > 128/esz - 1 { return bad("mov: lane 索引越界".to_string()); }
+            let sh = if esz == 8 { 1u32 } else if esz == 16 { 2 } else if esz == 32 { 3 } else { 4 };
+            let imm5 = ((idx[1] as u32) << sh) | (1u32 << (sh - 1));
+            return hit(Ok(vec![0x5E000400u32 | (imm5 << 16) | (reg[1] << 5) | reg[0]]));
+        }
         let (q, esz, mi) = if imm4 == 3 {
             if !tok[0].starts_with('v') || idx[0] < 0 {
                 return bad("ins: 需要带 lane 索引的向量目标".to_string());
@@ -446,6 +669,10 @@ pub(crate) fn decide10(mn: &str, rest: &str, syms: &[Sym], pass: i32) -> (i32, V
             if !matches!(el, b'b'|b'h'|b's'|b'd') { return bad(format!("{}: 排列应为 b/h/s/d 元素", mn)); }
             if el == b'd' && q == 0 { return bad(format!("{}: D 元素要求 Xd", mn)); }
             let esz = if el == b'b' { 8u32 } else if el == b'h' { 16 } else if el == b's' { 32 } else { 64 };
+            if if imm4 == 5 { if q == 1 { esz > 32 } else { esz > 16 } }
+               else if q == 1 { esz != 64 } else { esz > 32 } {
+                return bad(format!("{}: Q 与元素宽度组合官方 UNDEFINED", mn));
+            }
             if idx[1] as u32 > 128/esz - 1 { return bad(format!("{}: lane 索引越界", mn)); }
             (q, esz, idx[1] as u32)
         };
@@ -467,6 +694,41 @@ pub(crate) fn decide10(mn: &str, rest: &str, syms: &[Sym], pass: i32) -> (i32, V
                                   reg[1] as u64, reg[0] as u64]));
         }
         return hit(encw(35, &[type_ as u64, opc as u64, reg[1] as u64, reg[0] as u64]));
+    }
+
+    /* --- 标量 frecpe/frsqrte 估计 --- */
+    if cls == 15 {
+        if n != 2 || a0(0) != a0(1) || !matches!(a0(0), b's'|b'd') ||
+           arr[0].len() > 1 || arr[1].len() > 1 {
+            return bad(format!("{}: 语法应为 {} sN, sN 或 {} dN, dN", mn, mn, mn));
+        }
+        let w = 0x5E200800u32 | ((mn == "frsqrte") as u32) << 29 |
+                ((if a0(0) == b'd' { 3u32 } else { 2 }) << 22) | (1 << 16) |
+                (27 << 11) | (reg[1] << 5) | reg[0];
+        return hit(Ok(vec![w]));
+    }
+
+    /* --- 标量 FCVT 精度转换 / FCVTXN --- */
+    if cls == 13 || cls == 14 {
+        if n != 2 || vec {
+            return bad(format!("{}: 需要 2 个标量 FP 操作数", mn));
+        }
+        if cls == 14 {
+            if a0(0) != b's' || a0(1) != b'd' || arr[0].len() > 1 || arr[1].len() > 1 {
+                return bad("fcvtxn: 语法应为 fcvtxn sN, dN".to_string());
+            }
+            return hit(Ok(vec![0x7E616800u32 | (reg[1] << 5) | reg[0]]));
+        }
+        if !matches!(a0(0), b's'|b'd'|b'h') || !matches!(a0(1), b's'|b'd'|b'h') ||
+           arr[0].len() > 1 || arr[1].len() > 1 {
+            return bad("fcvt: 操作数应为 sN/dN/hN".to_string());
+        }
+        if a0(0) == a0(1) {
+            return bad("fcvt: 同精度转换无此指令".to_string());
+        }
+        return hit(encw(35, &[sf_ftype(a0(1)) as u64,
+                              (4 | sf_ftype(a0(0))) as u64,
+                              reg[1] as u64, reg[0] as u64]));
     }
 
     /* --- FP <-> 整数转换 --- */
@@ -530,11 +792,11 @@ mod tests {
     use super::*;
     #[test]
     fn tables() {
-        assert_eq!(adv3_ops().len(), 6); assert_eq!(fp2().len(), 9);
-        assert_eq!(fp1().len(), 4); assert_eq!(cvt().len(), 12);
-        assert_eq!(shimm_ops().len(), 14); assert_eq!(fppair_ops().len(), 5);
+        assert_eq!(adv3_ops().len(), 48); assert_eq!(fp2().len(), 9);
+        assert_eq!(fp1().len(), 11); assert_eq!(fpvec_ops().len(), 23); assert_eq!(cvt().len(), 12);
+        assert_eq!(shimm_ops().len(), 18); assert_eq!(fppair_ops().len(), 5);
         assert_eq!(fp16red_ops().len(), 4); assert_eq!(fp16be_ops().len(), 4);
-        assert_eq!(fp16v_ops().len(), 21);
+        assert_eq!(fp16v_ops().len(), 23);
     }
     #[test]
     fn three_same() { assert_eq!(decide10("add","v0.8b, v1.8b, v2.8b", &[], 2).0, 0); }
@@ -544,4 +806,16 @@ mod tests {
     fn shift_ok() { assert_eq!(decide10("sshr","v0.8b, v1.8b, #1", &[], 2).0, 0); }
     #[test]
     fn miss() { assert_eq!(decide10("zzz","s0, s1", &[], 2).0, 1); }
+    #[test]
+    fn phase3_forms() {
+        assert_eq!(decide10("frintn","s0, s1", &[], 2).0, 0);
+        assert_eq!(decide10("fmul","v0.4s, v1.4s, v2.4s", &[], 2).0, 0);
+        assert_eq!(decide10("fmla","v0.2d, v1.2d, v2.d[1]", &[], 2).0, 0);
+        assert_eq!(decide10("frecpe","s0, s1", &[], 2).0, 0);
+        assert_eq!(decide10("fcvt","s0, d1", &[], 2).0, 0);
+        assert_eq!(decide10("fcvtxn","s0, d1", &[], 2).0, 0);
+        assert_eq!(decide10("mov","v0.s[1], w1", &[], 2).0, 0);
+        assert_eq!(decide10("mov","w0, v1.b[1]", &[], 2).0, -1);
+        assert_eq!(decide10("fnmul","v0.4s, v1.4s, v2.4s", &[], 2).0, -1);
+    }
 }

@@ -142,6 +142,20 @@ object ToolCatalog {
                 val n = nameOf(d) ?: return@forEach
                 out += Def(n, "media", d)
             }
+            // 模型能力自助 Broker：盘点自己所有已配模型 + 通用端点/参数调用，
+            // 归到 media 基础能力组，始终下发，让 AI 随时能拉起自己的全部模型。
+            com.seltran.net.ModelBrokerTools.definitionsJson().forEach { e ->
+                val d = asObj(e) ?: return@forEach
+                val n = nameOf(d) ?: return@forEach
+                out += Def(n, "media", d)
+            }
+            // 「Seltran视频流看屏工具」：连续 H.264 视频轨看屏（不截图/不抽帧），
+            // 归到 media 基础能力组，始终下发，让 AI 随时能把主屏/独立后台虚拟屏喂给视频流消费端。
+            com.seltran.vision.stream.StreamTools.definitionsJson().forEach { e ->
+                val d = asObj(e) ?: return@forEach
+                val n = nameOf(d) ?: return@forEach
+                out += Def(n, "media", d)
+            }
             // 语音服务（v1.9.73）：**整条语音链路只暴露一个工具** `speak`。
             // 朗读 / 多音色 / 停止都走它，不按能力拆成一堆注册项（用户明确要求）。
             VoiceTools.definitionsJson().forEach { e ->

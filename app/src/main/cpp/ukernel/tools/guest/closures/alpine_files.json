@@ -1,0 +1,3054 @@
+{
+ "distro": "alpine",
+ "release": "v3.24",
+ "arch": "aarch64",
+ "packages": [
+  {
+   "name": "alpine-base",
+   "version": "3.24.4-r0",
+   "apk_bytes": 1310,
+   "apk_sha256": "6312eb4e64f79357794e3b64b1e9801a39f5b01faf3c889148c1f0a5c848dcd2",
+   "file_count": 2,
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "size": 512,
+     "type": "file"
+    },
+    {
+     "path": ".PKGINFO",
+     "size": 733,
+     "type": "file"
+    }
+   ]
+  },
+  {
+   "name": "alpine-baselayout",
+   "version": "3.7.2-r1",
+   "apk_bytes": 8265,
+   "apk_sha256": "5576f7b7807627f019dcc1f4a27c8b2a39101eaeffea2eb1c7a6d22bd087258d",
+   "file_count": 84,
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "size": 512,
+     "type": "file"
+    },
+    {
+     "path": ".PKGINFO",
+     "size": 659,
+     "type": "file"
+    },
+    {
+     "path": ".pre-install",
+     "size": 56,
+     "type": "file"
+    },
+    {
+     "path": ".pre-upgrade",
+     "size": 944,
+     "type": "file"
+    },
+    {
+     "path": ".post-upgrade",
+     "size": 453,
+     "type": "file"
+    },
+    {
+     "path": ".post-install",
+     "size": 453,
+     "type": "file"
+    },
+    {
+     "path": "dev",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "dev/pts",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "dev/shm",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/crontabs",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/crontabs/root",
+     "size": 283,
+     "type": "file"
+    },
+    {
+     "path": "etc/modprobe.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/modprobe.d/aliases.conf",
+     "size": 1545,
+     "type": "file"
+    },
+    {
+     "path": "etc/modprobe.d/blacklist.conf",
+     "size": 2247,
+     "type": "file"
+    },
+    {
+     "path": "etc/modprobe.d/i386.conf",
+     "size": 122,
+     "type": "file"
+    },
+    {
+     "path": "etc/modules-load.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/motd",
+     "size": 284,
+     "type": "file"
+    },
+    {
+     "path": "etc/network",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/network/if-down.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/network/if-post-down.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/network/if-pre-up.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/network/if-up.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/opt",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/periodic",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/periodic/15min",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/periodic/daily",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/periodic/hourly",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/periodic/monthly",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/periodic/weekly",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/profile.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/profile.d/20locale.sh",
+     "size": 97,
+     "type": "file"
+    },
+    {
+     "path": "etc/profile.d/README",
+     "size": 249,
+     "type": "file"
+    },
+    {
+     "path": "etc/profile.d/color_prompt.sh.disabled",
+     "size": 447,
+     "type": "file"
+    },
+    {
+     "path": "etc/sysctl.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "home",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "lib",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "lib/firmware",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "lib/modules-load.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "lib/sysctl.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "media",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "media/cdrom",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "media/floppy",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "media/usb",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "mnt",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "opt",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "proc",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "root",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "run",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "run/lock",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "sbin",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "srv",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "sys",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "tmp",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/bin",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/lib",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/lib/modules-load.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/lib/sysctl.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/lib/sysctl.d/00-alpine.conf",
+     "size": 1278,
+     "type": "file"
+    },
+    {
+     "path": "usr/local",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/local/bin",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/local/lib",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/local/share",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/sbin",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/share",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/share/misc",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "var",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "var/cache",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "var/cache/misc",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "var/empty",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "var/lib",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "var/lib/misc",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "var/local",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "var/lock",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "var/log",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "var/mail",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "var/opt",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "var/run",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "var/spool",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "var/spool/cron",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "var/spool/cron/crontabs",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "var/spool/mail",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "var/tmp",
+     "size": 0,
+     "type": "dir"
+    }
+   ]
+  },
+  {
+   "name": "alpine-baselayout-data",
+   "version": "3.7.2-r1",
+   "apk_bytes": 10780,
+   "apk_sha256": "01afabfafb08de6f694b7d764f4cfa965e6adabba05afca0b8efd1b6f9b4cd85",
+   "file_count": 18,
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "size": 512,
+     "type": "file"
+    },
+    {
+     "path": ".PKGINFO",
+     "size": 636,
+     "type": "file"
+    },
+    {
+     "path": "etc",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/fstab",
+     "size": 89,
+     "type": "file"
+    },
+    {
+     "path": "etc/group",
+     "size": 510,
+     "type": "file"
+    },
+    {
+     "path": "etc/hostname",
+     "size": 10,
+     "type": "file"
+    },
+    {
+     "path": "etc/hosts",
+     "size": 79,
+     "type": "file"
+    },
+    {
+     "path": "etc/inittab",
+     "size": 570,
+     "type": "file"
+    },
+    {
+     "path": "etc/modules",
+     "size": 15,
+     "type": "file"
+    },
+    {
+     "path": "etc/mtab",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "etc/nsswitch.conf",
+     "size": 205,
+     "type": "file"
+    },
+    {
+     "path": "etc/passwd",
+     "size": 702,
+     "type": "file"
+    },
+    {
+     "path": "etc/profile",
+     "size": 547,
+     "type": "file"
+    },
+    {
+     "path": "etc/protocols",
+     "size": 3144,
+     "type": "file"
+    },
+    {
+     "path": "etc/services",
+     "size": 12813,
+     "type": "file"
+    },
+    {
+     "path": "etc/shadow",
+     "size": 259,
+     "type": "file"
+    },
+    {
+     "path": "etc/shells",
+     "size": 38,
+     "type": "file"
+    },
+    {
+     "path": "etc/sysctl.conf",
+     "size": 53,
+     "type": "file"
+    }
+   ]
+  },
+  {
+   "name": "alpine-conf",
+   "version": "3.22.0-r0",
+   "apk_bytes": 66200,
+   "apk_sha256": "0f332092c80ba0ff21fa8fd19084e0c5deb3a87dbc1fd2262b23446dc7d950ec",
+   "file_count": 43,
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "size": 512,
+     "type": "file"
+    },
+    {
+     "path": ".PKGINFO",
+     "size": 1802,
+     "type": "file"
+    },
+    {
+     "path": "etc",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/lbu",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/lbu/lbu.conf",
+     "size": 494,
+     "type": "file"
+    },
+    {
+     "path": "usr",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/bin",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/bin/uniso",
+     "size": 67312,
+     "type": "file"
+    },
+    {
+     "path": "usr/lib",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/lib/dasd-functions.sh",
+     "size": 3589,
+     "type": "file"
+    },
+    {
+     "path": "usr/lib/libalpine.sh",
+     "size": 6555,
+     "type": "file"
+    },
+    {
+     "path": "usr/sbin",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/sbin/copy-modloop",
+     "size": 807,
+     "type": "file"
+    },
+    {
+     "path": "usr/sbin/genfstab",
+     "size": 2148,
+     "type": "file"
+    },
+    {
+     "path": "usr/sbin/lbu",
+     "size": 17175,
+     "type": "file"
+    },
+    {
+     "path": "usr/sbin/lbu_commit",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "usr/sbin/lbu_exclude",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "usr/sbin/lbu_include",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "usr/sbin/lbu_status",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "usr/sbin/setup-acf",
+     "size": 2251,
+     "type": "file"
+    },
+    {
+     "path": "usr/sbin/setup-alpine",
+     "size": 8660,
+     "type": "file"
+    },
+    {
+     "path": "usr/sbin/setup-apkcache",
+     "size": 4074,
+     "type": "file"
+    },
+    {
+     "path": "usr/sbin/setup-apkrepos",
+     "size": 6981,
+     "type": "file"
+    },
+    {
+     "path": "usr/sbin/setup-bootable",
+     "size": 11475,
+     "type": "file"
+    },
+    {
+     "path": "usr/sbin/setup-desktop",
+     "size": 3585,
+     "type": "file"
+    },
+    {
+     "path": "usr/sbin/setup-devd",
+     "size": 3336,
+     "type": "file"
+    },
+    {
+     "path": "usr/sbin/setup-disk",
+     "size": 51138,
+     "type": "file"
+    },
+    {
+     "path": "usr/sbin/setup-dns",
+     "size": 1287,
+     "type": "file"
+    },
+    {
+     "path": "usr/sbin/setup-hostname",
+     "size": 1423,
+     "type": "file"
+    },
+    {
+     "path": "usr/sbin/setup-interfaces",
+     "size": 17203,
+     "type": "file"
+    },
+    {
+     "path": "usr/sbin/setup-keymap",
+     "size": 3997,
+     "type": "file"
+    },
+    {
+     "path": "usr/sbin/setup-lbu",
+     "size": 4126,
+     "type": "file"
+    },
+    {
+     "path": "usr/sbin/setup-mta",
+     "size": 1336,
+     "type": "file"
+    },
+    {
+     "path": "usr/sbin/setup-ntp",
+     "size": 1273,
+     "type": "file"
+    },
+    {
+     "path": "usr/sbin/setup-proxy",
+     "size": 1330,
+     "type": "file"
+    },
+    {
+     "path": "usr/sbin/setup-sshd",
+     "size": 3993,
+     "type": "file"
+    },
+    {
+     "path": "usr/sbin/setup-timezone",
+     "size": 2845,
+     "type": "file"
+    },
+    {
+     "path": "usr/sbin/setup-user",
+     "size": 4015,
+     "type": "file"
+    },
+    {
+     "path": "usr/sbin/setup-wayland-base",
+     "size": 624,
+     "type": "file"
+    },
+    {
+     "path": "usr/sbin/setup-xen-dom0",
+     "size": 504,
+     "type": "file"
+    },
+    {
+     "path": "usr/sbin/setup-xorg-base",
+     "size": 555,
+     "type": "file"
+    },
+    {
+     "path": "usr/sbin/update-conf",
+     "size": 2086,
+     "type": "file"
+    },
+    {
+     "path": "usr/sbin/update-kernel",
+     "size": 9942,
+     "type": "file"
+    }
+   ]
+  },
+  {
+   "name": "alpine-keys",
+   "version": "2.6-r0",
+   "apk_bytes": 12708,
+   "apk_sha256": "883cfeda387f655cfc2c466995036b82abd77f8f78e1b23dc70e5154bcf9cc0b",
+   "file_count": 59,
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "size": 512,
+     "type": "file"
+    },
+    {
+     "path": ".PKGINFO",
+     "size": 515,
+     "type": "file"
+    },
+    {
+     "path": "etc",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/apk",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/apk/keys",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/apk/keys/alpine-devel@lists.alpinelinux.org-58199dcc.rsa.pub",
+     "size": 451,
+     "type": "file"
+    },
+    {
+     "path": "etc/apk/keys/alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "size": 800,
+     "type": "file"
+    },
+    {
+     "path": "usr",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/share",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/share/apk",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/share/apk/keys",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/share/apk/keys/aarch64",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/share/apk/keys/aarch64/alpine-devel@lists.alpinelinux.org-58199dcc.rsa.pub",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "usr/share/apk/keys/aarch64/alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-4a6a0840.rsa.pub",
+     "size": 451,
+     "type": "file"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-5243ef4b.rsa.pub",
+     "size": 451,
+     "type": "file"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-524d27bb.rsa.pub",
+     "size": 451,
+     "type": "file"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-5261cecb.rsa.pub",
+     "size": 451,
+     "type": "file"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-58199dcc.rsa.pub",
+     "size": 451,
+     "type": "file"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-58cbb476.rsa.pub",
+     "size": 451,
+     "type": "file"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-58e4f17d.rsa.pub",
+     "size": 451,
+     "type": "file"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-5e69ca50.rsa.pub",
+     "size": 451,
+     "type": "file"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-60ac2099.rsa.pub",
+     "size": 451,
+     "type": "file"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-6165ee59.rsa.pub",
+     "size": 800,
+     "type": "file"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-61666e3f.rsa.pub",
+     "size": 800,
+     "type": "file"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-616a9724.rsa.pub",
+     "size": 800,
+     "type": "file"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-616abc23.rsa.pub",
+     "size": 800,
+     "type": "file"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-616ac3bc.rsa.pub",
+     "size": 800,
+     "type": "file"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-616adfeb.rsa.pub",
+     "size": 800,
+     "type": "file"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "size": 800,
+     "type": "file"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-616db30d.rsa.pub",
+     "size": 800,
+     "type": "file"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-66ba20fe.rsa.pub",
+     "size": 800,
+     "type": "file"
+    },
+    {
+     "path": "usr/share/apk/keys/armhf",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/share/apk/keys/armhf/alpine-devel@lists.alpinelinux.org-524d27bb.rsa.pub",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "usr/share/apk/keys/armhf/alpine-devel@lists.alpinelinux.org-616a9724.rsa.pub",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "usr/share/apk/keys/armv7",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/share/apk/keys/armv7/alpine-devel@lists.alpinelinux.org-524d27bb.rsa.pub",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "usr/share/apk/keys/armv7/alpine-devel@lists.alpinelinux.org-616adfeb.rsa.pub",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "usr/share/apk/keys/loongarch64",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/share/apk/keys/loongarch64/alpine-devel@lists.alpinelinux.org-66ba20fe.rsa.pub",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "usr/share/apk/keys/mips64",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/share/apk/keys/mips64/alpine-devel@lists.alpinelinux.org-5e69ca50.rsa.pub",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "usr/share/apk/keys/ppc64le",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/share/apk/keys/ppc64le/alpine-devel@lists.alpinelinux.org-58cbb476.rsa.pub",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "usr/share/apk/keys/ppc64le/alpine-devel@lists.alpinelinux.org-616abc23.rsa.pub",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "usr/share/apk/keys/riscv64",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/share/apk/keys/riscv64/alpine-devel@lists.alpinelinux.org-60ac2099.rsa.pub",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "usr/share/apk/keys/riscv64/alpine-devel@lists.alpinelinux.org-616db30d.rsa.pub",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "usr/share/apk/keys/s390x",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/share/apk/keys/s390x/alpine-devel@lists.alpinelinux.org-58e4f17d.rsa.pub",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "usr/share/apk/keys/s390x/alpine-devel@lists.alpinelinux.org-616ac3bc.rsa.pub",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "usr/share/apk/keys/x86",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/share/apk/keys/x86/alpine-devel@lists.alpinelinux.org-4a6a0840.rsa.pub",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "usr/share/apk/keys/x86/alpine-devel@lists.alpinelinux.org-5243ef4b.rsa.pub",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "usr/share/apk/keys/x86/alpine-devel@lists.alpinelinux.org-61666e3f.rsa.pub",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "usr/share/apk/keys/x86_64",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/share/apk/keys/x86_64/alpine-devel@lists.alpinelinux.org-4a6a0840.rsa.pub",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "usr/share/apk/keys/x86_64/alpine-devel@lists.alpinelinux.org-5261cecb.rsa.pub",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "usr/share/apk/keys/x86_64/alpine-devel@lists.alpinelinux.org-6165ee59.rsa.pub",
+     "size": 0,
+     "type": "link"
+    }
+   ]
+  },
+  {
+   "name": "alpine-release",
+   "version": "3.24.4-r0",
+   "apk_bytes": 2074,
+   "apk_sha256": "566daa7df56f29ea69ad1be4de6f7b5c615192c5d5f679987ec7765c51bff458",
+   "file_count": 11,
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "size": 512,
+     "type": "file"
+    },
+    {
+     "path": ".PKGINFO",
+     "size": 523,
+     "type": "file"
+    },
+    {
+     "path": "etc",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/alpine-release",
+     "size": 7,
+     "type": "file"
+    },
+    {
+     "path": "etc/issue",
+     "size": 51,
+     "type": "file"
+    },
+    {
+     "path": "etc/os-release",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "etc/secfixes.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/secfixes.d/alpine",
+     "size": 97,
+     "type": "file"
+    },
+    {
+     "path": "usr",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/lib",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/lib/os-release",
+     "size": 188,
+     "type": "file"
+    }
+   ]
+  },
+  {
+   "name": "apk-tools",
+   "version": "3.0.15-r0",
+   "apk_bytes": 59022,
+   "apk_sha256": "954e2e8a5d2e37b233d0daa13e5067c9b48f15ba801959546a9fe7cd20fb2277",
+   "file_count": 15,
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "size": 512,
+     "type": "file"
+    },
+    {
+     "path": ".PKGINFO",
+     "size": 818,
+     "type": "file"
+    },
+    {
+     "path": "etc",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/apk",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/apk/keys",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/apk/protected_paths.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "lib",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "lib/apk",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "lib/apk/db",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "lib/apk/exec",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "sbin",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "sbin/apk",
+     "size": 135248,
+     "type": "file"
+    },
+    {
+     "path": "var",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "var/cache",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "var/cache/apk",
+     "size": 0,
+     "type": "dir"
+    }
+   ]
+  },
+  {
+   "name": "busybox",
+   "version": "1.37.0-r35",
+   "apk_bytes": 522531,
+   "apk_sha256": "98d432c13f7dfcfa0e8d2c5d7e10a4f7a8d82149fb29cf22ca717b94fd96c6c9",
+   "file_count": 29,
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "size": 512,
+     "type": "file"
+    },
+    {
+     "path": ".PKGINFO",
+     "size": 691,
+     "type": "file"
+    },
+    {
+     "path": ".post-install",
+     "size": 335,
+     "type": "file"
+    },
+    {
+     "path": ".post-upgrade",
+     "size": 1640,
+     "type": "file"
+    },
+    {
+     "path": ".trigger",
+     "size": 576,
+     "type": "file"
+    },
+    {
+     "path": "bin",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "bin/busybox",
+     "size": 919304,
+     "type": "file"
+    },
+    {
+     "path": "etc",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/busybox-paths.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/busybox-paths.d/busybox",
+     "size": 3986,
+     "type": "file"
+    },
+    {
+     "path": "etc/logrotate.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/logrotate.d/acpid",
+     "size": 140,
+     "type": "file"
+    },
+    {
+     "path": "etc/network",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/network/if-down.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/network/if-post-down.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/network/if-post-up.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/network/if-pre-down.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/network/if-pre-up.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/network/if-up.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/network/if-up.d/dad",
+     "size": 285,
+     "type": "file"
+    },
+    {
+     "path": "etc/securetty",
+     "size": 156,
+     "type": "file"
+    },
+    {
+     "path": "etc/udhcpc",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/udhcpc/udhcpc.conf",
+     "size": 287,
+     "type": "file"
+    },
+    {
+     "path": "sbin",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/sbin",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/share",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/share/udhcpc",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/share/udhcpc/default.script",
+     "size": 4010,
+     "type": "file"
+    }
+   ]
+  },
+  {
+   "name": "busybox-binsh",
+   "version": "1.37.0-r35",
+   "apk_bytes": 1539,
+   "apk_sha256": "85d13cc9ae34f3d91be5faa35887691a8297cc88df1c0cafde5a9ee10850b238",
+   "file_count": 4,
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "size": 512,
+     "type": "file"
+    },
+    {
+     "path": ".PKGINFO",
+     "size": 614,
+     "type": "file"
+    },
+    {
+     "path": "bin",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "bin/sh",
+     "size": 0,
+     "type": "link"
+    }
+   ]
+  },
+  {
+   "name": "busybox-ifupdown",
+   "version": "1.37.0-r35",
+   "apk_bytes": 1298,
+   "apk_sha256": "8ba53fd007331d0be235a5459525b0bb73816965642ad1779cb9935ac02b5ce6",
+   "file_count": 2,
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "size": 512,
+     "type": "file"
+    },
+    {
+     "path": ".PKGINFO",
+     "size": 586,
+     "type": "file"
+    }
+   ]
+  },
+  {
+   "name": "busybox-mdev-openrc",
+   "version": "1.37.0-r35",
+   "apk_bytes": 2012,
+   "apk_sha256": "6d882f030783c19905c4800d986aa16a8c5c404d24edd5f1324a8683ea6e1b0c",
+   "file_count": 5,
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "size": 512,
+     "type": "file"
+    },
+    {
+     "path": ".PKGINFO",
+     "size": 646,
+     "type": "file"
+    },
+    {
+     "path": "etc",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/init.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/init.d/mdev",
+     "size": 745,
+     "type": "file"
+    }
+   ]
+  },
+  {
+   "name": "busybox-openrc",
+   "version": "1.37.0-r35",
+   "apk_bytes": 3734,
+   "apk_sha256": "269615e8057acb760a7a4343593015881fee161edb86637b9b80bedb3e465f56",
+   "file_count": 23,
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "size": 512,
+     "type": "file"
+    },
+    {
+     "path": ".PKGINFO",
+     "size": 622,
+     "type": "file"
+    },
+    {
+     "path": "etc",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/acpi",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/acpi/PWRF",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/acpi/PWRF/00000080",
+     "size": 19,
+     "type": "file"
+    },
+    {
+     "path": "etc/conf.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/conf.d/crond",
+     "size": 54,
+     "type": "file"
+    },
+    {
+     "path": "etc/conf.d/klogd",
+     "size": 14,
+     "type": "file"
+    },
+    {
+     "path": "etc/conf.d/loadkmap",
+     "size": 111,
+     "type": "file"
+    },
+    {
+     "path": "etc/conf.d/ntpd",
+     "size": 106,
+     "type": "file"
+    },
+    {
+     "path": "etc/conf.d/rdate",
+     "size": 48,
+     "type": "file"
+    },
+    {
+     "path": "etc/conf.d/syslog",
+     "size": 18,
+     "type": "file"
+    },
+    {
+     "path": "etc/conf.d/watchdog",
+     "size": 40,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/init.d/acpid",
+     "size": 267,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/crond",
+     "size": 204,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/klogd",
+     "size": 280,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/loadkmap",
+     "size": 293,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/ntpd",
+     "size": 305,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/rdate",
+     "size": 253,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/syslog",
+     "size": 292,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/watchdog",
+     "size": 315,
+     "type": "file"
+    }
+   ]
+  },
+  {
+   "name": "busybox-suid",
+   "version": "1.37.0-r35",
+   "apk_bytes": 4224,
+   "apk_sha256": "c7179dfe5ced74ea161fc89af9d247b848d877fa17f68b0abac24e1ba76dd7c0",
+   "file_count": 4,
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "size": 512,
+     "type": "file"
+    },
+    {
+     "path": ".PKGINFO",
+     "size": 619,
+     "type": "file"
+    },
+    {
+     "path": "bin",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "bin/bbsuid",
+     "size": 67392,
+     "type": "file"
+    }
+   ]
+  },
+  {
+   "name": "ca-certificates-bundle",
+   "version": "20261020-r0",
+   "apk_bytes": 107099,
+   "apk_sha256": "d0a573c27d337c369ad3abe3f39f09ffe67b95af23861577a8d134738375176a",
+   "file_count": 10,
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "size": 512,
+     "type": "file"
+    },
+    {
+     "path": ".PKGINFO",
+     "size": 684,
+     "type": "file"
+    },
+    {
+     "path": "etc",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/ssl",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/ssl/cert.pem",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "etc/ssl/certs",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/ssl/certs/ca-certificates.crt",
+     "size": 178791,
+     "type": "file"
+    },
+    {
+     "path": "etc/ssl1.1",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/ssl1.1/cert.pem",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "etc/ssl1.1/certs",
+     "size": 0,
+     "type": "link"
+    }
+   ]
+  },
+  {
+   "name": "libapk",
+   "version": "3.0.15-r0",
+   "apk_bytes": 145038,
+   "apk_sha256": "b811c469d1be15d8b9ca7df06098169459f023db1a9adfb53978bef7f5f2ea29",
+   "file_count": 5,
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "size": 512,
+     "type": "file"
+    },
+    {
+     "path": ".PKGINFO",
+     "size": 726,
+     "type": "file"
+    },
+    {
+     "path": "usr",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/lib",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/lib/libapk.so.3.0.0",
+     "size": 330488,
+     "type": "file"
+    }
+   ]
+  },
+  {
+   "name": "libcap2",
+   "version": "2.78-r0",
+   "apk_bytes": 23993,
+   "apk_sha256": "e13be383f18b1fcfe895361d816ff7cfd2b3c265e442bb371c4a234b29b0e4a9",
+   "file_count": 8,
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "size": 512,
+     "type": "file"
+    },
+    {
+     "path": ".PKGINFO",
+     "size": 654,
+     "type": "file"
+    },
+    {
+     "path": "usr",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/lib",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/lib/libcap.so.2",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "usr/lib/libcap.so.2.78",
+     "size": 67432,
+     "type": "file"
+    },
+    {
+     "path": "usr/lib/libpsx.so.2",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "usr/lib/libpsx.so.2.78",
+     "size": 67312,
+     "type": "file"
+    }
+   ]
+  },
+  {
+   "name": "libcrypto3",
+   "version": "3.5.10-r0",
+   "apk_bytes": 2288433,
+   "apk_sha256": "98038bb712e8e3e9c89e892760c509c4ae2f48a8052d5a5d10973b69c0379ee2",
+   "file_count": 20,
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "size": 512,
+     "type": "file"
+    },
+    {
+     "path": ".PKGINFO",
+     "size": 600,
+     "type": "file"
+    },
+    {
+     "path": "etc",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/ssl",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/ssl/certs",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/ssl/ct_log_list.cnf",
+     "size": 412,
+     "type": "file"
+    },
+    {
+     "path": "etc/ssl/ct_log_list.cnf.dist",
+     "size": 412,
+     "type": "file"
+    },
+    {
+     "path": "etc/ssl/openssl.cnf",
+     "size": 12411,
+     "type": "file"
+    },
+    {
+     "path": "etc/ssl/openssl.cnf.dist",
+     "size": 12411,
+     "type": "file"
+    },
+    {
+     "path": "etc/ssl/private",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/lib",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/lib/engines-3",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/lib/engines-3/afalg.so",
+     "size": 67680,
+     "type": "file"
+    },
+    {
+     "path": "usr/lib/engines-3/capi.so",
+     "size": 67168,
+     "type": "file"
+    },
+    {
+     "path": "usr/lib/engines-3/loader_attic.so",
+     "size": 67952,
+     "type": "file"
+    },
+    {
+     "path": "usr/lib/engines-3/padlock.so",
+     "size": 67168,
+     "type": "file"
+    },
+    {
+     "path": "usr/lib/libcrypto.so.3",
+     "size": 4533144,
+     "type": "file"
+    },
+    {
+     "path": "usr/lib/ossl-modules",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/lib/ossl-modules/legacy.so",
+     "size": 133008,
+     "type": "file"
+    }
+   ]
+  },
+  {
+   "name": "libssl3",
+   "version": "3.5.10-r0",
+   "apk_bytes": 374376,
+   "apk_sha256": "48f49e5943321632c10d331fe6b27e4e5340df1573f5ee3a42fbe37b63311dc4",
+   "file_count": 5,
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "size": 512,
+     "type": "file"
+    },
+    {
+     "path": ".PKGINFO",
+     "size": 619,
+     "type": "file"
+    },
+    {
+     "path": "usr",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/lib",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/lib/libssl.so.3",
+     "size": 868240,
+     "type": "file"
+    }
+   ]
+  },
+  {
+   "name": "mdev-conf",
+   "version": "4.10-r2",
+   "apk_bytes": 5659,
+   "apk_sha256": "7b3e0a8d2f8d72ff78cd4f1318d05f04fd57fc42a70fe6ddcbd6d3369759e0ef",
+   "file_count": 10,
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "size": 512,
+     "type": "file"
+    },
+    {
+     "path": ".PKGINFO",
+     "size": 540,
+     "type": "file"
+    },
+    {
+     "path": "etc",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/mdev.conf",
+     "size": 4257,
+     "type": "file"
+    },
+    {
+     "path": "lib",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "lib/mdev",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "lib/mdev/dvbdev",
+     "size": 356,
+     "type": "file"
+    },
+    {
+     "path": "lib/mdev/persistent-storage",
+     "size": 5057,
+     "type": "file"
+    },
+    {
+     "path": "lib/mdev/ptpdev",
+     "size": 364,
+     "type": "file"
+    },
+    {
+     "path": "lib/mdev/usbdev",
+     "size": 508,
+     "type": "file"
+    }
+   ]
+  },
+  {
+   "name": "musl",
+   "version": "1.2.6-r3",
+   "apk_bytes": 417730,
+   "apk_sha256": "2e17864102278d9049c3a56f1bceed9e8cf287065617e579325123443daed8a5",
+   "file_count": 5,
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "size": 512,
+     "type": "file"
+    },
+    {
+     "path": ".PKGINFO",
+     "size": 518,
+     "type": "file"
+    },
+    {
+     "path": "lib",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "lib/ld-musl-aarch64.so.1",
+     "size": 723480,
+     "type": "file"
+    },
+    {
+     "path": "lib/libc.musl-aarch64.so.1",
+     "size": 0,
+     "type": "link"
+    }
+   ]
+  },
+  {
+   "name": "musl-utils",
+   "version": "1.2.6-r3",
+   "apk_bytes": 16883,
+   "apk_sha256": "bb460bdc009e88989bd5adca8a7c8298c339cba99da11c6196c818e042fbaf49",
+   "file_count": 10,
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "size": 512,
+     "type": "file"
+    },
+    {
+     "path": ".PKGINFO",
+     "size": 780,
+     "type": "file"
+    },
+    {
+     "path": "sbin",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "sbin/ldconfig",
+     "size": 393,
+     "type": "file"
+    },
+    {
+     "path": "usr",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/bin",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/bin/getconf",
+     "size": 67320,
+     "type": "file"
+    },
+    {
+     "path": "usr/bin/getent",
+     "size": 67528,
+     "type": "file"
+    },
+    {
+     "path": "usr/bin/iconv",
+     "size": 67240,
+     "type": "file"
+    },
+    {
+     "path": "usr/bin/ldd",
+     "size": 53,
+     "type": "file"
+    }
+   ]
+  },
+  {
+   "name": "openrc",
+   "version": "0.63.2-r0",
+   "apk_bytes": 376164,
+   "apk_sha256": "625cd378f8e26a0a559986c9647375ea77a6e6d72025b6959d60d4bf0f1a572e",
+   "file_count": 171,
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "size": 512,
+     "type": "file"
+    },
+    {
+     "path": ".PKGINFO",
+     "size": 1139,
+     "type": "file"
+    },
+    {
+     "path": ".post-install",
+     "size": 714,
+     "type": "file"
+    },
+    {
+     "path": ".post-upgrade",
+     "size": 1270,
+     "type": "file"
+    },
+    {
+     "path": "bin",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "bin/rc-status",
+     "size": 67416,
+     "type": "file"
+    },
+    {
+     "path": "etc",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/conf.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/conf.d/bootmisc",
+     "size": 474,
+     "type": "file"
+    },
+    {
+     "path": "etc/conf.d/consolefont",
+     "size": 551,
+     "type": "file"
+    },
+    {
+     "path": "etc/conf.d/devfs",
+     "size": 348,
+     "type": "file"
+    },
+    {
+     "path": "etc/conf.d/dmesg",
+     "size": 117,
+     "type": "file"
+    },
+    {
+     "path": "etc/conf.d/fsck",
+     "size": 1594,
+     "type": "file"
+    },
+    {
+     "path": "etc/conf.d/hwclock",
+     "size": 857,
+     "type": "file"
+    },
+    {
+     "path": "etc/conf.d/killprocs",
+     "size": 415,
+     "type": "file"
+    },
+    {
+     "path": "etc/conf.d/localmount",
+     "size": 389,
+     "type": "file"
+    },
+    {
+     "path": "etc/conf.d/modloop",
+     "size": 297,
+     "type": "file"
+    },
+    {
+     "path": "etc/conf.d/modules",
+     "size": 891,
+     "type": "file"
+    },
+    {
+     "path": "etc/conf.d/mtab",
+     "size": 693,
+     "type": "file"
+    },
+    {
+     "path": "etc/conf.d/net-online",
+     "size": 672,
+     "type": "file"
+    },
+    {
+     "path": "etc/conf.d/netmount",
+     "size": 1600,
+     "type": "file"
+    },
+    {
+     "path": "etc/conf.d/seedrng",
+     "size": 633,
+     "type": "file"
+    },
+    {
+     "path": "etc/conf.d/staticroute",
+     "size": 477,
+     "type": "file"
+    },
+    {
+     "path": "etc/conf.d/swap",
+     "size": 490,
+     "type": "file"
+    },
+    {
+     "path": "etc/conf.d/swclock",
+     "size": 345,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/init.d/binfmt",
+     "size": 815,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/bootmisc",
+     "size": 6032,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/cgroups",
+     "size": 3721,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/consolefont",
+     "size": 1795,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/devfs",
+     "size": 3758,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/dmesg",
+     "size": 756,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/firstboot",
+     "size": 724,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/fsck",
+     "size": 3171,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/functions.sh",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "etc/init.d/hostname",
+     "size": 1034,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/hwclock",
+     "size": 3325,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/hwdrivers",
+     "size": 836,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/killprocs",
+     "size": 842,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/local",
+     "size": 2748,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/localmount",
+     "size": 3723,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/loopback",
+     "size": 1009,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/machine-id",
+     "size": 363,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/modloop",
+     "size": 3860,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/modules",
+     "size": 1664,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/mount-ro",
+     "size": 1577,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/mtab",
+     "size": 1727,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/net-online",
+     "size": 2356,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/netmount",
+     "size": 2080,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/networking",
+     "size": 1846,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/numlock",
+     "size": 1162,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/osclock",
+     "size": 939,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/procfs",
+     "size": 1271,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/root",
+     "size": 1777,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/runsvdir",
+     "size": 1118,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/s6-svscan",
+     "size": 1540,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/save-keymaps",
+     "size": 876,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/save-termencoding",
+     "size": 1008,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/savecache",
+     "size": 1293,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/seedrng",
+     "size": 1162,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/staticroute",
+     "size": 2048,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/swap",
+     "size": 1046,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/swclock",
+     "size": 1071,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/sysctl",
+     "size": 1827,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/sysfs",
+     "size": 3851,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/sysfsconf",
+     "size": 1257,
+     "type": "file"
+    },
+    {
+     "path": "etc/init.d/termencoding",
+     "size": 1469,
+     "type": "file"
+    },
+    {
+     "path": "etc/local.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/local.d/README",
+     "size": 652,
+     "type": "file"
+    },
+    {
+     "path": "etc/logrotate.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/logrotate.d/openrc",
+     "size": 43,
+     "type": "file"
+    },
+    {
+     "path": "etc/rc.conf",
+     "size": 13521,
+     "type": "file"
+    },
+    {
+     "path": "etc/runlevels",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/runlevels/boot",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/runlevels/default",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/runlevels/nonetwork",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/runlevels/shutdown",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/runlevels/sysinit",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/sysctl.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/sysctl.d/README",
+     "size": 710,
+     "type": "file"
+    },
+    {
+     "path": "sbin",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "sbin/mkmntdirs",
+     "size": 67312,
+     "type": "file"
+    },
+    {
+     "path": "sbin/openrc",
+     "size": 67440,
+     "type": "file"
+    },
+    {
+     "path": "sbin/openrc-run",
+     "size": 67440,
+     "type": "file"
+    },
+    {
+     "path": "sbin/rc-service",
+     "size": 67416,
+     "type": "file"
+    },
+    {
+     "path": "sbin/rc-sstat",
+     "size": 4391,
+     "type": "file"
+    },
+    {
+     "path": "sbin/rc-update",
+     "size": 67416,
+     "type": "file"
+    },
+    {
+     "path": "sbin/service",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "sbin/start-stop-daemon",
+     "size": 67424,
+     "type": "file"
+    },
+    {
+     "path": "sbin/supervise-daemon",
+     "size": 67648,
+     "type": "file"
+    },
+    {
+     "path": "usr",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/lib",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/lib/libeinfo.so.1",
+     "size": 67328,
+     "type": "file"
+    },
+    {
+     "path": "usr/lib/librc.so.1",
+     "size": 67400,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/libexec/rc",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/libexec/rc/bin",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/libexec/rc/bin/checkpath",
+     "size": 67416,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/ebegin",
+     "size": 67520,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/eend",
+     "size": 67512,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/eerror",
+     "size": 67520,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/eerrorn",
+     "size": 67520,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/eindent",
+     "size": 67520,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/einfo",
+     "size": 67512,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/einfon",
+     "size": 67520,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/eoutdent",
+     "size": 67520,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/esyslog",
+     "size": 67520,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/eval_ecolors",
+     "size": 67520,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/ewaitfile",
+     "size": 67520,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/ewarn",
+     "size": 67512,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/ewarnn",
+     "size": 67520,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/ewend",
+     "size": 67512,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/fstabinfo",
+     "size": 67416,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/get_options",
+     "size": 67312,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/is_newer_than",
+     "size": 67240,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/is_older_than",
+     "size": 67240,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/kill_all",
+     "size": 67472,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/mountinfo",
+     "size": 67416,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/on_ac_power",
+     "size": 1488,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/rc-depend",
+     "size": 67416,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/save_options",
+     "size": 67312,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/service_crashed",
+     "size": 67400,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/service_get_value",
+     "size": 67320,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/service_hotplugged",
+     "size": 67400,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/service_inactive",
+     "size": 67400,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/service_set_value",
+     "size": 67320,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/service_started",
+     "size": 67400,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/service_started_daemon",
+     "size": 67408,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/service_starting",
+     "size": 67400,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/service_stopped",
+     "size": 67400,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/service_stopping",
+     "size": 67400,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/service_wasinactive",
+     "size": 67400,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/shell_var",
+     "size": 67240,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/vebegin",
+     "size": 67520,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/veend",
+     "size": 67512,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/veindent",
+     "size": 67520,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/veinfo",
+     "size": 67520,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/veoutdent",
+     "size": 67520,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/vewarn",
+     "size": 67520,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/bin/vewend",
+     "size": 67520,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/sbin",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/libexec/rc/sbin/mark_service_crashed",
+     "size": 67400,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/sbin/mark_service_failed",
+     "size": 67400,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/sbin/mark_service_hotplugged",
+     "size": 67408,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/sbin/mark_service_inactive",
+     "size": 67400,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/sbin/mark_service_started",
+     "size": 67400,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/sbin/mark_service_starting",
+     "size": 67400,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/sbin/mark_service_stopped",
+     "size": 67400,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/sbin/mark_service_stopping",
+     "size": 67400,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/sbin/mark_service_wasinactive",
+     "size": 67408,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/sbin/rc-abort",
+     "size": 67312,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/sbin/seedrng",
+     "size": 67416,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/sbin/swclock",
+     "size": 67416,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/sh",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/libexec/rc/sh/binfmt.sh",
+     "size": 2846,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/sh/cgroup-release-agent.sh",
+     "size": 751,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/sh/functions.sh",
+     "size": 2969,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/sh/gendepends.sh",
+     "size": 2772,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/sh/init-early.sh",
+     "size": 2027,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/sh/init.sh",
+     "size": 2995,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/sh/openrc-run.sh",
+     "size": 9556,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/sh/openrc-user.sh",
+     "size": 1023,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/sh/rc-cgroup.sh",
+     "size": 7102,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/sh/rc-functions.sh",
+     "size": 2742,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/sh/rc-mount.sh",
+     "size": 2299,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/sh/runit.sh",
+     "size": 1993,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/sh/s6-svscanboot.sh",
+     "size": 576,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/sh/s6.sh",
+     "size": 6403,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/sh/start-stop-daemon.sh",
+     "size": 3586,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/sh/supervise-daemon.sh",
+     "size": 3452,
+     "type": "file"
+    },
+    {
+     "path": "usr/libexec/rc/version",
+     "size": 7,
+     "type": "file"
+    }
+   ]
+  },
+  {
+   "name": "openrc-user",
+   "version": "0.63.2-r0",
+   "apk_bytes": 6625,
+   "apk_sha256": "2a219fe5b00e3b8e7e6c69b545839f46cdaad556a9948d2df8a1c953449e3070",
+   "file_count": 10,
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "size": 512,
+     "type": "file"
+    },
+    {
+     "path": ".PKGINFO",
+     "size": 621,
+     "type": "file"
+    },
+    {
+     "path": "etc",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/init.d",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "etc/init.d/user",
+     "size": 1059,
+     "type": "file"
+    },
+    {
+     "path": "usr",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/libexec",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/libexec/rc",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/libexec/rc/bin",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/libexec/rc/bin/openrc-user",
+     "size": 67320,
+     "type": "file"
+    }
+   ]
+  },
+  {
+   "name": "scanelf",
+   "version": "1.3.9-r1",
+   "apk_bytes": 31798,
+   "apk_sha256": "fb3aba7485ba455883488f02569995c8ba8003638c5d36b7d8fdd1241d219a6e",
+   "file_count": 5,
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "size": 512,
+     "type": "file"
+    },
+    {
+     "path": ".PKGINFO",
+     "size": 603,
+     "type": "file"
+    },
+    {
+     "path": "usr",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/bin",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/bin/scanelf",
+     "size": 67424,
+     "type": "file"
+    }
+   ]
+  },
+  {
+   "name": "zlib",
+   "version": "1.4-r0",
+   "apk_bytes": 55056,
+   "apk_sha256": "d3e30d012a3445222b0b4a28f1d4d97ce67387f8b48561921111696da174f0de",
+   "file_count": 6,
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "size": 512,
+     "type": "file"
+    },
+    {
+     "path": ".PKGINFO",
+     "size": 531,
+     "type": "file"
+    },
+    {
+     "path": "usr",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/lib",
+     "size": 0,
+     "type": "dir"
+    },
+    {
+     "path": "usr/lib/libz.so.1",
+     "size": 0,
+     "type": "link"
+    },
+    {
+     "path": "usr/lib/libz.so.1.4",
+     "size": 133008,
+     "type": "file"
+    }
+   ]
+  }
+ ],
+ "total_entries": 564,
+ "package_count": 25
+}

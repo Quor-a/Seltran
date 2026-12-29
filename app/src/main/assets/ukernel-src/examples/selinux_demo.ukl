@@ -1,0 +1,164 @@
+; selinux_demo.ukl — SELinux 策略解释器 + 内核 AVC 钩子 + 条件布尔 + enforcing/permissive
+; 用法: ukernel --api 37 --policy build/policies/android37.ukp examples/selinux_demo.ukl
+.file "/data/data/com.demo/x" "u:object_r:app_data_file:s0" "APPDATA-OK\n"
+.file "/data/system/lock" "u:object_r:system_data_file:s0" "SECRET\n"
+
+.str sc    "u:r:untrusted_app:s0"
+.str tc    "u:object_r:system_data_file:s0"
+.str tc2   "u:object_r:tmpfs:s0"
+.str cls   "file"
+.str perm  "write"
+.str b     "uk_debug"
+.str s1    "AVC_QUERY(untrusted_app -> system_data_file:file write) = "
+.str s2    "SETBOOL(uk_debug,1) -> AVC_QUERY(tmpfs:file write) = "
+.str s3    "openat(/data/system/lock, O_WRONLY) in enforcing -> "
+.str s4    "  audit: "
+.str s5    "ENFORCE(0) -> openat again, fd = "
+.str s6    "read(/data/data/com.demo/x) -> "
+.str nl    "\n"
+.str minus "-"
+.str path  "/data/system/lock"
+.str p2    "/data/data/com.demo/x"
+
+main:
+  loadi r1, @s1
+  call puts
+  loadi r13, @tc
+  call avcq
+  call printu
+  loadi r1, @nl
+  call puts
+
+  loadi r0, @b
+  loadi r1, 1
+  loadi r8, 1027          ; UK_SETBOOL
+  syscall
+  loadi r1, @s2
+  call puts
+  loadi r13, @tc2
+  call avcq
+  call printu
+  loadi r1, @nl
+  call puts
+  loadi r0, @b
+  loadi r1, 0
+  loadi r8, 1027
+  syscall
+
+  loadi r1, @s3
+  call puts
+  loadi r0, -100          ; AT_FDCWD
+  loadi r1, @path
+  loadi r2, 1             ; O_WRONLY
+  loadi r8, 56            ; __NR_openat
+  syscall
+  mov r12, r0             ; 保存 -EACCES
+  call printi
+  loadi r1, @s4
+  call puts
+  loadi r0, 9000
+  loadi r1, 600
+  loadi r8, 1029          ; UK_AUDIT -> 缓冲
+  syscall
+  loadi r1, 9000
+  call puts
+  loadi r1, @nl
+  call puts
+
+  loadi r1, @s5
+  call puts
+  loadi r0, 0
+  loadi r8, 1032          ; UK_ENFORCE(0) -> permissive
+  syscall
+  loadi r0, -100
+  loadi r1, @path
+  loadi r2, 1
+  loadi r8, 56
+  syscall
+  call printu
+  loadi r1, @nl
+  call puts
+
+  loadi r1, @s6
+  call puts
+  loadi r0, -100
+  loadi r1, @p2
+  loadi r2, 0             ; O_RDONLY
+  loadi r8, 56
+  syscall
+  mov r12, r0
+  loadi r1, 9000
+  loadi r2, 64
+  loadi r8, 63            ; __NR_read
+  syscall
+  mov r13, r0             ; 读到的字节数
+  mov r0, r13
+  call printu
+  loadi r1, @nl
+  call puts
+  loadi r0, 1
+  loadi r1, 9000
+  mov r2, r13
+  loadi r8, 64
+  syscall
+  halt 0
+
+; AVC_QUERY 四参数: 源上下文 / 目标上下文 / 类 / 权限
+avcq:
+  loadi r0, @sc
+  mov r1, r13
+  loadi r2, @cls
+  loadi r3, @perm
+  loadi r8, 1026
+  syscall
+  ret
+
+; puts: r1 = C 字符串地址
+puts:
+  loadi r0, 1
+  loadi r2, 0
+  loadi r8, 64
+  syscall
+  ret
+
+; printi: 打印有符号整数 (负数先输出 '-'), r12 = 值
+printi:
+  mov r0, r12
+  loadi r11, 0
+  cmp r0, r11
+  jl neg
+  call printu
+  ret
+neg:
+  loadi r1, @minus
+  call puts
+  loadi r0, 0
+  sub r0, r0, r12
+  call printu
+  ret
+
+; printu: r0 = 无符号整数
+printu:
+  loadi r3, 4096
+  loadi r9, 0
+  loadi r11, 0
+numloop:
+  modi r10, r0, 10
+  addi r10, r10, 48
+  store r10, r3, 0
+  addi r3, r3, 1
+  addi r9, r9, 1
+  divi r0, r0, 10
+  cmp r0, r11
+  jnz numloop
+printloop:
+  subi r3, r3, 1
+  loadi r0, 1
+  mov r1, r3
+  loadi r2, 1
+  loadi r8, 64
+  syscall
+  subi r9, r9, 1
+  cmp r9, r11
+  jnz printloop
+  ret

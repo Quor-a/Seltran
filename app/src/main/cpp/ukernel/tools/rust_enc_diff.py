@@ -38,7 +38,10 @@ def i64(x):
     return x - (1 << 64) if x >> 63 else x
 
 def ror(x, r, width):
-    if width == 0 or width >= 64: return x
+    if width == 0 or width > 64: return x
+    if width == 64:
+        r &= 63
+        return x if not r else ((x >> r) | (x << (64 - r))) & M64
     r &= width - 1
     if not r: return x
     m = (1 << width) - 1; x &= m
@@ -74,8 +77,9 @@ def enc_bitmask(imm):
 def model2(kind, a):
     def U(i): return a[i] & 0xffffffff
     def ok(w): return (0, w & 0xffffffff, '')
-    if kind == 23:  # e_ldst_multi
-        return ok((U(0) << 30) | (0x0C << 24) | (U(1) << 22) | (U(2) << 16) | (U(3) << 12) | (U(4) << 10) | (U(5) << 5) | U(6))
+    if kind == 23:  # e_ldst_multi (phase31: a7=post 显式, 旧输入 Rm!=0 兜底)
+        post = 1 if (len(a) > 7 and U(7)) or U(2) else 0
+        return ok((U(0) << 30) | (0x0C << 24) | (post << 23) | (U(1) << 22) | (U(2) << 16) | (U(3) << 12) | (U(4) << 10) | (U(5) << 5) | U(6))
     if kind == 24:  # e_fma3
         return ok((0x1F << 24) | (U(0) << 22) | (U(1) << 21) | (U(2) << 16) | (U(3) << 15) | (U(4) << 10) | (U(5) << 5) | U(6))
     if kind == 25:  # e_ldst_lane

@@ -1,0 +1,35 @@
+; cap_info.ukl — 第十五阶段 G 能力面示例 (旧 root/seccomp 示例已删,
+; 索引以本文件 + --help 新开关为准)。
+; 私有 syscall 1081 CAP_INFO / 1082 ROOT_DIRECT_INFO /
+; 1088 SRC_FINGERPRINT / 1090 PRIV_MAX; 开关见 ukernel --help:
+; --root-direct --distro --ksp-selftest --real-seccomp-selftest
+.str nl "\n"
+main:
+  loadi r0, 9000
+  loadi r1, 600
+  loadi r8, 1081
+  syscall
+  call putsbuf
+  loadi r0, 9000
+  loadi r1, 600
+  loadi r8, 1082
+  syscall
+  call putsbuf
+  loadi r0, 9000
+  loadi r1, 600
+  loadi r8, 1088
+  syscall
+  call putsbuf
+  halt 0
+putsbuf:
+  loadi r0, 1
+  loadi r1, 9000
+  loadi r2, 0
+  loadi r8, 64
+  syscall
+  loadi r0, 1
+  loadi r1, @nl
+  loadi r2, 0
+  loadi r8, 64
+  syscall
+  ret

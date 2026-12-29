@@ -284,7 +284,7 @@ object PhoneTools {
                 put("description", "install 时必需，本机 APK 绝对路径，如 /sdcard/Download/demo.apk")
             })
         })
-        domain("virtual_screen", "后台虚拟屏：一块 AI 专用的独立屏，在用户看不见的地方运行**真实应用**（微信、设置、浏览器…），不干扰主屏。正确用法是「create 建屏 → apps 看能拉哪个 → launch 把应用拉进去 → screenshot 看清界面 → tap/swipe/type/key 操作」。🔴 这块屏不是「手机投屏电脑」的桌面模式：create 会临时关掉开发者选项的强制桌面模式，正确形态是应用铺满整块屏，不是壁纸+自由小窗；如果建完仍是桌面/壁纸，说明 ROM 需要重启才生效，请让用户关掉开发者选项「强制使用桌面模式」后重启。必须 launch 后看返回的「成功/未成功 + 顶层 Activity」再下结论。launch 会用 am start --display N --window-mode fullscreen 强制全屏并回读落点；如果返回未成功，说明应用仍在主屏或只开了小窗，先 key HOME 再 launch 重试，别假装已打开。screenshot 优先 screencap -d <displayId> 按屏抓原尺寸；若返回写 overlay-preview，说明只拿到悬浮窗缩略图，**点击坐标必须先乘返回比例换算成虚拟屏像素**。tap/swipe/key 优先 input -d <displayId>，结果里会写明注入方式。create/status/screenshot 零特权；launch/tap/swipe/type/key 需要 Shizuku、无线调试 ADB、USB 调试、Root 任一（不需要无障碍，也不用同时开）。坐标基于**该屏自身像素**（先 status 看宽高）。", listOf("create", "status", "channels", "apps", "top", "launch", "tap", "swipe", "type", "key", "screenshot", "destroy"), buildJsonObject {
+        domain("virtual_screen", "后台虚拟屏：一块 AI 专用的独立屏，在用户看不见的地方运行**真实应用**（微信、设置、浏览器…），不干扰主屏。🔴 这块屏与「Seltran视频流看屏工具」seltran_video_stream 共用同一块屏：已建屏就不要重复 create，也不会因另一个工具建流而被顶替销毁；看实时画面优先 seltran_video_stream(action=frame)，严禁去终端 wget 拉流或装 ffmpeg。正确用法是「create 建屏（已存在则复用）→ apps 看能拉哪个 → launch 把应用拉进去 → screenshot 看清界面 → tap/swipe/type/key 操作」。🔴 这块屏不是「手机投屏电脑」的桌面模式：create 会临时关掉开发者选项的强制桌面模式，正确形态是应用铺满整块屏，不是壁纸+自由小窗；如果建完仍是桌面/壁纸，说明 ROM 需要重启才生效，请让用户关掉开发者选项「强制使用桌面模式」后重启。必须 launch 后看返回的「成功/未成功 + 顶层 Activity」再下结论。launch 会用 am start --display N --window-mode fullscreen 强制全屏并回读落点；如果返回未成功，说明应用仍在主屏或只开了小窗，先 key HOME 再 launch 重试，别假装已打开。screenshot 优先 screencap -d <displayId> 按屏抓原尺寸；若返回写 overlay-preview，说明只拿到悬浮窗缩略图，**点击坐标必须先乘返回比例换算成虚拟屏像素**。tap/swipe/key 优先 input -d <displayId>，结果里会写明注入方式。create/status/screenshot 零特权；launch/tap/swipe/type/key 需要 Shizuku、无线调试 ADB、USB 调试、Root 任一（不需要无障碍，也不用同时开）。坐标基于**该屏自身像素**（先 status 看宽高）。", listOf("create", "status", "channels", "apps", "top", "launch", "tap", "swipe", "type", "key", "screenshot", "destroy"), buildJsonObject {
             put("pkg", buildJsonObject { put("type", "string"); put("description", "launch 时必需，如 com.android.settings；不知道包名先调 apps") })
             put("activity", buildJsonObject { put("type", "string"); put("description", "launch 可选，完整组件名（省略则自动解析 launcher 组件）") })
             put("x", buildJsonObject { put("type", "number") })
@@ -1284,12 +1284,16 @@ private fun virtualScreen(context: Context, action: String, args: JsonObject): T
         kotlinx.coroutines.runBlocking {
             when (action) {
                 "create" -> {
+                    val before = com.seltran.lib.core.tools.agent.ShowerController.getDisplayId(agent)
                     val id = com.seltran.shower.ShowerScreen.create(
                         context, agent, num("w", 0), num("h", 0), num("dpi", 0),
                     )
                     val size = com.seltran.shower.ShowerScreen.videoSize(agent)
                     val sizeText = if (size != null) "（" + size.first + "x" + size.second + "）" else ""
-                    "虚拟屏已创建：displayId=" + id + sizeText + "。\n" +
+                    val reused = before != null && before == id
+                    (if (reused) "虚拟屏已就绪（复用现有屏，未重建）：displayId=" else "虚拟屏已创建：displayId=") +
+                        id + sizeText + "。\n" +
+                        "这块屏与「Seltran视频流看屏工具」seltran_video_stream 共用，不会互相顶替；" +
                         "已经浮到桌面上了（贴边把手，点一下展开）。新建屏时会临时关掉开发者选项「强制使用桌面模式」，" +
                         "所以这块屏**不是 PC 投屏桌面**：正确形态是应用铺满整块屏，不是壁纸+小窗。\n" +
                         "用 apps 看能拉哪个应用，再 launch(pkg) 拉进去；launch 会回读真实落点与全屏状态。\n" +

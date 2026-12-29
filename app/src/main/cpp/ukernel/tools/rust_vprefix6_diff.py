@@ -66,7 +66,8 @@ def parse_num(s):
     if i == st: return 0 if radix == 8 and st == 0 else None
     v = 0
     for c in s[st:i]:
-        v = min(v * radix + int(c, 16 if radix == 16 else radix), U64)
+        v = v * radix + int(c, 16 if radix == 16 else radix)
+        if v > U64: return None  # ERANGE 拒绝
     if inner_neg: v = (-v) & U64
     if neg: v = (-v) & U64
     return v
@@ -136,8 +137,8 @@ def enc_ldst_lane(a):
             (rm<<16) | (opcode<<13) | (ss<<12) | (size<<10) | (rn<<5) | rt) & M32
 
 def enc_ldst_multi(a):
-    q,l,rm,opcode,size,rn,rt = a
-    return ((q<<30) | (0x0C<<24) | (l<<22) | (rm<<16) |
+    q,l,rm,opcode,size,rn,rt,post = a  # phase31: post 显式 (x0 后索引)
+    return ((q<<30) | (0x0C<<24) | (post<<23) | (l<<22) | (rm<<16) |
             (opcode<<12) | (size<<10) | (rn<<5) | rt) & M32
 
 # ---------------- 官方两张表 (从 C 源独立解析) ----------------
@@ -184,6 +185,30 @@ def tail(p0, mn, want_imm, bad_num, bad_val):
             rm = z[0]
     return rn, rm, post
 
+def vreg_list(mn, items):
+    # phase31: 列表/范围双形, 与 C parse_vreg_list 同口径
+    regs = []; arr = []; overflow = False
+    for it in items:
+        if '-' in it:
+            a, b = it.split('-', 1); a = trim(a); b = trim(b)
+            za, zb = sf_parse_reg(a), sf_parse_reg(b)
+            if (za is None or zb is None or not a.startswith('v')
+                    or not b.startswith('v') or za[2] >= 0 or zb[2] >= 0
+                    or za[1] != zb[1]):
+                Bad.err("%s: bad vector register range '%s'" % (mn, a))
+            cnt = ((zb[0] - za[0]) & 31) + 1
+            if cnt < 2: Bad.err('%s: 范围形至少两个向量寄存器' % mn)
+            for k in range(cnt):
+                if len(regs) >= 4: overflow = True
+                else: regs.append((za[0]+k) & 31); arr.append(za[1])
+        else:
+            q = sf_parse_reg(it)
+            if q is None or not it.startswith('v') or q[2] >= 0:
+                Bad.err("%s: bad vector register '%s'" % (mn, it))
+            if len(regs) >= 4: overflow = True
+            else: regs.append(q[0]); arr.append(q[1])
+    return regs, arr, overflow
+
 def decide(mn, rest):
     """返回 (rc, words, err)。"""
     try:
@@ -205,14 +230,9 @@ def decide(mn, rest):
                 index = parse_num(lane)
                 if index is None: Bad.err("%s: bad lane index '%s'" % (mn, lane))
                 lst = cbytes(work[lb+1:rb], 255)
-                items, overflow = tok_list(lst, 4)
-                regs = []; arr = []
-                for it in items:
-                    q = sf_parse_reg(it)
-                    if q is None or not it.startswith('v') or q[2] >= 0:
-                        Bad.err("%s: bad lane register '%s'" % (mn, it))
-                    regs.append(q[0]); arr.append(q[1])
-                if overflow: Bad.err('%s: 寄存器列表过长' % mn)
+                items, tok_overflow = tok_list(lst, 4)
+                regs, arr, overflow = vreg_list(mn, items)
+                if overflow or tok_overflow: Bad.err('%s: 寄存器列表过长' % mn)
                 if len(regs) != selem: Bad.err('%s: 需要恰好 %d 个向量寄存器' % (mn, selem))
                 width = 0xFF
                 for k in range(selem):
@@ -244,15 +264,10 @@ def decide(mn, rest):
         if lb is None: return 1, [], ''
         if rb is None or rb < lb: Bad.err("%s: 寄存器列表缺少 '}'" % mn)
         lst = cbytes(work[lb+1:rb], 255)
-        items, overflow = tok_list(lst, 4)
-        regs = []; arr = []
-        for it in items:
-            q = sf_parse_reg(it)
-            if q is None or not it.startswith('v') or q[2] >= 0:
-                Bad.err("%s: bad vector register '%s'" % (mn, it))
-            regs.append(q[0]); arr.append(q[1])
+        items, tok_overflow = tok_list(lst, 4)
+        regs, arr, overflow = vreg_list(mn, items)
         nreg = len(regs)
-        if nreg == 0 or overflow: Bad.err('%s: 只支持 1~4 个向量寄存器' % mn)
+        if nreg == 0 or overflow or tok_overflow: Bad.err('%s: 只支持 1~4 个向量寄存器' % mn)
         z = next((x for x in LDM if x[0] == arr[0]), None)
         if z is None: Bad.err("%s: 不支持的排列 '%s'" % (mn, arr[0]))
         qs, size = z[1], z[2]
@@ -271,10 +286,10 @@ def decide(mn, rest):
         p0 = skipws(work[rb+1:])
         datasize = 64 << qs
         expimm = rpt * selem * (datasize // 8)
-        rn, rm, _ = tail(p0, mn, expimm,
+        rn, rm, post = tail(p0, mn, expimm,
                          '%s: bad post-index immediate' % mn,
                          '%s: 立即数后索引应为 #%d (官方 Q 编码)' % (mn, expimm))
-        return 0, [enc_ldst_multi([qs,l,rm,opcode,size,rn,rt])], ''
+        return 0, [enc_ldst_multi([qs,l,rm,opcode,size,rn,rt,post])], ''
     except Bad as e:
         return -1, [], e.m
 

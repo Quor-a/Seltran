@@ -1,0 +1,9 @@
+build/testtmp/
+build/ukernel
+build/ukernel-asan
+build/ukernel-fresh
+tools/__pycache__/
+rust/target/
+obj/
+*.o
+build/sepolicy-mapping-cache/

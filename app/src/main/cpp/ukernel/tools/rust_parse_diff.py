@@ -12,7 +12,7 @@
 诊断逐行输出 PARSE-CASE / PARSE-ERR / PARSE-DIFF; 本工具用 Python 模型
 逐行复算 C 与 Rust 两份 (rc / 4 个输出 / err 文本), 要求完全相等。
 
-另验证业务路径不变: 3694 个官方锚点、35 个 .s 镜像逐字节一致、
+另验证业务路径不变: 3694 个官方锚点、36 个 .s 镜像逐字节一致、
 QEMU AArch64 实跑同组样本。
 
 用法: python3 tools/rust_parse_diff.py
@@ -70,7 +70,8 @@ def parse_num(s):
     v = 0
     for c in s[ds:i]:
         d = int(c, 16) if radix == 16 else int(c)
-        v = min(v * radix + d, M64)
+        v = v * radix + d
+        if v > M64: return None  # 第二阶段: ERANGE 拒绝
     if inner_neg: v = (-v) & M64
     return (-v) & M64 if neg else v
 

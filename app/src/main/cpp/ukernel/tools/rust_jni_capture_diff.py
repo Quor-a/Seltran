@@ -154,7 +154,7 @@ def hxb(b): return b.hex() if b else '-'
 def build_bin():
     cmd = ['gcc','-std=c99','-O2','-Wall','-Wextra','-Wno-misleading-indentation',
            '-Wno-format-truncation','-Wno-unused-function',
-           '-D_POSIX_C_SOURCE=200809L','-DUK_WITH_RUST_UKP','-Dmain=ukernel_cli_main',
+           '-D_POSIX_C_SOURCE=200809L','-DUK_WITH_RUST_UKP','-DUK_JNI_DIAG','-Dmain=ukernel_cli_main',
            '-Isrc','-Itools/jni_stubs','-Irust/include',
            'tools/jni_capture_diff_main.c','src/uk_arm64.c','src/uk_arm64_asm.c',
            RSLIB,'-lm','-ldl','-lpthread','-o','build/jni/jni_capture_diff']

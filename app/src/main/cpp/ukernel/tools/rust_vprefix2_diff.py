@@ -148,6 +148,20 @@ def decide(mn, rest):
         if mn == 'fabd':
             tok = strtok_comma(rest, 3)
             if len(tok) != 3: raise Bad('fabd: 需要 vD.T, vN.T, vM.T')
+            if not tok[0].startswith('v'):  # phase36 标量 fabd
+                reg = []; arr = []
+                for k in range(3):
+                    z = sf_parse_reg(tok[k])
+                    if z is None or z[2] >= 0 or len(z[1]) != 1 or z[1] not in 'hsd':
+                        raise Bad("fabd: 需要带排列的向量寄存器 '%s'" % tok[k])
+                    reg.append(z[0]); arr.append(z[1])
+                if arr[0] != arr[1] or arr[0] != arr[2]:
+                    raise Bad('fabd: 三个操作数排列必须一致')
+                w = (0x7EC21400 | (reg[2]<<16) | (reg[1]<<5) | reg[0]) \
+                    if arr[0] == 'h' else \
+                    (0x7EA0D400 | ((arr[0] == 'd')<<22) | (reg[2]<<16) |
+                     (reg[1]<<5) | reg[0])
+                return 0, [w & M32], ''
             reg = []; arr = []
             for k in range(3):
                 z = sf_parse_reg(tok[k])

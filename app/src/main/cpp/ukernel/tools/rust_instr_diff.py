@@ -13,7 +13,7 @@
 cases 文件交给 `build/ukernel-rs --arm64-rs-instr-selftest`, 诊断输出
 INSTR-CASE / INSTR-DIFF; 本工具用 Python 模型逐行复算 rc/nwords/字节/
 错误文本与 C 侧等价判定。另验证业务路径不变: 3694 官方锚点、
-35 个 .s 镜像逐字节一致、QEMU 实跑。
+36 个 .s 镜像逐字节一致、QEMU 实跑。
 
 用法: python3 tools/rust_instr_diff.py
 退出码 0=0 处分歧, 1=有分歧。
@@ -71,7 +71,8 @@ def parse_num(s):
     d = s[ds:i]; v = 0
     for c in d:
         x = int(c, 16) if radix == 16 else int(c, radix)
-        v = min(v * radix + x, U64)
+        v = v * radix + x
+        if v > U64: return None  # ERANGE 拒绝
     if inner: v = (-v) & U64
     if neg: v = (-v) & U64
     return v
@@ -145,8 +146,11 @@ M32 = 0xFFFFFFFF
 
 # ---------------- 独立 Python: 编码公式 (对齐 rust/src/enc.rs) ----------------
 def ror(x, r, width):
-    # 对齐 enc.rs 的 ror: width>=64 时原样返回
-    if width == 0 or width >= 64: return x
+    # 对齐 enc.rs 的 ror: width==64 真旋转 (len=6 位掩码)
+    if width == 0 or width > 64: return x
+    if width == 64:
+        r &= 63
+        return x if not r else ((x >> r) | (x << (64 - r))) & U64
     r &= (width - 1)
     if r == 0: return x
     m = (1 << width) - 1
@@ -357,7 +361,141 @@ def decide(mn, rest, pass_, pos, syms):
         if w is None: raise Bad(e)
         return [w]
     try:
-        if mn in ('nop','yield','wfe','sev'): return 0, [0xD503201F], ''
+        # 第二阶段: hint 家族真实编码 + 系统/带进位/条件比较/lane 别名
+        HINTS = {'nop':0xD503201F,'yield':0xD503203F,'wfe':0xD503205F,
+                 'wfi':0xD503207F,'sev':0xD503209F,'sevl':0xD50320BF,
+                 'esb':0xD503221F,'csdb':0xD503229F,'clrex':0xD503305F,
+                 'ssbb':0xD50330FF,'pssbb':0xD50334FF}
+        if mn in HINTS: return 0, [HINTS[mn]], ''
+        if mn == 'hint':
+            need(1); v = parse_expr(t(0), syms, pass_)
+            if v is None or v > 127: raise Bad('hint: bad imm')
+            return 0, [0xD503201F | (v << 5)], ''
+        if mn in ('dmb','dsb','isb'):
+            opts = {'sy':15,'st':14,'ld':13,'ish':11,'ishst':10,'ishld':9,
+                    'nsh':7,'nshst':6,'nshld':5,'osh':3,'oshst':2,'oshld':1}
+            crm, found = 15, n == 0
+            if n >= 1 and t(0) in opts: crm, found = opts[t(0)], True
+            if not found: raise Bad('%s: bad barrier option' % mn)
+            if mn == 'isb':
+                if crm != 15: raise Bad('isb: only sy')
+                return 0, [0xD5033FDF], ''
+            return 0, [(0xD503309F if mn=='dsb' else 0xD50330BF) | (crm << 8)], ''
+        if mn in ('mrs','msr'):
+            sr = {'nzcv':(0xD53B4200,0xD51B4200),'daif':(0xD53B4220,0xD51B4220),
+                  'fpcr':(0xD53B4400,0xD51B4400),'fpsr':(0xD53B4420,0xD51B4420),
+                  'currentel':(0xD5384240,0),'ctr_el0':(0xD53B0020,0),
+                  'dczid_el0':(0xD53B00E0,0),'cntfrq_el0':(0xD53BE000,0),
+                  'cntvct_el0':(0xD53BE040,0)}
+            is_mrs = mn == 'mrs'; need(2)
+            nm = t(1) if is_mrs else t(0)
+            if nm not in sr: raise Bad("%s: unsupported sysreg '%s'" % (mn, nm))
+            rd, wr = sr[nm]
+            if not is_mrs and not wr: raise Bad('msr: %s read-only here' % nm)
+            r1 = reg(0 if is_mrs else 1)[0]
+            return 0, [(rd if is_mrs else wr) | r1], ''
+        if mn in ('dc','ic'):
+            ops = {'zva':0xD50B7420,'cvau':0xD50B7B20,'cvac':0xD50B7A20,
+                   'civac':0xD50B7E20,'cvap':0xD50B7C20,'cvadp':0xD50B7D20,
+                   'ivau':0xD50B7520,'iallu':0xD508751F,'ialluis':0xD508711F}
+            need(1)
+            if t(0) not in ops: raise Bad("%s: unsupported op '%s'" % (mn, t(0)))
+            w = ops[t(0)]
+            if w & 31 == 31: return 0, [w], ''
+            need(2); return 0, [w | reg(1)[0]], ''
+        if mn in ('prfm','prfum'):
+            prf = {'pldl1keep':0,'pldl1strm':1,'pldl2keep':2,'pldl2strm':3,
+                   'pldl3keep':4,'pldl3strm':5,'plil1keep':8,'plil1strm':9,
+                   'plil2keep':10,'plil2strm':11,'plil3keep':12,'plil3strm':13,
+                   'pstl1keep':16,'pstl1strm':17,'pstl2keep':18,'pstl2strm':19,
+                   'pstl3keep':20,'pstl3strm':21}
+            need(2)
+            if t(0).startswith('#'):
+                v = parse_expr(t(0), syms, pass_)
+                if v is None or v > 31: raise Bad('prfm: bad prfop')
+                op = v
+            elif t(0) in prf: op = prf[t(0)]
+            else: raise Bad("prfm: bad prfop '%s'" % t(0))
+            rn = reg(1)[0]; o = 0
+            if n >= 3:
+                v = parse_expr(t(2), syms, pass_)
+                if v is None: raise Bad('prfm: bad offset')
+                o = v if v < (1 << 63) else v - (1 << 64)
+            if mn == 'prfum' or o < 0 or o & 7:
+                if o < -256 or o > 255: raise Bad('prfum: offset range')
+                return 0, [0xF8800000 | ((o & 0x1FF) << 12) | (rn << 5) | op], ''
+            if o > 32760: raise Bad('prfm: offset range')
+            return 0, [0xF9800000 | ((o >> 3) << 10) | (rn << 5) | op], ''
+        if mn in ('adc','adcs','sbc','sbcs','ngc','ngcs'):
+            is_ngc = mn.startswith('ngc')
+            op = 1 if mn.startswith('s') or is_ngc else 0
+            sbit = 1 if mn.endswith('s') else 0
+            if is_ngc:
+                need(2); rd,_,i64_1 = reg(0); rm = reg(1)[0]; rn = 31
+            else:
+                need(3); rd,_,i64_1 = reg(0); rn = reg(1)[0]; rm = reg(2)[0]
+            return 0, [(i64_1 << 31) | (op << 30) | (sbit << 29) | 0x1A000000 |
+                       (rm << 16) | (rn << 5) | rd], ''
+        if mn in ('neg','negs','mvn'):
+            need(2); rd,_,i64_1 = reg(0); rm = reg(1)[0]
+            shift = amt = 0
+            if n >= 3:
+                z = parse_shift(t(2))
+                if z: shift, amt = z
+            if mn == 'mvn':
+                return 0, [(i64_1 << 31) | 0x2A200000 | (shift << 22) |
+                           (rm << 16) | (amt << 10) | (31 << 5) | rd], ''
+            return 0, [(i64_1 << 31) | (1 << 30) |
+                       ((1 << 29) if mn == 'negs' else 0) | 0x0B000000 |
+                       (shift << 22) | (rm << 16) | (amt << 10) | (31 << 5) | rd], ''
+        if mn in ('ccmp','ccmn'):
+            need(4); rn,_,i64_1 = reg(0)
+            cc = cond_code(t(3))
+            if cc < 0: raise Bad('ccmp: bad condition')
+            v = parse_expr(t(2), syms, pass_)
+            if v is None or v > 15: raise Bad('ccmp: bad nzcv')
+            nzcv = v
+            if t(1).startswith('#'):
+                v = parse_expr(t(1), syms, pass_)
+                if v is None or v > 31: raise Bad('ccmp: bad imm5')
+                return 0, [(i64_1 << 31) |
+                           (0x7A400800 if mn=='ccmp' else 0x3A400800) |
+                           (v << 16) | (cc << 12) | (rn << 5) | nzcv], ''
+            rm = reg(1)[0]
+            return 0, [(i64_1 << 31) |
+                       (0x7A400000 if mn=='ccmp' else 0x3A400000) |
+                       (rm << 16) | (cc << 12) | (rn << 5) | nzcv], ''
+        if mn == 'mov' and '[' in rest:
+            parts = [x.strip() for x in rest.split(',')]
+            if len(parts) != 2: raise Bad('mov: bad operand')
+            import re as _re
+            def lane(s2):
+                m = _re.fullmatch(r'v(\d+)\.([bhsd])\[(\d+)\]', s2)
+                if not m or int(m.group(1)) > 31: return None
+                return int(m.group(1)), m.group(2), int(m.group(3))
+            def copy(q, el, idx, imm4, rn, rd):
+                esz = {'b':8,'h':16,'s':32,'d':64}[el]
+                if idx > 128 // esz - 1: raise Bad('ins: lane 索引越界')
+                sh = {8:1,16:2,32:3,64:4}[esz]
+                imm5 = (idx << sh) | (1 << (sh - 1))
+                return [(q << 30) | 0x0E000000 | (imm5 << 16) | (imm4 << 11) |
+                        (1 << 10) | (rn << 5) | rd]
+            la, lb = lane(parts[0]), lane(parts[1])
+            if la:
+                z = parse_reg(parts[1])
+                if z is None: raise Bad("bad register '%s'" % parts[1])
+                if (la[1] == 'd') != parts[1].startswith('x'):
+                    raise Bad('ins: D 元素用 x 源, B/H/S 元素用 w 源')
+                return 0, copy(1, la[1], la[2], 3, z[0], la[0]), ''
+            if lb:
+                if lb[1] not in ('s','d'):
+                    raise Bad('mov: B/H lane 到 GPR 无 MOV 别名, 请用 umov')
+                z = parse_reg(parts[0])
+                if z is None: raise Bad("bad register '%s'" % parts[0])
+                q = 1 if parts[0].startswith('x') else 0
+                if lb[1] == 'd' and not q: raise Bad('mov: D 元素要求 Xd')
+                return 0, copy(q, lb[1], lb[2], 7, lb[0], z[0]), ''
+            raise Bad('mov: bad operand')
         if mn in ('svc','hlt','brk'):
             base = 0xD4000001 if mn=='svc' else (0xD4200000 if mn=='brk' else 0xD4400000)
             need(1); v = imm(0)
@@ -574,6 +712,20 @@ def samples():
     S = {'foo': 0x40, 'L': 0x200, 'K': 7, '_start': 0, 'beg': 0x1000}
     groups = [
         ['nop','yield','wfe','sev','svc #0','svc #0x80','hlt #1','brk #0xffff'],
+        ['wfi','sevl','esb','csdb','clrex','ssbb','pssbb','hint #0','hint #127',
+         'hint #128','dmb sy','dmb ishld','dsb ish','dsb','isb','isb ish','dmb xx',
+         'mrs x0, nzcv','msr nzcv, x1','mrs x2, ctr_el0','mrs x3, cntvct_el0',
+         'msr ctr_el0, x0','mrs x0, sctlr_el1','dc zva, sp','dc cvau, x1',
+         'dc civac, x2','ic ivau, x3','ic iallu','ic ialluis','dc xx, x0',
+         'prfm pldl1keep, [sp]','prfm pstl2strm, [x0, #16]',
+         'prfum plil1keep, [x0, #-8]','prfm #31, [sp, #64]','prfm xx, [sp]',
+         'adc x0, x1, x2','adcs w0, w1, w2','sbc x0, x1, x2','sbcs x3, x4, x5',
+         'ngc x0, x1','ngcs w2, w3','neg x0, x1','negs w0, w1','neg x0, x1, lsl #2',
+         'mvn x0, x1','mvn w2, w3, lsr #4','ccmp x0, x1, #5, eq',
+         'ccmn x0, #3, #0, ne','ccmp w0, w1, #15, al','ccmp x0, x1, #0, xx',
+         'ccmp x0, x1, #16, eq','mov v0.b[0], w1','mov v1.s[2], w3',
+         'mov v2.d[1], x4','mov w5, v0.s[1]','mov x6, v3.d[0]',
+         'mov w7, v0.b[0]'],
         ['ret','ret x3','br x4','blr x30','b foo','bl L','b .+4','b foo-8',
          'b.eq foo','b.ne L','cbz x0, foo','cbnz w3, L','tbz x1, #3, foo',
          'tbnz x2, #63, L','adr x0, foo','adrp x1, L','adr x5, beg'],

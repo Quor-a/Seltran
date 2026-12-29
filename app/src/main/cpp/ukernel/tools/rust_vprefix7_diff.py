@@ -211,22 +211,32 @@ def sme_tile(s):
     p = 0
     while p < len(buf) and buf[p] in b'{ ': p += 1
     t = buf[p:]
-    if t[:3] != b'za0': return None
-    v = 0 if t[3:4] == b'h' else (1 if t[3:4] == b'v' else -1)
-    if v < 0 or t[4:5] != b'.': return None
-    sz = sme_tsz(t[5:6])
-    if sz is None: return None
+    if t[:2] != b'za': return None
+    z = strtoul10(t[2:])
+    if z is None: return None
+    tl, q = z[0], 2+z[1]
+    v = 0 if t[q:q+1] == b'h' else (1 if t[q:q+1] == b'v' else -1)
+    if v < 0 or t[q+1:q+2] != b'.': return None
+    sz = sme_tsz(t[q+2:q+3])
+    if sz is None or tl >= (1 << sz): return None
     k = t.find(b'[')
     if k < 0 or t[k+1:k+2] != b'w': return None
     z = strtoul10(t[k+2:])
     if z is None or z[0] < 12 or z[0] > 15: return None
-    q = k+2+z[1]
-    if t[q:q+1] != b',': return None
-    q += 1
-    while q < len(t) and t[q] in b' #': q += 1
-    z2 = strtoul10(t[q:])
-    if z2 is None or z2[0] > 15: return None
-    return v, sz, z[0]-12, z2[0]
+    q2 = k+2+z[1]
+    if t[q2:q2+1] != b',': return None
+    q2 += 1
+    while q2 < len(t) and t[q2] in b' #': q2 += 1
+    z2 = strtoul10(t[q2:])
+    if z2 is None or z2[0] >= (16 >> sz): return None
+    return v, sz, z[0]-12, z2[0], tl
+
+def sve_imm(s):
+    if s[:1] != b'#': return None
+    z = strtoul_prefix(s[1:], 0)
+    if z is None or z[1] == 0 or 1+z[1] != len(s): return None
+    v = z[0]
+    return v-(1<<64) if v >= (1<<63) else v
 
 def sme_preg(s, suf):
     if s[:1] != b'p': return None
@@ -261,17 +271,41 @@ def decide(mn, rest):
         t = sve_split(work, 8)
         n = len(t)
         g = lambda k: t[k] if k < n else b''
-        SME = ('smstart','smstop','zero','mova','mov','fmopa','smopa','umopa','ld1b','st1b')
+        MOPA = ('fmopa','fmops','bfmopa','bfmops','smopa','smops','umopa','umops',
+                'sumopa','sumops','usmopa','usmops')
+        SME = ('smstart','smstop','zero','mova','mov','addha','addva','rdsvl',
+               'addsvl','addspl','ld1b','st1b','ld1h','st1h','ld1w','st1w',
+               'ld1d','st1d') + MOPA
         SVE = ('ptrue','ptrues','whilelt','whilele','whilelo','whilels','add','sub','ld1b','st1b')
-        # ---- asm_sme ----
-        shared_no_za = mn in ('mov','ld1b','st1b') and b'za0' not in rb
+        # ---- asm_sme (第五阶段 B 扩展同步 C asm_sme_c) ----
+        shared_no_za = (mn == 'mov' or mn.startswith('ld1') or mn.startswith('st1')) \
+            and b'za' not in rb
         if mn in SME and not shared_no_za:
             if mn in ('smstart','smstop'):
                 start = 1 if mn == 'smstart' else 0
-                if n != 1: Bad.err(bad_sme(mn, rest))
-                za = 0 if g(0) == b'sm' else (1 if g(0) == b'za' else -1)
-                if za < 0: Bad.err(bad_sme(mn, rest))
-                return 0, [(0xD503407F | ((2 + (za<<1) + start) << 8)) & M32], ''
+                if n == 0 or (n == 1 and not g(0)): k2 = 6 + start
+                elif n == 1 and g(0) == b'sm': k2 = 2 + start
+                elif n == 1 and g(0) == b'za': k2 = 4 + start
+                else: Bad.err(bad_sme(mn, rest))
+                return 0, [(0xD503407F | (k2 << 8)) & M32], ''
+            if mn in ('rdsvl','addsvl','addspl'):
+                is_rd = mn == 'rdsvl'
+                a = sve_gpr(g(0))
+                if n != (2 if is_rd else 3) or a is None or a[1] != 1:
+                    Bad.err(bad_sme(mn, rest))
+                rd = a[0]; rn = 31
+                if not is_rd:
+                    b2 = sve_gpr(g(1))
+                    if b2 is None or b2[1] != 1: Bad.err(bad_sme(mn, rest))
+                    rn = b2[0]
+                imm = sve_imm(g(1 if is_rd else 2))
+                if imm is None or imm < -32 or imm > 31: Bad.err(bad_sme(mn, rest))
+                if is_rd:
+                    w = 0x04BF5800 | ((imm & 63) << 5) | rd
+                else:
+                    w = 0x04205800 | ((1 << 22) if mn == 'addspl' else 0) | \
+                        (rn << 16) | ((imm & 63) << 5) | rd
+                return 0, [w & M32], ''
             if mn == 'zero':
                 if n != 1: Bad.err(bad_sme(mn, rest))
                 name = bytearray(g(0)[:63]); p = 0
@@ -294,49 +328,82 @@ def decide(mn, rest):
                     else: Bad.err(bad_sme(mn, rest))
                 else: Bad.err(bad_sme(mn, rest))
                 return 0, [(0xC0080000 | imm8) & M32], ''
-            if mn == 'mova' or (mn == 'mov' and b'za0' in rb):
+            if mn == 'mova' or (mn == 'mov' and b'za' in rb):
                 if n != 3: Bad.err(bad_sme(mn, rest))
-                d = 0 if b'za0' in g(0) else 1
+                d = 0 if b'za' in g(0) else 1
                 pg = sme_preg(g(1), b'/m')
                 if pg is None: Bad.err(bad_sme(mn, rest))
                 if d:
                     a = sve_zreg(g(0)); b = sme_tile(g(2))
                     if a is None or b is None: Bad.err(bad_sme(mn, rest))
-                    zn, zsz = a; v, tsz, rs, imm = b
+                    zn, zsz = a; v, tsz, rs, imm, tile = b
                 else:
                     b = sme_tile(g(0)); a = sve_zreg(g(2))
                     if a is None or b is None: Bad.err(bad_sme(mn, rest))
-                    zn, zsz = a; v, tsz, rs, imm = b
+                    zn, zsz = a; v, tsz, rs, imm, tile = b
                 sz = tsz
-                if sz != zsz or sz > 2:
-                    Bad.err('%s: SME MOVA 排列不一致或不支持 (.b/.h/.s only)' % mn)
-                low = ((imm << 5) | zn) if d else ((zn << 5) | imm)
-                return 0, [(0xC0000000 | (sz << 22) | (d << 17) | (v << 15) |
-                            (rs << 13) | (pg << 10) | low) & M32], ''
-            if mn in ('fmopa','smopa','umopa'):
-                if n != 5: Bad.err(bad_sme(mn, rest))
-                s0 = g(0)
-                if s0[:2] != b'za': Bad.err(bad_sme(mn, rest))
-                z = strtoul10(s0[2:])
-                if z is None or s0[2+z[1]:] != b'.s' or z[0] > 3: Bad.err(bad_sme(mn, rest))
-                tile = z[0]
+                if sz != zsz: Bad.err('%s: SME MOVA 排列不一致' % mn)
+                field = (tile << (4 - sz)) | imm
+                low = ((field << 5) | zn) if d else ((zn << 5) | field)
+                return 0, [(0xC0000000 | (sz << 22) | (d << 17) |
+                            (v << 15) | (rs << 13) | (pg << 10) | low) & M32], ''
+            if mn in ('addha','addva'):
+                if n != 4 or g(0)[:2] != b'za': Bad.err(bad_sme(mn, rest))
+                z = strtoul10(g(0)[2:])
+                if z is None: Bad.err(bad_sme(mn, rest))
+                tile, rem = z[0], g(0)[2+z[1]:]
+                sz = 2 if rem == b'.s' else (3 if rem == b'.d' else -1)
+                if sz < 0 or tile >= (1 << sz): Bad.err(bad_sme(mn, rest))
+                pg = sme_preg(g(1), b'/m'); pm = sme_preg(g(2), b'/m')
+                a = sve_zreg(g(3))
+                if pg is None or pm is None or a is None or a[1] != sz:
+                    Bad.err(bad_sme(mn, rest))
+                zn = a[0]
+                return 0, [(0xC0100000 | (sz << 22) |
+                            ((1 << 16) if mn == 'addva' else 0) |
+                            (pm << 13) | (pg << 10) | (zn << 5) | tile) & M32], ''
+            if mn in MOPA:
+                if n != 5 or g(0)[:2] != b'za': Bad.err(bad_sme(mn, rest))
+                z = strtoul10(g(0)[2:])
+                if z is None: Bad.err(bad_sme(mn, rest))
+                tile, rem = z[0], g(0)[2+z[1]:]
+                sz = 2 if rem == b'.s' else (3 if rem == b'.d' else -1)
+                if sz < 0 or tile >= (1 << sz): Bad.err(bad_sme(mn, rest))
                 pg = sme_preg(g(1), b'/m'); pm = sme_preg(g(2), b'/m')
                 if pg is None or pm is None: Bad.err(bad_sme(mn, rest))
-                q = b'.s' if mn == 'fmopa' else b'.b'
-                s3, s4 = g(3), g(4)
-                if s3[:1] != b'z' or s4[:1] != b'z': Bad.err(bad_sme(mn, rest))
-                z3 = strtoul10(s3[1:]); z4 = strtoul10(s4[1:])
-                if z3 is None or z3[0] > 31 or s3[1+z3[1]:] != q: Bad.err(bad_sme(mn, rest))
-                if z4 is None or z4[0] > 7 or s4[1+z4[1]:] != q: Bad.err(bad_sme(mn, rest))
-                zn, zm = z3[0], z4[0]
-                base = 0x80800000 if mn == 'fmopa' else (0xA0800000 if mn == 'smopa' else 0xA1A00000)
-                return 0, [(base | (zm << 16) | (pm << 13) | (pg << 10) | (zn << 5) | tile) & M32], ''
-            # LD1B/ST1B ZA tile slice
-            l = mn == 'ld1b'
+                isfp = mn[0] in 'fb'; sub = mn.endswith('s')
+                a = sve_zreg(g(3))
+                if a is None: Bad.err(bad_sme(mn, rest))
+                zn, zsz = a
+                if isfp and mn[0] == 'b':
+                    if sz != 2 or zsz != 1: Bad.err(bad_sme(mn, rest))
+                    op = 12
+                elif isfp:
+                    if zsz != sz: Bad.err(bad_sme(mn, rest))
+                    op = 4 if sz == 2 else 6
+                else:
+                    if zsz != (0 if sz == 2 else 1): Bad.err(bad_sme(mn, rest))
+                    if mn.startswith('smop'): op = 4 if sz == 2 else 6
+                    elif mn.startswith('sumop'): op = 5 if sz == 2 else 7
+                    elif mn.startswith('usmop'): op = 12 if sz == 2 else 14
+                    else: op = 13 if sz == 2 else 15
+                a2 = sve_zreg(g(4))
+                if a2 is None: Bad.err(bad_sme(mn, rest))
+                zm, zsz2 = a2
+                if isfp and mn[0] == 'b':
+                    if zsz2 != 1: Bad.err(bad_sme(mn, rest))
+                elif zsz2 != (sz if isfp else (0 if sz == 2 else 1)):
+                    Bad.err(bad_sme(mn, rest))
+                return 0, [((0x80000000 if isfp else 0xA0000000) | (op << 21) |
+                            (zm << 16) | (pm << 13) | (pg << 10) | (zn << 5) |
+                            (0x10 if sub else 0) | tile) & M32], ''
+            # LD1/ST1 ZA tile slice (.b/.h/.w/.d)
+            l = mn[0] == 'l'
+            want = {'b':0,'h':1,'w':2}.get(mn[3], 3)
             if n != 3: Bad.err(bad_sme(mn, rest))
             b = sme_tile(g(0))
-            if b is None or b[1] != 0: Bad.err(bad_sme(mn, rest))
-            v, tsz, rs, imm = b
+            if b is None or b[1] != want: Bad.err(bad_sme(mn, rest))
+            v, tsz, rs, imm, tile = b
             pg = sme_preg(g(1), b'/z' if l else b'')
             if pg is None: Bad.err(bad_sme(mn, rest))
             p = g(2)
@@ -345,6 +412,7 @@ def decide(mn, rest):
             if z is None or z[0] > 30: Bad.err(bad_sme(mn, rest))
             rn = z[0]; e2 = 2+z[1]; rm = 31
             if p[e2:e2+1] == b',':
+                if tsz != 0: Bad.err(bad_sme(mn, rest))
                 e2 += 1
                 while p[e2:e2+1] == b' ': e2 += 1
                 if p[e2:e2+1] != b'x': Bad.err(bad_sme(mn, rest))
@@ -352,8 +420,9 @@ def decide(mn, rest):
                 if z2 is None or z2[0] > 30: Bad.err(bad_sme(mn, rest))
                 rm = z2[0]; e2 = e2+1+z2[1]
             if p[e2:e2+1] != b']': Bad.err(bad_sme(mn, rest))
-            return 0, [(0xE0000000 | (0 if l else (1<<21)) | (rm << 16) |
-                        (v << 15) | (rs << 13) | (pg << 10) | (rn << 5) | imm) & M32], ''
+            field = imm if tsz == 0 else ((tile << (4 - tsz)) | imm)
+            return 0, [(0xE0000000 | (tsz << 22) | (0 if l else (1<<21)) | (rm << 16) |
+                        (v << 15) | (rs << 13) | (pg << 10) | (rn << 5) | field) & M32], ''
         # ---- asm_sve ----
         if mn in SVE:
             if mn in ('add','sub') and b'/m' not in rb: return 1, [], ''
@@ -483,6 +552,43 @@ def samples():
             for pg in ('p0/z','p7','p8/z','p0/m'):
                 for ad in ('[x1]','[x1, x2]','[x1,  x30]','[w1]','[x31]','[x1, w2]','[x1','[x1, x2'):
                     add('%s %s, %s, %s' % (mn, tl, pg, ad))
+    # SME 第五阶段 B 扩展: 裸 smstart/rdsvl/addha/mopa 族/ZA ldst .h.w.d/mova .d tile
+    for mn in ('smstart','smstop'): add(mn)
+    for mn in ('rdsvl',):
+        for a in ('x0, #1','x0, #-32','x0, #31','x0, #32','x0, #-33','w0, #1',
+                  'x0, 1','x0, #0x10','x0, #010','xzr, #0','sp, #1','x0'):
+            add('%s %s' % (mn, a))
+    for mn in ('addsvl','addspl'):
+        for a in ('x0, x1, #1','x0, x1, #-32','x0, sp, #31','x0, w1, #1',
+                  'w0, x1, #1','x0, x1, #32','x0, x1'):
+            add('%s %s' % (mn, a))
+    for mn in ('addha','addva'):
+        for a in ('za0.s, p0/m, p1/m, z0.s','za3.s, p7/m, p0/m, z31.s',
+                  'za0.d, p0/m, p0/m, z0.d','za7.d, p0/m, p0/m, z0.d',
+                  'za4.s, p0/m, p0/m, z0.s','za8.d, p0/m, p0/m, z0.d',
+                  'za0.s, p0/m, p0/m, z0.d','za0.b, p0/m, p0/m, z0.b',
+                  'za0.s, p8/m, p0/m, z0.s','za0.s, p0, p0/m, z0.s'):
+            add('%s %s' % (mn, a))
+    for mn in ('fmops','bfmopa','bfmops','smops','umops','sumopa','sumops',
+               'usmopa','usmops'):
+        for a in ('za0.s, p0/m, p1/m, z0.s, z1.s','za1.s, p0/m, p0/m, z0.h, z1.h',
+                  'za0.d, p0/m, p0/m, z0.d, z1.d','za0.d, p0/m, p0/m, z0.h, z1.h',
+                  'za0.s, p0/m, p0/m, z0.b, z1.b','za2.s, p7/m, p7/m, z31.b, z7.b'):
+            add('%s %s' % (mn, a))
+    for mn,tl in (('ld1h','za0h.h[w12, 0]'),('ld1h','za1v.h[w13, 7]'),
+                  ('st1h','za1h.h[w12, 3]'),('ld1w','za3h.w[w14, 1]'),
+                  ('st1w','za0v.w[w12, 0]'),('ld1d','za7h.d[w15, 1]'),
+                  ('st1d','za0v.d[w12, 0]'),('ld1h','za2h.h[w12, 0]'),
+                  ('ld1w','za0h.w[w12, 4]'),('ld1d','za0h.d[w12, 2]'),
+                  ('ld1h','za0h.b[w12, 0]')):
+        pg = 'p0/z' if mn[0] == 'l' else 'p0'
+        for ad in ('[x1]','[x1, x2]','[x31]'):
+            add('%s {%s}, %s, %s' % (mn, tl, pg, ad))
+    for a in ('mova za1h.h[w12, 1], p0/m, z0.h','mova z0.h, p0/m, za1v.h[w12, 1]',
+              'mova za3h.s[w12, 2], p0/m, z0.s','mova za7h.d[w12, 1], p0/m, z0.d',
+              'mova z0.d, p0/m, za0v.d[w12, 0]','mov za1h.h[w12, 0], p0/m, z0.h',
+              'mova zah.b[w12, 0], p0/m, z0.b','mova za0h.b[w12, 0], p/m, z0.b'):
+        add(a)
     # Miss 组
     for l in ('zip1 v0.8b, v1.8b, v2.8b','saddl v0.8h, v1.8b, v2.8b',
               'rev64 v0.16b, v1.16b','add x0, x1, x2','zzz v0.8b, v1.8b',
@@ -509,7 +615,8 @@ def samples():
     rng = random.Random(0xA640D717)
     mns = ('ptrue','ptrues','whilelt','whilele','whilelo','whilels','add','sub',
            'ld1b','st1b','smstart','smstop','zero','mova','mov','fmopa','smopa',
-           'umopa','zip1','saddl','zzz')
+           'umopa','fmops','bfmopa','sumopa','usmops','addha','addva',
+           'rdsvl','addsvl','addspl','zip1','saddl','zzz')
     toks = ('p0.b','p0/m','p0/z','p0','z0.b','z0.s','z1.d','x1','w2','xzr','sp',
             'vl1','all','#7','#-8','mul vl','za0','za0.s','za0h.b[w12, 0]',
             'p7/m','z31.b','[x1]','[x1, #0, mul vl]','sm','za','{za}','zz','.s')

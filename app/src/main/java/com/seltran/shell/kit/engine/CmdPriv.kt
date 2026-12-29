@@ -172,6 +172,8 @@ object CmdPriv {
         append(ShellPermission.SHELL).append("）")
         append("\n  ").append(ShellPermission.METHOD_EXEC).append("      以 shell/root 身份执行命令（需 ")
         append(ShellPermission.SHELL_EXEC).append("）")
+        append("\n  ").append(ShellPermission.METHOD_RUN).append("       执行 SeltranShell 进程内全部能力命令（需 ")
+        append(ShellPermission.SHELL_EXEC).append("）")
         append("\n\n").append(ShellPermission.howToGrant(ctx))
         append("\n\n验证（两条一起看才算数）：")
         append("\n  ① 上面是 ✔  → 签名自授成功，权限真的进了系统（不只是写在清单里）")

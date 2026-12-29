@@ -1,0 +1,500 @@
+{
+ "claim": "tool-present != gpu-usable; probe/caps measured only",
+ "distros": {
+  "alpine": {
+   "tree": "build/rootfs/alpine",
+   "tree_present": true,
+   "tools": [
+    {
+     "tool": "vulkaninfo",
+     "package": "vulkan-tools",
+     "probe_paths": [
+      "usr/bin/vulkaninfo"
+     ],
+     "status": "present",
+     "found": [
+      "usr/bin/vulkaninfo"
+     ],
+     "elf_machines": [
+      183
+     ],
+     "arch_ok": true,
+     "needed_missing": []
+    },
+    {
+     "tool": "mesa-vulkan-swrast",
+     "package": "mesa-vulkan-swrast",
+     "probe_paths": [
+      "usr/share/vulkan/icd.d",
+      "usr/lib/libvulkan_lvp.so"
+     ],
+     "status": "present",
+     "found": [
+      "usr/share/vulkan/icd.d",
+      "usr/lib/libvulkan_lvp.so"
+     ],
+     "elf_machines": [
+      183
+     ],
+     "arch_ok": true,
+     "needed_missing": []
+    },
+    {
+     "tool": "mesa-gl",
+     "package": "mesa-gl",
+     "probe_paths": [
+      "usr/lib/libGL.so.1"
+     ],
+     "status": "present",
+     "found": [
+      "usr/lib/libGL.so.1"
+     ],
+     "elf_machines": [
+      183
+     ],
+     "arch_ok": true,
+     "needed_missing": []
+    },
+    {
+     "tool": "vulkan-loader",
+     "package": "vulkan-loader",
+     "probe_paths": [
+      "usr/lib/libvulkan.so.1"
+     ],
+     "status": "present",
+     "found": [
+      "usr/lib/libvulkan.so.1"
+     ],
+     "elf_machines": [
+      183
+     ],
+     "arch_ok": true,
+     "needed_missing": []
+    },
+    {
+     "tool": "libdrm",
+     "package": "libdrm",
+     "probe_paths": [
+      "usr/lib/libdrm.so.2"
+     ],
+     "status": "present",
+     "found": [
+      "usr/lib/libdrm.so.2"
+     ],
+     "elf_machines": [
+      183
+     ],
+     "arch_ok": true,
+     "needed_missing": []
+    },
+    {
+     "tool": "mesa-egl",
+     "package": "mesa-egl",
+     "probe_paths": [
+      "usr/lib/libEGL.so.1"
+     ],
+     "status": "present",
+     "found": [
+      "usr/lib/libEGL.so.1"
+     ],
+     "elf_machines": [
+      183
+     ],
+     "arch_ok": true,
+     "needed_missing": []
+    },
+    {
+     "tool": "mesa-gbm",
+     "package": "mesa-gbm",
+     "probe_paths": [
+      "usr/lib/libgbm.so.1"
+     ],
+     "status": "present",
+     "found": [
+      "usr/lib/libgbm.so.1"
+     ],
+     "elf_machines": [
+      183
+     ],
+     "arch_ok": true,
+     "needed_missing": []
+    }
+   ],
+   "icd": [
+    {
+     "file": "lvp_icd.aarch64.json",
+     "library_path": "/usr/lib/libvulkan_lvp.so",
+     "api_version": "1.4.354",
+     "library_present": true
+    }
+   ],
+   "closure_complete": true,
+   "deps_complete": true,
+   "missing_packages": []
+  },
+  "debian13": {
+   "tree": "build/rootfs/debian",
+   "tree_present": true,
+   "tools": [
+    {
+     "tool": "vulkaninfo",
+     "package": "vulkan-tools",
+     "probe_paths": [
+      "usr/bin/vulkaninfo"
+     ],
+     "status": "present",
+     "found": [
+      "usr/bin/vulkaninfo"
+     ],
+     "elf_machines": [
+      183
+     ],
+     "arch_ok": true,
+     "needed_missing": []
+    },
+    {
+     "tool": "mesa-vulkan-drivers",
+     "package": "mesa-vulkan-drivers",
+     "probe_paths": [
+      "usr/share/vulkan/icd.d",
+      "usr/lib/aarch64-linux-gnu/libvulkan_lvp.so"
+     ],
+     "status": "present",
+     "found": [
+      "usr/share/vulkan/icd.d",
+      "usr/lib/aarch64-linux-gnu/libvulkan_lvp.so"
+     ],
+     "elf_machines": [
+      183
+     ],
+     "arch_ok": true,
+     "needed_missing": []
+    },
+    {
+     "tool": "mesa-utils",
+     "package": "mesa-utils",
+     "probe_paths": [
+      "usr/bin/glxinfo",
+      "usr/bin/es2_info"
+     ],
+     "status": "present",
+     "found": [
+      "usr/bin/glxinfo",
+      "usr/bin/es2_info"
+     ],
+     "elf_machines": [
+      183,
+      183
+     ],
+     "arch_ok": true,
+     "needed_missing": []
+    },
+    {
+     "tool": "libvulkan1",
+     "package": "libvulkan1",
+     "probe_paths": [
+      "usr/lib/aarch64-linux-gnu/libvulkan.so.1"
+     ],
+     "status": "present",
+     "found": [
+      "usr/lib/aarch64-linux-gnu/libvulkan.so.1"
+     ],
+     "elf_machines": [
+      183
+     ],
+     "arch_ok": true,
+     "needed_missing": []
+    },
+    {
+     "tool": "libdrm2",
+     "package": "libdrm2",
+     "probe_paths": [
+      "usr/lib/aarch64-linux-gnu/libdrm.so.2"
+     ],
+     "status": "present",
+     "found": [
+      "usr/lib/aarch64-linux-gnu/libdrm.so.2"
+     ],
+     "elf_machines": [
+      183
+     ],
+     "arch_ok": true,
+     "needed_missing": []
+    },
+    {
+     "tool": "libgbm1",
+     "package": "libgbm1",
+     "probe_paths": [
+      "usr/lib/aarch64-linux-gnu/libgbm.so.1"
+     ],
+     "status": "present",
+     "found": [
+      "usr/lib/aarch64-linux-gnu/libgbm.so.1"
+     ],
+     "elf_machines": [
+      183
+     ],
+     "arch_ok": true,
+     "needed_missing": []
+    },
+    {
+     "tool": "libegl1",
+     "package": "libegl1",
+     "probe_paths": [
+      "usr/lib/aarch64-linux-gnu/libEGL.so.1"
+     ],
+     "status": "present",
+     "found": [
+      "usr/lib/aarch64-linux-gnu/libEGL.so.1"
+     ],
+     "elf_machines": [
+      183
+     ],
+     "arch_ok": true,
+     "needed_missing": []
+    }
+   ],
+   "icd": [
+    {
+     "file": "broadcom_icd.json",
+     "library_path": "libvulkan_broadcom.so",
+     "api_version": "1.3.305",
+     "library_present": true
+    },
+    {
+     "file": "freedreno_icd.json",
+     "library_path": "libvulkan_freedreno.so",
+     "api_version": "1.4.305",
+     "library_present": true
+    },
+    {
+     "file": "gfxstream_vk_icd.json",
+     "library_path": "libvulkan_gfxstream.so",
+     "api_version": "1.1.305",
+     "library_present": true
+    },
+    {
+     "file": "lvp_icd.json",
+     "library_path": "libvulkan_lvp.so",
+     "api_version": "1.4.305",
+     "library_present": true
+    },
+    {
+     "file": "nouveau_icd.json",
+     "library_path": "libvulkan_nouveau.so",
+     "api_version": "1.4.305",
+     "library_present": true
+    },
+    {
+     "file": "panfrost_icd.json",
+     "library_path": "libvulkan_panfrost.so",
+     "api_version": "1.4.305",
+     "library_present": true
+    },
+    {
+     "file": "radeon_icd.json",
+     "library_path": "libvulkan_radeon.so",
+     "api_version": "1.4.305",
+     "library_present": true
+    },
+    {
+     "file": "virtio_icd.json",
+     "library_path": "libvulkan_virtio.so",
+     "api_version": "1.3.305",
+     "library_present": true
+    }
+   ],
+   "closure_complete": true,
+   "deps_complete": true,
+   "missing_packages": []
+  },
+  "ubuntu24.04": {
+   "tree": "build/rootfs/ubuntu",
+   "tree_present": true,
+   "tools": [
+    {
+     "tool": "vulkaninfo",
+     "package": "vulkan-tools",
+     "probe_paths": [
+      "usr/bin/vulkaninfo"
+     ],
+     "status": "present",
+     "found": [
+      "usr/bin/vulkaninfo"
+     ],
+     "elf_machines": [
+      183
+     ],
+     "arch_ok": true,
+     "needed_missing": []
+    },
+    {
+     "tool": "mesa-vulkan-drivers",
+     "package": "mesa-vulkan-drivers",
+     "probe_paths": [
+      "usr/share/vulkan/icd.d",
+      "usr/lib/aarch64-linux-gnu/libvulkan_lvp.so"
+     ],
+     "status": "present",
+     "found": [
+      "usr/share/vulkan/icd.d",
+      "usr/lib/aarch64-linux-gnu/libvulkan_lvp.so"
+     ],
+     "elf_machines": [
+      183
+     ],
+     "arch_ok": true,
+     "needed_missing": []
+    },
+    {
+     "tool": "mesa-utils",
+     "package": "mesa-utils",
+     "probe_paths": [
+      "usr/bin/glxinfo",
+      "usr/bin/es2_info"
+     ],
+     "status": "present",
+     "found": [
+      "usr/bin/glxinfo",
+      "usr/bin/es2_info"
+     ],
+     "elf_machines": [
+      183,
+      183
+     ],
+     "arch_ok": true,
+     "needed_missing": []
+    },
+    {
+     "tool": "libvulkan1",
+     "package": "libvulkan1",
+     "probe_paths": [
+      "usr/lib/aarch64-linux-gnu/libvulkan.so.1"
+     ],
+     "status": "present",
+     "found": [
+      "usr/lib/aarch64-linux-gnu/libvulkan.so.1"
+     ],
+     "elf_machines": [
+      183
+     ],
+     "arch_ok": true,
+     "needed_missing": []
+    },
+    {
+     "tool": "libdrm2",
+     "package": "libdrm2",
+     "probe_paths": [
+      "usr/lib/aarch64-linux-gnu/libdrm.so.2"
+     ],
+     "status": "present",
+     "found": [
+      "usr/lib/aarch64-linux-gnu/libdrm.so.2"
+     ],
+     "elf_machines": [
+      183
+     ],
+     "arch_ok": true,
+     "needed_missing": []
+    },
+    {
+     "tool": "libgbm1",
+     "package": "libgbm1",
+     "probe_paths": [
+      "usr/lib/aarch64-linux-gnu/libgbm.so.1"
+     ],
+     "status": "present",
+     "found": [
+      "usr/lib/aarch64-linux-gnu/libgbm.so.1"
+     ],
+     "elf_machines": [
+      183
+     ],
+     "arch_ok": true,
+     "needed_missing": []
+    },
+    {
+     "tool": "libegl1",
+     "package": "libegl1",
+     "probe_paths": [
+      "usr/lib/aarch64-linux-gnu/libEGL.so.1"
+     ],
+     "status": "present",
+     "found": [
+      "usr/lib/aarch64-linux-gnu/libEGL.so.1"
+     ],
+     "elf_machines": [
+      183
+     ],
+     "arch_ok": true,
+     "needed_missing": []
+    }
+   ],
+   "icd": [
+    {
+     "file": "asahi_icd.json",
+     "library_path": "libvulkan_asahi.so",
+     "api_version": "1.4.318",
+     "library_present": true
+    },
+    {
+     "file": "broadcom_icd.json",
+     "library_path": "libvulkan_broadcom.so",
+     "api_version": "1.3.318",
+     "library_present": true
+    },
+    {
+     "file": "freedreno_icd.json",
+     "library_path": "libvulkan_freedreno.so",
+     "api_version": "1.4.318",
+     "library_present": true
+    },
+    {
+     "file": "gfxstream_vk_icd.json",
+     "library_path": "libvulkan_gfxstream.so",
+     "api_version": "1.1.318",
+     "library_present": true
+    },
+    {
+     "file": "intel_icd.json",
+     "library_path": "libvulkan_intel.so",
+     "api_version": "1.4.318",
+     "library_present": true
+    },
+    {
+     "file": "lvp_icd.json",
+     "library_path": "libvulkan_lvp.so",
+     "api_version": "1.4.318",
+     "library_present": true
+    },
+    {
+     "file": "nouveau_icd.json",
+     "library_path": "libvulkan_nouveau.so",
+     "api_version": "1.4.318",
+     "library_present": true
+    },
+    {
+     "file": "panfrost_icd.json",
+     "library_path": "libvulkan_panfrost.so",
+     "api_version": "1.4.318",
+     "library_present": true
+    },
+    {
+     "file": "radeon_icd.json",
+     "library_path": "libvulkan_radeon.so",
+     "api_version": "1.4.318",
+     "library_present": true
+    },
+    {
+     "file": "virtio_icd.json",
+     "library_path": "libvulkan_virtio.so",
+     "api_version": "1.4.318",
+     "library_present": true
+    }
+   ],
+   "closure_complete": true,
+   "deps_complete": true,
+   "missing_packages": []
+  }
+ }
+}

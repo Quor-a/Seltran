@@ -1,0 +1,144 @@
+; rootfs_cap_check.ukl — rootfs 加载器内核态 capability 校验验收
+; 用法: ukernel --api 37 --rootfs-boot --distro ubuntu2404 --rootfs DIR \
+;         examples/rootfs_cap_check.ukl
+; 断言:
+;   uid0 (rootfs-boot 已赋 CAP_SYS_ADMIN/CAP_SYS_CHROOT) 时 mount/chroot 通过(>=0);
+;   setuid(10000) 降权后 cap_eff 按 Linux 语义清零, mount/chroot/pivot_root 均
+;   -EPERM(-1); 证明 UID2000 宿主无权限由 guest 内核态 root 自持解决。
+
+.str s_src   "/"
+.str s_tgt   "/"
+.str s_fst   "bind"
+.str s_l1    "uid0_mount="
+.str s_l2    "uid0_chroot="
+.str s_l3    "setuid="
+.str s_l4    "nonroot_mount="
+.str s_l5    "nonroot_chroot="
+.str s_l6    "nonroot_pivot="
+.str s_nl    "\n"
+.str minus   "-"
+
+main:
+  ; ---- uid0 + 全 41 caps ----
+  loadi r0, @s_src
+  loadi r1, @s_tgt
+  loadi r2, @s_fst
+  loadi r3, 0x81000       ; MS_BIND|MS_PRIVATE
+  loadi r4, 0
+  loadi r8, 40            ; __NR_mount
+  syscall
+  mov r12, r0
+  loadi r1, @s_l1
+  call puts
+  call printi
+  loadi r1, @s_nl
+  call puts
+
+  loadi r0, @s_tgt
+  loadi r8, 51            ; __NR_chroot
+  syscall
+  mov r12, r0
+  loadi r1, @s_l2
+  call puts
+  call printi
+  loadi r1, @s_nl
+  call puts
+
+  ; ---- 降权 setuid(10000): euid!=0 须清 cap_eff ----
+  loadi r0, 10000
+  loadi r8, 146           ; __NR_setuid
+  syscall
+  mov r12, r0
+  loadi r1, @s_l3
+  call puts
+  call printi
+  loadi r1, @s_nl
+  call puts
+
+  ; ---- 非 root: mount / chroot / pivot_root 均 -EPERM(-1) ----
+  loadi r0, @s_src
+  loadi r1, @s_tgt
+  loadi r2, @s_fst
+  loadi r3, 0x81000
+  loadi r4, 0
+  loadi r8, 40
+  syscall
+  mov r12, r0
+  loadi r1, @s_l4
+  call puts
+  call printi
+  loadi r1, @s_nl
+  call puts
+
+  loadi r0, @s_tgt
+  loadi r8, 51
+  syscall
+  mov r12, r0
+  loadi r1, @s_l5
+  call puts
+  call printi
+  loadi r1, @s_nl
+  call puts
+
+  loadi r0, @s_tgt
+  loadi r1, @s_tgt
+  loadi r8, 41            ; __NR_pivot_root
+  syscall
+  mov r12, r0
+  loadi r1, @s_l6
+  call puts
+  call printi
+  loadi r1, @s_nl
+  call puts
+
+  halt 0
+
+; puts: r1 = C 字符串地址
+puts:
+  loadi r0, 1
+  loadi r2, 0
+  loadi r8, 64
+  syscall
+  ret
+
+; printi: 打印有符号整数, r12 = 值
+printi:
+  mov r0, r12
+  loadi r11, 0
+  cmp r0, r11
+  jl neg
+  call printu
+  ret
+neg:
+  loadi r1, @minus
+  call puts
+  loadi r0, 0
+  sub r0, r0, r12
+  call printu
+  ret
+
+; printu: r0 = 无符号整数
+printu:
+  loadi r3, 9000
+  loadi r9, 0
+  loadi r11, 0
+numloop:
+  modi r10, r0, 10
+  addi r10, r10, 48
+  store r10, r3, 0
+  addi r3, r3, 1
+  addi r9, r9, 1
+  divi r0, r0, 10
+  cmp r0, r11
+  jnz numloop
+printloop:
+  subi r3, r3, 1
+  loadi r0, 1
+  mov r1, r3
+  loadi r2, 1
+  loadi r8, 64
+  syscall
+  subi r9, r9, 1
+  cmp r9, r11
+  jnz printloop
+  ret

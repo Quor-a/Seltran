@@ -26,7 +26,7 @@ pub(crate) fn skipws(b: &[u8]) -> &[u8] {
 }
 
 /// 对齐 C 的 strtoull(s, &end, 0): 0x/0 前缀、+/-、不允许尾随字符、
-/// 溢出饱和到 u64::MAX (C 的 ERANGE 不检查)。
+/// 溢出 ERANGE 拒绝 (第二阶段)。
 pub(crate) fn parse_num(s: &[u8]) -> Option<u64> {
     let mut i = 0;
     let mut neg = false;
@@ -61,7 +61,8 @@ pub(crate) fn parse_num(s: &[u8]) -> Option<u64> {
         let x = match c { b'0'..=b'9' => (c - b'0') as u128,
                           b'a'..=b'f' => (c - b'a' + 10) as u128,
                           b'A'..=b'F' => (c - b'A' + 10) as u128, _ => return None };
-        v = (v * radix as u128 + x).min(u64::MAX as u128);
+        v = v * radix as u128 + x;
+        if v > u64::MAX as u128 { return None; }  /* 第二阶段: ERANGE 拒绝, 不饱和 */
     }
     let mut v = v as u64;
     if inner_neg { v = v.wrapping_neg(); }   // strtoull 的前导负号

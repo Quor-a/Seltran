@@ -55,7 +55,7 @@ def sf_parse_reg(s):
     idx = -1
     if not b: return None
     if b[0] != 'v':
-        if b[0] not in 'sdhwx': return None
+        if b[0] not in 'bsdhwx': return None
         arr = b[0]
         if b[0] in 'wx' and b[1:] == 'zr': return (31, arr, idx)
         q = b[1:]
@@ -95,7 +95,8 @@ def parse_c_ulong(s):
     if i == st: return 0 if radix == 8 and st == 0 else None
     v = 0
     for c in s[st:i]:
-        v = min(v * radix + int(c, 16 if radix == 16 else radix), U64)
+        v = v * radix + int(c, 16 if radix == 16 else radix)
+        if v > U64: return None  # ERANGE 拒绝
     return v
 
 # ---------------- 独立 Python: enc2 编码公式 ----------------
@@ -201,7 +202,16 @@ def decide(mn, rest):
             if z0 is None: raise Bad("dup: 非法寄存器 '%s'" % tok[0])
             if z1 is None: raise Bad("dup: 非法寄存器 '%s'" % tok[1])
             r0,a0,i0 = z0; r1,a1,i1 = z1
-            if not tok[0].startswith('v') or i0 >= 0 or sf_arrange(a0) is None:
+            if not tok[0].startswith('v'):
+                el = tok[0][0]; ee = {'b':8,'h':16,'s':32,'d':64}.get(el, 0)
+                if el not in 'bhsd' or i0 >= 0 or not tok[1].startswith('v') \
+                        or i1 < 0 or a1[0] != el or len(a1) != 1:
+                    raise Bad('dup: 标量目标应为 b/h/s/dD, vN.E[idx] 且宽度一致')
+                if i1 > 128 // ee - 1: raise Bad('dup: lane 索引越界')
+                size = {8:0,16:1,32:2,64:3}[ee]
+                imm5 = (i1 << (size + 1)) | (1 << size)
+                return 0, [0x5E000400 | (imm5 << 16) | (r1 << 5) | r0], ''
+            if i0 >= 0 or sf_arrange(a0) is None:
                 raise Bad('dup: 目标应为带排列的向量寄存器 vD.T')
             q, size = sf_arrange(a0)
             esz = 8 << size; sh = size + 1

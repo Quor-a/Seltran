@@ -60,6 +60,15 @@ object ToolDispatch {
                 requireNotNull(config) { "多媒体工具需要模型配置：$name" }
                     .let { MediaTools.execute(ctx, name, args, it) }
 
+            // 模型能力自助 Broker：先于 config 判空处理 —— my_models 要看全局配置但允许为空，
+            // model_call 允许完全自定义端点（不依赖主模型配置）。
+            com.seltran.net.ModelBrokerTools.owns(name) ->
+                com.seltran.net.ModelBrokerTools.execute(ctx, name, args, config)
+
+            // 「Seltran视频流看屏工具」：连续视频流不需要任何模型配置，先于 config 判空处理
+            com.seltran.vision.stream.StreamTools.owns(name) ->
+                com.seltran.vision.stream.StreamTools.execute(ctx, args)
+
             PhoneTools.owns(name) -> PhoneTools.execute(ctx, name, args)
 
             // 语音服务：整条链路只有一个工具 speak（朗读 / 多音色 / 停止），见 [VoiceTools]

@@ -1,0 +1,199 @@
+; hw_gpu_demo.ukl — 第五阶段 G: 双通道 + GPU 桥 guest 演示
+; 用法: ./build/ukernel --api 37 --allow-control examples/hw_gpu_demo.ukl
+; x86 宿主上 native_present=0 / chan_effective=0 (解释模拟) 如实返回,
+; aarch64 真机上应为 1/1 (待真机验证, 不在此宣称)。
+.str p_gpu "/dev/uk_gpu"
+.str t_caps "native_present -> "
+.str t_chan "chan_effective(native req) -> "
+.str t_hal "hal_entries -> "
+.str t_absent "gpu open before declare -> "
+.str t_decl "gpu_declare(recorder) -> "
+.str t_fd "gpu fd -> "
+.str t_backend "gpu caps backend -> "
+.str t_fence "gpu submit fence -> "
+.str t_draws "gpu stats draws -> "
+.str nl "\n"
+.str minus "-"
+
+main:
+  loadi r0, 9000
+  loadi r1, 32
+  loadi r8, 1065          ; UK_HW_CAPS
+  syscall
+  loadi r9, 9000
+  loadw r12, r9, 0        ; native_present
+  loadi r1, @t_caps
+  call puts
+  call printi
+  loadi r1, @nl
+  call puts
+
+  loadi r0, 1             ; 请求机器码直调通道
+  loadi r8, 1068          ; UK_HW_CHAN
+  syscall
+  mov r12, r0
+  loadi r1, @t_chan
+  call puts
+  call printi
+  loadi r1, @nl
+  call puts
+
+  loadi r0, -1
+  loadi r1, 9000
+  loadi r2, 32
+  loadi r8, 1066          ; UK_HW_HAL count
+  syscall
+  mov r12, r0
+  loadi r1, @t_hal
+  call puts
+  call printi
+  loadi r1, @nl
+  call puts
+
+  loadi r0, -100
+  loadi r1, @p_gpu
+  loadi r2, 2
+  loadi r3, 0
+  loadi r8, 56            ; openat: 未声明 absent
+  syscall
+  mov r12, r0
+  loadi r1, @t_absent
+  call puts
+  call printi
+  loadi r1, @nl
+  call puts
+
+  loadi r0, 1             ; recorder 后端
+  loadi r8, 1067          ; UK_GPU_DECLARE
+  syscall
+  mov r12, r0
+  loadi r1, @t_decl
+  call puts
+  call printi
+  loadi r1, @nl
+  call puts
+
+  loadi r0, -100
+  loadi r1, @p_gpu
+  loadi r2, 2
+  loadi r3, 0
+  loadi r8, 56
+  syscall
+  mov r13, r0
+  mov r12, r0
+  loadi r1, @t_fd
+  call puts
+  call printi
+  loadi r1, @nl
+  call puts
+
+  mov r0, r13
+  loadi r1, -1071622896   ; UK_GPU_GET_CAPS 0xc0205510
+  loadi r2, 9000
+  loadi r8, 29
+  syscall
+  loadi r9, 9000
+  loadw r12, r9, 4        ; backend
+  loadi r1, @t_backend
+  call puts
+  call printi
+  loadi r1, @nl
+  call puts
+
+  ; 命令流 @9200: instance/device/buffer/draw/present
+  loadi r9, 9200
+  loadi r10, 1
+  storew r10, r9, 0
+  loadi r10, 2
+  storew r10, r9, 16
+  loadi r10, 3
+  storew r10, r9, 32
+  loadi r10, 1
+  storew r10, r9, 36
+  loadi r10, 4096
+  storew r10, r9, 40
+  loadi r10, 5
+  storew r10, r9, 48
+  loadi r10, 36
+  storew r10, r9, 52
+  loadi r10, 1
+  storew r10, r9, 56
+  loadi r10, 8
+  storew r10, r9, 64
+  loadi r9, 9100
+  loadi r10, 9200
+  storew r10, r9, 0
+  loadi r10, 5
+  storew r10, r9, 4
+  mov r0, r13
+  loadi r1, -1073195759   ; UK_GPU_SUBMIT 0xc0085511
+  loadi r2, 9100
+  loadi r8, 29
+  syscall
+  mov r12, r0
+  loadi r1, @t_fence
+  call puts
+  call printi
+  loadi r1, @nl
+  call puts
+
+  mov r0, r13
+  loadi r1, -1071622894   ; UK_GPU_GET_STATS 0xc0205512
+  loadi r2, 9000
+  loadi r8, 29
+  syscall
+  loadi r9, 9000
+  loadw r12, r9, 12       ; draws
+  loadi r1, @t_draws
+  call puts
+  call printi
+  loadi r1, @nl
+  call puts
+  halt 0
+
+puts:
+  loadi r0, 1
+  loadi r2, 0
+  loadi r8, 64
+  syscall
+  ret
+
+printi:
+  mov r0, r12
+  loadi r11, 0
+  cmp r0, r11
+  jl neg
+  call printu
+  ret
+neg:
+  loadi r1, @minus
+  call puts
+  loadi r0, 0
+  sub r0, r0, r12
+  call printu
+  ret
+
+printu:
+  loadi r3, 4096
+  loadi r9, 0
+  loadi r11, 0
+numloop:
+  modi r10, r0, 10
+  addi r10, r10, 48
+  store r10, r3, 0
+  addi r3, r3, 1
+  addi r9, r9, 1
+  divi r0, r0, 10
+  cmp r0, r11
+  jnz numloop
+printloop:
+  subi r3, r3, 1
+  loadi r0, 1
+  mov r1, r3
+  loadi r2, 1
+  loadi r8, 64
+  syscall
+  subi r9, r9, 1
+  cmp r9, r11
+  jnz printloop
+  ret

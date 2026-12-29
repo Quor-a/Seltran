@@ -5,7 +5,7 @@
 三份无共享实现:
   - C:      asm_simd_fp_c 真实发射
   - Rust:   rust/src/vparse10.rs 的 uk_rs_asm_vprefix10 (复用 enc2 kind 26..40)
-  - Python: 本文件从 C 源独立解析 9 张表 + 17 个编码公式 + 决策/浮点展开模型
+  - Python: 本文件从 C 源独立解析 10 张表 + 17 个编码公式 + 决策/浮点展开模型
 
 覆盖: 最后一组 asm_simd_fp 的 12 个 cls 分支 (整数/FP three same、
 AdvSIMD shift by immediate、FP across lanes/标量 pairwise、FP16 by element、
@@ -64,7 +64,9 @@ def parse_num(s):
     if i != len(s): return None
     if i == st: return 0 if radix == 8 else None
     v = 0
-    for c in s[st:i]: v = min(v * radix + int(c, 16 if radix == 16 else radix), U64)
+    for c in s[st:i]:
+        v = v * radix + int(c, 16 if radix == 16 else radix)
+        if v > U64: return None  # ERANGE 拒绝
     if inner: v = (-v) & U64
     if neg: v = (-v) & U64
     return v
@@ -107,7 +109,7 @@ def sf_parse_reg(s):
     b = s[:63]; idx = -1
     if not b: return None
     if b[0] != 'v':
-        if b[0] not in 'sdhwx': return None
+        if b[0] not in 'bsdhwx': return None
         arr = b[0]
         if b[0] in 'wx' and b[1:] == 'zr': return (31, arr, idx)
         q = b[1:]
@@ -189,11 +191,11 @@ def sf_imm8(val, esz):
         if rep != (0x1F if b else 0): return None
         chk = (a << 31) | (bb << 30) | ((0x1F if b else 0) << 25) | (low << 19)
     else:
-        if bits & 0xF: return None
+        if bits & 0x3F: return None
         a = (bits >> 15) & 1; bb = (bits >> 14) & 1; b = 1 - bb
-        rep = (bits >> 10) & 0xF; low = (bits >> 4) & 0x3F
-        if rep != (0xF if b else 0): return None
-        chk = (a << 15) | (bb << 14) | ((0xF if b else 0) << 10) | (low << 4)
+        rep = (bits >> 12) & 0x3; low = (bits >> 6) & 0x3F
+        if rep != (0x3 if b else 0): return None
+        chk = (a << 15) | (bb << 14) | ((0x3 if b else 0) << 12) | (low << 6)
     imm8 = (a << 7) | (b << 6) | low
     return imm8 if chk == bits else None
 
@@ -248,7 +250,7 @@ def c_g(v):
         return '%se%s%02d' % (mant, '-' if x < 0 else '+', abs(x))
     return ('%.*f' % (5 - x, v)).rstrip('0').rstrip('.') or '0'
 
-# ---------------- 官方 9 张表 (从 C 源独立解析) ----------------
+# ---------------- 官方 10 张表 (从 C 源独立解析) ----------------
 def load_tables():
     s = open(R('src','uk_arm64_asm.c'), encoding='utf-8').read()
     a = s.index('static int asm_simd_fp_c('); e = s.index('\n}\n', a)
@@ -260,9 +262,10 @@ def load_tables():
         return [{f: (v if f == 'n' else (int(v, 16) if v.startswith('0x') else int(v)))
                  for f, v in zip(fields, row)} for row in re.findall(pat, m.group(1))]
     return {
-        'adv3': tab('adv3_ops', r'\{"([^"]+)",(\d+),(\d+)\}', ['n','U','op5'], True),
+        'adv3': tab('adv3_ops', r'\{"([^"]+)",(\d+),(\d+),(\d+)\}', ['n','U','op5','sub'], True),
         'fp2': tab('fp2', r'\{"([^"]+)",(\d+)\}', ['n','opc4'], True),
         'fp1': tab('fp1', r'\{"([^"]+)",(\d+)\}', ['n','opc6'], True),
+        'fpvec': tab('fpvec', r'\{"([^"]+)",(\d+),(\d+),(\d+)\}', ['n','U','b23','opc5'], True),
         'cvt': tab('cvt', r'\{"([^"]+)",(\d+),(\d+),(\d+)\}', ['n','opc3','rmode','to_fp'], True),
         'shimm': tab('shimm_ops', r'\{"([^"]+)",(\d+),(0x[0-9A-Fa-f]+),(\d+)\}', ['n','U','opc5','right']),
         'fppair': tab('fppair_ops', r'\{"([^"]+)",(\d+),(0x[0-9A-Fa-f]+)\}', ['n','min','opc']),
@@ -328,12 +331,14 @@ def decide(mn, rest, syms=SYMS, pass_=2):
         t0 = lambda i: tok[i][0] if tok[i] else '\0'
         vec = t0(0) == 'v'
         cls = 0; opc = 0; u_ = 0; cvt_t = 0; imm4 = 0; shimm = None
-        if n == 3 and vec and t0(1) == 'v' and t0(2) == '#':
+        adv3_sub = 0
+        if n == 3 and t0(2) == '#' and ((vec and t0(1) == 'v') or
+                                        (not vec and t0(0) in 'bhsd')):
             for k, o in enumerate(T['shimm']):
                 if o['n'] == mn: shimm = o; break
         if vec:
             for o in T['adv3']:
-                if o['n'] == mn: cls, u_, opc = 1, o['U'], o['op5']; break
+                if o['n'] == mn: cls, u_, opc, adv3_sub = 1, o['U'], o['op5'], o['sub']; break
         if not cls and mn == 'fmov' and n == 2:
             ga, gb = t0(0) in 'wx', t0(1) in 'wx'
             va = t0(0) == 'v' and '[' in tok[0]
@@ -341,6 +346,15 @@ def decide(mn, rest, syms=SYMS, pass_=2):
             if ga or gb or va or vb: cls = 11
         if not cls and mn in ('ins','umov','smov'):
             cls = 3; imm4 = 3 if mn == 'ins' else (5 if mn == 'smov' else 7)
+        elif not cls and mn == 'mov' and n == 2 and \
+                ((t0(0) == 'v' and '[' in tok[0] and t0(1) in 'wx') or
+                 (t0(0) in 'wx' and t0(1) == 'v' and '[' in tok[1])):
+            cls = 3; imm4 = 3 if t0(0) == 'v' else 7
+            if imm4 == 7 and '.s[' not in tok[1] and '.d[' not in tok[1]:
+                raise Bad('mov: B/H lane 到 GPR 无 MOV 别名, 请用 umov')
+        elif not cls and mn == 'mov' and n == 2 and t0(0) in 'bhsd' \
+                and t0(1) == 'v' and '[' in tok[1]:
+            cls = 3; imm4 = 17
         elif mn in ('fcmp','fcmpe'): cls = 8
         elif mn == 'fcsel': cls = 9
         elif mn in ('fccmp','fccmpe'): cls = 10
@@ -354,12 +368,18 @@ def decide(mn, rest, syms=SYMS, pass_=2):
                 for o in T['cvt']:
                     if o['n'] == mn:
                         cls, cvt_t = 6, o['to_fp']; opc = o['opc3'] | (o['rmode'] << 8); break
+        if not cls and mn in ('frecpe','frsqrte') and not vec: cls = 15
+        if not cls and mn == 'fcvt': cls = 13
+        if not cls and mn == 'fcvtxn': cls = 14
         if not cls:
             for o in T['fp16v']:
                 if o['n'] == mn: cls = 12; break
             if not cls:
                 for o in T['fp16red']:
                     if o['n'] == mn: cls = 12; break
+        if not cls and vec:
+            for o in T['fpvec']:
+                if o['n'] == mn: cls = 16; break
         if not cls and shimm is None: return 1, [], ''
         reg = [0]*8; arr = ['']*8; idx = [-1]*8
         for k in range(n):
@@ -393,6 +413,27 @@ def decide(mn, rest, syms=SYMS, pass_=2):
 
         # AdvSIMD shift by immediate
         if shimm is not None:
+            if not vec:                 # 标量形 (phase34)
+                if arr[0] != arr[1] or len(arr[0]) != 1:
+                    raise Bad("%s: 标量形寄存器应同宽 '%s, %s'" % (mn, tok[0], tok[1]))
+                esize = {'b': 8, 'h': 16, 's': 32}.get(arr[0], 64)
+                if shimm['opc5'] <= 10 and esize != 64:
+                    raise Bad('%s: 标量 core 形仅 dN (官方)' % mn)
+                if shimm['right'] == 2 and esize < 16:
+                    raise Bad('%s: 定点转换标量形应为 hN/sN/dN' % mn)
+                sh = parse_c_ulong(tok[2][1:])
+                if sh is None or sh > 64:
+                    raise Bad("%s: 非法移位立即数 '%s'" % (mn, tok[2]))
+                if shimm['right']:
+                    if sh < 1 or sh > esize:
+                        raise Bad('%s: 右移量应为 1..%d' % (mn, esize))
+                    immval = 2*esize - sh
+                else:
+                    if sh >= esize:
+                        raise Bad('%s: 左移量应为 0..%d' % (mn, esize-1))
+                    immval = esize + sh
+                return 0, [E30([1, shimm['U'], immval >> 3, immval & 7,
+                                shimm['opc5'], reg[1], reg[0]]) | (1 << 28)], ''
             z = sf_arrange(arr[0])
             if z is None or z[1] > 3 or arr[0] != arr[1]:
                 raise Bad("%s: 不支持或不一致的向量排列 '%s'" % (mn, arr[0]))
@@ -401,6 +442,8 @@ def decide(mn, rest, syms=SYMS, pass_=2):
             if sh is None or sh > 64:
                 raise Bad("%s: 非法移位立即数 '%s'" % (mn, tok[2]))
             esize = 8 << sz2
+            if shimm['right'] == 2 and esize < 16:
+                raise Bad('%s: 定点转换排列应为 4h/8h/2s/4s/2d' % mn)
             if shimm['right']:
                 if sh < 1 or sh > esize: raise Bad('%s: 右移量应为 1..%d' % (mn, esize))
                 immval = 2*esize - sh
@@ -460,6 +503,68 @@ def decide(mn, rest, syms=SYMS, pass_=2):
                         raise Bad('%s: FP16 向量排列必须一致' % mn)
                     return 0, [E37([q, o['A'], o['U'], o['opc'], reg[2], reg[1], reg[0]])], ''
 
+        # S/D by element (向量 2s/4s/2d / 标量 sN/dN 变索引)
+        if n == 3 and t0(2) == 'v' and idx[2] >= 0 and arr[2] in ('s','d') \
+                and mn in ('fmla','fmls','fmul','fmulx'):
+            is_d = arr[2] == 'd'
+            if t0(0) == 'v':
+                scalar = 0
+                if arr[0] != arr[1] or (arr[0] != '2d' if is_d
+                                         else arr[0] not in ('2s','4s')):
+                    raise Bad('%s: by-element 排列应一致的 %s'
+                              % (mn, '2d' if is_d else '2s/4s'))
+                q = int(arr[0] != '2s')
+            else:
+                scalar, q = 1, 0
+                if a0(0) != a0(2) or a0(1) != a0(2) or len(arr[0]) > 1 or len(arr[1]) > 1:
+                    raise Bad('%s: 标量 by-element 操作数宽度须一致' % mn)
+            if idx[2] > (1 if is_d else 3):
+                raise Bad('%s: 元素索引越界' % mn)
+            opc4 = 1 if mn == 'fmla' else (5 if mn == 'fmls' else 9)
+            uu = int(mn == 'fmulx')
+            h = idx[2] if is_d else idx[2] >> 1
+            l = 0 if is_d else idx[2] & 1
+            m = reg[2] >> 4
+            w = ((0x5F000000 if scalar else 0x0F000000) | (q << 30) | (uu << 29)
+                 | ((3 if is_d else 2) << 22) | (l << 21) | (m << 20)
+                 | ((reg[2] & 15) << 16) | (opc4 << 12) | (h << 11)
+                 | (reg[1] << 5) | reg[0]) & M32
+            return 0, [w], ''
+
+        # S/D 向量 FP three-same (2s/4s/2d)
+        if vec and n == 3 and arr[0] in ('2s','4s','2d'):
+            found = next((o for o in T['fpvec'] if o['n'] == mn), None)
+            if found is not None:
+                if arr[0] != arr[1] or arr[0] != arr[2]:
+                    raise Bad('%s: 向量 FP 排列必须一致' % mn)
+                qv = int(arr[0] != '2s'); szv = int(arr[0] == '2d')
+                w = ((qv << 30) | (found['U'] << 29) | 0x0E200000
+                     | (found['b23'] << 23) | (szv << 22) | (1 << 21)
+                     | (reg[2] << 16) | (found['opc5'] << 11) | (1 << 10)
+                     | (reg[1] << 5) | reg[0]) & M32
+                return 0, [w], ''
+            if mn == 'fnmul':
+                raise Bad('fnmul: 无向量形式 (官方仅标量)')
+
+        # phase36: 标量 FP three-same hN/sN/dN
+        if not vec and n == 3 and mn in ('fcmeq','fcmge','fcmgt','facge',
+                                          'facgt','fmulx','frecps','frsqrts'):
+            if len(arr[0]) != 1 or arr[0] != arr[1] or arr[0] != arr[2] \
+                    or arr[0] not in 'hsd' or idx[0] >= 0 or idx[1] >= 0 or idx[2] >= 0:
+                raise Bad('%s: 标量 three-same 应为同宽 hN/sN/dN 三操作数' % mn)
+            if arr[0] == 'h':
+                o = next(x for x in T['fp16v'] if x['n'] == mn)
+                w = ((o['A'] << 29) | 0x5E400000 | (o['U'] << 23)
+                     | (reg[2] << 16) | (o['opc'] << 10)
+                     | (reg[1] << 5) | reg[0]) & M32
+            else:
+                o = next(x for x in T['fpvec'] if x['n'] == mn)
+                w = ((o['U'] << 29) | 0x5E200000 | (o['b23'] << 23)
+                     | ((arr[0] == 'd') << 22) | (1 << 21)
+                     | (reg[2] << 16) | (o['opc5'] << 11) | (1 << 10)
+                     | (reg[1] << 5) | reg[0]) & M32
+            return 0, [w], ''
+
         # FMOV (scalar, immediate)
         if cls == 5 and n == 2 and t0(1) == '#':
             val = sf_fpimm(tok[1])
@@ -512,14 +617,32 @@ def decide(mn, rest, syms=SYMS, pass_=2):
                 raise Bad("%s: 不支持或非法的向量排列 '%s'" % (mn, arr[0]))
             q, sz = z
             if cls == 1:
-                if sz == 3 and opc != 16: raise Bad('%s: 整数乘加/乘 size=11 官方 RESERVED' % mn)
+                if opc == 3:
+                    if sz != 0: raise Bad('%s: 逻辑组排列仅 8B/16B (官方)' % mn)
+                    return 0, [E31([q, u_, adv3_sub, 3, reg[2], reg[1], reg[0]])], ''
+                if sz == 3 and not (opc in (1, 5, 16, 17) or 6 <= opc <= 11):
+                    raise Bad('%s: size=11 (2D) 官方 RESERVED' % mn)
+                if opc == 22 and sz not in (1, 2):
+                    raise Bad('%s: SQDMULH/SQRDMULH 仅 4H/8H/2S/4S (官方 size=01/10)' % mn)
                 if opc == 19 and u_ and sz != 0: raise Bad('%s: PMUL 仅支持 8B/16B (官方 size=00)' % mn)
                 return 0, [E31([q, u_, sz, opc, reg[2], reg[1], reg[0]])], ''
+            if mn not in ('fadd','fsub'):
+                raise Bad("%s: 不支持的向量 FP 排列 '%s'" % (mn, arr[0]))
             return 0, [E32([q, int(mn == 'fsub'), sz, reg[2], reg[1], reg[0]])], ''
 
         # Advanced SIMD copy: INS / SMOV / UMOV
         if cls == 3:
             if n != 2: raise Bad('%s: 需要 2 个操作数' % mn)
+            if imm4 == 17:
+                el = a0(0)
+                if el not in 'bhsd' or idx[0] >= 0 or t0(1) != 'v' \
+                        or idx[1] < 0 or a0(1) != el or len(arr[1]) != 1:
+                    raise Bad('mov: 标量目标应为 b/h/s/dD, vN.E[idx] 且宽度一致')
+                esz = {'b':8,'h':16,'s':32,'d':64}[el]
+                if idx[1] > 128//esz - 1: raise Bad('mov: lane 索引越界')
+                sh = {8:1,16:2,32:3,64:4}[esz]
+                imm5 = (idx[1] << sh) | (1 << (sh - 1))
+                return 0, [0x5E000400 | (imm5 << 16) | (reg[1] << 5) | reg[0]], ''
             if imm4 == 3:
                 if t0(0) != 'v' or idx[0] < 0: raise Bad('ins: 需要带 lane 索引的向量目标')
                 el = a0(0); q = 1
@@ -536,6 +659,9 @@ def decide(mn, rest, syms=SYMS, pass_=2):
                 if el not in 'bhsd': raise Bad('%s: 排列应为 b/h/s/d 元素' % mn)
                 if el == 'd' and not q: raise Bad('%s: D 元素要求 Xd' % mn)
                 esz = {'b':8,'h':16,'s':32,'d':64}[el]
+                if (esz > 32 if q else esz > 16) if imm4 == 5 else \
+                        (esz != 64 if q else esz > 32):
+                    raise Bad('%s: Q 与元素宽度组合官方 UNDEFINED' % mn)
                 if idx[1] > 128//esz - 1: raise Bad('%s: lane 索引越界' % mn)
                 mi = idx[1]
             return 0, [E33([q, im5(mi, esz), imm4, reg[1], reg[0]])], ''
@@ -551,6 +677,32 @@ def decide(mn, rest, syms=SYMS, pass_=2):
             if cls == 4:
                 return 0, [E34([type_, reg[2], opc, reg[1], reg[0]])], ''
             return 0, [E35([type_, opc, reg[1], reg[0]])], ''
+
+        # 标量 frecpe/frsqrte 估计
+        if cls == 15:
+            if n != 2 or a0(0) != a0(1) or a0(0) not in 'sd' \
+                    or len(arr[0]) > 1 or len(arr[1]) > 1:
+                raise Bad('%s: 语法应为 %s sN, sN 或 %s dN, dN' % (mn, mn, mn))
+            w = (0x5E200800 | (int(mn == 'frsqrte') << 29)
+                 | ((3 if a0(0) == 'd' else 2) << 22) | (1 << 16)
+                 | (27 << 11) | (reg[1] << 5) | reg[0]) & M32
+            return 0, [w], ''
+
+        # 标量 FCVT 精度转换 / FCVTXN
+        if cls in (13, 14):
+            if n != 2 or vec:
+                raise Bad('%s: 需要 2 个标量 FP 操作数' % mn)
+            if cls == 14:
+                if a0(0) != 's' or a0(1) != 'd' or len(arr[0]) > 1 or len(arr[1]) > 1:
+                    raise Bad('fcvtxn: 语法应为 fcvtxn sN, dN')
+                return 0, [(0x7E616800 | (reg[1] << 5) | reg[0]) & M32], ''
+            if a0(0) not in 'sdh' or a0(1) not in 'sdh' \
+                    or len(arr[0]) > 1 or len(arr[1]) > 1:
+                raise Bad('fcvt: 操作数应为 sN/dN/hN')
+            if a0(0) == a0(1):
+                raise Bad('fcvt: 同精度转换无此指令')
+            return 0, [E35([sf_ftype(a0(1)), 4 | sf_ftype(a0(0)),
+                            reg[1], reg[0]])], ''
 
         # FP <-> 整数转换
         if cls == 6:
@@ -582,7 +734,9 @@ def samples():
            [o['n'] for o in T['shimm']] + [o['n'] for o in T['fppair']] +
            [o['n'] for o in T['fp16red']] + [o['n'] for o in T['fp16be']] +
            [o['n'] for o in T['fp16v']] +
-           ['fmov','fcmp','fcmpe','fcsel','fccmp','fccmpe','ins','umov','smov','zzz','add'])
+           [o['n'] for o in T['fpvec']] +
+           ['fmov','fcmp','fcmpe','fcsel','fccmp','fccmpe','ins','umov','smov',
+            'mov','frecpe','frsqrte','fcvt','fcvtxn','fnmul','zzz','add'])
     regs = ['s0','s1','s31','d0','d1','h0','h1','w0','w1','x0','x1','zr']
     vecs = ['v0.8b','v1.16b','v2.4h','v3.8h','v4.2s','v5.4s','v6.2d',
             'v7.4h','v8.8h','v9.2h','v10.2s','v11.2d','v12.8b','v13.16b',
@@ -666,6 +820,25 @@ def samples():
                 add('%s %s, %s' % (o['n'], d, s))
             add('%s %s' % (o['n'], d))
         add('%s s0, w1, w2' % o['n'])
+    # S/D by element + 向量 FP three-same + 标量估计/精度转换/MOV lane
+    for mn in ('fmla','fmls','fmul','fmulx'):
+        for d in ('v0.2s','v0.4s','v0.2d','s0','d0','h0'):
+            for x in ('v2.s[0]','v2.s[3]','v2.s[4]','v16.s[1]','v2.d[0]',
+                      'v2.d[1]','v2.d[2]','v17.d[1]'):
+                add('%s %s, %s, %s' % (mn, d, d, x))
+    for o in T['fpvec']:
+        for arr in ('2s','4s','2d','8h','16b'):
+            add('%s v0.%s, v1.%s, v2.%s' % (o['n'], arr, arr, arr))
+            add('%s v0.%s, v1.8b, v2.%s' % (o['n'], arr, arr))
+    for mn in ('frecpe','frsqrte','fcvt','fcvtxn'):
+        for d in ('s0','d0','h0','v0.2s','w0'):
+            for x in ('s1','d1','h1','v1.2s','w1'):
+                add('%s %s, %s' % (mn, d, x))
+            add('%s %s' % (mn, d))
+    for v in ('v0.b[0]','v0.h[7]','v0.s[3]','v0.d[1]','v1.s[4]','v1.d[2]'):
+        for g in ('w0','x0'):
+            add('mov %s, %s' % (v, g))
+            add('mov %s, %s' % (g, v))
     # 错误 / 截断 / Miss
     for l in ('add x0, x1, x2','zip1 v0.8b, v1.8b, v2.8b','movi v0.8b, #1',
               'zzz s0, s1','fmov s0','fmov s0, s1, s2','fcsel s0, s1, s2, zz',
@@ -751,9 +924,9 @@ def verify(cases, out):
 
 print('AArch64 SIMD/FP 前置组第十片三方对拍: C / Rust / Python')
 check(os.path.isfile(RS), 'Rust 混合 CLI 已构建')
-check(tuple(len(T[k]) for k in ('adv3','fp2','fp1','cvt','shimm','fppair','fp16red','fp16be','fp16v'))
-      == (6,9,4,12,14,5,4,4,21),
-      '官方 adv3 6 / fp2 9 / fp1 4 / cvt 12 / shimm 14 / fppair 5 / fp16red 4 / fp16be 4 / fp16v 21 共 9 张表完整解析')
+check(tuple(len(T[k]) for k in ('adv3','fp2','fp1','cvt','shimm','fppair','fp16red','fp16be','fp16v','fpvec'))
+      == (48,9,11,12,14,5,4,4,23,23),
+      '官方 adv3 48 / fp2 9 / fp1 11 / cvt 12 / shimm 14 / fppair 5 / fp16red 4 / fp16be 4 / fp16v 23 / fpvec 23 共 10 张表完整解析')
 if F: sys.exit(1)
 
 cases = samples()
@@ -762,7 +935,7 @@ with tempfile.TemporaryDirectory() as td:
     r = run([RS, '--arm64-rs-vprefix10-selftest', cf])
     bad = verify(cases, r.stdout)
     check(r.returncode == 0 and not bad,
-          '宿主: %d 个 VP10-CASE 由独立 Python 9 张表/17 个编码公式/决策模型逐行复算一致' % len(cases))
+          '宿主: %d 个 VP10-CASE 由独立 Python 10 张表/17 个编码公式/决策模型逐行复算一致' % len(cases))
     if bad: print('   前 5 处:', bad[:5])
     stat = {}
     for ln in r.stdout.split('\n'):

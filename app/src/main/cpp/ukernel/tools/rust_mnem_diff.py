@@ -14,7 +14,7 @@ a64_suffix 遇非法字符返回 0 但已写入的 sz 保持污染 —— Python
 
 cases 文件交给 `build/ukernel-rs --arm64-rs-mnem-selftest`, 诊断输出
 MNEM-CASE / MNEM-DIFF; 本工具用 Python 模型逐行复算全部字段与 C 侧
-等价判定。另验证业务路径不变: 3694 官方锚点、35 个 .s 镜像、QEMU 实跑。
+等价判定。另验证业务路径不变: 3694 官方锚点、36 个 .s 镜像、QEMU 实跑。
 
 用法: python3 tools/rust_mnem_diff.py
 退出码 0=0 处分歧, 1=有分歧。

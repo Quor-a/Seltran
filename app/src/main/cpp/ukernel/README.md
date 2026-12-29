@@ -17,7 +17,7 @@
 
 **一个跑在 Android 用户层、不需要 root、不需要内核模块、不需要刷机的「解释器 + 内核」原型。**
 它把 Android 8（API 26）到 Android 17（API 37）的内核/GKI/SELinux 版本差异做成运行时画像，
-工程里同时实现（核心为无第三方依赖的标准 C99 + 配套 Python 工具链）：
+工程里同时实现（核心 C 代码以 C99 为主，但实际依赖 POSIX `regex.h`/`strtok_r`、编译器 `__int128`/`__attribute__` 扩展，JNI 构建另链接 Rust staticlib；配套 Python 工具链）：
 
 1. **双解释器**：① 文本汇编 → 32 位字节码 → 16 寄存器 VM（call/ret、栈、循环、除模、字符串/内存指令）；
    ② **标准 AArch64 (ARMv8-A A64) 机器码解释器**：文本汇编成真实 32 位指令、可导出 raw bin、反汇编与逐条 trace，
@@ -54,8 +54,8 @@ gcc -std=c99 -O2 -Isrc -o build/ukernel src/ukernel.c src/uk_arm64.c src/uk_arm6
 ./build/ukernel --selftest                # 内建自检（含 A64 黄金编码核对）
 ./build/ukernel --api 37 examples/hello.ukl
 ./build/ukernel --api 37 examples/cross_version.ukl
-./build/ukernel --api 37 examples/selinux_demo.ukl
-./build/ukernel --api 37 examples/hooks_demo.ukl
+./build/ukernel --api 37 --allow-control examples/selinux_demo.ukl
+./build/ukernel --api 37 --allow-control examples/hooks_demo.ukl
 ./build/ukernel --api 37 examples/aosp_hooks.ukl
 ./build/ukernel --api 37 --arm64 examples/arm64_hello.s          # 真实 A64 机器码
 ./build/ukernel --api 37 --arm64 examples/arm64_alu.s            # 指令覆盖自检
@@ -83,18 +83,18 @@ python3 tools/sepolicy_probe.py --body build/sepolicy_fixture.bin     # 真机�
 python3 tools/import_sepolicy.py --api 30 --to-cil imported.cil --to-ukp imported.ukp build/sepolicy_fixture.bin
 ./build/ukernel --api 30 --policy imported.ukp examples/hello.ukl
 ./build/ukernel --api 30 --policy imported.ukp examples/imported_policy.ukl  # 属性展开语义验证
-./build/ukernel --api 30 --policy imported.ukp examples/xperm_demo.ukl        # 扩展权限语义验证
+./build/ukernel --api 30 --policy imported.ukp --allow-control examples/xperm_demo.ukl        # 扩展权限语义验证
 python3 tools/ukp_pack.py --api 37 \
     --property-contexts policies/property_contexts --keystore2-contexts policies/keystore2_key_contexts \
     -o policies/android37_full.ukp
-./build/ukernel --api 37 --policy policies/android37_full.ukp examples/property_contexts_demo.ukl
-./build/ukernel --api 37 --policy policies/android37_full.ukp examples/aosp_contexts_demo.ukl
+./build/ukernel --api 37 --policy policies/android37_full.ukp --allow-control examples/property_contexts_demo.ukl
+./build/ukernel --api 37 --policy policies/android37_full.ukp --allow-control examples/aosp_contexts_demo.ukl
 ./build/ukernel --api 30 --policy imported.ukp examples/filename_trans_demo.ukl  # filename_trans 决策
 # 附加真机等价的 file_contexts.bin 路径标签
 python3 tools/import_sepolicy.py --api 30 --file-contexts-bin policies/file_contexts.bin     --to-ukp imported_fc.ukp build/sepolicy_fixture.bin
 ./build/ukernel --api 37 --policy policies/android37_full.ukp examples/keystore2_namespace_demo.ukl
 ./build/ukernel --api 30 --policy imported_fc.ukp examples/file_contexts_regex_demo.ukl
-sh tests/run_tests.sh                    # 953 项端到端回归
+make test                                # 一键构建+端到端回归 (项数随工具链而变, 缺失工具链的断言显式 SKIP)
 ```
 
 ```sh
@@ -150,7 +150,7 @@ AOSP 官方页面检索 ──> upstream/*.snapshot ──extract_av.py──> a
    └─ --arm64-dis / --arm64-trace 反汇编与逐条执行痕迹
                          ┌──────────────────────┴──────────────────────┐
                          ▼                                             ▼
-              Linux arm64 syscall 仿真                    私有 syscall 1024..1057
+              Linux arm64 syscall 仿真                    私有 syscall 1024..1091（1081..1091 能力面）
         (read/write/openat/close/uname/getpid/...)      (AVC_QUERY/SETBOOL/ENFORCE/
                          │                              GETAPI/GETKVER/FEATURE/EXEC/
                          │                              10 个安卓专属 class 钩子...)
@@ -164,7 +164,7 @@ AOSP 官方页面检索 ──> upstream/*.snapshot ──extract_av.py──> a
 `tools/ukp_pack.py` 把 AOSP 风格 CIL 子集（`type`/`attribute`/`typeattributeset`/`class`/
 `allow`/`neverallow`/`allowxperm`/`typetransition`/`boolean`/`if`/`filecon`/`propertycon`/`keystore2keycon`/`context`）编译成 UKP v1 二进制策略；
 `--api N` 从 `profiles.json` 注入该版本的 class 集、type 集、policyvers 与特性条件规则，
-所以 12 个 `.ukp` 互相不同（例：只有 API 31+ 有 `keystore2_key`，只有 API 37 有 `memfd_file`）。
+12 代 `.ukp` 按版本画像生成，但相邻代际内容可能相同（实测 14 个 ukp 文件只有 7 个不同 MD5：26-28、29-30、31-33、34-36 各同组，37 与 full/prop 变体各异；例：只有 API 31+ 有 `keystore2_key`，只有 API 37 有 `memfd_file`）。
 权限池取自「CIL 声明 + 版本规则实际用到的权限」与 AOSP 官方权限表的交集（≤64，uint64 位图）。
 `tools/ukp_dump.py` 可把 UKP 还原成 CIL，形成 **编译 → 反编译 → 再编译** 的验证闭环。
 
@@ -173,9 +173,9 @@ AOSP 官方页面检索 ──> upstream/*.snapshot ──extract_av.py──> a
 | 类别 | 内容 |
 |---|---|
 | VM 指令 | loadi/mov/add/sub/mul/div/mod/and/or/xor/shl/shr, 立即数版, cmp, jmp/jz/jnz/jg/jl, call/ret, push/pop, load/store/loadw/storew, syscall, halt |
-| A64 指令 | MOVZ/MOVK/MOVN、ADD/SUB/ADDS/SUBS/CMP/CMN（立即数/移位/扩展寄存器）、AND/ORR/EOR/ANDS/TST、UBFM/SBFM 别名（LSL/LSR/ASR）、CSEL/CSET/TBZ/CBZ、MADD/MSUB/MUL/UDIV/SDIV、B/BL/B.cond/RET/BR/BLR、LDR/STR 各类寻址与 LDP/STP/LDR literal、ADR/ADRP、SVC/HLT/NOP |
+| A64 指令 | MOVZ/MOVK/MOVN、ADD/SUB/ADDS/SUBS/CMP/CMN（立即数/移位/扩展寄存器）、ADC/SBC/NGC/CCMP/CCMN、NEG/MVN 别名、AND/ORR/EOR/ANDS/TST、UBFM/SBFM 别名（LSL/LSR/ASR）、CSEL/CSET/TBZ/CBZ、MADD/MSUB/MUL/UDIV/SDIV、B/BL/B.cond/RET/BR/BLR、LDR/STR 各类寻址与 LDP/STP/LDR literal、ADR/ADRP、SVC/HLT、hint 家族（NOP/YIELD/WFE/WFI/SEV/SEVL/ESB/CSDB/CLREX/SSBB/PSSBB）、DMB/DSB/ISB、PRFM/PRFUM、DC ZVA/CVAU/CVAC/CIVAC/CVAP/CVADP、IC IVAU/IALLU/IALLUIS、MRS/MSR 子集（NZCV/DAIF/FPCR/FPSR 真存储，CurrentEL/CTR_EL0/DCZID_EL0/CNTFRQ_EL0/CNTVCT_EL0 合成只读值）、MOV lane 别名（INS/UMOV） |
 | A64 原子 | ARMv8.1 FEAT_LSE：LDADD/LDCLR/LDEOR/LDSET/LDSMAX/LDSMIN/LDUMAX/LDUMIN/SWP（含 a/l/al 与 ST* 别名、B/H/W/X 尺寸）、LDXR/STXR/LDAXR/STLXR 独占监视器、CAS/CASA/CASL/CASAL |
-| Linux ABI | 56 openat, 57 close, 63 read, 64 write, 93/94 exit, 113 clock_gettime, 160 uname, 172 getpid, 178 gettid, 174 getuid, 214 brk, 222 mmap, 278 getrandom, 48 faccessat, 79/80 stat |
+| Linux ABI | 17 getcwd, 23 dup, 24 dup3, 25 fcntl, 35 unlinkat, 46 ftruncate, 48 faccessat, 56 openat, 57 close, 62 lseek, 63 read, 64 write, 65 readv, 66 writev, 67 pread64, 68 pwrite64, 79 newfstatat, 80 fstat, 93/94 exit, 96 set_tid_address, 101 nanosleep, 113 clock_gettime, 124 sched_yield, 153 times, 160 uname, 166 umask, 167 prctl(PR_SET/GET_NAME), 168 getcpu, 169 gettimeofday, 172 getpid, 173 getppid, 174 getuid, 175 geteuid, 176 getgid, 177 getegid, 178 gettid, 179 sysinfo, 214 brk, 215 munmap, 222 mmap, 226 mprotect, 278 getrandom；29 ioctl/34 mkdirat/61 wait4 明确 `-ENOSYS` 不假成功 |
 | 策略/画像 | 1024 GETCTX, 1025 SETCTX, 1026 AVC_QUERY, 1027 SETBOOL, 1028 GETBOOL, 1029 AUDIT, 1030 GETAPI, 1031 POLICYVERS, 1032 ENFORCE, 1033 EXEC, 1034 CHCON, 1035 CLASSID, 1036 PERMID, 1037 GETKVER, 1038 FEATURE, 1039 GETSEPOL |
 | 安卓钩子 | 1040 AVC_CHECK, 1041 BINDER_TRANSACTION, 1042 SET_PROP, 1043 KEYSTORE2_USE, 1044 MEMFD_CREATE, 1045 HWSERVICE_FIND, 1046 GET_PROP, 1047 KEYSTORE2_LOOKUP, 1048 BINDER_SET_CONTEXT_MGR, 1049 SERVICE_FIND |
 | 扩展权限 | 1050 AVC_XPERM_CHECK(tcontext, class, ioctl_cmd) — `driver<<8|bit` 的 256 位位图决策 + 1400 审计 |
@@ -186,6 +186,19 @@ AOSP 官方页面检索 ──> upstream/*.snapshot ──extract_av.py──> a
 | 文件上下文 | 1057 FCONTEXT(path, buf, cap) — `label_file` 的 exact/最长 prefix/后缀/真实正则四模式查标签，返回上下文串 |
 
 约定：`r8` = 系统调用号，`r0..r5` = 参数，`r0` = 返回值（负数为 `-errno`），`r14` = 比较标志。
+
+Linux ABI 语义（第二阶段做真）：`brk` 真堆顶管理（增长清零、非法地址返回旧顶）；
+`mmap` 仅匿名映射真分配（自客体内存顶向下、页对齐、清零、区域表记录），文件映射明确
+`-ENOSYS`，`MAP_FIXED` 须落在空闲区，`munmap` 须整区匹配（部分解除明确 `-EINVAL`），
+`mprotect` 记录 prot 但 VM load/store 不强制执行（已知限制）；`fstat/newfstatat` 按
+asm-generic `struct stat` 128 字节布局填真实 size/mode/uid/gid（时间戳为宿主实时钟近似，
+memfs 不跟踪 mtime）；`clock_gettime` 读宿主真时钟（REALTIME/MONOTONIC/CPU/BOOTTIME，
+未知 id `-EINVAL`）；`getrandom` 默认读宿主 `/dev/urandom`，flags 按 man 校验
+（未知位与 `GRND_RANDOM|GRND_INSECURE` 组合 `-EINVAL`），仅当宿主显式设置环境变量
+`UK_SEED` 时才用确定性 LCG（供测试复现，生产勿设）；`uname` 真 `utsname` 6×65 布局；
+`openat` 校验 `O_ACCMODE/O_CREAT|O_EXCL/O_DIRECTORY`、dirfd 相对路径、超长路径
+`-ENAMETOOLONG`、失败回滚创建副作用；`read/write` 校验访问模式与 `O_APPEND`。
+VM 栈溢出/空 pop 以退出码 125 故障停机，不再静默丢弃。
 `.str name "text"` 定义字符串符号，`@name` 取其地址；`.file "path" "ctx" "content"` 预置带标签的 memfs 文件。
 
 ### 安卓钩子与 AOSP 语义
@@ -227,7 +240,7 @@ kernel binary policy 解析；配套三个工具：
 | `import_sepolicy.py` | policydb → CIL → UKP：`avtab datum` 位图还原成 `allow`，`filename_trans` 还原成 `typetransition`，`type_attr_map` 还原成 `typeattributeset`，ocontext/genfs 与可选 `file_contexts.bin` 还原成 `filecon` |
 
 夹具头部与官方格式逐字对应：`8c ff 7c f9` / 长度 7 / `SELinux` / policyvers=30 /
-config=0(非 MLS) / sym_num=8 / ocon_num=9。探测输出示例：
+config=0(非 MLS) / sym_num=8 / ocon_num=7。探测输出示例：
 
 ```
 policyvers  : 30  (XPERMS_IOCTL)
@@ -235,12 +248,12 @@ config      : 0x0  non-MLS
 policycaps  : 0,1
 画像对照    : 本工程 policyvers=30 的代际 API 26, 27, 28
 主体解析    : 完成
-  te_avtab  : 4 条规则, 1 个条件节点
+  te_avtab  : 5 条规则, 1 个条件节点
   逐段      : role_trans=0 role_allow=0 filename_trans=1 genfs=1 range=0
   ocontexts : isid=1 fs=1 port=1 netif=1 node=1 fsuse=1 node6=1 ibpkey=1
   attr_map  : 4 个 ebitmap, 路径标签 5 条, 属性成员 {'3': 2}
   class dflt: dir=(u1,r2,range0,t2) file=(u1,r2,range0,t1)
-  消费      : 1018 / 1018 字节 (完整)
+  消费      : 1237 / 1237 字节 (完整)
 ```
 
 导入的 UKP 经过 `ukp_dump.py --check`、反汇编→再编译**字节级闭环**，并能被
@@ -294,11 +307,10 @@ CAS 命中/未命中、LDXR/STXR 监视器成功与被原子写清除后失败�
 读-改-写」近似 `MemAtomic`/`ExclusiveMonitorsPass`， acquire/release 在平坦内存模型下无可见差异，
 未实现的 opcode 与 exclusive pair 组明确报错而不静默误执行。
 
-**子集边界**：不含异常级别切换、MMU、SME/ZA 与可变 VL SVE、exclusive pair
+**子集边界**：不含异常级别切换、MMU、可变 VL SVE、exclusive pair（SME/ZA 为教学子集，见下）
 （FEAT_SVE 固定 VL=128 教学子集另见 `upstream/A64-SVE.md`）；Advanced SIMD/标量 FP 为按官方
 位图落地但语义教学近似的子集（见 `upstream/A64-SIMD-FP.md`）；`wN` 寄存器名可解析且
-原子/加载存储按真实位宽处理（其余整数指令仍按 64 位语义）；加载的是 raw 指令镜像而非 ELF，
-不做重定位与动态链接；无真机 CPU 的时序、缓存、多 PE 内存序与特权行为。
+原子/加载存储按真实位宽处理（其余整数指令仍按 64 位语义）；另支持 ELF64 AArch64 加载（PT_LOAD/PT_DYNAMIC/RELA 子集，DT_NEEDED 仅记录不加载 .so）；无真机 CPU 的时序、缓存、多 PE 内存序与特权行为。
 
 ## 上游定义快照带来的修正
 
@@ -346,9 +358,9 @@ tools/ukp_diff.py        两代策略差异与 12 代演进矩阵
 tools/property_contexts.py  AOSP property_contexts 解析/官方查找语义/类型校验/CIL 转换
 tools/keystore2_contexts.py  AOSP keystore2_key_contexts 命名空间解析/查找/CIL 转换
 tools/gen_profiles.py    JSON → C 头文件生成器
-examples/*.ukl           14 个字节码 VM 示例（含导入策略/扩展权限/属性上下文/命名空间/文件名转换/UID 派生/正则标签语义验证）
-examples/*.s             35 个 AArch64 汇编示例 (含 arm64_sve.s / arm64_sme.s / arm64_int_reduce.s / arm64_int_ops.s)
-tests/run_tests.sh       953 项端到端回归
+examples/*.ukl           17 个字节码 VM 示例（含导入策略/扩展权限/属性上下文/命名空间/文件名转换/UID 派生/正则标签语义验证/能力面 cap_info）
+examples/*.s             37 个 AArch64 汇编示例 (含 arm64_sve.s / arm64_sme.s / arm64_int_reduce.s / arm64_int_ops.s)
+tests/run_tests.sh       端到端回归（项数随环境工具链而变，SKIP 显式标注）
 build/demo_output.txt    全部示例与工具的真实运行输出存档
 build_android.sh / jni/  NDK 与 ndk-build 交叉编译脚本
 build_jni_arm64.sh      NDK 产出 arm64-v8a 的 libukernel_jni.so (见 upstream/A64-JNI-BRIDGE.md)
@@ -421,7 +433,7 @@ VERSIONS.md              Android 8~17 内核 / GKI / sepolicy 版本矩阵
 
 ## 已验证
 
-`sh tests/run_tests.sh`：**953 passed, 0 failed**。除下文字节码/A64/策略侧全部闭环外，
+`make test`（或 `sh tests/run_tests.sh build/ukernel`）：通过/失败/SKIP 数字以当次运行输出为准——缺 QEMU/NDK/Rust 工具链时相关断言显式 SKIP 而非假装通过，历史文档中的 953/972/868 三个数字互不一致，已废弃。除下文字节码/A64/策略侧全部闭环外，
 官方位图夹具改为从夹具行尾内联原文锚点读取（3694 个 clang 14 / LLVM MC /
 ISA Database / Arm DDI 锚点），另有 clang 14 对拍 4190 条 SME 编码、GNU as + QEMU
 的 SVE 与整数 across-lanes/pairwise 三方差分、QEMU 270+540 条正确舍入向量差分，
@@ -569,7 +581,7 @@ XZR 搬运端到端，fltsize/intsize 不匹配与 FJCVTZS 明确拒绝**，
 `FCCMP` 端到端语义、不可编码立即数与 FP16/nzcv 越界明确拒绝**、
 A64 文本汇编→机器码→SVC 链路、指令覆盖自检、
 raw bin 导出/装载一致性、反汇编与 trace、非法 A64 指令拦截、UK_EXEC 二级解释、neverallow 违规拦截。
-ASan/UBSan 跑过全部 `.ukl`/`.s` 示例、raw bin 与导入策略路径，零告警、无内存泄漏或未定义行为。
+ASan/UBSan 可复现命令：`make asan`（自检+全部示例）与 `make fuzz`（确定性变异模糊+随机 A64 指令字+Python 工具坏输入）；`make security` 跑审计 PoC 安全回归。注意 ASan 全绿不等于内存安全证明，审计曾用构造地址触发 UB，相关问题已修复并纳入 security 回归。
 
 ## 边界与未做到（重要）
 
@@ -624,8 +636,7 @@ ASan/UBSan 跑过全部 `.ukl`/`.s` 示例、raw bin 与导入策略路径，零
    借鉴 iDroid 真实源码的「按指令地址分流 + x16 应答」骨架已落地为
    `--arm64-guest-trap` 教学子集（7 次 trap 分类计数、区间判定与负向对照），
    见 `upstream/A64-SVC-TRAP.md`；
-   其余 SIMD 之外的指令组中，**SME/ZA 与可变 VL 仍与固定 128 位 V 寄存器
-   模型不兼容**，保持未实现，
+   SME 编码子集已落地并与 clang oracle 对拍（4190 条 0 分歧，`tools/a64_sme_diff.py`，可用 `UK_NDK`/`ANDROID_NDK_HOME` 指定 NDK，否则用系统 clang）；ZA 状态为教学模型，非硬件等价；可变 VL SVE 保持未实现，
    `FSQRT`/`FPMulAdd` 已换 C99 libm 正确舍入并以精确有理数模型做 270 条校准、
    语义差分框架已具备（精确模型 ↔ 解释器 ↔ 可选 QEMU），见 `upstream/A64-FP-ROUNDING.md`；
    JNI 桥（5 个 native 方法 + ndk-build 脚本）已完成并做宿主动态链路/
@@ -641,4 +652,76 @@ ASan/UBSan 跑过全部 `.ukl`/`.s` 示例、raw bin 与导入策略路径，零
    工具链可复现准备脚本与负向对照），见 `upstream/A64-QEMU-DIFF.md`；
    SVE 侧三方差分亦已落地（GNU as 编码对拍 + QEMU `sve128=on` 执行对拍 +
    负向对照），见 `upstream/A64-SVE.md`；
-   剩余待办是 **SME/ZA、可変 VL 与真机硅片硬件差分**（QEMU 仍是软件仿真）。
+   剩余待办是 **可变 VL、SME/ZA 硬件等价与真机硅片差分**（QEMU 仍是软件仿真，本包未做真机 Android 验证）。
+
+## 安全模型与证据边界
+
+- guest 程序默认**不能**改 enforcing/条件布尔：私有控制 syscall 1027 (SETBOOL) / 1032 (ENFORCE)
+  需宿主显式 `--allow-control` 授权，或当前上下文类型为 `init`/`su`，否则返回 `-EPERM`。
+  教学演示（selinux/hooks/xperm 等）需带 `--allow-control` 运行。
+- 显式 `--policy` 加载失败时 **fail-closed**（退出码 2），不回退内置最小策略；
+  自动发现的策略缺失/损坏仍回退最小策略并打印警告。UKP 加载拒绝尾部多余字节、未知 flags、
+  非法 rule kind、字符串池布局越界与超限计数。
+- 本包**不含** Android app/Gradle 工程/APK 构建脚本（旧打包清单曾误列，已更正）；
+  JNI `.so` 需 NDK + Rust staticlib 自行构建。包内 arm64/Rust 二进制由第二阶段工具链（NDK r28c/Rust 1.101）从当前源码重建；
+  宿主 CLI 请 `make build` 重编。
+- 未验证：真机 Android、真机 sepolicy 文件、真硅片 A64/SME 行为。QEMU/NDK/Rust/Capstone 在位时 make test 955 passed/0 failed/0 SKIP（2026-12-27 实测）；
+  工具链缺失时相关回归显式 SKIP。seccomp 画像：--seccomp app|system|none（guest 仿真）；宿主真 cBPF 用 --real-seccomp-selftest，矩阵用 --ksp-selftest，guest 仿真 root 用 --root-direct（非宿主真 root），发行版用 --distro debian13|ubuntu|alpine，能力指纹 --cap-info / 私有 syscall 1081..1091。profiles 表含 seccomp(c/a/s) 列；sepolicy 代号 API35+ 为日期式 202404/202504/202604（有意，见 DEVICE-EVIDENCE-phase15.md）。
+- 许可证：GPL-3.0-or-later（与 Seltran 同一项目、同声明，岡田 2026-12-28
+  拍板）；全文见 `LICENSE`，作用域见 `LICENSE-SCOPE.md`，台账见 `LICENSES.md`。
+  Seltran shell 分离合并在 `seltran-shell/`，见 `SELTRAN-SHELL-phase15.md`。
+
+## 第五阶段 F：终端 + Linux 发行版 rootfs（2026-12-28）
+
+岡田要求：“还要能跑终端，Debian 13 Ubuntu，Alpine，Linux，在执行二进制
+arm64-v8a，ukernel，AArch64，SELinux 策略决策”；随后纠正：
+“SELinux 策略决策不要做拒绝”——策略决策只做放行路径，不做拒绝拦截，
+guest 访问不因策略被拒，审计登记 `allow_only=1 policy_would_deny=<0|1>`。
+
+### 终端与 guest shell
+
+- PTY/tty 语义：console PTY（`--tty-input FILE` 脚本化输入、`--console`）、
+  `/dev/ptmx` + `/dev/pts/N`、termios（canonical/raw、echo、erase/kill/EOF、
+  ISIG ^C/^\/^Z）、winsize、fg pgrp、TIOCSCTTY/TIOCNOTTY。
+- 进程/信号/作业控制核心子集：fork（vfork 形载体，父线程阻塞至子退出）、
+  execve/execveat（PT_INTERP、shebang、argv/envp/auxv）、wait4、kill/tkill/
+  tgkill、rt_sigaction/sigprocmask/sigpending/sigsuspend/sigreturn、
+  setpgid/getpgid/getsid/setsid、pipe2、getdents64、chdir/chroot/mount/
+  umount2/pivot_root、readlinkat、procfs 生成文件。
+- guest userland（`tools/guest/`，`tools/build_guest_userland.sh` 构建到
+  `build/guest/rootfs`）：`uksh` shell（内建 cd/pwd/echo/export/env/exit/
+  jobs/fg/bg/kill/wait/mount/umount/chroot/pivot_root/exec、管道、重定向、
+  后台作业）、`coreutils` 多调用二进制（echo/cat/ls/head/wc/stat/ukpkg 等）、
+  最小 libc `libc-uk.so.6`（UKLIBC_1.0 版本化符号）与 PT_INTERP 解释器
+  `ld-uk.so.1`。同一动态二进制在 ukernel 与 QEMU linux-user
+  （`-L build/guest/rootfs`）下差分对拍一致（pid 归一化）。
+- 交互式会话测试脚本化断言在 `tests/terminal_distro_phase5_check.py`
+  （进 `make test` 门禁）：shell 会话、管道、重定向、后台 jobs/wait、
+  Ctrl-C 中断前台 sleep（状态 130）、mount/procfs、chroot、
+  SELinux 放行链路审计、动态 ELF 差分、包数据库查询、发行版场景。
+
+### 发行版 rootfs（Debian 13 / Ubuntu / Alpine，arm64）
+
+- `tools/rootfs_fetch.py --fetch` 从官方源下载并哈希校验 fail-closed：
+  Alpine minirootfs aarch64 + 邻接 `.sha256`；Ubuntu Base arm64 +
+  `SHA256SUMS`；Debian 13 由官方 pool `.deb` 组装，哈希链
+  `dists/trixie/Release` SHA256 → `main/binary-arm64/Packages.gz` →
+  每包 SHA256/Filename → `.deb`（HTTPS + 哈希链，**未做 Release GPG
+  签名验证**，manifest 如实标注）。缓存 `build/rootfs-cache`，解包
+  `build/rootfs/{debian,ubuntu,alpine}`，安全解包（拒绝 `..` 逃逸、
+  跳过设备节点、符号链接不跟随）。
+- guest 经 rootfs overlay 读取真实发行版文件与包数据库：`ukpkg` 流式
+  解析 dpkg `status` / apk `installed`（真实数据库大于 guest 内存，
+  不整文件读入），Debian/Ubuntu 查 dpkg、Alpine 查 busybox 均实测通过。
+- **如实限制**：guest 地址空间只有 64 KiB，真实发行版 glibc/musl、
+  dpkg、busybox 装不下，**不在 ukernel 内执行**；ukernel execve 真实
+  发行版二进制 fail-closed 返回 ENOMEM 并在审计中给出镜像 span。
+  真实发行版二进制的执行证据来自 QEMU linux-user（Debian/Ubuntu
+  `dpkg --version`、Alpine `busybox echo`），不冒充 ukernel 内执行。
+- 其它限制：fork 为 vfork 形共享内存（exec 前子进程不得写全局）；
+  execve 嵌套串行执行，管道逐级等待（数据经 4 KiB pipe 缓冲，超缓冲
+  生产者输出 EAGAIN），后台作业在子进程完成前父 shell 被 vfork 阻塞，
+  ^Z 停止/恢复未做真并发；信号只在 syscall 入口投递；pivot_root
+  put_old、mount 文件系统驱动为标记/bind 等价语义；rootfs host 文件
+  只读（小文件 copy-up ≤2 KiB）；ppoll 超时直接返回 -ETIMEDOUT
+  （guest libc poll 已转换）；pipe 满写返回 EAGAIN 由 guest 重试。

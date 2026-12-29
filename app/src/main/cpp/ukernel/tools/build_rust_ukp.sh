@@ -4,7 +4,7 @@
 # 同一份 C 源码用 -DUK_WITH_RUST_UKP 条件编译接入 Rust 侧的 UKP 解析/校验、
 # AVC 决策、查询类切片、ukl 汇编器与 AArch64 编码内核 (阶段 1 第一~四步 /
 # 阶段 2 第一步), 头由真 cbindgen 生成。既有纯 C 的 build/ukernel 行为不变,
-# 868 项回归对纯 C 参照与混合 CLI 都是全绿。
+# 回归项数随环境而变, 以 run_tests.sh 实际输出为准;对纯 C 参照与混合 CLI 都是全绿。
 #
 # 产物:
 #   build/ukernel-rs                     宿主混合 CLI (开发期对拍)
@@ -42,7 +42,8 @@ gcc $COMMON $GCC_NOISE $INC -o "$ROOT/build/ukernel-rs" $SRC \
     "$ROOT/rust/target/release/libukernel_rust_poc.a" -lm -lpthread -ldl
 file -b "$ROOT/build/ukernel-rs" | cut -c1-70
 
-CC=/data/workspace/android-ndk-r25c/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang
+NDK="${UK_NDK:-${ANDROID_NDK_HOME:-$ROOT/build/android-ndk-r25c}}"
+CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
 Q="$ROOT/build/qemu-tools/bin/qemu-aarch64-static"
 if [ -x "$CC" ] && [ -x "$Q" ]; then
     echo "==> NDK AArch64 静态混合 CLI"
@@ -50,7 +51,7 @@ if [ -x "$CC" ] && [ -x "$Q" ]; then
         "$ROOT/rust/target/aarch64-linux-android/release/libukernel_rust_poc.a" \
         "$ROOT/tools/arm64_tls_align.s" -lm
     file -b "$ROOT/build/arm64-v8a/ukernel-rs" | cut -c1-70
-    RE=/data/workspace/android-ndk-r25c/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf
+    RE="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
     "$RE" -l "$ROOT/build/arm64-v8a/ukernel-rs" | grep '^  TLS' | head -1
     echo "==> QEMU 实跑 --ukp-rs-check"
     "$Q" "$ROOT/build/arm64-v8a/ukernel-rs" --ukp-rs-check build/policies/android37.ukp

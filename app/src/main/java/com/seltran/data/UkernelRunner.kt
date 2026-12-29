@@ -78,6 +78,99 @@ object UkernelRunner {
     @JvmStatic
     fun workspaceDir(ctx: Context): File = TermStorage.workspaceHostDir(ctx)
 
+    /** assets 下的 ukernel 源码树（供 AI 用 `ukernel forge` 自主开发 ukernel 本身）。 */
+    private const val SOURCE_ASSET = "ukernel-src"
+    private const val SOURCE_VERSION = 3
+
+    /**
+     * 把 assets/ukernel-src 解到 `/workspace/ukernel-src/`（与终端 /workspace 同源）。
+     *
+     * 🔴 按「assets 内容指纹 + 源码版本」打戳，不依赖 APK 安装时间：覆盖安装 / 同版本重签 /
+     * 安装时间不变时，只要 assets 里的源码内容变了，指纹就变，强制重释放，避免 workspace
+     * 残留旧快照导致 `ukernel forge patch/build/deploy` 静默回退新功能（真机复验 P1）。
+     * 指纹只覆盖 assets 携带的文件；只覆盖同名文件，不删 AI 在源码树里新增的临时文件。
+     * 失败返回 null（原因见 [lastError]）。
+     */
+    @JvmStatic
+    fun ensureSource(ctx: Context): File? {
+        val root = File(workspaceDir(ctx), SOURCE_ASSET)
+        val fp = runCatching { sourceFingerprint(ctx) }.getOrDefault("fp=err")
+        val want = "$fp sv=$SOURCE_VERSION"
+        val stamp = File(root, ".src-stamp")
+        if (fp != "fp=err" &&
+                runCatching { stamp.readText().trim() }.getOrDefault("") == want &&
+                File(root, "src/ukernel.c").isFile) return root
+        return try {
+            root.mkdirs()
+            copyAssetTree(ctx, SOURCE_ASSET, root)
+            stamp.writeText("$want\n")
+            root
+        } catch (t: Throwable) {
+            lastErrorText = "${t.javaClass.simpleName}: ${t.message}"
+            null
+        }
+    }
+
+    /**
+     * 递归扫描 assets/ukernel-src，对每个文件的「相对路径 + 大小 + CRC32」做聚合指纹。
+     * 只读 assets，不碰 workspace；内容一变指纹必变。477 个小文件仅几十毫秒，且只在
+     * forge 命令入口调用，不影响启动/聊天主线程。
+     */
+    private fun sourceFingerprint(ctx: Context): String {
+        val crc = java.util.zip.CRC32()
+        val buf = ByteArray(8192)
+        fun walk(prefix: String) {
+            val names = ctx.assets.list(prefix) ?: return
+            java.util.Arrays.sort(names)
+            for (n in names) {
+                if (n == ".src-stamp" || n == ".stamp") continue
+                val child = "$prefix/$n"
+                val sub = ctx.assets.list(child)
+                if (!sub.isNullOrEmpty()) {
+                    crc.update(n.toByteArray(Charsets.UTF_8))
+                    walk(child)
+                } else {
+                    crc.update(n.toByteArray(Charsets.UTF_8))
+                    ctx.assets.open(child).use { ins ->
+                        var total = 0
+                        while (true) {
+                            val r = ins.read(buf)
+                            if (r <= 0) break
+                            crc.update(buf, 0, r)
+                            total += r
+                        }
+                        crc.update(total)
+                    }
+                }
+            }
+        }
+        walk(SOURCE_ASSET)
+        return "fp=%08x".format(crc.value)
+    }
+
+    /** 递归拷贝 assets 子目录（保留目录结构，跳过戳文件）。 */
+    private fun copyAssetTree(ctx: Context, assetPath: String, dst: File) {
+        val names = ctx.assets.list(assetPath) ?: return
+        dst.mkdirs()
+        for (n in names) {
+            if (n == ".src-stamp" || n == ".stamp") continue
+            val childAsset = "$assetPath/$n"
+            val childDst = File(dst, n)
+            val children = ctx.assets.list(childAsset)
+            if (!children.isNullOrEmpty()) {
+                copyAssetTree(ctx, childAsset, childDst)
+            } else {
+                val tmp = File(dst, "$n.part")
+                ctx.assets.open(childAsset).use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                if (childDst.exists()) childDst.delete()
+                if (!tmp.renameTo(childDst)) {
+                    tmp.copyTo(childDst, overwrite = true)
+                    tmp.delete()
+                }
+            }
+        }
+    }
+
     /**
      * 把终端 guest 逻辑路径映射到宿主真实路径，打通两端文件互通：
      * `/workspace/...`、`/sdcard/...`、`/mnt/ext/...`、`/seltran/...`。
@@ -356,7 +449,7 @@ object UkernelRunner {
      */
     private const val GUEST_WRAPPER = """#!/bin/sh
 # Seltran 终端内置 ukernel（App 生成；用户态内核 / AArch64 解释器 / SELinux 策略）
-# 子命令分发与 SeltranShell 侧 CmdsUkernel 对等：profiles/selftest/examples/policy/run/<程序>
+# 子命令分发与 SeltranShell 侧 CmdsUkernel 对等：profiles/selftest/examples/policy/run/dev/<程序>
 UK=/usr/local/share/ukernel
 BIN="${'$'}UK/bin/ukernel"
 EX="${'$'}UK/examples"
@@ -376,6 +469,50 @@ sub="${'$'}1"
 case "${'$'}sub" in
   profiles|dump|--dump)
     exec "${'$'}BIN" --dump ;;
+  ksp|kernel)
+    "${'$'}BIN" --dump-ksp
+    echo ""
+    echo "验证: ukernel run --api 37 examples/root_direct.ukl / examples/real_seccomp.ukl"
+    echo "      ukernel --ksp-selftest / --real-seccomp-selftest"
+    exit 0 ;;
+  distro|distros)
+    exec "${'$'}BIN" --dump-distros ;;
+  seccomp)
+    echo "ukernel Seccomp —— 真 Linux 6.6 主线源码锚定的 cBPF 过滤器引擎"
+    echo "  动作码 0x7FFF0000=ALLOW / 0x00030000=TRAP；三类过滤器 app/app_zygote/system；"
+    echo "  CLI 门禁 --seccomp app|system|none；私有 1090(UK_CBPF_RUN)/1086(UK_SECCOMP_CHECK)。"
+    echo "验证: ukernel run examples/real_seccomp.ukl / ukernel --real-seccomp-selftest"
+    exit 0 ;;
+  cap|root)
+    echo "ukernel root / capability 直通模型 —— root 绕过 Linux DAC，SELinux AVC 在 root 下仍生效"
+    echo "  兼容旧开关 --root(uid0+全41caps 保持原域)；新路线 --root-direct 三层判定见 ukernel ksp。"
+    echo "验证: ukernel run --root --api 37 --verbose examples/selinux_demo.ukl"
+    exit 0 ;;
+  caps|--cap-info|cap-info)
+    exec "${'$'}BIN" --cap-info ;;
+  gpu|hw)
+    echo "ukernel 虚拟 GPU / 硬件能力面（软件 vGPU is_real=0，/dev/uk_gpu、GLES/Vulkan HAL、fence/submit）"
+    echo "  私有 syscall 1065(UK_HW_CAPS)/1066(UK_HW_HAL)/1068(UK_HW_CHAN)/1091(DEV_CALL)；"
+    echo "  --hw-chan interp|native|auto 选双通道；--allow-control 允许 guest 声明设备/控制面。"
+    echo "验证: ukernel run --allow-control --api 37 examples/hw_gpu_demo.ukl"
+    exit 0 ;;
+  x86)
+    echo "ukernel x86-64 ELF 解释器（把 x86-64 静态 ELF 翻译为 A64 机器码双通道执行，透传退出码）"
+    echo "  --x86 <prog.elf>                 翻译执行"
+    echo "  --x86-dis <prog.elf>             反汇编"
+    echo "  --x86-emit-image <out.bin> <elf> 导出翻译镜像（约 256MiB，注意磁盘）"
+    echo "验证: ukernel run --x86 /workspace/hi64.elf"
+    exit 0 ;;
+  hash|kernel-hash)
+    echo "ukernel 内核镜像/模块哈希登记校验（sha256/sha512，非签名）"
+    echo "  --kernel-hash <FILE> | --kernel-hash-register ROOT [MANIFEST] | --kernel-hash-verify ROOT MANIFEST"
+    echo "  --kernel-hash-selftest           内建向量自检"
+    echo "验证: ukernel --kernel-hash-selftest"
+    exit 0 ;;
+  persist)
+    echo "ukernel 持久 overlay（--persist-dir <宿主目录> / 环境 UK_PERSIST_DIR，重启保留；--persist-reset 工厂重置）"
+    echo "  终端侧可用: ukernel run --persist-dir /workspace/uk-persist ...（/workspace 与 App 侧共用）"
+    exit 0 ;;
   selftest|--selftest)
     exec "${'$'}BIN" --selftest ;;
   help|--help|-h|-?)
@@ -391,9 +528,14 @@ case "${'$'}sub" in
     echo ""
     echo "用法:"
     echo "  ukernel run hello.ukl"
+    echo "  ukernel run examples/hello.ukl        （示例短名/相对路径均可，cwd=~ 也行）"
     echo "  ukernel run --api 30 selinux_demo.ukl"
     echo "  ukernel run --arm64 --arm64-dis arm64_hello.s"
     echo "  ukernel run --arm64 arm64_alu.s"
+    echo "  ukernel run --allow-control --api 37 examples/hw_gpu_demo.ukl  （虚拟 GPU）"
+    echo "  ukernel caps  /  ukernel --kernel-hash-selftest  （能力指纹 / 内核哈希自检）"
+    echo "  ukernel gpu / x86 / hash / persist               （新能力说明）"
+    echo "  uid0 status                          （无 root 真机 UID0 分层方法矩阵）"
     exit 0 ;;
   policy|policies)
     shift
@@ -423,6 +565,8 @@ case "${'$'}sub" in
   exec)
     # 完整 shell 执行（与 SeltranShell 侧 ukernel exec 对等）：把参数拼成脚本交 bash -c。
     # 支持 2>&1 / 管道 / 循环 / 批量 / 重定向 / 工具链组合；脚本里可直接 ukernel run ...。
+    # 注入与 SeltranShell 侧 UkernelRunner.execEnv 对等的环境变量，脚本里 ${'$'}UKERNEL_EXAMPLES 等可用。
+    export UKERNEL_HOME="${'$'}UK" UKERNEL_EXAMPLES="${'$'}EX" UKERNEL_POLICIES="${'$'}POL" UKERNEL_BIN="${'$'}BIN" WORKSPACE=/workspace
     shift
     if [ "${'$'}#" -eq 0 ]; then
       echo "用法: ukernel exec <shell 脚本>  或  ukernel exec -f <脚本文件>"
@@ -433,12 +577,39 @@ case "${'$'}sub" in
       if [ -x /bin/bash ]; then exec /bin/bash "${'$'}1"; else exec /bin/sh "${'$'}1"; fi
     fi
     if [ -x /bin/bash ]; then exec /bin/bash -c "${'$'}*"; else exec /bin/sh -c "${'$'}*"; fi ;;
+  dev)
+    # AI 持续开发 AArch64 机器码工作台：转发给 App 侧 ukernel dev（经 sel 桥），
+    # 与 SeltranShell 共用同一套逻辑与 /workspace/a64 项目，单一事实源。
+    shift
+    if command -v sel >/dev/null 2>&1; then
+      exec sel ukernel dev "${'$'}@"
+    fi
+    echo "✘ 终端 dev 需要 sel 桥（/usr/local/bin/sel）；请直接在 SeltranShell 里用 ukernel dev" >&2
+    exit 127 ;;
+  forge)
+    # AI 自主开发 ukernel 本身：转发给 App 侧 ukernel forge（经 sel 桥），
+    # 与 SeltranShell 共用 /workspace/ukernel-src 源码与 /workspace/ukernel-out 产物，单一事实源。
+    shift
+    if command -v sel >/dev/null 2>&1; then
+      exec sel ukernel forge "${'$'}@"
+    fi
+    echo "✘ 终端 forge 需要 sel 桥（/usr/local/bin/sel）；请直接在 SeltranShell 里用 ukernel forge" >&2
+    exit 127 ;;
+  uid0)
+    # 无 root 真机 UID0 分层方法矩阵：与 SeltranShell 侧 uid0 对等（经 sel 桥）。
+    shift
+    if command -v sel >/dev/null 2>&1; then
+      exec sel uid0 "${'$'}@"
+    fi
+    echo "✘ 终端 uid0 需要 sel 桥（/usr/local/bin/sel）；请直接在 SeltranShell 里用 uid0" >&2
+    exit 127 ;;
   run)
     shift ;;
 esac
 
 # 重建参数（逐项消费 + set -- 追加，无 eval，引号安全）：
-# 跳过带值选项的值，把裸示例名补成 ${'$'}EX 下的路径，交回原生二进制执行。
+# 跳过带值选项的值；把裸示例名、examples/ 前缀相对名、短名补成 ${'$'}EX 下的路径，
+# 交回原生二进制执行。修真机复验 P3：cwd=~ 时 `ukernel run examples/xxx.ukl` 不再 cannot read。
 cnt=${'$'}#
 prev_takes=0
 while [ "${'$'}cnt" -gt 0 ]; do
@@ -450,17 +621,22 @@ while [ "${'$'}cnt" -gt 0 ]; do
     continue
   fi
   case "${'$'}a" in
-    --api|--policy|--arm64-emit|--arm64-entry|--arm64-elf-bias|--arm64-guest-trap)
+    --api|--policy|--arm64-emit|--arm64-entry|--arm64-elf-bias|--arm64-guest-trap|--distro|\
+    --x86-emit-image|--hw-chan|--persist-dir|--persist-reset|--guest-mem-mb|\
+    --kernel-hash|--kernel-hash-register|--kernel-hash-verify|--tty-input|\
+    --finding-export|--seed|--sleep-budget-ms|--uid|--gid|--rootfs|--seccomp|--arm64-elf)
       prev_takes=1
       set -- "${'$'}@" "${'$'}a" ;;
     -*)
       set -- "${'$'}@" "${'$'}a" ;;
     *)
       p="${'$'}a"
+      # 剥掉 examples/ 前缀（文档写法 `ukernel run examples/hello.ukl` 在 cwd=~ 时也能命中）
+      base=${'$'}{p#examples/}
       if [ -f "${'$'}p" ]; then :
-      elif [ -f "${'$'}EX/${'$'}p" ]; then p="${'$'}EX/${'$'}p"
-      elif [ -f "${'$'}EX/${'$'}p.ukl" ]; then p="${'$'}EX/${'$'}p.ukl"
-      elif [ -f "${'$'}EX/${'$'}p.s" ]; then p="${'$'}EX/${'$'}p.s"
+      elif [ -f "${'$'}EX/${'$'}base" ]; then p="${'$'}EX/${'$'}base"
+      elif [ -f "${'$'}EX/${'$'}base.ukl" ]; then p="${'$'}EX/${'$'}base.ukl"
+      elif [ -f "${'$'}EX/${'$'}base.s" ]; then p="${'$'}EX/${'$'}base.s"
       fi
       set -- "${'$'}@" "${'$'}p" ;;
   esac

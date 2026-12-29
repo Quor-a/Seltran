@@ -1,0 +1,178 @@
+; android_base.cil — AOSP 风格 CIL/te 子集, 覆盖 Android 8~17 通用域与对象类型
+; 由 tools/ukp_pack.py --api N 编译时注入该版本的 class 集、type 集与 policyvers
+; 约定: 第 0 个 context 是默认客体标签, 第 1 个 context 是默认进程域
+; class / 权限名由 upstream/access_vectors.snapshot (AOSP 官方定义片段) 校验:
+;   python3 tools/extract_av.py --check
+
+(policyvers 33)
+(flags 1)
+
+; ---- types / attributes ----
+(type unlabeled)
+(type init)
+(type untrusted_app)
+(type system_server)
+(type shell)
+(type su)
+(type servicemanager)
+(type rootfs)
+(type tmpfs)
+(type system_data_file)
+(type app_data_file)
+(type vendor_data_file)
+(type hal_graphics_allocator)
+(type service_manager)
+(type hwservice_manager)
+(type keystore_key)
+(type keystore2_key)
+(type memfd_file)
+(type property_service)
+; 属性上下文 / binder 服务 / keystore2 命名空间标签 (AOSP property_contexts、
+; service_contexts、keystore2_key_contexts 的等价物)
+(type system_prop)
+(type vendor_default_prop)
+(type activity_service)
+(type usb_service)
+(type hal_graphics_allocator_hwservice)
+(type shell_key)
+(type su_key)
+
+(attribute domain)
+(attribute appdomain)
+(attribute coredomain)
+(attribute file_type)
+(attribute data_file_type)
+(attribute app_data_file_type)
+(attribute property_type)
+(attribute service_manager_type)
+(attribute hwservice_manager_type)
+(attribute keystore2_key_type)
+
+(typeattributeset domain (untrusted_app system_server shell init su servicemanager))
+(typeattributeset appdomain (untrusted_app))
+(typeattributeset coredomain (system_server init shell servicemanager))
+(typeattributeset file_type (unlabeled rootfs tmpfs system_data_file app_data_file vendor_data_file))
+(typeattributeset data_file_type (system_data_file app_data_file vendor_data_file))
+(typeattributeset app_data_file_type (app_data_file))
+(typeattributeset property_type (system_prop vendor_default_prop))
+(typeattributeset service_manager_type (activity_service usb_service))
+(typeattributeset hwservice_manager_type (hal_graphics_allocator_hwservice))
+(typeattributeset keystore2_key_type (shell_key su_key))
+
+; ---- object classes (版本化 class 由打包器补齐; 权限名按 AOSP access_vectors) ----
+(class file (open read write create getattr append execute map ioctl setattr lock relabelfrom relabelto unlink link rename execmod execute_no_trans entrypoint audit_access))
+(class dir (search read write add_name getattr remove_name reparent rmdir))
+(class process (transition signal getattr fork dyntransition ptrace setcurrent getpgid setpgid))
+(class fd (use))
+(class binder (call transfer impersonate set_context_mgr))
+; AOSP: class property_service { set } —— 只有 set；读属性走 :file 权限
+(class property_service (set))
+(class service_manager (add find list))
+(class hwservice_manager (add find list))
+
+; ---- contexts (完整 SELinux 上下文串 -> 类型) ----
+(context u:object_r:unlabeled:s0 unlabeled)
+(context u:r:untrusted_app:s0 untrusted_app)
+(context u:object_r:app_data_file:s0 app_data_file)
+(context u:object_r:system_data_file:s0 system_data_file)
+(context u:object_r:vendor_data_file:s0 vendor_data_file)
+(context u:object_r:rootfs:s0 rootfs)
+(context u:object_r:tmpfs:s0 tmpfs)
+(context u:r:init:s0 init)
+(context u:r:system_server:s0 system_server)
+(context u:r:shell:s0 shell)
+(context u:r:su:s0 su)
+(context u:r:servicemanager:s0 servicemanager)
+(context u:object_r:system_prop:s0 system_prop)
+(context u:object_r:vendor_default_prop:s0 vendor_default_prop)
+(context u:object_r:activity_service:s0 activity_service)
+(context u:object_r:usb_service:s0 usb_service)
+(context u:object_r:hal_graphics_allocator_hwservice:s0 hal_graphics_allocator_hwservice)
+(context u:object_r:shell_key:s0 shell_key)
+(context u:object_r:su_key:s0 su_key)
+
+; ---- file_contexts (最长前缀优先, 后缀/精确也支持) ----
+(filecon "/data/data/.*" u:object_r:app_data_file:s0)
+(filecon "/data/user/.*" u:object_r:app_data_file:s0)
+(filecon "/data/system/.*" u:object_r:system_data_file:s0)
+(filecon "/data/vendor/.*" u:object_r:vendor_data_file:s0)
+(filecon "/dev/tmpfs/.*" u:object_r:tmpfs:s0)
+(filecon "/.*" u:object_r:rootfs:s0)
+
+; ---- TE 规则: 文件 / 目录 / 进程 ----
+(allow domain app_data_file (file (open read write getattr append execute map setattr)))
+(allow domain app_data_file_type (file (getattr)))
+(allow domain data_file_type (file (getattr open)))
+; 阶段3 收紧: untrusted_app 不得读 system_data_file (AOSP 口径);
+; coredomain 另有完整规则, 此处只给 getattr。
+(allow coredomain system_data_file (file (getattr)))
+(allow domain vendor_data_file (file (open read getattr)))
+(allow domain file_type (dir (search getattr)))
+(allow domain rootfs (dir (search getattr read)))
+(allow domain tmpfs (dir (search getattr)))
+(allow domain appdomain (fd (use)))
+(allow untrusted_app untrusted_app (process (transition signal getattr fork)))
+(allow init domain (process (transition)))
+(allow coredomain system_data_file (file (open read write create getattr append setattr)))
+
+; ---- TE 规则: property_service / 属性读取 ----
+; AOSP 官方: property_service 只有 set；读属性由 property_contexts 标签上的
+; :file 权限控制 (见《添加系统属性》: neverallow ...:file no_rw_file_perms)
+(allow coredomain system_prop (property_service (set)))
+(allow untrusted_app system_prop (file (read getattr open)))
+(allow untrusted_app vendor_default_prop (file (read getattr open)))
+(allow untrusted_app activity_service (service_manager (find)))
+(allow coredomain activity_service (service_manager (add)))
+(allow untrusted_app usb_service (service_manager (find)))
+(allow untrusted_app hal_graphics_allocator_hwservice (hwservice_manager (find)))
+(allow coredomain hal_graphics_allocator_hwservice (hwservice_manager (add)))
+(allow coredomain service_manager_type (service_manager (list)))
+
+; ---- TE 规则: binder ----
+(allow untrusted_app system_server (binder (call transfer)))
+(allow system_server untrusted_app (binder (call)))
+(allow domain servicemanager (binder (call)))
+(allow servicemanager servicemanager (binder (set_context_mgr)))
+
+; ---- neverallow (加载期静态校验, 近似 checkpolicy/treble_sepolicy_tests) ----
+(neverallow untrusted_app system_data_file (file (write)))
+(neverallow appdomain vendor_data_file (file (write)))
+(neverallow untrusted_app system_prop (property_service (set)))
+(neverallow appdomain service_manager_type (service_manager (add)))
+
+; ---- 条件规则 (布尔值可在运行时通过 UK_SETBOOL 切换) ----
+; 阶段3 裁决 (三选一取最严): uk_debug 条件 allow 不再指向 neverallow
+; 保护的 system_data_file:write, 改指 tmpfs:write; neverallow 保留,
+; 出厂语料审计违规清零, 条件布尔演示语义保留。
+(boolean uk_debug false)
+(if uk_debug (allow untrusted_app tmpfs (file (write))))
+
+; ---- 第五阶段 E: 设备节点标签与 property_contexts 最小表 ----
+; binder/input/periph/display 节点此前落 rootfs 且无 allow, guest 在
+; enforcing 下打不开 (规格模型未接入主路径的一环)。标签形借 AOSP
+; binder_device/input_device 语义, 原创最小表非全量 file_contexts。
+(type binder_device)
+(type input_device)
+(type periph_device)
+(type display_device)
+(context u:object_r:binder_device:s0 binder_device)
+(context u:object_r:input_device:s0 input_device)
+(context u:object_r:periph_device:s0 periph_device)
+(context u:object_r:display_device:s0 display_device)
+(filecon "/dev/binder" u:object_r:binder_device:s0)
+(filecon "/dev/hwbinder" u:object_r:binder_device:s0)
+(filecon "/dev/vndbinder" u:object_r:binder_device:s0)
+(filecon "/dev/input/event0" u:object_r:input_device:s0)
+(filecon "/dev/uk_periph" u:object_r:periph_device:s0)
+(filecon "/dev/uk_display" u:object_r:display_device:s0)
+(filecon "/sys/class/power_supply/.*" u:object_r:periph_device:s0)
+(filecon "/sys/class/thermal/.*" u:object_r:periph_device:s0)
+(allow domain binder_device (file (open read write ioctl getattr map)))
+(allow domain input_device (file (open read write ioctl getattr)))
+(allow domain periph_device (file (open read ioctl getattr)))
+(allow domain display_device (file (open read write ioctl getattr)))
+(allow domain domain (binder (call transfer)))
+(propertycon "ro." "u:object_r:system_prop:s0" prefix)
+(propertycon "sys." "u:object_r:system_prop:s0" prefix)
+(propertycon "persist." "u:object_r:vendor_default_prop:s0" prefix)
+(propertycon "*" "u:object_r:vendor_default_prop:s0" catchall)

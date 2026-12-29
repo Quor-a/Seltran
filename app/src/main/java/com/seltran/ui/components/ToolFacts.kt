@@ -110,6 +110,7 @@ fun toolUiKindOf(toolName: String): ToolUiKind = when (toolName.trim()) {
     "ask_user" -> ToolUiKind.ASK
     "delegate_task" -> ToolUiKind.SUBAGENT
     "image_gen", "vision" -> ToolUiKind.IMAGE
+    "seltran_video_stream" -> ToolUiKind.VIDEO
     "video_gen" -> ToolUiKind.VIDEO
     "speak" -> ToolUiKind.VOICE
     "browser" -> ToolUiKind.BROWSER
@@ -146,6 +147,7 @@ fun toolSourceLabel(toolName: String, sourceId: String = ""): String {
             toolName in setOf(
                 "screenshot", "vision", "image_gen", "video_gen",
                 "write_document", "enable_screen_capture", "screen_capture_status",
+                "seltran_video_stream", "my_models", "model_call",
             ) -> "media"
             toolName in setOf(
                 "schedule_task", "list_scheduled_tasks", "delete_scheduled_task",

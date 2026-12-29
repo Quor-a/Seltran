@@ -35,19 +35,38 @@ pub struct UkRsJbuf {
     pub cap: usize,
 }
 
+/// 与 C `UK_JB_MAX` 一致的单缓冲硬上限; 失败哨兵 `cap == usize::MAX`
+/// 与 C `JB_FAILED` 一致 (布局不变, 不新增字段)。
+pub(crate) const UK_JB_MAX: usize = 16 * 1024 * 1024;
+pub(crate) fn failed(b: &UkRsJbuf) -> bool { b.cap == usize::MAX }
+/// FFI handle 基本校验: 对齐由入口查; 这里查 n/cap/p 自洽性。
+/// 哨兵状态 (cap=MAX) 视为合法的已失败状态, 后续追加 no-op。
+pub(crate) fn valid(b: &UkRsJbuf) -> bool {
+    if failed(b) { return b.n <= UK_JB_MAX; }
+    b.n <= b.cap && b.cap <= UK_JB_MAX + 1 && (b.cap == 0) == b.p.is_null()
+}
+
 pub(crate) unsafe fn need(b: &mut UkRsJbuf, extra: usize) {
-    if b.n + extra + 1 <= b.cap { return; }
+    if failed(b) { return; }
+    if b.n > UK_JB_MAX || extra > UK_JB_MAX - b.n {
+        b.cap = usize::MAX; return;
+    }
+    let want = b.n + extra + 1;          // 已证不溢出
+    if want <= b.cap { return; }
     let mut c = if b.cap != 0 { b.cap } else { 256 };
-    while c < b.n + extra + 1 { c = c.saturating_mul(2); }
+    while c < want {
+        if c > (UK_JB_MAX + 1) / 2 { c = want; break; }
+        c *= 2;
+    }
     let q = unsafe { realloc(b.p as *mut c_void, c) } as *mut c_char;
-    if q.is_null() { return; }          // OOM: 保留旧缓冲, 最坏截断输出
+    if q.is_null() { b.cap = usize::MAX; return; }  // OOM 标记失败, 不静默截断
     b.p = q; b.cap = c;
 }
 
 pub(crate) unsafe fn put(b: &mut UkRsJbuf, s: *const c_char, n: usize) {
-    if s.is_null() { return; }
+    if s.is_null() || failed(b) { return; }
     unsafe { need(b, n); }
-    if b.p.is_null() || b.n + n + 1 > b.cap { return; }
+    if failed(b) || b.p.is_null() || n > b.cap - b.n - 1 { return; }
     unsafe {
         std::ptr::copy_nonoverlapping(s as *const u8, b.p.add(b.n) as *mut u8, n);
         b.n += n;
@@ -59,25 +78,24 @@ pub(crate) fn puts(b: &mut UkRsJbuf, s: &[u8]) {
     // 复用 put 的语义 (含 need/截断/NUL 收尾), 但以 Rust 切片为输入
     if s.is_empty() {
         unsafe { need(b, 0); }
-        if !b.p.is_null() && b.n + 1 <= b.cap { unsafe { *b.p.add(b.n) = 0; } }
+        if !failed(b) && !b.p.is_null() && b.n + 1 <= b.cap {
+            unsafe { *b.p.add(b.n) = 0; }
+        }
         return;
     }
     unsafe { put(b, s.as_ptr() as *const c_char, s.len()); }
 }
 
-/// C `vsnprintf(t,512,"%s",...)` 的固定缓冲语义, 用于数值/引号片段。
+/// 数值/引号片段全量写入 (与 C jb_vfmt 一致, 不再 511 字节静默截断)。
 fn fmt(b: &mut UkRsJbuf, s: String) {
-    let mut z = s.into_bytes();
-    z.truncate(511);                     // snprintf 写满 512 含结尾 NUL
-    puts(b, &z);
+    puts(b, s.as_bytes());
 }
 /// 字节版: key 可能是任意非 UTF-8 字节 (C 的 %s 不校验编码), 不能用 to_str。
 pub(crate) fn fmt_bytes(b: &mut UkRsJbuf, s: &[u8]) {
-    let mut z = s.to_vec();
-    z.truncate(511);
-    puts(b, &z);
+    puts(b, s);
 }
-pub(crate) fn key_bytes(key: *const c_char) -> &'static [u8] {
+/// # Safety: key 为 NULL 或指向 NUL 结尾 C 字符串, 且在返回切片使用期间存活。
+pub(crate) unsafe fn key_bytes<'a>(key: *const c_char) -> &'a [u8] {
     if key.is_null() { b"" } else {
         // 只读取到 NUL 的字节切片, 生命周期绑定调用方传入的 C 指针
         unsafe { std::slice::from_raw_parts(
@@ -85,25 +103,64 @@ pub(crate) fn key_bytes(key: *const c_char) -> &'static [u8] {
     }
 }
 
-/// JSON 字符串内容转义 (不含两端引号): 控制字符 `\u00xx`, 换行等简写。
+/// JSON 字符串内容转义 (不含两端引号), 与 C `jb_json_c` 逐字节一致:
+/// 控制字符 `\u00xx`; 合法 2/3 字节 UTF-8 原样保留; 合法 4 字节改写为
+/// JSON 代理对 (modified UTF-8 不接受标准 4 字节形式); 非法/截断/
+/// overlong/代理码点字节逐个替换为 `\ufffd`, 保证 NewStringUTF 安全。
 fn json(b: &mut UkRsJbuf, s: *const c_char, n: usize) {
     if s.is_null() { return; }
     let src = unsafe { std::slice::from_raw_parts(s as *const u8, n) };
-    for &c in src {
-        match c {
-            b'"' => puts(b, b"\\\""),
-            b'\\' => puts(b, b"\\\\"),
-            b'\n' => puts(b, b"\\n"),
-            b'\r' => puts(b, b"\\r"),
-            b'\t' => puts(b, b"\\t"),
-            0..=0x1f => fmt(b, format!("\\u{:04x}", c)),
-            _ => puts(b, &[c]),
+    let mut i = 0;
+    while i < src.len() {
+        let c = src[i];
+        if c < 0x80 {
+            match c {
+                b'"' => puts(b, b"\\\""),
+                b'\\' => puts(b, b"\\\\"),
+                b'\n' => puts(b, b"\\n"),
+                b'\r' => puts(b, b"\\r"),
+                b'\t' => puts(b, b"\\t"),
+                0..=0x1f => fmt(b, format!("\\u{:04x}", c)),
+                _ => puts(b, &[c]),
+            }
+            i += 1;
+            continue;
         }
+        let (len, mut cp, lo, hi): (usize, u32, u8, u8) = match c {
+            0xc2..=0xdf => (2, (c & 0x1f) as u32, 0x80, 0xbf),
+            0xe0 => (3, (c & 0x0f) as u32, 0xa0, 0xbf),
+            0xed => (3, (c & 0x0f) as u32, 0x80, 0x9f),
+            0xe1..=0xec | 0xee..=0xef => (3, (c & 0x0f) as u32, 0x80, 0xbf),
+            0xf0 => (4, (c & 0x07) as u32, 0x90, 0xbf),
+            0xf4 => (4, (c & 0x07) as u32, 0x80, 0x8f),
+            0xf1..=0xf3 => (4, (c & 0x07) as u32, 0x80, 0xbf),
+            _ => (0, 0, 0, 0),
+        };
+        if len == 0 || i + len > src.len()
+            || src[i + 1] < lo || src[i + 1] > hi
+            || (len > 2 && src[i + 2] & 0xc0 != 0x80)
+            || (len > 3 && src[i + 3] & 0xc0 != 0x80)
+        {
+            puts(b, b"\\ufffd");
+            i += 1;
+            continue;
+        }
+        cp = (cp << 6) | (src[i + 1] & 0x3f) as u32;
+        if len > 2 { cp = (cp << 6) | (src[i + 2] & 0x3f) as u32; }
+        if len > 3 { cp = (cp << 6) | (src[i + 3] & 0x3f) as u32; }
+        if len == 4 {
+            let v = cp - 0x10000;
+            fmt(b, format!("\\u{:04x}\\u{:04x}",
+                           0xd800 + (v >> 10), 0xdc00 + (v & 0x3ff)));
+        } else {
+            puts(b, &src[i..i + len]);
+        }
+        i += len;
     }
 }
 
 pub(crate) fn field_str(b: &mut UkRsJbuf, key: *const c_char, s: *const c_char, n: usize, comma: c_int) {
-    let mut pre = b"\"".to_vec(); pre.extend_from_slice(key_bytes(key)); pre.extend_from_slice(b"\":\"");
+    let mut pre = b"\"".to_vec(); pre.extend_from_slice(unsafe { key_bytes(key) }); pre.extend_from_slice(b"\":\"");
     fmt_bytes(b, &pre);
     json(b, s, n);
     puts(b, if comma != 0 { b"\"," } else { b"\"" });
@@ -115,14 +172,21 @@ pub(crate) fn field_cstr(b: &mut UkRsJbuf, key: *const c_char, s: *const c_char,
 }
 
 pub(crate) fn field_bool(b: &mut UkRsJbuf, key: *const c_char, v: c_int, comma: c_int) {
-    let mut z = b"\"".to_vec(); z.extend_from_slice(key_bytes(key));
+    let mut z = b"\"".to_vec(); z.extend_from_slice(unsafe { key_bytes(key) });
     z.extend_from_slice(if v != 0 { b"\":true" } else { b"\":false" });
     if comma != 0 { z.push(b','); }
     fmt_bytes(b, &z);
 }
 
 pub(crate) fn field_num(b: &mut UkRsJbuf, key: *const c_char, v: u64, comma: c_int) {
-    let mut z = b"\"".to_vec(); z.extend_from_slice(key_bytes(key));
+    let mut z = b"\"".to_vec(); z.extend_from_slice(unsafe { key_bytes(key) });
+    z.extend_from_slice(format!("\":{}", v).as_bytes());
+    if comma != 0 { z.push(b','); }
+    fmt_bytes(b, &z);
+}
+
+pub(crate) fn field_num_signed(b: &mut UkRsJbuf, key: *const c_char, v: i64, comma: c_int) {
+    let mut z = b"\"".to_vec(); z.extend_from_slice(unsafe { key_bytes(key) });
     z.extend_from_slice(format!("\":{}", v).as_bytes());
     if comma != 0 { z.push(b','); }
     fmt_bytes(b, &z);
@@ -136,11 +200,19 @@ pub(crate) fn err_body(b: &mut UkRsJbuf, msg: *const c_char) {
 }
 
 // ---------------- C ABI ----------------
+/// handle 校验: 非空、对齐、字段自洽 (见 valid)。传错/已释放后字段被清零的
+/// handle 会在这里被拒 (-99), 而不是解引用任意指针继续写。
+pub(crate) fn check(b: *mut UkRsJbuf) -> bool {
+    !b.is_null()
+        && (b as usize) % std::mem::align_of::<UkRsJbuf>() == 0
+        && valid(unsafe { &*b })
+}
+
 /// # Safety: b 指向单个 UkRsJbuf; extra 为需要追加的字节数。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uk_rs_jb_need(b: *mut UkRsJbuf, extra: usize) -> c_int {
     catch_unwind(|| {
-        if b.is_null() { return -99; }
+        if !check(b) { return -99; }
         unsafe { need(&mut *b, extra); }
         0
     }).unwrap_or(-99)
@@ -150,7 +222,7 @@ pub unsafe extern "C" fn uk_rs_jb_need(b: *mut UkRsJbuf, extra: usize) -> c_int 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uk_rs_jb_put(b: *mut UkRsJbuf, s: *const c_char, n: usize) -> c_int {
     catch_unwind(|| {
-        if b.is_null() { return -99; }
+        if !check(b) { return -99; }
         unsafe { put(&mut *b, s, n); }
         0
     }).unwrap_or(-99)
@@ -160,7 +232,7 @@ pub unsafe extern "C" fn uk_rs_jb_put(b: *mut UkRsJbuf, s: *const c_char, n: usi
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uk_rs_jb_puts(b: *mut UkRsJbuf, s: *const c_char) -> c_int {
     catch_unwind(|| {
-        if b.is_null() { return -99; }
+        if !check(b) { return -99; }
         if s.is_null() { return 0; }
         let z = unsafe { CStr::from_ptr(s) }.to_bytes();
         puts(unsafe { &mut *b }, z);
@@ -172,7 +244,7 @@ pub unsafe extern "C" fn uk_rs_jb_puts(b: *mut UkRsJbuf, s: *const c_char) -> c_
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uk_rs_jb_json(b: *mut UkRsJbuf, s: *const c_char, n: usize) -> c_int {
     catch_unwind(|| {
-        if b.is_null() { return -99; }
+        if !check(b) { return -99; }
         json(unsafe { &mut *b }, s, n);
         0
     }).unwrap_or(-99)
@@ -184,7 +256,7 @@ pub unsafe extern "C" fn uk_rs_jb_str(
     b: *mut UkRsJbuf, key: *const c_char, s: *const c_char, n: usize, comma: c_int,
 ) -> c_int {
     catch_unwind(|| {
-        if b.is_null() { return -99; }
+        if !check(b) { return -99; }
         field_str(unsafe { &mut *b }, key, s, n, comma);
         0
     }).unwrap_or(-99)
@@ -196,7 +268,7 @@ pub unsafe extern "C" fn uk_rs_jb_cstr(
     b: *mut UkRsJbuf, key: *const c_char, s: *const c_char, comma: c_int,
 ) -> c_int {
     catch_unwind(|| {
-        if b.is_null() { return -99; }
+        if !check(b) { return -99; }
         field_cstr(unsafe { &mut *b }, key, s, comma);
         0
     }).unwrap_or(-99)
@@ -208,7 +280,7 @@ pub unsafe extern "C" fn uk_rs_jb_bool(
     b: *mut UkRsJbuf, key: *const c_char, v: c_int, comma: c_int,
 ) -> c_int {
     catch_unwind(|| {
-        if b.is_null() { return -99; }
+        if !check(b) { return -99; }
         field_bool(unsafe { &mut *b }, key, v, comma);
         0
     }).unwrap_or(-99)
@@ -220,7 +292,7 @@ pub unsafe extern "C" fn uk_rs_jb_num(
     b: *mut UkRsJbuf, key: *const c_char, v: u64, comma: c_int,
 ) -> c_int {
     catch_unwind(|| {
-        if b.is_null() { return -99; }
+        if !check(b) { return -99; }
         field_num(unsafe { &mut *b }, key, v, comma);
         0
     }).unwrap_or(-99)
@@ -230,7 +302,7 @@ pub unsafe extern "C" fn uk_rs_jb_num(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uk_rs_jb_err_body(b: *mut UkRsJbuf, msg: *const c_char) -> c_int {
     catch_unwind(|| {
-        if b.is_null() { return -99; }
+        if !check(b) { return -99; }
         err_body(unsafe { &mut *b }, msg);
         0
     }).unwrap_or(-99)
@@ -246,7 +318,7 @@ pub(crate) unsafe fn free_buf(b: &mut UkRsJbuf) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn uk_rs_jb_free(b: *mut UkRsJbuf) -> c_int {
     catch_unwind(|| {
-        if b.is_null() { return -99; }
+        if !check(b) { return -99; }
         unsafe { free_buf(&mut *b); }
         0
     }).unwrap_or(-99)
@@ -270,6 +342,37 @@ mod tests {
         json(&mut b, b"a\"\n\x01\\".as_ptr() as *const c_char, 5);
         assert_eq!(unsafe { CStr::from_ptr(b.p) }.to_bytes(), b"a\\\"\\n\\u0001\\\\");
         unsafe { free(b.p as *mut c_void) };
+    }
+    #[test]
+    fn need_overflow_marks_failed() {
+        let mut b = fresh();
+        unsafe { need(&mut b, usize::MAX); }
+        assert!(failed(&b));
+        puts(&mut b, b"x");
+        assert_eq!(b.n, 0);
+        unsafe { free_buf(&mut b); }
+        let mut b = fresh();
+        unsafe { need(&mut b, UK_JB_MAX + 1); }
+        assert!(failed(&b));
+        unsafe { free_buf(&mut b); }
+    }
+    #[test]
+    fn json_utf8_sanitized() {
+        let mut b = fresh();
+        let raw: &[u8] = b"a\xff\x80\xc0\x80\xe4\xbd\xa0\xf0\x9f\x98\x80\xed\xa0\x80\xe4\xbd";
+        json(&mut b, raw.as_ptr() as *const c_char, raw.len());
+        assert_eq!(unsafe { CStr::from_ptr(b.p) }.to_bytes(),
+                   "a\\ufffd\\ufffd\\ufffd\\ufffd\u{4f60}\\ud83d\\ude00\\ufffd\\ufffd\\ufffd\\ufffd\\ufffd".as_bytes());
+        unsafe { free_buf(&mut b); }
+    }
+    #[test]
+    fn invalid_handle_rejected() {
+        let mut b = UkRsJbuf { p: std::ptr::null_mut(), n: 5, cap: 0 };
+        assert_eq!(unsafe { uk_rs_jb_put(&mut b, c"x".as_ptr(), 1) }, -99);
+        assert_eq!(unsafe { uk_rs_jb_need(std::ptr::null_mut(), 1) }, -99);
+        let mut b = fresh();
+        assert_eq!(unsafe { uk_rs_jb_free(&mut b) }, 0);
+        assert_eq!(unsafe { uk_rs_jb_free(&mut b) }, 0); // double free 幂等
     }
     #[test]
     fn fields() {

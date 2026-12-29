@@ -12,6 +12,11 @@
 
 #define UK_JNI_OUTMAX 65536
 
+/**
+ * 与 C `UK_JNI_TRACE_MAX` 一致的 trace 回读上限。
+ */
+#define UK_JNI_TRACE_MAX (256 * 1024)
+
 typedef struct UkRsLineOut {
     int rc;
     char err[256];
@@ -452,7 +457,7 @@ int uk_rs_jb_read_file(struct UkRsJbuf *b, void *f);
  *
  * - `output`/`trace` 用**显式长度** (可含内嵌 NUL, 由 JSON 转义处理);
  * - `err` 是 NUL 结尾 C 字符串 (用 strlen 语义, 可为 NULL);
- * - `exitcode` 按 C 的 `(unsigned)(int)` 先截成 32 位再当 u64 输出。
+ * - `exitcode` 按有符号十进制输出 (-1 就是 -1, 与 C 裁判一致)。
  *
  * # Safety
  * `o` 指向单个 `UkRsJbuf`; `output` 指向至少 `output_len` 字节,

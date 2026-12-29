@@ -86,7 +86,8 @@ def parse_c_ulong(s):
     if i == st: return 0 if radix == 8 and st == 0 else None
     v = 0
     for c in s[st:i]:
-        v = min(v * radix + int(c, 16 if radix == 16 else radix), U64)
+        v = v * radix + int(c, 16 if radix == 16 else radix)
+        if v > U64: return None  # ERANGE 拒绝
     return v
 
 def enc_shift_imm(a):
@@ -163,6 +164,27 @@ def decide(mn, rest):
             tok = strtok_comma(rest, 3)
             if len(tok) != 3 or not tok[2].startswith('#'):
                 raise Bad('%s: 需要 vD.T, vN.T, #shift' % mn)
+            if not tok[0].startswith('v'):   # 标量饱和窄化 (phase34)
+                if q or (on['opc5'] == 16 and not on['u']) or \
+                        (on['opc5'] == 17 and not on['u']):
+                    raise Bad('%s: 无此标量形 (非饱和 shrn/rshrn 仅向量)' % mn)
+                reg = []; arr = []
+                for k in range(2):
+                    z = sf_parse_reg(tok[k])
+                    if z is None or z[2] >= 0:
+                        raise Bad("%s: 需要标量寄存器 '%s'" % (mn, tok[k]))
+                    reg.append(z[0]); arr.append(z[1])
+                esz = {('b','h'): 8, ('h','s'): 16,
+                       ('s','d'): 32}.get((arr[0], arr[1]))
+                if esz is None:
+                    raise Bad('%s: 标量形应为 bN,hN | hN,sN | sN,dN' % mn)
+                sh = parse_c_ulong(tok[2][1:])
+                if sh is None or sh < 1 or sh > esz:
+                    raise Bad('%s: 右移量应为 1..%d' % (mn, esz))
+                immval = 2*esz - sh
+                return 0, [enc_shift_imm([1,on['u'],immval >> 3,immval & 7,
+                                          on['opc5'],reg[1],reg[0]])
+                           | (1 << 28)], ''
             reg = []; arr = []
             for k in range(2):
                 z = sf_parse_reg(tok[k])

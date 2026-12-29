@@ -28,25 +28,26 @@ _start:
     mov x10, #0x1234
     cmp x0, x10
     b.ne .Lfail
-    ; 3) Mach trap -x16=-31 (mach_msg 号) -> KERN_SUCCESS=0, C 清零
+    ; 3) Mach trap -x16=-31 (mach_msg 号) 未实现 -> KERN_NOT_SUPPORTED=45, C 清零
+    ;    (第二阶段: 未知/未实现 Mach trap 不再假成功回 KERN_SUCCESS)
     movn x16, #30
     mov x0, #99
     svc #0x80
     b.cs .Lfail          ; Mach trap 不置 C (必须在 cmp 之前查, cmp 会改 C)
-    mov x10, #0
+    mov x10, #45
     cmp x0, x10
     b.ne .Lfail
-    ; 4) 直接 BSD: x16=20 (getpid) -> 教学哨兵 2026
+    ; 4) 直接 BSD: x16=20 (getpid) -> 与 SVC 路径同一 pid (默认 1000)
     mov x16, #20
     svc #0x80
-    mov x10, #2026
+    mov x10, #1000
     cmp x0, x10
     b.ne .Lfail
     ; 5) indirect BSD: x16=0, 号在 x0=20, 参数从 x1
     mov x16, #0
     mov x0, #20
     svc #0x80
-    mov x10, #2026
+    mov x10, #1000
     cmp x0, x10
     b.ne .Lfail
     ; 6) 未知 BSD -> errno 78 (ENOSYS), PSTATE.C=1

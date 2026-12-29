@@ -1,0 +1,21 @@
+/* exports.map — libukernel_jni.so 动态符号收敛 (第四阶段 E)。
+ * -fvisibility=hidden 只管本工程 C 编译单元, 管不到 Rust staticlib
+ * (libukernel_rust_poc.a) 的默认可见性符号, 曾泄漏 1897 个定义符号。
+ * version script 在链接期把导出面钉死为 11 个 Java_* JNI 入口,
+ * 其余全部 local。新增 JNI 方法须同步登记此处与 jni_contract_check。 */
+{
+  global:
+    Java_org_ukernel_UkBridge_assemble;
+    Java_org_ukernel_UkBridge_run;
+    Java_org_ukernel_UkBridge_runUkl;
+    Java_org_ukernel_UkBridge_runBytes;
+    Java_org_ukernel_UkBridge_profiles;
+    Java_org_ukernel_UkBridge_terminal;
+    Java_org_ukernel_UkBridge_machineCaps;
+    Java_org_ukernel_UkBridge_findingExport;
+    Java_org_ukernel_UkBridge_deviceVirt;
+    Java_org_ukernel_UkBridge_registerDeviceHost;
+    Java_org_ukernel_UkBridge_gpuExecutor;
+  local:
+    *;
+};

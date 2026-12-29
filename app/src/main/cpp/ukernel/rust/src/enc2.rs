@@ -11,7 +11,7 @@ fn u(a: &[u64], i: usize) -> u32 { a.get(i).copied().unwrap_or(0) as u32 }
 pub fn encode2(kind: u32, a: &[u64]) -> Result<u32, String> {
     if kind < 23 || kind > 49 { return Err("unknown encode kind".into()); }
     let w: u64 = match kind {
-        23 => ((u(a,0) as u64) << 30) | (0x0C << 24) | ((u(a,1) as u64) << 22) | ((u(a,2) as u64) << 16) | ((u(a,3) as u64) << 12) | ((u(a,4) as u64) << 10) | ((u(a,5) as u64) << 5) | (u(a,6) as u64),  // e_ldst_multi(Q,L,Rm,opcode,size,Rn,Rt)
+        23 => ((u(a,0) as u64) << 30) | (0x0C << 24) | ((((u(a,7) != 0) || (u(a,2) != 0)) as u64) << 23) | ((u(a,1) as u64) << 22) | ((u(a,2) as u64) << 16) | ((u(a,3) as u64) << 12) | ((u(a,4) as u64) << 10) | ((u(a,5) as u64) << 5) | (u(a,6) as u64),  // e_ldst_multi(Q,L,Rm,opcode,size,Rn,Rt,post) phase31: a7 显式 post (x0 后索引), 旧输入 Rm!=0 兜底
         24 => (0x1F << 24) | ((u(a,0) as u64) << 22) | ((u(a,1) as u64) << 21) | ((u(a,2) as u64) << 16) | ((u(a,3) as u64) << 15) | ((u(a,4) as u64) << 10) | ((u(a,5) as u64) << 5) | (u(a,6) as u64),  // e_fma3(type,neg,Rm,sub,Ra,Rn,Rd)
         25 => ((u(a,0) as u64) << 30) | (0x0D << 24) | ((u(a,1) as u64) << 23) | ((u(a,2) as u64) << 22) | ((u(a,3) as u64) << 21) | ((u(a,4) as u64) << 16) | ((u(a,5) as u64) << 13) | ((u(a,6) as u64) << 12) | ((u(a,7) as u64) << 10) | ((u(a,8) as u64) << 5) | (u(a,9) as u64),  // e_ldst_lane(Q,post,L,R,Rm,opcode,S,size,Rn,Rt)
         26 => (0x1E << 24) | ((u(a,0) as u64) << 22) | (1 << 21) | ((u(a,1) as u64) << 13) | (1 << 12) | (u(a,2) as u64),  // e_fmovimm(type,imm8,Rd)

@@ -1,0 +1,797 @@
+/* uk_hwbridge.h — 第五阶段 G: AArch64/arm64-v8a 双通道硬件直调桥。
+ *
+ * 岡田原话: "AArch64，arm64-v8a能直调真机CPU,GPU等" / "是机器码调" /
+ * "解释模拟仍然有解释模拟通道这个也要开发"。
+ * 双通道并存, guest 可选/可切换, 同一 guest 程序两通道语义差分对拍:
+ *
+ *   通道 0 解释模拟 (UK_CHAN_INTERP): 既有 uk_arm64.c 解释器, x86 宿主可跑,
+ *          确定性/弱内存画像/全指令集覆盖, 性能低。
+ *   通道 1 机器码直调 (UK_CHAN_NATIVE): guest AArch64 机器码原样拷入
+ *          mmap(PROT_READ|PROT_WRITE) -> 改写 SVC 为 BRK 陷阱 ->
+ *          mprotect(PROT_READ|PROT_EXEC) (W^X) -> clear icache ->
+ *          汇编 trampoline 装载 x0..x30/sp/NZCV/V0..V31 后直接跳入,
+ *          在宿主真 CPU 上原生执行 (不是解释, 不是转译代调)。
+ *          SVC/异常 (SIGTRAP/SIGSEGV/SIGBUS/SIGILL/SIGFPE) 经信号处理
+ *          捕获完整寄存器上下文陷回 ukernel, ukernel 服务 syscall /
+ *          判定故障后在陷阱点后一条指令重入。GPU 等硬件同理:
+ *          guest 机器码发 ioctl syscall -> 陷回 ukernel -> 转发到
+ *          真驱动节点 fd (/dev/dri/renderD128, /dev/kgsl-3d0, /dev/mali0)
+ *          或宿主桩 (命令录制/回放), 见 HWBRIDGE-phase5.md。
+ *   通道 2 自动 (UK_CHAN_AUTO): 原生能力 (HWCAP/ID 直读) 覆盖 guest
+ *          需求且代码块计划可原生时选直调, 否则回落解释模拟。
+ *
+ * 诚实边界 (真机未验证不宣称直调成功):
+ *   - 本文件在 x86 宿主上只测通道逻辑 (计划/改写/能力差分/GPU 录制),
+ *     原生进入返回 -ENOSYS, 不冒充执行。
+ *   - aarch64 通道代码在 QEMU linux-user 下真跑过机器码块 + SVC 陷阱
+ *     回环 + 故障捕获 (tests/hwbridge_phase5_check.py), QEMU 是模拟
+ *     CPU, 证明通道代码/ABI, 不证明真机硅片。
+ *   - 真机 Android app 进程内 anon mmap PROT_EXEC 受 SELinux execmem
+ *     neverallow + W^X 限制 (untrusted_app), 待真机验证, 见设计文档
+ *     的阻塞登记; 不做绕过。
+ *
+ * 第十五阶段 B 完整化: SVC 拦截覆盖 (imm 非零/分支逃逸/数据段
+ * SVC 拒绝/resync 重计划)、信号故障回退 (altstack/TPIDR 换回/
+ * 看门狗/块外故障捕获/回退判定)、寄存器全保存恢复 (TPIDR/
+ * FPCR/FPSR/SVE Z/P/FFR, 宿主状态不污染)、通道选择需求/VL/
+ * SME 门、CPU 探测扩展与画像一致性。SME ZA/流式态原生未保存,
+ * 计划阻断回落解释模拟。门禁 tests/native_phase15_check.py。
+ *
+ * 实现在 uk_hwbridge.inc (与 uk_f_slice.inc 同例: 由 ukernel.c 与测试
+ * 主程序各 include 一次, 既有显式源文件清单的构建行不漏链)。
+ */
+#ifndef UK_HWBRIDGE_H
+#define UK_HWBRIDGE_H
+#include <stdint.h>
+#include <stddef.h>
+
+/* 负 errno 返回约定与 ukernel 一致 (数值 = Linux asm-generic)。 */
+#define UK_HW_EPERM    1
+#define UK_HW_ENOENT   2
+#define UK_HW_EIO      5
+#define UK_HW_ENOMEM  12
+#define UK_HW_EFAULT  14
+#define UK_HW_ENODEV  19
+#define UK_HW_EINVAL  22
+#define UK_HW_ENOSPC  28
+#define UK_HW_ENOSYS  38
+#define UK_HW_ENOTTY  25
+#define UK_HW_EBUSY   16
+
+/* ---------------- 双通道选择 ---------------- */
+enum { UK_CHAN_INTERP = 0, UK_CHAN_NATIVE = 1, UK_CHAN_AUTO = 2 };
+/* uk_hw_channel_pick 的 reason 出参 */
+enum { UK_CHAN_WHY_REQUESTED = 0,      /* 按 guest 请求 */
+       UK_CHAN_WHY_NO_NATIVE = 1,      /* 宿主非 aarch64 / 无原生能力 */
+       UK_CHAN_WHY_CAPS_MISSING = 2,   /* 真 CPU 缺 guest 需求特性, 直调会 SIGILL */
+       UK_CHAN_WHY_PLAN_BLOCKED = 3,   /* 代码块含不可原生指令 (特权等) */
+       UK_CHAN_WHY_VL_MISMATCH = 4,    /* 宿主 SVE VL != 解释器画像 VL, 差分不一致 */
+       UK_CHAN_WHY_SME_BLOCKED = 5,    /* SME ZA/流式态原生未保存, 回落解释模拟 */
+       UK_CHAN_WHY_DC_ZVA_BLOCKED = 6 };/* 块含 DC ZVA 但宿主 DCZID.DZP=1 (禁用),
+                                          直调必陷, 回落解释模拟 (phase19) */
+/* Linux asm/hwcap.h 位 (计划需求派生与画像一致性共用) */
+#define UK_HWCAP_FP        (1ull << 0)
+#define UK_HWCAP_ASIMD     (1ull << 1)
+#define UK_HWCAP_AES       (1ull << 3)
+#define UK_HWCAP_PMULL     (1ull << 4)
+#define UK_HWCAP_SHA1      (1ull << 5)
+#define UK_HWCAP_SHA2      (1ull << 6)
+#define UK_HWCAP_CRC32     (1ull << 7)
+#define UK_HWCAP_ATOMICS   (1ull << 8)
+#define UK_HWCAP_FPHP      (1ull << 9)   /* FP16 标量 (phase19 计划派生) */
+#define UK_HWCAP_ASIMDHP   (1ull << 10)  /* FP16 AdvSIMD */
+#define UK_HWCAP_JSCVT     (1ull << 13)  /* FJCVTZS */
+#define UK_HWCAP_LRCPC     (1ull << 15)  /* LDAPR/STLR (RCpc) */
+#define UK_HWCAP_SHA3      (1ull << 17)  /* EOR3/RAX1/XAR/BCAX */
+#define UK_HWCAP_SM3       (1ull << 18)
+#define UK_HWCAP_SM4       (1ull << 19)
+#define UK_HWCAP_SHA512    (1ull << 21)
+#define UK_HWCAP_SVE       (1ull << 22)
+#define UK_HWCAP_ILRCPC    (1ull << 26)  /* LDAPUR/STLUR (LRCPC2) */
+#define UK_HWCAP_FCMA      (1ull << 14)  /* FEAT_FCMA (第十七阶段解释器落地) */
+#define UK_HWCAP_ASIMDDP   (1ull << 20)  /* FEAT_DotProd */
+#define UK_HWCAP_ASIMDFHM  (1ull << 23)  /* FEAT_FHM (FMLAL/FMLSL) */
+#define UK_HWCAP2_SVE2     (1ull << 1)
+#define UK_HWCAP2_I8MM     (1ull << 13)  /* FEAT_I8MM AdvSIMD 形 */
+#define UK_HWCAP2_BF16     (1ull << 14)  /* FEAT_BF16 AdvSIMD 形 */
+#define UK_HWCAP2_RNG      (1ull << 16)  /* FEAT_RNG (RNDR/RNDRRS) */
+#define UK_HWCAP2_SME      (1ull << 23)
+/* phase42 SME MOPA 子位 (Linux hwcap2 位号, 与解释器
+ * uk_arm64_sme_hwcap 置位同源): I16I64/F64F64 随画像
+ * 声明, I8I32/F16F32/B16F32/F32F32 SME 基线 MOPA
+ * 语义落地恒置 (phase44 F16F32 补齐)。 */
+#define UK_HWCAP2_SME_I16I64 (1ull << 24) /* SMOPA/UMOPA .d */
+#define UK_HWCAP2_SME_F64F64 (1ull << 25) /* FMOPA .d */
+#define UK_HWCAP2_SME_I8I32  (1ull << 26) /* MOPA .s */
+#define UK_HWCAP2_SME_F16F32 (1ull << 27) /* FMOPA .h->.s (phase44) */
+#define UK_HWCAP2_SME_B16F32 (1ull << 28) /* BFMOPA */
+#define UK_HWCAP2_SME_F32F32 (1ull << 29) /* FMOPA .s */
+#define UK_HWCAP2_SME_FA64   (1ull << 30) /* FEAT_SME_FA64 (phase43, SMFR0[63]) */
+/* phase20 残余需求派生位 (Linux asm/hwcap.h 位号) */
+#define UK_HWCAP_ASIMDRDM  (1ull << 12)  /* SQRDMLAH/SQRDMLSH */
+#define UK_HWCAP_DIT       (1ull << 24)  /* PSTATE.DIT */
+#define UK_HWCAP_USCAT     (1ull << 25)  /* ST64BV 等 (LS64 形登记) */
+#define UK_HWCAP_FLAGM     (1ull << 27)  /* CFINV/RMIF/SETF8/16 */
+#define UK_HWCAP_SSBS      (1ull << 28)  /* PSTATE.SSBS */
+#define UK_HWCAP2_SVE2AES  (1ull << 2)
+#define UK_HWCAP2_SVE2PMULL128 (1ull << 3)
+#define UK_HWCAP2_SVE2BITPERM  (1ull << 4)
+#define UK_HWCAP2_SVE2SHA3     (1ull << 5)
+#define UK_HWCAP2_SVE2SM4      (1ull << 6)
+#define UK_HWCAP2_FLAGM2       (1ull << 7)   /* AXFLAG/XAFLAG */
+#define UK_HWCAP_PACA      (1ull << 30)  /* FEAT_PAuth 地址密钥 (phase20 auxv 同步) */
+#define UK_HWCAP_PACG      (1ull << 31)  /* FEAT_PAuth 通用密钥 (PACGA) */
+#define UK_HWCAP2_BTI      (1ull << 17)  /* FEAT_BTI */
+#define UK_HWCAP2_MTE      (1ull << 18)  /* FEAT_MTE2 (phase29) */
+#define UK_HWCAP2_MTE3     (1ull << 22)  /* FEAT_MTE3 asymm 模式 (phase30 登记, 无新指令不派生) */
+#define UK_HWCAP2_SVE2P1   (1ull << 36)  /* FEAT_SVE2p1 (phase20) */
+#define UK_HWCAP2_SME2     (1ull << 37)  /* FEAT_SME2 (phase20) */
+#define UK_HWCAP2_SME_B16B16 (1ull << 41) /* FEAT_SME_B16B16 (phase32 登记, 位号见 CHIP-PROFILES) */
+#define UK_HWCAP2_SME_F16F16 (1ull << 42) /* FEAT_SME_F16F16 (phase31, 位号见 CHIP-PROFILES) */
+#define UK_HWCAP2_SVE_B16B16 (1ull << 45) /* FEAT_SVE_B16B16 (phase41 钉版:
+                                             Linux hwcap2 43 MOPS/44 HBC/
+                                             45 SVE_B16B16, 与解释器
+                                             uk_arm64_sve_hwcap 同源) */
+
+/* ---------------- CPU 能力探测 ---------------- */
+enum { UK_HW_SRC_NONE = 0,        /* 无原生 (x86 宿主等) */
+       UK_HW_SRC_AUXV = 1,        /* getauxval AT_HWCAP/HWCAP2 */
+       UK_HW_SRC_MRS = 2,         /* MRS ID 寄存器直读 (内核模拟 EL0 读) */
+       UK_HW_SRC_AUXV_MRS = 3,
+       UK_HW_SRC_PROFILE = 4 };   /* 解释器画像派生 (非真硬件) */
+typedef struct {
+    int native_present;           /* 宿主真 CPU 是 aarch64 且可直调 */
+    int source;                   /* UK_HW_SRC_* */
+    uint64_t hwcap, hwcap2;       /* AT_HWCAP / AT_HWCAP2 位 */
+    uint64_t id_pfr0, id_pfr1;    /* ID_AA64PFR0/1_EL1 直读值, 0=未读到 */
+    uint64_t id_isar0, id_isar1;  /* ID_AA64ISAR0/1_EL1 */
+    uint64_t id_mmfr0;            /* ID_AA64MMFR0_EL1 */
+    uint64_t id_zfr0;             /* ID_AA64ZFR0_EL1 (SVE) */
+    uint64_t id_smfr0;            /* ID_AA64SMFR0_EL1 (SME) */
+    /* 第十五阶段 B 扩展探测 (追加字段, 旧偏移不变): ID 组全读 +
+     * EL0 直读 CTR/DCZID/CNTFRQ + RDVL/RDSVL 实测向量长。
+     * 0 = 未读到/无此扩展, 不编造。解释器画像同字段填合成画像值,
+     * 使 hwcap<->ID 一致性可在两通道同口径校验。 */
+    uint64_t id_dfr0, id_afr0;    /* ID_AA64DFR0/AFR0_EL1 */
+    uint64_t id_isar2;            /* ID_AA64ISAR2_EL1 */
+    uint64_t id_mmfr1, id_mmfr2;  /* ID_AA64MMFR1/2_EL1 */
+    uint64_t midr, mpidr;         /* MIDR_EL1/MPIDR_EL1 (内核 EL0 模拟) */
+    uint64_t ctr_el0;             /* CTR_EL0 (缓存行长, DC ZVA 块长依据) */
+    uint64_t dczid_el0;           /* DCZID_EL0 (DZP/BS: DC ZVA 可用性) */
+    uint64_t cntfrq_el0;          /* CNTFRQ_EL0 (计数器频率) */
+    uint32_t sve_vl_bits;         /* RDVL 实测 SVE VL (bit), 0=无 SVE */
+    uint32_t sme_svl_bits;        /* RDSVL 实测 SME SVL (bit), 0=无 SME */
+    uint64_t hwcap3;              /* phase20: AT_HWCAP3 (auxv 29), 0=无/未读 */
+} uk_hw_cpu_caps;
+/* phase20 异构簇交集: guest 可见 hwcap/2/3 = 各簇 auxv 按位 AND
+ * (只许少报); native_present 须全簇有; VL/SVL 取各簇最小非零
+ * (任一簇无扩展则 0, 防 guest 在小核 SIGILL)。ID 组取首簇
+ * (系统级安全值口径, 不逐簇编造)。n==0/空指针 -EINVAL。 */
+int uk_hw_caps_hetero_intersect(const uk_hw_cpu_caps *clusters,
+                                uint32_t n, uk_hw_cpu_caps *out);
+/* 问题 SoC 保守修正表: 按 soc 名查要清掉的位 (只许清位, 结果恒
+ * 为输入子集)。表内无条目/未知 soc 返回 0 且 clear 全零 (不猜
+ * 修正); 新增条目须有真机 auxv 证据登记, 不凭厂商规格。 */
+typedef struct { uint64_t hwcap, hwcap2, hwcap3; } uk_hw_hwcap_clear;
+int uk_hw_hetero_correction(const char *soc, uk_hw_hwcap_clear *clear);
+void uk_hw_caps_apply_correction(uk_hw_cpu_caps *caps,
+                                 const uk_hw_hwcap_clear *clear);
+/* phase21 异构簇调度选择 (KM_HETEROGENEOUS 剩余面): 在各簇实测
+ * caps 中选能原生跑 need 位集的簇。guest 可见特性仍是交集
+ * (uk_hw_caps_hetero_intersect, 不因调度放大); 若 need 超出交集
+ * (guest 按 MIDR 等非 auxv 面发了大核指令), 选中簇必须钉住
+ * (requires_pin=1), 迁移到小核会 SIGILL, 调用方无法钉核时须
+ * 回落解释模拟。sve_vl/sme_svl>0 时簇 VL/SVL 须与画像相等
+ * (差分一致)。多簇满足时选额外位最少者 (留大核), 同分取低下标。
+ * 返回簇下标, 无满足簇/参数非法 -1。 */
+int uk_hw_hetero_pick_cluster(const uk_hw_cpu_caps *clusters, uint32_t n,
+                              uint64_t need_hwcap, uint64_t need_hwcap2,
+                              uint32_t sve_vl, uint32_t sme_svl,
+                              int *requires_pin);
+/* phase21 SVE2 基线形态判定: 1=该编码属 FEAT_SVE2 基线 (非子
+ * 特性), 计划派生 need SVE2。形态表经 GNU as 差分核对
+ * (armv8.2-a+sve 拒绝 / armv9-a+sve2 接受); SQADD 立即数、
+ * REV、SABD 等 SVE1 可汇编形态不派生, 防误报需求无谓回落。 */
+int uk_hw_sve2_baseline_need(uint32_t w);
+/* phase22 SVE2.1 形态判定: FCLAMP(sz!=0)/SCLAMP/UCLAMP/BFMLSLB/T
+ * (向量+元素) 属 FEAT_SME2||FEAT_SVE2p1, 计划派生 SVE2|SVE2P1
+ * (BFMLSL 另加 BF16)。BFCLAMP(sz=0, FEAT_SVE_B16B16) 与 PSEL
+ * (FEAT_SME||FEAT_SVE2p1) 单独判定, 不混入 SVE2P1 需求:
+ * 前者无 HWCAP 位可查宿主, 通道保守回落; 后者 OR 需求由
+ * channel_pick_plan 按宿主 SME/SVE2P1 任一放行。锚点 GNU as
+ * 差分 (sve2 拒绝 / sme2 接受, bfclamp 两者皆拒)。 */
+int uk_hw_sve2p1_need(uint32_t w);
+int uk_hw_bfclamp_need(uint32_t w);
+int uk_hw_psel_need(uint32_t w);
+int uk_hw_sme2_selpn_need(uint32_t w); /* phase55 SEL pn */
+/* phase23 SME2 多寄存器组 clamp 形态判定: FCLAMP/SCLAMP/UCLAMP
+ * {Zd1-Zd2}/{Zd1-Zd4} 属 FEAT_SME2 独占 (clang 差分: sve2p1
+ * 拒绝报 requires sme2, sme2 接受), 计划派生 SME|SME2 并计
+ * n_sme (流式态/ZA 保存面门同 SME)。单向量 clamp 仍走
+ * SVE2P1 派生, 不混入。锚点 GNU as armv9.2-a+sme2。 */
+int uk_hw_sme2_multireg_need(uint32_t w);
+/* phase24 SME2 LUTI2/LUTI4 形态判定 (清单 6 续: clamp 外多
+ * 向量族): 单向量 (bit22=1) 与多寄存器组 (bit22=0,
+ * bits15:14!=00) 均 FEAT_SME2 独占 (clang 差分: sme/sve2p1
+ * 拒绝报 requires sme2, sme2 接受; GNU as 同锚点)。此前在
+ * C0 空间不在 SME 粗分类内, 计划无需求派生靠 SIGILL 兜底。
+ * 返回 0=非 LUTI, 1=单向量, 2=多寄存器组。 */
+int uk_hw_sme2_luti_need(uint32_t w);
+/* phase25 SME2 ZT0 形态判定 (清单 6 续): ZERO {ZT0} C0480001 /
+ * LDR ZT0,[Xn] E11F8000 / STR ZT0,[Xn] E13F8000 (Rn bits9:5)
+ * 属 FEAT_SME2 独占 (clang 差分: sme 拒绝 / sme2 接受)。
+ * 此前 ZERO ZT0 在 C0 空间、LDR/STR ZT0 在 E1 空间, 均不在
+ * SME 粗分类内 (LD1/ST1 ZA 只认 E0 顶字节), 计划无需求派生
+ * 靠 SIGILL 兜底, 且 ZT0 保存面漏检; 现派生 SME|SME2 并计
+ * n_sme。未定义邻域 objdump 逐位扫核对 (Rn 外任一位翻转
+ * 均为 undefined)。返回 1=ZT0 形。 */
+int uk_hw_sme2_zt0_need(uint32_t w);
+/* phase26 SME2 多寄存器组 ZIP/UZP 形态判定 (清单 6 续):
+ * ZIP/UZP {Zd.b/h/s/d/q-Zd+1}, Zn, Zm 属 FEAT_SME2 独占
+ * (clang 差分: sme/sve2p1 拒绝报 requires sme2, sme2 接受;
+ * phase25 探针语法误判无锚点, 本轮 {z0.b-z1.b} 形实测有锚)。
+ * 固定面: 顶字节 C1, bit21=1, bits15:12=1101, bit11=0;
+ * sz bits23:22, bit10=1 仅 sz=00 (.q), sz!=00+bit10 为
+ * 未定义/SQRSHR 多源形不混入; bit0 ZIP=0/UZP=1, Zd bits4:1
+ * (偶对)。计划派生 SME|SME2 并计 n_sme/n_sme2_multi。 */
+int uk_hw_sme2_zipuzp_need(uint32_t w);
+/* phase27 SME2 多向量转换/窄化形态判定 (清单 6 续): C1 空间
+ * bit21=1 的多向量族属 FEAT_SME2 独占 (clang 差分: sme/
+ * sve2p1 拒绝报 requires sme2, sme2 接受)。两面:
+ * (a) bits15:12=1110,bits11:10=00 转换面: FCVT/BFCVT(+N)、
+ *     FCVTZS/ZU、SCVTF/UCVTF、SQCVT/UQCVT、SQCVTN/UQCVTN、
+ *     SQCVTU/SQCVTUN、FRINTN/P/M/A、SUNPK/UUNPK、ZIP/UZP
+ *     四组形, 2 组与 4 组两种组宽 (hi 字节 bits23:16 枚举
+ *     opcode, 组宽/对齐约束随形: 对组 Zd 偶、frint 源组偶、
+ *     四组 Zd bits1:0=0、sunpk 四组 Zd bit1=0/bit0=U、zip
+ *     四组 Zd bit0=0/bit1=U);
+ * (b) bits15:12=1101 窄化移位面: SQRSHR/SQRSHRU/UQRSHR
+ *     (bits11:10=01 仅 sz=11 两源, bits11:10=10 四源) 与
+ *     SQRSHRN/SQRSHRUN/UQRSHRN (bits11:10=11), sz!=00,
+ *     bits6:5 双置未定义不混入 (两源形 bit20+bit5 双置
+ *     uqrshru 未定义)。
+ * 掩码经 objdump 全空间扫核对 (d/e 两面 hi×bits11:5 全枚举
+ * 65536 字 + Zd 全变体抽样 180224 字, 谓词与反汇编族集
+ * 零分歧; bit21=0 的 ZA smlall/fmla 等异族不混入)。
+ * 此前计划无需求派生靠 SIGILL 兜底; 现派生 SME|SME2 并计
+ * n_sme/n_sme2_multi。返回 1=多向量转换/窄化形;
+ * phase31: fcvt 宽化 hi=0xA0 ({Zd.s-Zd+1.s},Zn.h, Zd 偶)
+ * 属 FEAT_SME_F16F16 (clang sme2 拒绝 requires sme-f16f16,
+ * 窄化 fcvt/bfcvt hi=0x20/0x60 仅 sme2), 返回 2, 计划另
+ * 派生 UK_HWCAP2_SME_F16F16; Zd 奇保留形不派生 (与解释器
+ * a64_sme_mvconv_decode 对齐)。 */
+int uk_hw_sme2_multivec_need(uint32_t w);
+/* phase52 SME2 ZA array vector 累加 (ADD/SUB/FADD/FSUB/
+ * BFADD/BFSUB vgx2/vgx4) 与 MOV multi-vector (slice/vgx)
+ * 形态判定: FEAT_SME2 独占 (clang 差分 sme 拒绝/sme2
+ * 接受; .d 整数另须 sme-i16i64, .d FP 须 sme-f64f64,
+ * .h FP 须 sme-f16f16, .h BF 须 sme-b16b16)。此前 C0/C1
+ * 空间不在 SME 粗分类内, 计划无需求派生靠 SIGILL 兜底;
+ * 现派生 SME|SME2 并计 n_sme/n_sme2_multi。返回 0=非本
+ * 族, 1=SME2 基线形, 2=另须 I16I64, 3=另须 F64F64,
+ * 4=另须 F16F16, 5=另须 B16B16 (保留形不派生, 与解释器
+ * a64_sme_zaacc/zamov_decode 对齐)。 */
+int uk_hw_sme2_zaarray_need(uint32_t w);
+/* phase28 PAuth/BTI 形态判定: 此前 PACIASP/BTI 等 hint 形在
+ * 系统指令组被当普通 hint 放行、寄存器形 PACIA/PACGA 落
+ * 基线面、BRAAZ/RETAA 当普通间接分支、BRAA/BLRAA (kind
+ * 8/9) 甚至判 priv 阻断原生, 计划均无需求派生: 无 PAuth
+ * 宿主直调 hint 形静默变 NOP (签名/认证丢失, 与解释通道
+ * 分歧), 寄存器形靠 SIGILL 兜底。现计划期派生需求:
+ * 返回位掩码 1=PACA (PAC/AUT/XPAC hint+寄存器形、认证
+ * 分支 BRAA/BLRAA/BRAAZ/BLRAAZ/RETAA/RETAB、PAuth_LR
+ * 精确锚点形), 2=PACG (PACGA), 4=BTI (BTI c/j/jc),
+ * 8=认证分支 (另计 n_indirect)。锚点 clang 差分:
+ * armv8-a 寄存器形/认证分支拒绝、+pauth 接受 (hint 形
+ * 两边皆汇编为 hint 空间, 派生为保守口径); DAC1 全空间
+ * 与 D61F/D63F/D65F/D71F/D73F/D5032 hint 空间 objdump
+ * 全扫核对掩码不放宽 (未定义邻域不误派生)。PAuth_LR
+ * 的 HWCAP2 位未钉版, 只派生 PACA 登记残余, 无 LR 宿主
+ * 靠 SIGILL 回落, 不猜位。phase35: AUTIASPPC label
+ * 立即数形/RETAASPPC/AUTIASPPCR/PACNBIASPPC 已锚定
+ * 派生 (clang armv9.5-a+pauth-lr)。数据密钥
+ * PACDA/AUTDA 同归 PACA 面 (Linux
+ * PACA 覆盖地址/数据密钥认证, PACG 仅通用密钥)。 */
+enum { UK_PAUTH_NEED_PACA = 1, UK_PAUTH_NEED_PACG = 2,
+       UK_PAUTH_NEED_BTI = 4, UK_PAUTH_NEED_AUTHBR = 8 };
+int uk_hw_pauth_bti_need(uint32_t w);
+/* phase29 MTE 形态判定: 此前 IRG/GMI/SUBP(S)/ADDG/SUBG/
+ * STG/STZG/ST2G/STZ2G/LDG/STGM/STZGM/LDGM/STGP 计划无
+ * 需求派生, 落基线/访存面靠 SIGILL 兜底 (无 MTE 宿主
+ * 直调才发现)。现计划期派生 HWCAP2_MTE (Linux 位 18,
+ * ID_AA64PFR1_EL1.MTE==2)。锚点 GNU as 差分: armv8.5-a
+ * 拒绝、+memtag 接受; 掩码 objdump 全空间扫核对
+ * (9A/BA 数据处理空间 opc 全枚举、91/D1 立即数空间、
+ * D9 访存空间 bit21=1 半空间全为 MTE 族、69 pair 空间
+ * STGP 与 LDPSW 分界), 未定义/异族邻域不误派生。
+ * LDTP/STTP 属 FEAT_LSUI 非 MTE, 不在此派生 (clang
+ * 差分 requires lsui)。返回 1=MTE 形。 */
+int uk_hw_mte_need(uint32_t w);
+/* phase30 FEAT_LSUI 形态判定: LDTP/STTP/LDTNP/STTNP 标签对
+ * (opc=11 pair 空间, X/Q 两形全 mode) 与非特权独占/CAS
+ * (LDTXR/LDATXR/STTXR/STLTXR 仅 w/x、CAST 家族仅 x、
+ * CASPT 家族 Rs 偶) 属 FEAT_LSUI (Armv9.6, clang 差分:
+ * armv9.4-a/memtag 拒绝报 requires lsui, +lsui 接受)。
+ * LSUI 是特权级访用户内存指令 (EL1 免清 PAN), EL0 无
+ * HWCAP 位 (Linux elf_hwcaps 无 LSUI 位, ID_AA64ISAR3
+ * 字段仅内核/KVM 面), guest EL0 直调必 SIGILL 与宿主
+ * 是否有 LSUI 无关; 故不派生需求位, 计划计 n_lsui,
+ * channel_pick_plan 强制回落解释 (bfclamp 同口径,
+ * 解释器按普通 pair/独占/CAS 语义执行)。掩码经
+ * llvm-objdump 全空间扫核对 (原子空间 131072 字严格
+ * 固定字段口径零过报零漏报; llvm 解码器对 bits14:10
+ * 固定字段宽松不跟随)。返回 1=LSUI 形。 */
+int uk_hw_lsui_need(uint32_t w);
+/* phase22 异构钉核动作判定: pick<0 或 requires_pin 且钉核面
+ * 不可用 -> INTERP; requires_pin 且可用 -> PIN; 否则 NO_PIN。
+ * 判定面, 真机 sched_setaffinity 接线待真机轮次。 */
+enum { UK_HETERO_ACT_INTERP = 0, UK_HETERO_ACT_NO_PIN = 1,
+       UK_HETERO_ACT_PIN = 2 };
+int uk_hw_hetero_pin_action(int pick, int requires_pin,
+                            int affinity_available);
+
+/* 探测宿主真 CPU。aarch64: getauxval + MRS ID 寄存器直读;
+ * 非 aarch64: native_present=0/source=NONE 如实返回 (不编造)。
+ * 返回 0 成功 (含无原生), -UK_HW_EINVAL 参数空。 */
+int uk_hw_probe_cpu(uk_hw_cpu_caps *out);
+/* 解释器画像能力: sve/sme 的 hwcap 位由调用方经 uk_arm64_sve_hwcap /
+ * uk_arm64_sme_hwcap 派生传入 (单一事实源), 本函数补 FP/ASIMD 基线位
+ * (解释器已实现 NEON/FP)。source=PROFILE, native_present=0。
+ * ID 寄存器不编造: 全 0, 差分面只有 hwcap/hwcap2。 */
+void uk_hw_caps_interpreter(uint64_t sve_hwcap, uint64_t sve_hwcap2,
+                            uk_hw_cpu_caps *out);
+#define UK_HW_DIFF_NO_NATIVE       1u  /* 无原生通道 */
+#define UK_HW_DIFF_NATIVE_MISSING  2u  /* 解释器有而真 CPU 缺: 直调 SIGILL */
+#define UK_HW_DIFF_NATIVE_EXTRA    4u  /* 真 CPU 有而解释器画像无 */
+/* 能力差分: missing/missing2 出参 = 解释器有而原生缺的位。返回位掩码。 */
+uint32_t uk_hw_caps_diff(const uk_hw_cpu_caps *native_caps,
+                         const uk_hw_cpu_caps *interp_caps,
+                         uint64_t *missing, uint64_t *missing2);
+/* 通道选择: requested=INTERP/NATIVE/AUTO; need_* = guest 需求 hwcap 位;
+ * plan_ok = 代码块计划可原生 (uk_hw_block_plan 的 can_native)。
+ * 返回选定通道 (INTERP/NATIVE), reason 出参说明为何回落。 */
+int uk_hw_channel_pick(int requested, const uk_hw_cpu_caps *native_caps,
+                       uint64_t need_hwcap, uint64_t need_hwcap2,
+                       int plan_ok, int *reason);
+/* hwcap<->ID 寄存器自洽校验 (画像一致): SVE 位<->PFR0.SVE、
+ * SVE2 位<->ZFR0.SVEver、SME 位<->PFR1.SME、FP/ASIMD 基线、
+ * VL/SVL 与扩展位同在同缺。返回不一致项位掩码 (0=一致),
+ * bad 出参同值。ID 全 0 的旧画像按不一致如实报, 不放行冒充。 */
+#define UK_CAPS_BAD_FP_ASIMD  (1u << 0)
+#define UK_CAPS_BAD_SVE_ID    (1u << 1)
+#define UK_CAPS_BAD_SVE2_ID   (1u << 2)
+#define UK_CAPS_BAD_SME_ID    (1u << 3)
+#define UK_CAPS_BAD_VL        (1u << 4)
+#define UK_CAPS_BAD_SVL       (1u << 5)
+/* phase19: ISAR0 字段 <-> HWCAP 同源 (仅 id_isar0 非 0 时判定;
+ * AES[7:4] 1=AES 2=+PMULL, SHA1[11:8], SHA2[15:12] 1=SHA256
+ * 2=+SHA512, CRC32[19:16], Atomic[23:20] 2=LSE)。双向不一致都报:
+ * hwcap 有而 ID 无 = 虚报风险, ID 有而 hwcap 无 = 少报 (auxv 是
+ * 唯一可信来源, 少报只丢性能不丢正确性, 但须登记可见)。 */
+#define UK_CAPS_BAD_ISAR0_AES    (1u << 6)
+#define UK_CAPS_BAD_ISAR0_SHA    (1u << 7)
+#define UK_CAPS_BAD_ISAR0_CRC    (1u << 8)
+#define UK_CAPS_BAD_ISAR0_ATOMIC (1u << 9)
+#define UK_CAPS_BAD_SVE2P1_ID (1u << 11) /* phase22 SVE2P1<->ZFR0.SVEver>=2 */
+#define UK_CAPS_BAD_SME2_ID   (1u << 12) /* phase23 SME2<->SMFR0.SMEver>=1 */
+#define UK_CAPS_BAD_MTE_ID    (1u << 13) /* phase30 MTE 位->PFR1.MTE>=2 */
+#define UK_CAPS_BAD_MTE3_ID   (1u << 14) /* phase30 MTE3 位->MTE 位+PFR1.MTE>=3 */
+#define UK_CAPS_BAD_SME_B16B16 (1u << 15) /* phase32 SME_B16B16 位->SME+SME2 位同在;
+                                             phase41 扩: 位在则 SMFR0.B16B16[43]=1,
+                                             且 SVE+SME 同在时与 ZFR0.B16B16 同级 */
+#define UK_CAPS_BAD_SME_F16F16 (1u << 16) /* phase32 SME_F16F16 位->SME+SME2 位同在;
+                                             phase41 扩: 位在则 SMFR0.F16F16[42]=1 */
+#define UK_CAPS_BAD_SVE_B16B16 (1u << 17) /* phase41 SVE_B16B16 位->ZFR0.B16B16[27:24]>=1 */
+/* phase42 SME MOPA 子位单向核对 (与解释器 SMFR0 合成
+ * a64_sme_id_smfr0 同源): 位在则 SME 位同在且 SMFR0
+ * 对应字段非 0 (I16I64[55:52]/F64F64[51:48]/
+ * I8I32[39:36]/B16F32[34]/F32F32[32]); 反向少报合法。 */
+#define UK_CAPS_BAD_SME_I16I64 (1u << 18)
+#define UK_CAPS_BAD_SME_F64F64 (1u << 19)
+#define UK_CAPS_BAD_SME_I8I32  (1u << 20)
+#define UK_CAPS_BAD_SME_B16F32 (1u << 21)
+#define UK_CAPS_BAD_SME_F32F32 (1u << 22)
+#define UK_CAPS_BAD_SME_FA64   (1u << 23) /* phase43 FA64 位->SME 位+SMFR0[63] */
+#define UK_CAPS_BAD_SME_F16F32 (1u << 24) /* phase44 F16F32 位->SME 位+SMFR0[35] */
+/* (1u<<10) 保留: CTR.DminLine 与 DCZID.BS 本可不同值 (DC ZVA
+ * 块长异于缓存行合法, QEMU 实测), 不作不一致判定。 */
+uint32_t uk_hw_caps_id_consistent(const uk_hw_cpu_caps *caps,
+                                  uint32_t *bad);
+
+/* ---------------- 机器码直调通道 ---------------- */
+/* 代码块计划: 扫描 guest 机器码字, 分类陷阱点与不可原生指令。 */
+typedef struct {
+    uint32_t nwords;
+    uint32_t n_svc;        /* SVC: 改写为 BRK 陷阱回 ukernel */
+    uint32_t n_brk;        /* guest 自带 BRK: 陷回 ukernel 判定 */
+    uint32_t n_priv;       /* 特权/系统指令 (MSR/MRS 非 EL0 白名单, SYS,
+                              HLT, ERET, SMC, DC/IC/TLBI 等): 不可原生,
+                              须回落解释模拟或由 ukernel 逐条模拟 */
+    uint32_t first_priv;   /* 首个特权指令下标, 无则 0xffffffff */
+    int can_native;        /* n_priv==0 且分支不逃逸 (phase20: SME 不再
+                              一票阻断, 由 channel_pick_plan 查宿主 SME/
+                              SVL 与 ZA 保存面判定) */
+    /* 第十五阶段 B 计划扩展 (追加字段): svc 拦截覆盖与需求派生。
+     * n_branch_out: 直接分支目标落代码段外 (含数据段: 数据段 SVC
+     * 未改写, 跳入即逃逸宿主内核) -> 不可原生。
+     * n_sme>0 -> 需宿主 SME + SVL 一致 + ZA 保存面 (phase20
+     * ctx.za/za_enabled/streaming + trampoline 保存恢复 +
+     * 信号帧 ZA 捕获); 条件不齐 channel_pick_plan 回落解释。
+     * need_*: 由指令类派生的 HWCAP 需求下界 (SVE/SME/ZCR/SVCR),
+     * 通道选择必须传入, 不再恒传 0。细粒度子特性 (SVE2 子位等)
+     * 未全派生, 残余靠 SIGILL 故障回退兜底, 不宣称全覆盖。 */
+    uint32_t n_svc_imm;    /* SVC 立即数非零条数 (Linux 忽略 imm, 同改写) */
+    uint32_t n_branch;     /* 直接分支 (B/BL/B.cond/CBZ/CBNZ/TBZ/TBNZ) */
+    uint32_t n_branch_out; /* 直接分支目标在代码段外 */
+    uint32_t n_indirect;   /* BR/BLR/RET (目标运行时定, 故障面兜底) */
+    uint32_t n_sys_el0;    /* EL0 白名单 MRS/MSR 条数 */
+    uint32_t n_dc_el0;     /* DC ZVA/CVAU、IC IVAU (EL0 允许) 条数 */
+    uint32_t n_sve;        /* SVE 编码空间条数 */
+    uint32_t n_sme;        /* SME 编码空间条数 */
+    uint32_t n_data_svc;   /* prepare/resync 填: 数据段 SVC 形字数 */
+    uint64_t need_hwcap;   /* 派生 HWCAP 需求 */
+    uint64_t need_hwcap2;  /* 派生 HWCAP2 需求 */
+    /* phase19 追加字段 (旧偏移不变):
+     * n_dc_zva: DC ZVA 条数 (n_dc_el0 子集), 通道选择须查宿主
+     *   DCZID.DZP, 禁用时回落解释模拟 (WHY_DC_ZVA_BLOCKED)。
+     * n_tpidr: MRS/MSR TPIDR_EL0 条数。原生 trampoline 入口装载
+     *   guest TPIDR、信号入口换回宿主 TPIDR (uk_hwbridge.inc
+     *   .Luk_hw_tpidr_load / 处理入口汇编), 故 guest 读到的是
+     *   guest TLS 而非宿主 TLS, 与解释通道视图一致; 计数供差分
+     *   审计 (含 TPIDR 的块必须走已验证的切换路径)。 */
+    uint32_t n_dc_zva;
+    uint32_t n_tpidr;
+    uint32_t n_sve2;       /* phase21: SVE2 基线形态条数 (子位形态
+                              亦计, need_hwcap2 含 SVE2 基线位) */
+    uint32_t n_sve2p1;     /* phase22: SVE2.1 形态条数 */
+    uint32_t n_psel;       /* phase22: PSEL 条数 (SME||SVE2P1) */
+    uint32_t n_bfclamp;    /* phase22: BFCLAMP 条数 (B16B16, 无
+                              HWCAP 位, 通道保守回落解释) */
+    uint32_t n_sme2_multi; /* phase23: SME2 多寄存器组 clamp 条数
+                              (n_sme 子集, need SME|SME2);
+                              phase24 起含多寄存器组 LUTI */
+    uint32_t n_sme2_luti;  /* phase24: LUTI2/LUTI4 条数 (单+多,
+                              n_sme 子集, need SME|SME2) */
+    uint32_t n_sme2_zt0;   /* phase25: ZERO/LDR/STR ZT0 条数
+                              (n_sme 子集, need SME|SME2) */
+    uint32_t n_sme2_zipuzp; /* phase26: ZIP/UZP 多组条数
+                              (n_sme/n_sme2_multi 子集) */
+    uint32_t n_sme2_multivec; /* phase27: 多向量转换/窄化条数
+                              (n_sme/n_sme2_multi 子集) */
+    uint32_t n_pauth;      /* phase28: PAuth 形条数 (need PACA
+                              或 PACG, 认证分支另计 n_indirect) */
+    uint32_t n_bti;        /* phase28: BTI hint 条数 (need BTI) */
+    uint32_t n_mte;        /* phase29: MTE 形条数 (need MTE) */
+    uint32_t n_lsui;       /* phase30: LSUI 形条数 (无 EL0 位, 强制回落解释) */
+    uint32_t n_sme2_zaarray; /* phase52: SME2 ZA array 累加/MOV
+                              multi-vector 条数 (n_sme/n_sme2_multi
+                              子集, need SME|SME2) */
+    uint32_t n_sme2_selpn; /* phase55: SME2 SEL 多向量条数
+                              (n_sme/n_sme2_multi 子集) */
+} uk_hw_block_plan_info;
+int uk_hw_block_plan(const uint32_t *words, uint32_t nwords,
+                     uk_hw_block_plan_info *info);
+/* 按计划选通道: 需求位取 plan->need_*, SME/VL 门在此判定。
+ * interp_sve_vl = 解释器画像 VL (bit, 0=不校验); plan 含 SVE 且
+ * 宿主 VL 与画像不一致时回落解释模拟 (WHY_VL_MISMATCH), 防同一
+ * guest 程序两通道向量长不同导致差分假分歧。 */
+int uk_hw_channel_pick_plan(int requested,
+                            const uk_hw_cpu_caps *native_caps,
+                            const uk_hw_block_plan_info *plan,
+                            uint32_t interp_sve_vl, int *reason);
+
+/* guest 寄存器上下文: 两通道共用的切换面。通道切换只允许发生在
+ * SVC 边界 (状态 = x/sp/pc/NZCV/V + guest 内存); 指针语义差异
+ * (原生 = 宿主指针, 解释 = guest VA 偏移) 由 ukernel 在 syscall
+ * 边界翻译, 见设计文档。x18 为平台保留寄存器 (Android shadow call
+ * stack 同例), 原生通道用作 trampoline scratch, guest 不得依赖。 */
+#define UK_HW_LR_EXIT (~(uint64_t)0)  /* ctx.x[30] 置此值: RET 即退出块 */
+enum { UK_HW_EXIT_RET = 0,    /* guest RET 到退出桩, 块正常结束 */
+       UK_HW_EXIT_SVC = 1,    /* SVC 陷阱: x8=调用号 x0..x5=参数, pc 在 SVC */
+       UK_HW_EXIT_BRK = 2,    /* guest BRK: brk_imm 有效, pc 在 BRK */
+       UK_HW_EXIT_FAULT = 3,  /* 异常: sig/fault_addr 有效, pc 在故障指令 */
+       UK_HW_EXIT_TIMEOUT = 4 };/* 看门狗到期: 寄存器/pc 有效, 可续跑或回退 */
+/* ctx.exit_flags 位 */
+#define UK_HW_XF_PC_OUTSIDE (1u << 0) /* 故障 PC 在块外 (间接跳逃逸) */
+#define UK_HW_XF_SVE_STATE  (1u << 1) /* Z/P/FFR 已捕获进 ctx */
+#define UK_HW_XF_SME_STATE  (1u << 2) /* 信号帧含 SME 态/流式态 */
+#define UK_HW_XF_ZA_CAPTURED (1u << 3) /* phase20: ZA 已捕获进 ctx.za
+                                          (信号帧 ZA 记录或退出桩保存);
+                                          SME_STATE 无此位 = ZA 未捕获,
+                                          fallback 仍按 guest 故障/回退 */
+/* 故障回退判定 (uk_hw_fallback_decide) */
+enum { UK_HW_FB_DONE = 0,          /* RET 正常结束 */
+       UK_HW_FB_RESUME_NATIVE = 1, /* 服务后 pc+=4 (SVC/BRK) 或原 pc 续跑 */
+       UK_HW_FB_INTERP = 2,        /* 以 ctx 寄存器面回退解释模拟续跑 */
+       UK_HW_FB_GUEST_FAULT = 3 }; /* guest 故障终止, 宿主存活 */
+typedef struct {
+    uint64_t x[31];
+    uint64_t sp;
+    uint64_t pc;              /* 块内字节偏移 (入: 入口; 出: 陷阱/故障点,
+                                 RET 时 = 块字节长) */
+    uint32_t nzcv;
+    uint32_t fpcr, fpsr;
+    uint64_t v[32][2];        /* V0..V31 全 128 位 */
+    int reason;               /* UK_HW_EXIT_* (出参) */
+    int sig;                  /* FAULT 时信号号 */
+    uint32_t brk_imm;         /* BRK 时立即数 */
+    uint64_t fault_addr;      /* FAULT 时故障地址 (宿主地址) */
+    uint64_t traps;           /* 累计陷阱次数 (入参保留, 出参递增) */
+    uint64_t host_sp;         /* trampoline 私有, guest 不得改 */
+    uint64_t entry_addr;      /* trampoline 私有 */
+    /* 第十五阶段 B 寄存器面补齐 (追加字段, 旧偏移不变):
+     * tpidr: guest TPIDR_EL0 (入: 装载; 出: 捕获), 宿主 TLS 不再
+     * 被 guest MSR TPIDR 污染, 信号处理入口先换回 host_tpidr。
+     * host_fpcr/fpsr: 进入时保存、退出/陷阱后恢复, 舍入模式与
+     * 累积标志不漏宿主。z/p/ffr: SVE 全宽状态 (VL<=512), 跨 SVC
+     * 陷阱保存恢复; sve_vl=0 表示尚未建立 (首次进入清零 Z/P/FFR
+     * 与解释器零初值对齐, 退出时回填宿主 VL)。timeout_ms>0 武装
+     * 看门狗 (ITIMER_REAL/SIGALRM), 到期 EXIT_TIMEOUT 捕获全寄存器,
+     * 防 guest 死循环挂宿主 (解释器 maxsteps 的原生对应面)。 */
+    uint64_t tpidr;
+    uint64_t host_tpidr;      /* trampoline/处理入口私有 */
+    uint32_t host_fpcr, host_fpsr;
+    uint32_t sve_vl;          /* guest SVE VL (bit), 0=未建立 */
+    uint32_t host_sve_vl;     /* enter 填: 宿主 VL, 0=宿主无 SVE */
+    uint32_t timeout_ms;      /* 入参: 看门狗毫秒, 0=不武装 */
+    uint32_t exit_flags;      /* UK_HW_XF_* (出参) */
+    int32_t si_code;          /* FAULT 时 siginfo si_code */
+    uint32_t reserved15;
+    uint64_t fault_pc;        /* FAULT 时宿主故障 PC (块外亦有效) */
+    uint8_t z[32][64];        /* Z0..Z31 全宽 (仅前 sve_vl/8 字节有效) */
+    uint8_t p[16][8];         /* P0..P15 (仅前 sve_vl/64 字节有效) */
+    uint8_t ffr[8];           /* FFR (同 p 宽度) */
+    /* phase20 SME ZA 原生保存面 (追加字段, 旧偏移不变):
+     * za: ZA 阵列 (前 (sme_svl/8)^2 字节有效, 行主序同解释器);
+     * sme_svl: guest SVL (bit, 0=未建立/无 SME); za_enabled/
+     * streaming: PSTATE.ZA/SM 入参装载、出参捕获;
+     * host_sme_svl: enter 填宿主 SVL (0=宿主无 SME, SME 块
+     * enter 返回 -ENOSYS 回落解释, 不冒充); host_svcr:
+     * trampoline 私有 (宿主 SM/ZA 原态, 退出/陷阱后恢复,
+     * 宿主 ZA 内容经静态保存区中转, 不进 ctx)。 */
+    uint8_t za[4096];
+    uint32_t sme_svl;
+    uint32_t host_sme_svl;
+    int32_t za_enabled, streaming;
+    uint32_t host_svcr;
+    uint32_t reserved20;
+} uk_hw_ctx;
+/* 按 ctx.reason/sig/exit_flags 判定续跑/回退/故障:
+ * SVC/BRK/TIMEOUT -> RESUME_NATIVE; SIGILL/SIGFPE 块内 -> INTERP
+ * (解释器或实现该指令或一致 UNDEF); SIGSEGV/SIGBUS、块外 PC、
+ * SME 态且 ZA 未捕获 -> GUEST_FAULT (ZA 面不可中途切换冒充;
+ * phase20 ZA 已捕获时 SIGILL/SIGFPE 可回退解释续跑)。 */
+int uk_hw_fallback_decide(const uk_hw_ctx *ctx);
+/* phase19 故障归属分类: 区分 guest 块内故障 / guest 逃逸块外 /
+ * 宿主侧嫌疑 / 非故障。归属只决定处置口径 (guest 故障终止 guest、
+ * 块外逃逸按 guest 故障、宿主嫌疑不得记 guest 头上须链回旧处理
+ * 或上报), 不改变 fallback_decide 的续跑判定。block_base/len 为
+ * 机器码块宿主映射范围 (0/0 = 未知, 只用 exit_flags 判定)。 */
+enum { UK_HW_FAULT_NONE = 0,        /* 非 FAULT 退出 */
+       UK_HW_FAULT_GUEST_BLOCK = 1, /* 故障 PC 在 guest 块内 */
+       UK_HW_FAULT_GUEST_OUTSIDE = 2,/* PC 逃逸块外 (间接跳/数据段) */
+       UK_HW_FAULT_HOST_SUSPECT = 3 };/* PC 在块内但信号非 guest 语义
+                                          (SIGALRM 看门狗外溢等) 或
+                                          fault_pc 与块范围矛盾 */
+int uk_hw_fault_classify(const uk_hw_ctx *ctx, uint64_t block_base,
+                         uint64_t block_len);
+/* DC ZVA 块长 (字节): DCZID.DZP=1 返回 0 (禁用), 否则 4<<BS。
+ * caps 为 NULL 返回 0。JNI/差分面共用, 单一事实源。 */
+uint32_t uk_hw_dc_zva_bytes(const uk_hw_cpu_caps *caps);
+
+typedef struct {
+    void *base;               /* mmap 基址 (RX) */
+    size_t map_len;
+    uint32_t nwords;          /* 代码+数据总字数 */
+    uint32_t code_nwords;     /* 代码字数 (计划/改写只扫此段) */
+    uint32_t n_svc_rewritten;
+    uint32_t n_data_svc;      /* 数据段 SVC 形字数 (>0 时 prepare 拒绝) */
+} uk_hw_block;
+
+/* 准备机器码块: mmap RW -> 拷贝 -> SVC 改写 BRK #UK_HW_SVC_BRK_IMM ->
+ * mprotect RX (W^X, 永不同时可写可执行) -> clear icache。
+ * 含特权指令的块拒绝 (-UK_HW_EPERM), 不静默放行。 */
+#define UK_HW_SVC_BRK_IMM 0x554bu
+/* nwords=代码+数据总字数, code_nwords=代码字数 (其后为只读数据,
+ * 不参与计划扫描/SVC 改写; adr 相对寻址在块内自洽)。 */
+int uk_hw_block_prepare(const uint32_t *words, uint32_t nwords,
+                        uint32_t code_nwords, uk_hw_block *blk);
+void uk_hw_block_release(uk_hw_block *blk);
+/* SVC 边界同步: 把 ukernel 侧 guest 镜像 (syscall 写回后) 同步进
+ * 机器码块并重做 SVC 改写 (mprotect RW -> 拷贝 -> 改写 -> RX ->
+ * clear icache)。v1 正确性优先, 每 SVC 一次; 真机性能优化待验。 */
+int uk_hw_block_resync(uk_hw_block *blk, const uint32_t *words);
+/* 进入机器码块原生执行 (仅 aarch64 宿主; 其它宿主 -UK_HW_ENOSYS)。
+ * 返回 0 且 ctx.reason 有效; SVC/BRK/FAULT 后由调用方服务并把
+ * ctx.pc 前进 4 再重入 (或改道解释模拟通道继续)。 */
+int uk_hw_block_enter(uk_hw_block *blk, uk_hw_ctx *ctx);
+
+/* 双通道切换面: 解释器寄存器面 (uk_arm64_conf 的 x_out/sp_out/v_out
+ * 形状) 与原生 ctx 互转。切换只在 SVC 边界做; pc/sp/指针的 VA 语义
+ * 差异 (解释 = guest VA 偏移, 原生 = 宿主地址) 由调用方按 guest
+ * 内存基址换算后传入, 本函数只搬寄存器状态不猜指针。 */
+void uk_hw_ctx_from_interp(uk_hw_ctx *ctx, const uint64_t x[31],
+                           uint64_t sp, uint64_t pc,
+                           const uint64_t v[32][2]);
+void uk_hw_ctx_to_interp(const uk_hw_ctx *ctx, uint64_t x[31],
+                         uint64_t *sp, uint64_t *pc, uint64_t v[32][2]);
+/* 全寄存器面互转 (第十五阶段 B): 在上两函数基础上另搬 NZCV
+ * (ctx 形为高 4 位)/FPCR/FPSR/TPIDR 与 SVE Z/P/FFR (z 形为
+ * 32x8 uint64 全宽, p 形为 16 个 uint64 谓词, 与解释器快照同形)。
+ * 任一可选指针传 NULL 即不搬该面。旧两函数保留兼容。 */
+void uk_hw_ctx_from_interp_full(uk_hw_ctx *ctx, const uint64_t x[31],
+                                uint64_t sp, uint64_t pc,
+                                uint32_t nzcv, uint32_t fpcr,
+                                uint32_t fpsr, uint64_t tpidr,
+                                const uint64_t z[32][8],
+                                const uint64_t p[16], uint64_t ffr,
+                                uint32_t sve_vl);
+void uk_hw_ctx_to_interp_full(const uk_hw_ctx *ctx, uint64_t x[31],
+                              uint64_t *sp, uint64_t *pc,
+                              uint32_t *nzcv, uint32_t *fpcr,
+                              uint32_t *fpsr, uint64_t *tpidr,
+                              uint64_t z[32][8], uint64_t p[16],
+                              uint64_t *ffr, uint32_t *sve_vl);
+
+/* ---------------- GPU 桥 (ioctl/设备节点) ---------------- */
+/* 后端: 0 无 (absent) 1 命令录制/回放宿主桩 2 Vulkan 透传 3 GLES 透传。
+ * 2/3 为真机路径设计: guest ioctl 转发真驱动 fd, 宿主未接时 submit
+ * 返回 -ENOSYS 如实登记, 不冒充渲染成功。 */
+enum { UK_GPU_BACKEND_NONE = 0, UK_GPU_BACKEND_RECORDER = 1,
+       UK_GPU_BACKEND_VULKAN = 2, UK_GPU_BACKEND_GLES = 3 };
+enum { UK_GPU_API_NONE = 0, UK_GPU_API_RECORDER = 1,
+       UK_GPU_API_VULKAN = 2, UK_GPU_API_GLES = 3 };
+#define UK_GPU_FEAT_DRAW     (1ull << 0)
+#define UK_GPU_FEAT_DISPATCH (1ull << 1)
+#define UK_GPU_FEAT_PRESENT  (1ull << 2)
+#define UK_GPU_FEAT_COPY     (1ull << 3)
+#define UK_GPU_FEAT_BUFFER   (1ull << 4)
+typedef struct {
+    int present;              /* 0=absent 三态: 节点不存在, 不喂假值 */
+    uint32_t backend, api, api_version;  /* api_version 0=未知/不适用 */
+    uint32_t vendor_id, device_id;       /* 0=未知, 不编造厂商 */
+    uint64_t features;
+    uint32_t queue_families;
+    uint32_t max_buffer_bytes;
+} uk_gpu_caps;
+
+/* guest 命令 ABI (16 字节/条, 经 ioctl SUBMIT 批量提交):
+ * op 见下; a/b/c 依 op: CREATE_BUFFER a=id b=bytes;
+ * DESTROY_BUFFER a=id; DRAW a=vertex_count b=instance_count;
+ * DISPATCH a/b/c=group x/y/z; COPY a=src_id b=dst_id c=bytes;
+ * PRESENT a=image_id; FENCE_WAIT a=fence。 */
+enum { UK_GPU_OP_NOP = 0, UK_GPU_OP_CREATE_INSTANCE = 1,
+       UK_GPU_OP_CREATE_DEVICE = 2, UK_GPU_OP_CREATE_BUFFER = 3,
+       UK_GPU_OP_DESTROY_BUFFER = 4, UK_GPU_OP_DRAW = 5,
+       UK_GPU_OP_DISPATCH = 6, UK_GPU_OP_COPY = 7,
+       UK_GPU_OP_PRESENT = 8, UK_GPU_OP_FENCE_WAIT = 9 };
+typedef struct { uint32_t op, a, b, c; } uk_gpu_cmd;
+#define UK_GPU_MAX_CMDS 256u
+#define UK_GPU_MAX_BUFFERS 64u
+#define UK_GPU_MAX_BUFFER_BYTES (256u << 20) /* 内存线: GPU 单缓冲通道上限 16->256MiB (非硬件 claim, 宿主实测更小以实测为准, 分配失败响亮) */
+
+/* 透传 sink: 宿主侧执行器回调。集成者 (真机) 在此把翻译后命令流
+ * 转发真 Vulkan/GLES 驱动 (loader 函数表/真 fd ioctl); 宿主无 GPU 时
+ * 用软件后端 uk_gpu_soft_sink 差分。契约: 整批原子 —— 返回 0 表示
+ * 整批已提交, 返回负 errno 表示整批未提交 (ukernel 侧状态不推进);
+ * sink 不得半执行后报错。api=UK_GPU_API_VULKAN/GLES, xcmds 为
+ * uk_gpu_xlate_batch 产物 (api_op 见 UK_VK_OP_x / UK_GL_OP_x)。 */
+typedef struct uk_gpu_xcmd uk_gpu_xcmd;
+typedef int (*uk_gpu_sink_fn)(void *user, uint32_t api,
+                              const uk_gpu_xcmd *xcmds, uint32_t n);
+
+typedef struct {
+    uk_gpu_caps caps;
+    uk_gpu_cmd queue[UK_GPU_MAX_CMDS];  /* 录制环: 最近一批命令 */
+    uint32_t qlen;
+    int has_instance, has_device;
+    uint32_t buffers[UK_GPU_MAX_BUFFERS]; /* 字节数, 0=空槽 */
+    uint64_t submitted, rejected;         /* 批次数 */
+    uint64_t fence_seq;                   /* 已完成 fence 序号 */
+    uint64_t draws, dispatches, presents;
+    uint64_t checksum;                    /* 命令流 FNV-1a, 回放确定性 */
+    /* 第六阶段 D 透传通道 (sink 未接时 submit 仍 -ENOSYS) */
+    uk_gpu_sink_fn sink;                  /* NULL=未接宿主执行器 */
+    void *sink_user;
+    uint64_t xlate_cmds;                  /* 累计翻译命令数 */
+    uint64_t sink_errors;                 /* sink 整批拒绝次数 */
+    uint64_t xlate_checksum;              /* 翻译流 FNV-1a (含 api 标记) */
+} uk_gpu_ctx;
+
+void uk_gpu_ctx_init(uk_gpu_ctx *g);
+/* 宿主声明后端 (三态 absent->present)。未知后端 -EINVAL。 */
+int uk_gpu_declare(uk_gpu_ctx *g, uint32_t backend);
+/* 提交一批命令: 先整批校验 (状态机/资源/参数), 任一非法整批拒绝
+ * (原子, 不半执行); 合法则录制 + 回放到后端桩, fence 递增。
+ * absent -ENODEV; 透传后端未接真驱动 -ENOSYS; 非法 -EINVAL/-ENOSPC。
+ * 成功 fence_out = 新 fence 序号。 */
+int uk_gpu_submit(uk_gpu_ctx *g, const uk_gpu_cmd *cmds, uint32_t n,
+                  uint32_t *fence_out);
+/* exec 复位: 清队列/资源/计数, 保留后端声明与 sink 接入
+ * (同 display 声明跨 exec; 宿主执行器不随 guest exec 消失)。 */
+void uk_gpu_ctx_reset(uk_gpu_ctx *g);
+
+/* ---- 第六阶段 D: Vulkan/GLES 命令流透传通道 ----
+ * guest uk_gpu_cmd -> API 专属编码流 -> 宿主 sink 执行。
+ * 校验与录制后端共用同一状态机 (整批原子拒绝); 翻译确定性
+ * (同输入同编码同校验和), 录制/软件/Vulkan/GLES 四路可差分。
+ * 真机未验证: 本通道在宿主以软件后端差分验通, 真驱动 sink 由
+ * 集成者在真机接入 (厂商节点/loader), 未接时不冒充渲染成功。 */
+
+/* Vulkan 编码 (对应 vk* 调用序; 数值自有, 非 Vulkan 官方枚举) */
+enum { UK_VK_OP_NOP = 0x1000, UK_VK_OP_CREATE_INSTANCE,   /* vkCreateInstance */
+       UK_VK_OP_CREATE_DEVICE,      /* vkCreateDevice+vkGetDeviceQueue */
+       UK_VK_OP_CREATE_BUFFER,      /* vkCreateBuffer+vkAllocateMemory */
+       UK_VK_OP_DESTROY_BUFFER,     /* vkDestroyBuffer+vkFreeMemory */
+       UK_VK_OP_DRAW,               /* vkCmdDraw */
+       UK_VK_OP_DISPATCH,           /* vkCmdDispatch */
+       UK_VK_OP_COPY,               /* vkCmdCopyBuffer */
+       UK_VK_OP_PRESENT,            /* vkQueuePresentKHR */
+       UK_VK_OP_FENCE_WAIT };       /* vkWaitForFences */
+/* GLES 编码 (EGL+GLES3 对应调用序; 数值自有) */
+enum { UK_GL_OP_NOP = 0x2000, UK_GL_OP_GET_DISPLAY,       /* eglGetDisplay+eglInitialize */
+       UK_GL_OP_CREATE_CONTEXT,     /* eglCreateContext+eglMakeCurrent */
+       UK_GL_OP_GEN_BUFFER,         /* glGenBuffers+glBufferData */
+       UK_GL_OP_DELETE_BUFFER,      /* glDeleteBuffers */
+       UK_GL_OP_DRAW_ARRAYS,        /* glDrawArrays (a=顶点数 b=实例数) */
+       UK_GL_OP_DISPATCH_COMPUTE,   /* glDispatchCompute (ES 3.1) */
+       UK_GL_OP_COPY_BUFFER,        /* glCopyBufferSubData */
+       UK_GL_OP_SWAP_BUFFERS,       /* eglSwapBuffers */
+       UK_GL_OP_CLIENT_WAIT_SYNC }; /* glClientWaitSync */
+struct uk_gpu_xcmd { uint32_t api_op, a, b, c; };
+
+/* 单条翻译: api=VULKAN/GLES。未知 api/op 返回 -UK_HW_EINVAL。
+ * 参数 a/b/c 原样透传 (id/字节/计数语义不变, 指针翻译在 sink 侧)。 */
+int uk_gpu_xlate_cmd(uint32_t api, const uk_gpu_cmd *in, uk_gpu_xcmd *out);
+/* 逆翻译 (软件后端/差分用): 编码流还原 guest 命令。api 不符或
+ * api_op 不在该 api 表内返回 -UK_HW_EINVAL (防跨 API 串流)。 */
+int uk_gpu_xlate_cmd_inv(uint32_t api, const uk_gpu_xcmd *in, uk_gpu_cmd *out);
+/* 整批翻译 + 流校验和 (FNV-1a, 含 api 标记字; 同批不同 api 必异)。 */
+int uk_gpu_xlate_batch(uint32_t api, const uk_gpu_cmd *cmds, uint32_t n,
+                       uk_gpu_xcmd *out, uint64_t *checksum_out);
+
+/* 接入宿主执行器 (仅 VULKAN/GLES 后端; RECORDER/NONE 返回 -EINVAL)。
+ * caps 由宿主枚举值回填: api_version/vendor/device/features/
+ * queue_families/max_buffer_bytes 原样采用调用方实测值, 传 0 即
+ * 未知不编造; features=0 时按命令面全集登记 (通道支持面, 非硬件
+ * claim, 见 HWBRIDGE 文档)。sink=NULL 为摘除 (回 ENOSYS 态)。 */
+typedef struct {
+    uint32_t api_version, vendor_id, device_id;
+    uint64_t features;
+    uint32_t queue_families, max_buffer_bytes;
+} uk_gpu_host_caps;
+int uk_gpu_passthrough_attach(uk_gpu_ctx *g, uk_gpu_sink_fn sink, void *user,
+                              const uk_gpu_host_caps *host_caps);
+
+/* 软件后端 sink (宿主无 GPU 时的差分执行器): 逆翻译命令流后按
+ * 与录制后端相同的状态机独立执行记账 (缓冲表/计数/校验和),
+ * 不产生像素, 不冒充真渲染。状态与 uk_gpu_ctx 差分对拍。 */
+typedef struct {
+    uint32_t api;                 /* 首批锁定, 跨 api 串流拒绝 */
+    int has_instance, has_device;
+    uint32_t buffers[UK_GPU_MAX_BUFFERS];
+    uint64_t batches, cmds, draws, dispatches, presents;
+    uint64_t checksum;            /* 还原 guest 命令流 FNV-1a */
+    uint32_t fail_at_batch;       /* 测试注入: 第 N 批 (1 起) 整批失败, 0=不注入 */
+} uk_gpu_soft;
+void uk_gpu_soft_init(uk_gpu_soft *s);
+int uk_gpu_soft_sink(void *user, uint32_t api,
+                     const uk_gpu_xcmd *xcmds, uint32_t n);
+
+/* ---------------- 硬件 HAL 桥登记表 ---------------- */
+enum { UK_HAL_ABSENT = 0,            /* 无, guest 侧不存在 */
+       UK_HAL_REGISTERED = 1,        /* 仅登记, 未实现 */
+       UK_HAL_HOST_STUB = 2,         /* 宿主桩/规格模型可测 */
+       UK_HAL_IMPLEMENTED = 3,       /* 宿主已实现真路径 */
+       UK_HAL_NATIVE_DESIGN = 4 };   /* 机器码直调设计+代码, 待真机 */
+typedef struct {
+    const char *name;        /* HAL 名 */
+    const char *guest_node;  /* guest 设备节点/服务面 */
+    const char *transport;   /* ioctl/binder/native/syscall */
+    int status;              /* UK_HAL_* */
+    const char *note;        /* 已实现/待真机说明 */
+} uk_hal_entry;
+const uk_hal_entry *uk_hal_registry(uint32_t *count);
+const uk_hal_entry *uk_hal_find(const char *name);
+
+#endif /* UK_HWBRIDGE_H */

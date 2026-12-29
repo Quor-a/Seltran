@@ -1,0 +1,14 @@
+; hello.ukl — 最小可执行的「安卓层解释器」程序
+; r8=系统调用号, r0..r5=参数, r0=返回值; 64 = arm64 Linux __NR_write
+.str hello "ukernel: hello from Android-layer interpreter + kernel\n"
+loadi r0, 1
+loadi r1, @hello
+loadi r2, 0          ; 0 => 自动按 C 字符串取长度
+loadi r8, 64
+syscall
+; getpid(172) 与私有 UK_GETAPI(1030) 的结果放进退出码
+loadi r8, 172
+syscall
+loadi r8, 1030
+syscall
+halt 0

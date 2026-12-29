@@ -1,0 +1,143 @@
+{
+ "distro": "debian13",
+ "index_url": "https://deb.debian.org/debian/dists/trixie/main/binary-arm64/Packages.gz",
+ "index_sha256": "709e6e8013d4d7f8bc9974e262877bd389392cd03dbf246a232338385d388ddf",
+ "index_packages": 68195,
+ "root": "bash",
+ "closure_count": 13,
+ "missing": [],
+ "deb_total_bytes": 6697832,
+ "installed_total_kib": 39420,
+ "packages": [
+  {
+   "name": "base-files",
+   "version": "13.8+deb13u8",
+   "size": 88320,
+   "installed_kib": 498,
+   "sha256": "893616b7ce203a05a0528652f7d754cc5e3de7e8eff3b396f95383a5b8b1c668",
+   "filename": "pool/main/b/base-files/base-files_13.8+deb13u8_arm64.deb",
+   "depends": "",
+   "pre_depends": "awk"
+  },
+  {
+   "name": "bash",
+   "version": "5.2.37-2+b10",
+   "size": 1456340,
+   "installed_kib": 7359,
+   "sha256": "9e2d2b3646b250f53be79b6128d9cff5e99cc5ff4a8c84e58efab59ad9bb0ddc",
+   "filename": "pool/main/b/bash/bash_5.2.37-2+b10_arm64.deb",
+   "depends": "base-files (>= 2.1.12), debianutils (>= 5.6-0.1)",
+   "pre_depends": "libc6 (>= 2.38), libtinfo6 (>= 6)"
+  },
+  {
+   "name": "debianutils",
+   "version": "5.23.2",
+   "size": 92412,
+   "installed_kib": 369,
+   "sha256": "662d59d9cd0d46f0250ddcd997353be915fbc6be692d7c676c73dc33c90715e8",
+   "filename": "pool/main/d/debianutils/debianutils_5.23.2_arm64.deb",
+   "depends": "",
+   "pre_depends": "libc6 (>= 2.38)"
+  },
+  {
+   "name": "gawk",
+   "version": "1:5.2.1-2+b2",
+   "size": 643936,
+   "installed_kib": 3695,
+   "sha256": "0c040f686b0dd34387c0aa69848dd9f29741043821a843b480c38a1cf5956142",
+   "filename": "pool/main/g/gawk/gawk_5.2.1-2+b2_arm64.deb",
+   "depends": "",
+   "pre_depends": "libc6 (>= 2.38), libgmp10 (>= 2:6.3.0+dfsg), libmpfr6 (>= 3.1.3), libreadline8t64 (>= 6.0), libsigsegv2 (>= 2.9)"
+  },
+  {
+   "name": "gcc-14-base",
+   "version": "14.2.0-19",
+   "size": 49444,
+   "installed_kib": 112,
+   "sha256": "34ee90679b018c0e64234747a4c4c0ae6b7f63541115037465a8627c2dfbc594",
+   "filename": "pool/main/g/gcc-14/gcc-14-base_14.2.0-19_arm64.deb",
+   "depends": "",
+   "pre_depends": ""
+  },
+  {
+   "name": "libc6",
+   "version": "2.41-12+deb13u5",
+   "size": 2488872,
+   "installed_kib": 23770,
+   "sha256": "0966fc3da1a26cc57647c68b5736f791b6e7eb498173a7993f63b6c89b4ed4f5",
+   "filename": "pool/main/g/glibc/libc6_2.41-12+deb13u5_arm64.deb",
+   "depends": "libgcc-s1",
+   "pre_depends": ""
+  },
+  {
+   "name": "libgcc-s1",
+   "version": "14.2.0-19",
+   "size": 54104,
+   "installed_kib": 148,
+   "sha256": "1108bc87879833d6d9a145f22a4a15cddb34e065b4b5f4b97bee586adbac2851",
+   "filename": "pool/main/g/gcc-14/libgcc-s1_14.2.0-19_arm64.deb",
+   "depends": "gcc-14-base (= 14.2.0-19), libc6 (>= 2.35)",
+   "pre_depends": ""
+  },
+  {
+   "name": "libgmp10",
+   "version": "2:6.3.0+dfsg-3",
+   "size": 535088,
+   "installed_kib": 846,
+   "sha256": "a27bbc27f119161ea9702c8dd66f54131cdf0d2ca73000f50ea91ef2fdfef0fb",
+   "filename": "pool/main/g/gmp/libgmp10_6.3.0+dfsg-3_arm64.deb",
+   "depends": "libc6 (>= 2.38)",
+   "pre_depends": ""
+  },
+  {
+   "name": "libmpfr6",
+   "version": "4.2.2-1",
+   "size": 685000,
+   "installed_kib": 1192,
+   "sha256": "628a4ef58cc6815880f72e9d3953984a379a017e4042bc575f1fcbf3954d79ac",
+   "filename": "pool/main/m/mpfr4/libmpfr6_4.2.2-1_arm64.deb",
+   "depends": "libc6 (>= 2.17), libgmp10 (>= 2:6.3.0+dfsg)",
+   "pre_depends": ""
+  },
+  {
+   "name": "libreadline8t64",
+   "version": "8.2-6",
+   "size": 159264,
+   "installed_kib": 557,
+   "sha256": "f78ff432b2a627bc04f7eef0e6e2696501c9e06feca748a5b741d5e594429033",
+   "filename": "pool/main/r/readline/libreadline8t64_8.2-6_arm64.deb",
+   "depends": "readline-common, libc6 (>= 2.38), libtinfo6 (>= 6)",
+   "pre_depends": ""
+  },
+  {
+   "name": "libsigsegv2",
+   "version": "2.14-1+b2",
+   "size": 34332,
+   "installed_kib": 112,
+   "sha256": "4fd72af654e2a72c84093cc2a38c856fba9492ecd828721117867e99c2c9cd92",
+   "filename": "pool/main/libs/libsigsegv/libsigsegv2_2.14-1+b2_arm64.deb",
+   "depends": "libc6 (>= 2.17)",
+   "pre_depends": ""
+  },
+  {
+   "name": "libtinfo6",
+   "version": "6.5+20250216-2",
+   "size": 341360,
+   "installed_kib": 673,
+   "sha256": "2a747f7fff3c2347c357387a7133df997410f07ba1b1df1a1461a97bd7fbc2fc",
+   "filename": "pool/main/n/ncurses/libtinfo6_6.5+20250216-2_arm64.deb",
+   "depends": "libc6 (>= 2.34)",
+   "pre_depends": ""
+  },
+  {
+   "name": "readline-common",
+   "version": "8.2-6",
+   "size": 69360,
+   "installed_kib": 89,
+   "sha256": "f77e8aa0bf0de618f11cb0b21658a4ed60f177d63b3cf26d7fc3706b6d0eaaa9",
+   "filename": "pool/main/r/readline/readline-common_8.2-6_all.deb",
+   "depends": "",
+   "pre_depends": ""
+  }
+ ]
+}

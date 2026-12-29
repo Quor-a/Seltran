@@ -1,7 +1,8 @@
 //! 阶段 2 第十三步: SIMD/FP 前置组第三片 (3v/misc) 走 Rust。
 //!
 //! `asm_3v` (26 项 three-different 查表 + "2" 后缀 + 排列反推) 与
-//! `asm_misc` (260 项 two-register misc 查表 + M_SHLL 回退) 的**决策**
+//! `asm_misc` (285 项 two-register misc 查表 + M_SHLL 回退 + M_CMP0
+//! 向量比较 #0.0 形式) 的**决策**
 //! 搬进 Rust, 表由脚本从 `src/uk_arm64_asm.c` 的两张 C 表确定性生成,
 //! 与汇编/反汇编/解释器共用同一份官方定义。C 包装只剩 `emit32`。
 //!
@@ -149,6 +150,31 @@ fn misc_table() -> &'static [EM] { &[
     EM { mn: "mvn", da: "8b", sa: "8b", g: 0, u: 1, size: 0, opc: 11, q: 0, cat: 3 },
     EM { mn: "rbit", da: "16b", sa: "16b", g: 0, u: 1, size: 1, opc: 11, q: 1, cat: 3 },
     EM { mn: "rbit", da: "8b", sa: "8b", g: 0, u: 1, size: 1, opc: 11, q: 0, cat: 3 },
+    EM { mn: "fcmgt", da: "2s", sa: "2s", g: 0, u: 0, size: 2, opc: 25, q: 0, cat: 13 },
+    EM { mn: "fcmgt", da: "4s", sa: "4s", g: 0, u: 0, size: 2, opc: 25, q: 1, cat: 13 },
+    EM { mn: "fcmgt", da: "2d", sa: "2d", g: 0, u: 0, size: 3, opc: 25, q: 1, cat: 13 },
+    EM { mn: "fcmgt", da: "4h", sa: "4h", g: 24, u: 0, size: 3, opc: 25, q: 0, cat: 13 },
+    EM { mn: "fcmgt", da: "8h", sa: "8h", g: 24, u: 0, size: 3, opc: 25, q: 1, cat: 13 },
+    EM { mn: "fcmge", da: "2s", sa: "2s", g: 0, u: 1, size: 2, opc: 25, q: 0, cat: 13 },
+    EM { mn: "fcmge", da: "4s", sa: "4s", g: 0, u: 1, size: 2, opc: 25, q: 1, cat: 13 },
+    EM { mn: "fcmge", da: "2d", sa: "2d", g: 0, u: 1, size: 3, opc: 25, q: 1, cat: 13 },
+    EM { mn: "fcmge", da: "4h", sa: "4h", g: 24, u: 1, size: 3, opc: 25, q: 0, cat: 13 },
+    EM { mn: "fcmge", da: "8h", sa: "8h", g: 24, u: 1, size: 3, opc: 25, q: 1, cat: 13 },
+    EM { mn: "fcmeq", da: "2s", sa: "2s", g: 0, u: 0, size: 2, opc: 27, q: 0, cat: 13 },
+    EM { mn: "fcmeq", da: "4s", sa: "4s", g: 0, u: 0, size: 2, opc: 27, q: 1, cat: 13 },
+    EM { mn: "fcmeq", da: "2d", sa: "2d", g: 0, u: 0, size: 3, opc: 27, q: 1, cat: 13 },
+    EM { mn: "fcmeq", da: "4h", sa: "4h", g: 24, u: 0, size: 3, opc: 27, q: 0, cat: 13 },
+    EM { mn: "fcmeq", da: "8h", sa: "8h", g: 24, u: 0, size: 3, opc: 27, q: 1, cat: 13 },
+    EM { mn: "fcmle", da: "2s", sa: "2s", g: 0, u: 1, size: 2, opc: 27, q: 0, cat: 13 },
+    EM { mn: "fcmle", da: "4s", sa: "4s", g: 0, u: 1, size: 2, opc: 27, q: 1, cat: 13 },
+    EM { mn: "fcmle", da: "2d", sa: "2d", g: 0, u: 1, size: 3, opc: 27, q: 1, cat: 13 },
+    EM { mn: "fcmle", da: "4h", sa: "4h", g: 24, u: 1, size: 3, opc: 27, q: 0, cat: 13 },
+    EM { mn: "fcmle", da: "8h", sa: "8h", g: 24, u: 1, size: 3, opc: 27, q: 1, cat: 13 },
+    EM { mn: "fcmlt", da: "2s", sa: "2s", g: 0, u: 0, size: 2, opc: 29, q: 0, cat: 13 },
+    EM { mn: "fcmlt", da: "4s", sa: "4s", g: 0, u: 0, size: 2, opc: 29, q: 1, cat: 13 },
+    EM { mn: "fcmlt", da: "2d", sa: "2d", g: 0, u: 0, size: 3, opc: 29, q: 1, cat: 13 },
+    EM { mn: "fcmlt", da: "4h", sa: "4h", g: 24, u: 0, size: 3, opc: 29, q: 0, cat: 13 },
+    EM { mn: "fcmlt", da: "8h", sa: "8h", g: 24, u: 0, size: 3, opc: 29, q: 1, cat: 13 },
     EM { mn: "fabs", da: "4h", sa: "4h", g: 24, u: 0, size: 3, opc: 31, q: 0, cat: 11 },
     EM { mn: "fabs", da: "8h", sa: "8h", g: 24, u: 0, size: 3, opc: 31, q: 1, cat: 11 },
     EM { mn: "fabs", da: "4s", sa: "4s", g: 0, u: 0, size: 2, opc: 31, q: 1, cat: 11 },
@@ -370,9 +396,41 @@ pub(crate) fn decide3(mn: &str, rest: &str) -> (i32, Vec<u32>, String) {
                 (o.opc << 12) | (reg[1] << 5) | reg[0];
         return hit(Ok(vec![w]));
     }
+    /* ---- asm_misc: FCMGT/FCMGE/FCMEQ/FCMLE/FCMLT (zero) #0.0 形式 ---- */
+    if matches!(mn, "fcmgt" | "fcmge" | "fcmeq" | "fcmle" | "fcmlt") {
+        const M_CMP0: i32 = 13;
+        let tok = strtok_comma(rest, 3);
+        if tok.len() == 3 && tok[2].starts_with('#') {
+            if tok[2] != "#0.0" && tok[2] != "#0" {
+                return bad(format!("{}: 向量比较立即数仅支持 #0.0", mn));
+            }
+            let z0 = sf_parse_reg(&tok[0]);
+            let z1 = sf_parse_reg(&tok[1]);
+            if z0.is_none() || z1.is_none()
+                || !tok[0].starts_with('v') || !tok[1].starts_with('v') {
+                return bad(format!("{}: 操作数应为 vD.T, vN.T, #0.0", mn));
+            }
+            let (r0, a0, _) = z0.unwrap();
+            let (r1, a1, _) = z1.unwrap();
+            let o = misc_find(mn, &a0, &a1);
+            if o.is_none() || o.unwrap().cat != M_CMP0 {
+                return bad(format!("{}: 排列 {}, {} 不支持", mn, a0, a1));
+            }
+            let o = o.unwrap();
+            let w = (o.q << 30) | (o.u << 29) | (0x0Eu32 << 24) |
+                    (o.size << 22) | (1 << 21) | (o.g << 16) |
+                    (o.opc << 11) | (r1 << 5) | r0;
+            return hit(Ok(vec![w]));
+        }
+        if tok.len() == 3 && !tok[2].starts_with('v') && tok[0].starts_with('v') {
+            return bad(format!("{}: 第三个操作数应为 #0.0", mn));
+        }
+        /* 两操作数/向量三操作数形式交回 C 前置链 (asm_simd_fp) */
+        return (1, vec![], String::new());
+    }
     /* ---- asm_misc ---- */
     {
-        let tok = strtok_comma(rest, 2);
+        let tok = strtok_comma(rest, 3);
         if tok.len() == 2 {
             let mut reg = [0u32;2]; let mut arr = [String::new(),String::new()];
             let mut ok = true;
@@ -434,7 +492,7 @@ pub unsafe extern "C" fn uk_rs_asm_vprefix3(
 mod tests {
     use super::*;
     #[test]
-    fn tables() { assert_eq!(table3().len(), 26); assert_eq!(misc_table().len(), 260); }
+    fn tables() { assert_eq!(table3().len(), 26); assert_eq!(misc_table().len(), 285); }
     #[test]
     fn three_v() { assert_eq!(decide3("saddl","v0.8h, v1.8b, v2.8b").0, 0); }
     #[test]
@@ -443,4 +501,13 @@ mod tests {
     fn misc_ok() { assert_eq!(decide3("rev64","v0.16b, v1.16b").0, 0); }
     #[test]
     fn miss() { assert_eq!(decide3("zip1","v0.8b, v1.8b, v2.8b").0, 1); }
+    #[test]
+    fn cmp0() {
+        assert_eq!(decide3("fcmgt","v0.4s, v1.4s, #0.0").0, 0);
+        assert_eq!(decide3("fcmlt","v0.8h, v1.8h, #0").0, 0);
+        assert_eq!(decide3("fcmgt","v0.4s, v1.4s, #1.0").0, -1);
+        assert_eq!(decide3("fcmgt","v0.8b, v1.8b, #0.0").0, -1);
+        assert_eq!(decide3("fcmgt","v0.4s, v1.4s, v2.4s").0, 1);
+        assert_eq!(decide3("fcmgt","v0.4s, v1.4s").0, 1);
+    }
 }

@@ -147,6 +147,17 @@ public class Shell {
         // 放在最后注册 —— 名字与上游命令表不冲突，但保持"先上游、后本项目"的顺序，
         // 便于日后与上游逐条比对时一眼看出多了哪两条。
         CmdPriv.register(this);
+        // uid0（无 root 真机以 UID0 执行的分层方法矩阵）：一等公民，与 exec/priv 同属提权接线，
+        // 把「真机 root / shell(2000) / proot -0 / ukernel guest」四层讲清，避免 AI 探索一半。
+        CmdUid0.register(this);
+        // ubuntu（Ubuntu 24.04 LTS 用户空间真执行，含真实 apt/dpkg/python3）：一等公民，走 ukernel 用户态内核 +
+        // AArch64 解释器真跑 Ubuntu 官方 glibc ELF（assets/ukernel/userspace/ubuntu2404.pkg，111 官方包 + --persist-dir 持久层），
+        // 无 rootfs / 无 proot，与终端 Alpine 和 --distro 画像严格区分。
+        CmdUbuntu.register(this);
+        // secpatch（安卓 8–17 公开安全修复对照，275 CVE / 275 份去重原始补丁 / 五方向）：
+        // 与 ukernel 五能力面一一对应的只读补丁对照，AI 经 SeltranShell API `run` 可直接
+        // 查询/检索/阅读原始 diff/SHA-256 校验，与 ubuntu / ukernel 同属一等公民。
+        CmdSecPatch.register(this);
     }
 
     /**

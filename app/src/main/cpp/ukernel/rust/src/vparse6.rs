@@ -52,6 +52,41 @@ fn tok_list(list: &[u8], max: usize) -> (Vec<Vec<u8>>, bool) {
     while j < list.len() && list[j] == b',' { j += 1; }
     (out, j < list.len())
 }
+/// phase31: 寄存器列表展开 (列表形与范围形 {v0.16b-v1.16b} 双形,
+/// 与 C parse_vreg_list 同口径: 范围至少两个、排列一致、总数 <=4)。
+/// 返回 (regs, arr, nreg, overflow); 任一 token 非法返回 Err(与 C 同文案)。
+fn vreg_list(mn: &str, items: &[Vec<u8>]) -> Result<([u32;4], [String;4], usize, bool), String> {
+    let mut regs = [0u32;4];
+    let mut arr = [String::new(),String::new(),String::new(),String::new()];
+    let mut nreg = 0usize; let mut overflow = false;
+    for it in items {
+        if let Some(dash) = it.iter().position(|&c| c == b'-') {
+            let (a, b) = (&it[..dash], &it[dash+1..]);
+            let bad_range = || format!("{}: bad vector register range '{}'", mn,
+                                       String::from_utf8_lossy(&trim(a)));
+            let za = sf_reg_b(&trim(a)).ok_or_else(bad_range)?;
+            let zb = sf_reg_b(&trim(b)).ok_or_else(bad_range)?;
+            if trim(a).first() != Some(&b'v') || trim(b).first() != Some(&b'v')
+                || za.2 >= 0 || zb.2 >= 0 || za.1 != zb.1 { return Err(bad_range()); }
+            let cnt = ((zb.0.wrapping_sub(za.0)) & 31) + 1;
+            if cnt < 2 { return Err(format!("{}: 范围形至少两个向量寄存器", mn)); }
+            for k in 0..cnt {
+                if nreg >= 4 { overflow = true; }
+                else { regs[nreg] = (za.0 + k) & 31; arr[nreg] = za.1.clone(); nreg += 1; }
+            }
+        } else {
+            let z = sf_reg_b(it).ok_or_else(|| format!(
+                "{}: bad vector register '{}'", mn, String::from_utf8_lossy(it)))?;
+            if it.first() != Some(&b'v') || z.2 >= 0 {
+                return Err(format!("{}: bad vector register '{}'", mn,
+                                   String::from_utf8_lossy(it)));
+            }
+            if nreg >= 4 { overflow = true; }
+            else { regs[nreg] = z.0; arr[nreg] = z.1; nreg += 1; }
+        }
+    }
+    Ok((regs, arr, nreg, overflow))
+}
 fn sf_reg_b(b: &[u8]) -> Option<(u32, String, i32)> {
     sf_parse_reg(&String::from_utf8_lossy(b))
 }
@@ -123,17 +158,12 @@ pub(crate) fn decide6(mn: &str, rest: &str) -> (i32, Vec<u32>, String) {
                     None => return bad(format!("{}: bad lane index '{}'", mn, String::from_utf8_lossy(&lane))),
                 };
                 let list = cbytes(&work[lbi+1..rbi], 255);
-                let (items, overflow) = tok_list(&list, 4);
-                let mut regs = [0u32;4]; let mut arr = [String::new(),String::new(),String::new(),String::new()];
-                let mut nreg = 0usize;
-                for it in &items {
-                    let z = sf_reg_b(it);
-                    if z.is_none() || it.first() != Some(&b'v') || z.as_ref().unwrap().2 >= 0 {
-                        return bad(format!("{}: bad lane register '{}'", mn, String::from_utf8_lossy(it)));
-                    }
-                    let z = z.unwrap(); regs[nreg] = z.0; arr[nreg] = z.1; nreg += 1;
-                }
-                if overflow { return bad(format!("{}: 寄存器列表过长", mn)); }
+                let (items, tok_overflow) = tok_list(&list, 4);
+                let (regs, arr, nreg, overflow) = match vreg_list(mn, &items) {
+                    Ok(x) => x,
+                    Err(e) => return bad(e),
+                };
+                if overflow || tok_overflow { return bad(format!("{}: 寄存器列表过长", mn)); }
                 if nreg != selem as usize {
                     return bad(format!("{}: 需要恰好 {} 个向量寄存器", mn, selem));
                 }
@@ -185,17 +215,12 @@ pub(crate) fn decide6(mn: &str, rest: &str) -> (i32, Vec<u32>, String) {
     let rbi = match rb { Some(x) if x >= lbi => x,
                          _ => return bad(format!("{}: 寄存器列表缺少 '}}'", mn)) };
     let list = cbytes(&work[lbi+1..rbi], 255);
-    let (items, overflow) = tok_list(&list, 4);
-    let mut regs = [0u32;4]; let mut arr = [String::new(),String::new(),String::new(),String::new()];
-    let mut nreg = 0usize;
-    for it in &items {
-        let z = sf_reg_b(it);
-        if z.is_none() || it.first() != Some(&b'v') || z.as_ref().unwrap().2 >= 0 {
-            return bad(format!("{}: bad vector register '{}'", mn, String::from_utf8_lossy(it)));
-        }
-        let z = z.unwrap(); regs[nreg] = z.0; arr[nreg] = z.1; nreg += 1;
-    }
-    if nreg == 0 || overflow { return bad(format!("{}: 只支持 1~4 个向量寄存器", mn)); }
+    let (items, tok_overflow) = tok_list(&list, 4);
+    let (regs, arr, nreg, overflow) = match vreg_list(mn, &items) {
+        Ok(x) => x,
+        Err(e) => return bad(e),
+    };
+    if nreg == 0 || overflow || tok_overflow { return bad(format!("{}: 只支持 1~4 个向量寄存器", mn)); }
     let (q, size) = match ldm_table().iter().find(|x| x.0 == arr[0]) {
         Some(x) => (x.1, x.2),
         None => return bad(format!("{}: 不支持的排列 '{}'", mn, arr[0])),
@@ -222,12 +247,12 @@ pub(crate) fn decide6(mn: &str, rest: &str) -> (i32, Vec<u32>, String) {
     let expimm = rpt * selem * (datasize / 8);
     let bad_num = format!("{}: bad post-index immediate", mn);
     let bad_val = format!("{}: 立即数后索引应为 #{} (官方 Q 编码)", mn, expimm);
-    let (rn, rm, _) = match tail(p0, mn, expimm as u64, &bad_num, &bad_val) {
+    let (rn, rm, post) = match tail(p0, mn, expimm as u64, &bad_num, &bad_val) {
         Ok(x) => x,
         Err(e) => return bad(e),
     };
     hit(enc_word(23, &[q as u64, l as u64, rm as u64, opcode as u64,
-                       size as u64, rn as u64, rt as u64]))
+                       size as u64, rn as u64, rt as u64, post as u64]))
 }
 
 /// C ABI: SIMD/FP 前置组第六片决策。

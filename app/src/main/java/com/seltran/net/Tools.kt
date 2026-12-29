@@ -125,6 +125,49 @@ object Tools {
                     "内置 `ukernel` 命令：用户态「内核 + 解释器」（.ukl 字节码 VM / AArch64 机器码 / SELinux 策略 / 12 代版本画像）；" +
                     "`ukernel exec '<shell 脚本>'` / `ukernel exec -f <脚本文件>` 是完整 shell 执行器（anbash，cwd=/workspace，支持 2>&1/管道/循环/批量/工具链组合），" +
                     "与终端共用 /workspace 文件与同一个 ukernel 核心。" +
+                    "内置 `ukernel dev` 是 AI 持续开发 AArch64 机器码的工作台：项目持久化在 /workspace/a64/<名>/，" +
+                    "闭环 init→write(--b64 写 .s 汇编)→cycle(--expect/--exit 一键 build+run+断言给诊断)→install(机器码注册成常驻命令别名)；" +
+                    "可跨对话反复迭代、产物固化复用，AI 按「写码→cycle→读诊断改码→PASS→install」自主迭代无需用户逐条下命令。" +
+                    "内置 `ukernel forge` 是 AI 自主开发 ukernel 本身的工作台：源码随包在 /workspace/ukernel-src/，" +
+                    "覆盖 AArch64 汇编/解释器、Linux arm64 syscall ABI、AVC 模拟引擎、SELinux 策略与 12 代画像；" +
+                    "闭环 env→audit(四维缺口/bug+真机内核对照)→get/patch(--b64 写回，自动备份可 revert/diff)→" +
+                    "build(终端 Alpine 原生 gcc -static 编译，验 ELF64 AArch64+selftest)→test(精简回归)→" +
+                    "deploy(全绿才激活+产出可固化 libukernel.so)→exec(真 Linux 内核直跑新引擎)，" +
+                    "缺什么自行补齐、有 bug 自行修复并投入使用，全程利用 arm64-v8a 天然环境与真 Linux 内核。" +
+                    "内置 Seccomp cBPF 过滤器引擎（`ukernel seccomp`）：真 Linux 6.6 主线源码锚定，动作码 " +
+                    "0x7FFF0000=ALLOW / 0x00030000=TRAP，arm64_app/app_zygote/system 三类过滤器代际，先于 SELinux AVC 执行；" +
+                    "CLI 门禁 `--seccomp app|system|none`，私有 1090(UK_CBPF_RUN)/1086(UK_SECCOMP_CHECK) 查真 cBPF 判定，" +
+                    "兼容旧开关 `--seccomp-auto`/`--seccomp-trace`/`--seccomp <file.bpf>`。内置 root/capability 直通模型（`ukernel cap`）：" +
+                    "`--root` 给 uid=0 + 全 41 位 capability 绕过 Linux DAC，但 SELinux AVC 在 root 下仍生效" +
+                    "（须 CAP_SYS_ADMIN 下 setenforce 0 或切域），`--root-direct` 走三层直通判定，用于研究不经 Android API 的纯 Linux syscall 权限边界。" +
+                    "另并入真 Linux 6.6 主线内核源码锚定分支资产（`ukernel ksp` / `ukernel distro`）：" +
+                    "12 代 KSP 快照、root 直通三层判定（DAC uid0+caps → MAC SELinux AVC → seccomp 过滤器代际）、" +
+                    "真实 cBPF 常量与执行器、三套 arm64 发行版画像（Alpine 3.21 / Ubuntu 24.04 / Debian 13）；" +
+                    "私有 syscall 1081..1090，`--distro <id>` / `--root-direct` / `--dump-ksp` / " +
+                    "`--ksp-selftest` / `--real-seccomp-selftest` / `--dump-distros`，" +
+                    "示例 `linux_distro.ukl` / `real_seccomp.ukl` / `root_direct.ukl`。" +
+                    "内置 `uid0` 命令：无 root 真机「以 UID0 执行」的分层方法矩阵（先 `uid0 status` 真值探测，不写死单一路径）：" +
+                    "L0 真机内核 uid0(仅设备已 root/su 经 exec 可达，无 root 拿不到，内核+SELinux 硬边界)、" +
+                    "L1 shell(2000)(Shizuku/无线ADB/USB ADB，非 uid0 但能 pm grant/动系统，多数「以为要 root」的事这条就够)、" +
+                    "L2 真机 Linux 内核+proot -0 虚拟 UID0(终端 Alpine guest 内 id -u=0，可装包/改 guest 文件，真机进程仍是 App uid)、" +
+                    "L3 ukernel guest UID0(--root/--root-direct，uid0+41 caps+SELinux AVC 三层判定，纯用户态仿真)；" +
+                    "`uid0 run <命令>` 自动选最高可用 UID0 层并回显身份与边界，`uid0 proot <命令>` 走 L2，" +
+                    "`uid0 ukernel [选项] <程序>` 走 L3，`uid0 method` 看方法矩阵、`uid0 boundary` 看边界。" +
+                    "结论口径：无 root 时拿不到真机内核 root，别把 proot -0/ukernel 仿真说成「真机已 root」。" +
+                    "内置 `ubuntu` 命令：Ubuntu 24.04 LTS 用户空间（SeltranShell 安卓层，非终端 Alpine、非 rootfs/proot、非 distro 画像）；" +
+                    "随包 111 个官方 arm64 包（ld-linux-aarch64.so.1/libc.so.6 2.39/libstdc++6/libapt-pkg6.0t64 + apt/apt-get/apt-cache/apt-config/dpkg/dpkg-deb/dpkg-query + ca-certificates 合并 CA bundle + dash/coreutils/grep/sed/tar/getent + python3 3.12/pip/venv 含 ssl/sqlite3/json 等 stdlib + /etc/apt 配置 + /var/lib/dpkg/status 111 包状态库 + /etc/os-release + DNS 视图），" +
+                    "经 ukernel 用户态内核 + AArch64 解释器真执行 Ubuntu 官方 arm64 glibc ELF（--guest-mem-mb 1024，物理页惰性分配，--distro ubuntu2404）；" +
+                    "`ubuntu run <程序> [参数]` 真跑单条（如 `ubuntu run cat /etc/os-release`、`ubuntu run dpkg -l`、`ubuntu run apt --version`、`ubuntu run python3 -V`、`ubuntu run getent hosts localhost`）、" +
+                    "`ubuntu sh '<脚本>'` 跑管道/循环/fork、`ubuntu status` 看就绪。" +
+                    "网络/DNS：socket 族 syscall 宿主透传（guest 网络 = 宿主 App 网络，受 INTERNET 权限与 Android SELinux 约束），/etc/resolv.conf 取宿主 net.dns1..4 + /etc/hosts + nsswitch，非 guest 独立协议栈。" +
+                    "身份分层：guest id=uid0 是 ukernel 模拟 L3 guest UID0（allow-only、256MiB~1GiB 动态、不碰真机 /data、/system），宿主仍是 u0_a* 非真机 root，与 Alpine proot -0 不同。" +
+                    "已知降级：不含 bash（glibc FORTIFY 在 A64 解释器下必崩 exit 134），/bin/sh=dash 承担脚本；apt/apt-get/apt-cache/apt-config/dpkg 查询实测 exit 0 跑通，apt-get update/install 完整链路仍受 A64 fork 沙箱子进程与写 lists 缓存语义限制，不碰真机系统。" +
+                    "root/ADB/Shizuku 三条特权通道均可投递 `ubuntu` 命令（入口路由到 App 内 ukernel 真执行，回显身份 ukernel ≠ 真机 root）。" +
+                    "内置 `secpatch` 命令：安卓 8–17 公开安全修复对照（275 CVE / 275 份去重原始补丁 / 五方向，与 ukernel 五能力面一一对应，严格只读、不含 PoC、不改真机系统）；" +
+                    "随包 assets/secpatch/index.tsv（348 行 17 列）+ patches/<CVE>.patch + checksums.sha256；" +
+                    "`secpatch stats` 总览 / `dirs` 五方向×ukernel 对照 / `list --dir X --sev X --month YYYY-MM --limit N` 过滤 / " +
+                    "`show <CVE>` 元数据 / `get <CVE>` 原始补丁 diff 全文 / `verify [CVE]` SHA-256 完整性校验 / `search <关键词>` 检索 / `guide` 应用前核对流程（dry-run/git apply/git am）与五方向编译落点。" +
+                    "对外 API `content://com.seltran.shell.gateway`（v2，需 SHELL_EXEC）：`run` 接通进程内全部 122 条能力命令，`exec` 借特权通道跑真机 shell，`status`/`ping` 查状态。" +
                     "判断「设置表能不能写」只用 `diag write`（真写临时键→读回→删除）的实测结果，" +
                     "**不要**用权限位或权限数量推断 —— 实测存在「权限位 GRANTED 但 SettingsProvider 仍拒写」的机型。" +
                     "问「相机/麦克风/悬浮窗这类能力有没有权限」用 `perm faces`（按能力面列声明状态 + AppOps 操作码）；" +

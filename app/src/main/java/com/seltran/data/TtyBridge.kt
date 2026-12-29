@@ -117,28 +117,6 @@ object TtyBridge {
         val nl = File(nativeLibDir)
         if (!nl.isDirectory) { lastError = "nativeLibraryDir 不存在：$nativeLibDir"; return }
 
-        fun linkOne(libName: String, linkName: String) {
-            val src = File(nativeLibDir, libName)
-            val dst = File(binDir, linkName)
-            if (!src.exists()) return
-            // 🔴 必须软链到 nativeLibraryDir，绝不能实体拷贝到 filesDir：
-            // Android SELinux 禁止 app 域 exec 自己私有目录（app_data_file）里的 ELF，
-            // 哪怕 chmod 755（canExecute()=true），ProcessBuilder.start() 仍报 error=13
-            // Permission denied → prepareGuestRootfs 解压 rootfs 直接失败、终端起不来。
-            // nativeLibraryDir（/data/app/.../lib/arm64，apk_data_file）才是官方允许 exec 的位置，
-            // 软链执行时内核解析到该目标，SELinux 放行。
-            // 🔴 只允许软链，绝不在 filesDir 造实体可执行文件：
-            // 软链是 lnk_file，execve 时内核 follow 到 nativeLibraryDir 的 apk_data_file，W^X 放行；
-            // 一旦退回实体拷贝就落进 app_data_file，被 SELinux 拒为 error=13（血训）。
-            val ok = runCatching {
-                Files.deleteIfExists(dst.toPath())
-                src.setExecutable(true, false)
-                Files.createSymbolicLink(dst.toPath(), src.toPath())
-                dst.exists() && dst.canExecute()
-            }.getOrDefault(false)
-            if (!ok) lastError = "软链失败（W^X 禁止实体拷贝）：$linkName -> $libName"
-        }
-
         linkOne("libbusybox.so", "busybox")
         // cy-bash 是终端自己的 bash，独立命名避免与其它子系统抢路径。
         // 宿主侧工具链，软链到 nativeLibraryDir（SELinux 允许 exec）；
@@ -147,8 +125,62 @@ object TtyBridge {
         linkOne("libbash.so", "bash")
         linkOne("libproot.so", "proot")
         linkOne("libloader.so", "loader")
-        linkOne("liblibtalloc.so.2.so", "libtalloc.so.2")
+        // 构建层已根治 talloc 命名错位：libproot.so 的 DT_NEEDED 与库文件名同为 libtalloc.so，
+        // nativeLibraryDir 内按精确文件名直接命中，不再依赖软链补 SONAME。
+        // 这里仍保留一条兼容软链（libtalloc.so.2 → nativeLibraryDir/libtalloc.so），
+        // 供历史脚本/外部工具按旧 SONAME 名查找时兜底。
+        linkOne("libtalloc.so", "libtalloc.so.2")
         linkOne("libsudo.so", "sudo")
+    }
+
+    private fun linkOne(libName: String, linkName: String) {
+        val src = File(nativeLibDir, libName)
+        val dst = File(binDir, linkName)
+        if (!src.exists()) return
+        // 🔴 必须软链到 nativeLibraryDir，绝不能实体拷贝到 filesDir：
+        // Android SELinux 禁止 app 域 exec 自己私有目录（app_data_file）里的 ELF，
+        // 哪怕 chmod 755（canExecute()=true），ProcessBuilder.start() 仍报 error=13
+        // Permission denied → prepareGuestRootfs 解压 rootfs 直接失败、终端起不来。
+        // nativeLibraryDir（/data/app/.../lib/arm64，apk_data_file）才是官方允许 exec 的位置，
+        // 软链执行时内核解析到该目标，SELinux 放行。
+        // 🔴 只允许软链，绝不在 filesDir 造实体可执行文件：
+        // 软链是 lnk_file，execve 时内核 follow 到 nativeLibraryDir 的 apk_data_file，W^X 放行；
+        // 一旦退回实体拷贝就落进 app_data_file，被 SELinux 拒为 error=13（血训）。
+        val ok = runCatching {
+            Files.deleteIfExists(dst.toPath())
+            src.setExecutable(true, false)
+            Files.createSymbolicLink(dst.toPath(), src.toPath())
+            dst.exists() && dst.canExecute()
+        }.getOrDefault(false)
+        if (!ok) lastError = "软链失败（W^X 禁止实体拷贝）：$linkName -> $libName"
+    }
+
+    /**
+     * 运行时软链完整性自检 + 自愈（供不经过终端页的直连路径用）。
+     *
+     * 历史根因：libproot.so 的 DT_NEEDED 曾写死带版本号的 `libtalloc.so.2`，
+     * 而 AGP 的 jniLibs 条目必须 `lib*.so` 结尾、不能带 `.so.2` 后缀，于是 talloc
+     * 只能以 `liblibtalloc.so.2.so` 打进包，磁盘文件名与 DT_NEEDED 错位，靠
+     * `binDir/libtalloc.so.2` 软链补回 SONAME；`uid0 proot` / `ukernel forge` 走
+     * `runGuestScript()` 漏了 `ensureInit()` 时软链缺失 → proot 启动报
+     * `libtalloc.so.2: cannot open shared object file`。
+     *
+     * 现已构建层根治：libproot.so 的 DT_NEEDED 与 talloc 文件名/SONAME 同为
+     * `libtalloc.so`，从 APK 解出来即可直连，不再依赖软链；本函数仍幂等补建
+     * 关键启动器软链并自检自愈，让直连路径与终端路径完全同源、防止覆盖安装后踩坑。
+     */
+    private fun ensureRuntimeLinks() {
+        if (!binDir.isDirectory) binDir.mkdirs()
+        for ((lib, link) in listOf(
+            "libproot.so" to "proot",
+            "libloader.so" to "loader",
+            "libtalloc.so" to "libtalloc.so.2",
+            "libbusybox.so" to "busybox",
+            "libbash.so" to "bash",
+        )) {
+            val dst = File(binDir, link)
+            if (!dst.exists() || !dst.canExecute()) linkOne(lib, link)
+        }
     }
 
     private fun createBusyboxSymlinks() {
@@ -487,6 +519,55 @@ fetch_bash(){
             "echo LOGIN_SUCCESSFUL; echo TERMINAL_READY; if [ -x /bin/bash ]; then exec /bin/bash -l; else exec /bin/sh -l; fi"
         )
         return cmd.toTypedArray()
+    }
+
+    /**
+     * 在终端 guest（真 Linux 内核 + Alpine aarch64 + proot）里执行单条脚本，返回退出码与输出。
+     * 供 `ukernel forge build/test` 复用同一套 proot 参数与 rootfs：AI 在 SeltranShell 内即可
+     * 用真机原生 gcc/python3 编译、验证新 ukernel，全部走 arm64-v8a 天然环境 + 真内核。
+     *
+     * 只复用 buildProotLaunch 的参数前缀（dropLast(6) 去掉交互登录那一段），不改任何交互逻辑。
+     */
+    data class GuestResult(@JvmField val code: Int, @JvmField val out: String, @JvmField val err: String)
+
+    @JvmStatic
+    fun runGuestScript(script: String, guestCwd: String = "/workspace", timeoutMs: Long = 600_000): GuestResult {
+        if (ctx == null) return GuestResult(126, "", "终端尚未初始化：请先打开一次终端页")
+        // 🔴 与终端 ensure() 同源：uid0 proot / ukernel forge 直连路径过去只调
+        //    prepareGuestRootfs()（不依赖软链）、漏了 ensureInit()，在软链尚未建齐时
+        //    proot 启动失败。构建层已根治 talloc 命名错位（DT_NEEDED=libtalloc.so 与
+        //    库文件名一致，裸连 APK/lib 也能过 linker），这里仍补 ensureInit() + 软链
+        //    自愈，让直连路径与终端路径完全同源，杜绝覆盖安装/目录哈希变化再踩坑。
+        if (!ensureInit()) return GuestResult(126, "", "终端环境初始化失败：${lastError}")
+        ensureRuntimeLinks()
+        if (!prepareGuestRootfs()) return GuestResult(126, "", "终端 rootfs 未就绪：${lastError}")
+        val cmd = buildProotLaunch().dropLast(6).toList() +
+                listOf("-0", "-w", guestCwd, "/bin/sh", "-c", script)
+        return try {
+            val pb = ProcessBuilder(cmd)
+            pb.directory(filesDir)
+            pb.environment().putAll(prootEnv())
+            pb.redirectErrorStream(false)
+            val p = pb.start()
+            runCatching { p.outputStream.close() }
+            val out = StringBuilder(); val err = StringBuilder()
+            val tOut = Thread({
+                p.inputStream.bufferedReader(Charsets.UTF_8).useLines { ls -> ls.forEach { out.append(it).append('\n') } }
+            }).apply { isDaemon = true }
+            val tErr = Thread({
+                p.errorStream.bufferedReader(Charsets.UTF_8).useLines { ls -> ls.forEach { err.append(it).append('\n') } }
+            }).apply { isDaemon = true }
+            tOut.start(); tErr.start()
+            val done = p.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            if (!done) {
+                p.destroyForcibly()
+                return GuestResult(124, out.toString(), "超时 ${timeoutMs}ms 已强杀")
+            }
+            tOut.join(2000); tErr.join(2000)
+            GuestResult(p.exitValue(), out.toString(), err.toString())
+        } catch (e: Throwable) {
+            GuestResult(127, "", "${e::class.simpleName}: ${e.message}")
+        }
     }
 
     private fun prootEnv(): Map<String, String> = buildMap {

@@ -161,11 +161,11 @@ def sf_imm8(val, esz):
         if rep != (0x1F if b else 0): return None
         chk = (a << 31) | (bb << 30) | ((0x1F if b else 0) << 25) | (low << 19)
     else:
-        if bits & 0xF: return None
+        if bits & 0x3F: return None
         a = (bits >> 15) & 1; bb = (bits >> 14) & 1; b = 1 - bb
-        rep = (bits >> 10) & 0xF; low = (bits >> 4) & 0x3F
-        if rep != (0xF if b else 0): return None
-        chk = (a << 15) | (bb << 14) | ((0xF if b else 0) << 10) | (low << 4)
+        rep = (bits >> 12) & 0x3; low = (bits >> 6) & 0x3F
+        if rep != (0x3 if b else 0): return None
+        chk = (a << 15) | (bb << 14) | ((0x3 if b else 0) << 12) | (low << 6)
     imm8 = (a << 7) | (b << 6) | low
     if chk != bits: return None
     return imm8
@@ -196,7 +196,9 @@ def decide(mn, rest):
         is_dreg = tok[0].startswith('d')
         if not tok[0].startswith('v') and not (is_movi and is_dreg):
             return 1, [], ''
-        if not tok[1].startswith('#'): raise Bad('%s: 需要 #立即数' % mn)
+        if not tok[1].startswith('#'):
+            if is_orr or is_bic: return 1, [], ''
+            raise Bad('%s: 需要 #立即数' % mn)
         if n > 3: raise Bad('%s: 操作数过多' % mn)
         if tok[0].startswith('v'):
             if '.' not in tok[0]: raise Bad('%s: 向量寄存器需要排列 vN.T' % mn)

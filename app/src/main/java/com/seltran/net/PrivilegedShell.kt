@@ -27,6 +27,10 @@ object PrivilegedShell {
         ROOT("Root（su）", "Root"),
         WIRELESS_ADB("无线调试 ADB", "无线ADB"),
         USB_ADB("USB 调试", "USB"),
+        /** Ubuntu 24.04 用户空间：root/ADB/Shizuku 投递的 `ubuntu` 命令
+         *  由 App 进程内 ukernel 用户态内核真执行，不经真机 shell/root，
+         *  身份如实回显为本项，避免把 guest uid0 误报成真机 root。 */
+        UKERNEL("Ubuntu 24.04 用户态（ukernel）", "ukernel"),
     }
 
     /** 单个通道的探测结果（UI 直接展示，让用户清楚"开一个就能用"）。 */
@@ -137,6 +141,16 @@ object PrivilegedShell {
     fun execTagged(cmd: String, timeoutMs: Long = 30_000): ExecOut {
         val errors = mutableListOf<String>()
         val ctx: Context = SeltranApp.instance
+
+        // -1 Ubuntu 24.04 用户态：root / ADB / Shizuku 三条通道投递的 `ubuntu` 命令，
+        //    统一路由到 App 进程内 ukernel 真执行（真机 shell 里没有 `ubuntu` 可执行文件）。
+        //    这不占任何特权通道、也不需要特权通道就绪，身份如实回显 Kind.UKERNEL。
+        val head = cmd.trimStart()
+        if (head == "ubuntu" || head.startsWith("ubuntu ") || head.startsWith("ubuntu\t")) {
+            val text = runCatching { com.seltran.data.UbuntuUserspace.execLine(ctx, cmd) }
+                .getOrElse { "✘ Ubuntu 用户态执行异常：${it.javaClass.simpleName}: ${it.message}" }
+            return ExecOut(true, Kind.UKERNEL, text, errors)
+        }
 
         // ⓪ 常驻特权服务（Starter）：唯一「与 adb 无关」的通道，
         //    关 Wi-Fi / 关无线调试 / 拔线之后仍然可用，优先级最高。

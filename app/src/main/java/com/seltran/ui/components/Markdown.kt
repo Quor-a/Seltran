@@ -633,6 +633,12 @@ private fun MdImage(img: MdNode.Image) {
 
 @Composable
 private fun CodeBlock(lang: String, code: String) {
+    // 图表（思维导图/流程图/时序图…）走独立一等公民卡片：本地 assets/mermaid.min.js 离线渲染，
+    // 自带源码/图表切换、全屏、导出 SVG，不再与代码块共用一套逻辑，也不再依赖 CDN。
+    if (lang.equals("mermaid", true)) {
+        MermaidCard(code)
+        return
+    }
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     var copied by remember { mutableStateOf(false) }
@@ -641,9 +647,6 @@ private fun CodeBlock(lang: String, code: String) {
     var fullscreen by remember(code) { mutableStateOf(false) }
     val isHtml = lang.equals("html", true) || lang.equals("htm", true) || lang.equals("svg", true)
     val isCss = lang.equals("css", true)
-    val isMermaid = lang.equals("mermaid", true)
-    // mermaid 默认只显示图；点"源码"才铺代码（用户报：图上还压着一大坨源码）
-    var mermaidAsCode by remember(code) { mutableStateOf(false) }
     var inlinePreview by remember(code) { mutableStateOf(isHtml) } // 内联网页：默认直接可交互预览
     var runState by remember(code) { mutableStateOf<RunResult?>(null) }
     val isJs = lang in setOf("js", "javascript", "node", "nodejs", "ts", "typescript")
@@ -668,13 +671,6 @@ private fun CodeBlock(lang: String, code: String) {
         ) {
             Text(lang.uppercase(), fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = Ink3)
             Spacer(Modifier.weight(1f))
-            if (isMermaid) {
-                Text(
-                    if (mermaidAsCode) "图表" else "源码",
-                    fontSize = 11.sp, color = Ok,
-                    modifier = Modifier.chip().pressableOn { mermaidAsCode = !mermaidAsCode }
-                )
-            }
             if (isHtml || isCss) {
                 Text(
                     if (inlinePreview) "源码" else "预览",
@@ -711,16 +707,12 @@ private fun CodeBlock(lang: String, code: String) {
                 }
             )
         }
-        if (isMermaid && !mermaidAsCode) {
-            MermaidView(code, Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 420.dp))
-            Spacer(Modifier.height(2.dp))
-        }
         if (inlinePreview && (isHtml || isCss)) {
             val html = if (isCss) cssHarness(code) else code
             HtmlPreview(html, Modifier.fillMaxWidth())
             Spacer(Modifier.height(4.dp))
         }
-        if (!isMermaid || mermaidAsCode) {
+        run {
             // 🔴 崩溃根治（与 ActivityStream.MonoBlock 同源，见 TextSafety.kt）：
             //   非 dataBlob 分支带 `horizontalScroll` → 子项 maxWidth = Infinity，而单行超长
             //   代码（minified / base64 / 压缩 JSON）会让 Text 固有宽度冲到几十万像素，
@@ -1026,7 +1018,7 @@ private fun runSql(code: String, onDone: (RunResult) -> Unit) {
     }
 }
 
-private fun Modifier.chip() = this.then(
+internal fun Modifier.chip() = this.then(
     Modifier.frost(GlassLevel.Standard, 8.dp).padding(horizontal = 8.dp, vertical = 3.dp)
 )
 
@@ -1094,133 +1086,13 @@ fun monoSafe(text: String) =
         com.seltran.ui.theme.FontCJK else FontFamily.Monospace
 
 
-/* ==================== Mermaid 图表渲染（WebView + mermaid.js CDN） ==================== */
+/* ==================== Mermaid 图表渲染 ==================== */
+// 已迁到独立一等公民组件 MermaidDiagram.kt：本地 assets/mermaid.min.js 离线渲染，
+// 支持思维导图/流程图/时序图、源码切换、全屏与 SVG 导出。此处仅保留 htmlEscape 供公式块使用。
 
-/** HTML 文本转义（把源码塞进 `<script type="text/plain">` 时必须做）。 */
+/** HTML 文本转义（块级公式把 LaTeX 塞进 `<script type="text/plain">` 时用）。 */
 private fun htmlEscape(s: String): String =
     s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-
-/**
- * Mermaid 图表：WebView + mermaid.js（CDN）。
- *
- * ## 为什么之前「每张图都是炸弹」（用户 15 张截图里两张都是 Syntax error）
- *
- * v1.9.41 修掉了 `startOnLoad:true` 造成的空 div 扫描，但用户实测**仍然是炸弹**，
- * 说明问题不在初始化，而在**源码本身传到 JS 时已经被破坏**：
- * 旧做法 `var src = ${JSONObject.quote(code)};` 依赖一条很脆的链子：
- * Kotlin 字符串 → JSON 转义（\n、引号、中文）→ 塞进 HTML 的 <script> → JS 再解转义。
- * 任何一层不一致（反斜杠被多加一层、换行被折成空格），mermaid 拿到的就是被压平的
- * 单行源码，于是报 `Parse error on line N ... got '1'` 这种鬼话。
- *
- * 现在彻底不拼 JS 字符串字面量：源码放进 `<script type="text/plain" id="src">`
- * （只做 HTML 实体转义），JS 侧用 `textContent` 读原文。零转义链，字节原样。
- *
- * 另外加两道保险：
- *  ① mermaid 升到 11.x（对中文标签、`-->|标签|` 更宽容）；
- *  ② 首次 parse 失败时对裸标签自动加引号（`A[输入]` → `A["输入"]`、
- *     `-->|真|` → `-->|"真"|`）再试一次 —— 这是中文标签最常见的失败原因。
- */
-@Composable
-private fun MermaidView(code: String, modifier: Modifier = Modifier) {
-    val failed = remember(code) { mutableStateOf(false) }
-    val reload = remember(code) { mutableStateOf(0) }
-    if (failed.value) {
-        Column(modifier.padding(8.dp)) {
-            Text("图表没渲染出来（mermaid.js CDN 不可达或被墙）", fontSize = 11.sp, color = Err)
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "重试", fontSize = 12.sp, color = Ok,
-                modifier = Modifier.pressableOn { failed.value = false; reload.value++ },
-            )
-        }
-        Text(code, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = CodeFg, modifier = Modifier.padding(8.dp))
-        return
-    }
-    androidx.compose.ui.viewinterop.AndroidView(
-        factory = { c ->
-            android.webkit.WebView(c).apply {
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                webViewClient = object : android.webkit.WebViewClient() {
-                    override fun onReceivedError(
-                        view: android.webkit.WebView?,
-                        req: android.webkit.WebResourceRequest?,
-                        e: android.webkit.WebResourceError?,
-                    ) {
-                        if (req?.isForMainFrame == true) failed.value = true
-                    }
-                }
-                loadDataWithBaseURL(null, mermaidHtml(code), "text/html", "utf-8", null)
-            }
-        },
-        update = { wv ->
-            if (reload.value > 0) wv.loadDataWithBaseURL(null, mermaidHtml(code), "text/html", "utf-8", null)
-        },
-        modifier = modifier,
-    )
-}
-
-private fun mermaidHtml(code: String): String =
-    """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<style>html,body{margin:0;padding:0;background:transparent}
-#m{display:flex;justify-content:center;align-items:flex-start;padding:6px 2px;overflow-x:auto}
-#m svg{max-width:100%;height:auto}
-#err{color:#c0553f;font:12px -apple-system,sans-serif;padding:10px;line-height:1.55;white-space:pre-wrap;word-break:break-all}</style>
-<script src="https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.min.js"></script>
-</head><body><div id="m"></div>
-<script type="text/plain" id="src">${htmlEscape(code)}</script>
-<script>
-var out = document.getElementById('m');
-function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;'); }
-function showErr(msg, src){
-  out.innerHTML = '<div id="err">图表语法错误：' + esc(msg).slice(0,400) +
-    '</div><pre id="err" style="max-height:120px;overflow:auto">' + esc(src) + '</pre>';
-}
-// 裸标签自动加引号：A[输入] -> A["输入"]；-->|真| -> -->|"真"|
-function autoFix(s){
-  var t = s;
-  t = t.replace(/([A-Za-z0-9_]+)\[([^"\]\n]+)\]/g, function(m,a,b){ return a + '["' + b + '"]'; });
-  t = t.replace(/([A-Za-z0-9_]+)\{([^"\}\n]+)\}/g, function(m,a,b){ return a + '{"' + b + '"}'; });
-  t = t.replace(/\|([^|"\n]+)\|/g, function(m,a){ return '|"' + a.replace(/"/g,'') + '"|'; });
-  return t;
-}
-var raw = (document.getElementById('src') || {}).textContent || '';
-raw = raw.trim();
-function once(src){
-  out.innerHTML = '';
-  return mermaid.render('cy' + Math.floor(Math.random()*1e9), src);
-}
-function go(){
-  try {
-    mermaid.initialize({ startOnLoad:false, theme:'neutral', securityLevel:'loose',
-      fontFamily:'-apple-system,"PingFang SC",sans-serif',
-      flowchart:{ htmlLabels:false, useMaxWidth:true, curve:'basis' },
-      sequence:{ useMaxWidth:true } });
-    once(raw).then(function(r){
-      out.innerHTML = r.svg;
-    }).catch(function(e1){
-      var fixed = autoFix(raw);
-      if (fixed !== raw) {
-        once(fixed).then(function(r){ out.innerHTML = r.svg; })
-          .catch(function(e2){ showErr((e2 && e2.message) || String(e2), fixed); });
-      } else {
-        showErr((e1 && e1.message) || String(e1), raw);
-      }
-    });
-  } catch (e) {
-    showErr((e && e.message) || String(e), raw);
-  }
-}
-if (window.mermaid) { go(); }
-else {
-  var tries = 0;
-  var iv = setInterval(function(){
-    if (window.mermaid) { clearInterval(iv); go(); }
-    else if (++tries > 60) { clearInterval(iv); showErr('mermaid.js 加载失败（CDN 不可达）', raw); }
-  }, 250);
-}
-</script></body></html>"""
 
 /**
  * 块级公式：KaTeX（CDN）+ WebView，高度由页面回报。

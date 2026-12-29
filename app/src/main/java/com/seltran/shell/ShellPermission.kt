@@ -69,8 +69,11 @@ object ShellPermission {
     /** 执行一条特权命令。需要 [SHELL_EXEC]。 */
     const val METHOD_EXEC = "exec"
 
+    /** 执行 SeltranShell 进程内全部能力命令（含 ukernel / ubuntu / bash / uid0 / api 等 125 条）。需要 [SHELL_EXEC]。 */
+    const val METHOD_RUN = "run"
+
     /** gateway 协议版本：改方法名/返回键就 +1，调用方据此判断兼容。 */
-    const val GATEWAY_VERSION = 1
+    const val GATEWAY_VERSION = 2
 
     val ALL: List<String> = listOf(SHELL, SHELL_EXEC)
 

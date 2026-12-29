@@ -13,7 +13,7 @@ import sys, os, re, subprocess, itertools, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UK = os.path.join(ROOT, 'build/ukernel')
-NDK = os.environ.get('UK_NDK', '/data/workspace/android-ndk-r25c')
+NDK = os.environ.get('UK_NDK', os.environ.get('ANDROID_NDK_HOME',''))
 CC = NDK + '/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang'
 OD = NDK + '/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objdump'
 
@@ -49,20 +49,44 @@ def gen():
                      (ins, tile, pg, '/z' if ins == 'ld1b' else '', addr))
     return lines
 
+def _elf_text_words(path):
+    # Minimal ELF64 section scan: return .text as little-endian u32 words.
+    import struct
+    d = open(path, 'rb').read()
+    if len(d) < 64 or d[:4] != b'\x7fELF' or d[4] != 2:
+        return None
+    e_shoff, = struct.unpack_from('<Q', d, 0x28)
+    e_shentsize, e_shnum, e_shstrndx = struct.unpack_from('<HHH', d, 0x3a)
+    def sh(i):
+        off = e_shoff + i * e_shentsize
+        name, typ = struct.unpack_from('<II', d, off)
+        addr, offset, size = struct.unpack_from('<QQQ', d, off + 0x10)
+        return name, typ, offset, size
+    _, _, stroff, strsize = sh(e_shstrndx)
+    strtab = d[stroff:stroff + strsize]
+    for i in range(e_shnum):
+        name, typ, offset, size = sh(i)
+        end = strtab.find(b'\0', name)
+        if strtab[name:end] == b'.text':
+            return [struct.unpack_from('<I', d, offset + j)[0]
+                    for j in range(0, size - size % 4, 4)]
+    return None
+
 def clang_words(lines, tmp):
     f = os.path.join(tmp, 'clang.s')
     o = os.path.join(tmp, 'clang.o')
     open(f, 'w').write('.text\n' + '\n'.join(lines) + '\n')
-    r = subprocess.run([CC, '-target', 'aarch64-linux-android26', '-march=armv9-a+sme',
+    import shutil
+    cc = CC if os.path.isfile(CC) else shutil.which('clang')
+    if not cc:
+        return None, '工具缺失: NDK clang 与系统 clang 均不可用'
+    r = subprocess.run([cc, '-target', 'aarch64-linux-android26', '-march=armv9-a+sme',
                         '-c', '-o', o, f], capture_output=True, text=True)
     if r.returncode:
         return None, 'clang 汇编失败: ' + r.stderr.strip()[:300]
-    out = subprocess.run([OD, '-d', o], capture_output=True, text=True).stdout
-    words = []
-    for l in out.splitlines():
-        m = re.match(r'\s*[0-9a-f]+:\s((?:[0-9a-f]{2} ){4})\s', l)
-        if m:
-            words.append(int.from_bytes(bytes.fromhex(m.group(1).replace(' ', '')), 'little'))
+    words = _elf_text_words(o)
+    if words is None:
+        return None, '无法从 clang 产物提取 .text'
     return words, ''
 
 def main():
@@ -71,8 +95,8 @@ def main():
     lim = arg('--limit')
     if lim:
         lines = lines[:int(lim)]
-    if not os.path.isfile(uk) or not os.path.isfile(CC):
-        print('工具缺失: %s 或 %s' % (uk, CC))
+    if not os.path.isfile(uk):
+        print('工具缺失: %s' % uk)
         return 2
     with tempfile.TemporaryDirectory(prefix='uk-sme-diff-') as tmp:
         f = os.path.join(tmp, 'proj.s')

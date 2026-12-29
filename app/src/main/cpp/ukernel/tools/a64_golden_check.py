@@ -43,6 +43,7 @@ ALIAS = {'sxtl':'sshll', 'sxtl2':'sshll2', 'uxtl':'ushll', 'uxtl2':'ushll2',
          'sbfx':'sbfm', 'sbfiz':'sbfm', 'sxtb':'sbfm', 'sxth':'sbfm',
          'sxtw':'sbfm', 'asr':'sbfm',
          'bfi':'bfm', 'bfxil':'bfm', 'bfc':'bfm',
+         'lslv':'lsl', 'lsrv':'lsr', 'asrv':'asr', 'rorv':'ror',
          'mneg':'msub', 'mul':'madd',
          'smaddl':'smull', 'smsubl':'smull',
          'umaddl':'umull', 'umsubl':'umull'}

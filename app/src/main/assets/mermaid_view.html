@@ -1,0 +1,108 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+html,body{margin:0;padding:0;background:transparent;overflow:hidden}
+#m{display:flex;justify-content:center;align-items:flex-start;padding:8px 4px;overflow-x:auto;overflow-y:hidden}
+#m svg{max-width:100%;height:auto;display:block}
+#err{color:#c0553f;font:12px -apple-system,"PingFang SC",sans-serif;padding:10px;line-height:1.55;white-space:pre-wrap;word-break:break-all}
+</style>
+<script src="https://appassets.androidplatform.net/assets/mermaid.min.js"></script>
+</head><body><div id="m"></div>
+<script>
+(function(){
+  var out = document.getElementById('m');
+  var lastSvg = '';
+  var seq = 0;
+
+  function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+  function report(){
+    try {
+      var h = Math.max(out ? out.scrollHeight : 0,
+                       out && out.firstElementChild ? Math.ceil(out.firstElementChild.getBoundingClientRect().height) : 0,
+                       document.documentElement ? document.documentElement.scrollHeight : 0);
+      document.title = 'H' + Math.ceil(h + 16);
+    } catch(e) { document.title = 'H180'; }
+  }
+
+  function showErr(msg, src){
+    lastSvg = '';
+    out.innerHTML = '<div id="err">图表语法错误：' + esc(msg).slice(0,400) +
+      '</div><pre id="err" style="max-height:120px;overflow:auto">' + esc(src) + '</pre>';
+    document.title = 'ERR' + encodeURIComponent(String(msg || '渲染失败').slice(0,300));
+    setTimeout(report, 120);
+  }
+
+  // 中文裸标签自动加引号（仅 flowchart/graph 适用；mindmap 靠缩进，不动它）
+  function autoFix(s){
+    if (!/^\s*(flowchart|graph)\b/i.test(s)) return s;
+    var t = s;
+    t = t.replace(/([A-Za-z0-9_]+)\[([^"\]\n]+)\]/g, function(m,a,b){ return a + '["' + b.replace(/"/g,'') + '"]'; });
+    t = t.replace(/([A-Za-z0-9_]+)\{([^"\}\n]+)\}/g, function(m,a,b){ return a + '{"' + b.replace(/"/g,'') + '"}'; });
+    t = t.replace(/([A-Za-z0-9_]+)\(\(([^")\n]+)\)\)/g, function(m,a,b){ return a + '(("' + b.replace(/"/g,'') + '"))'; });
+    t = t.replace(/\|([^|"\n]+)\|/g, function(m,a){ return '|"' + a.replace(/"/g,'') + '"|'; });
+    return t;
+  }
+
+  function init(){
+    try {
+      mermaid.initialize({
+        startOnLoad:false,
+        theme:'neutral',
+        securityLevel:'loose',
+        fontFamily:'-apple-system,"PingFang SC","Noto Sans SC",sans-serif',
+        themeVariables:{
+          primaryColor:'#EEF0F3', primaryTextColor:'#17191C', primaryBorderColor:'#B8BEC7',
+          lineColor:'#8B919B', secondaryColor:'#F4F5F7', tertiaryColor:'#F8F9FA',
+          mainBkg:'#EEF0F3', nodeBorder:'#B8BEC7', clusterBkg:'#F4F5F7', clusterBorder:'#C6CBD3',
+          edgeLabelBackground:'#F8F9FA', fontSize:'13px'
+        },
+        flowchart:{ htmlLabels:false, useMaxWidth:true, curve:'basis', nodeSpacing:34, rankSpacing:42 },
+        mindmap:{ useMaxWidth:true },
+        sequence:{ useMaxWidth:true, actorFontFamily:'-apple-system,"PingFang SC",sans-serif', noteFontFamily:'-apple-system,"PingFang SC",sans-serif', messageFontFamily:'-apple-system,"PingFang SC",sans-serif' },
+        state:{ useMaxWidth:true },
+        gantt:{ useMaxWidth:true }
+      });
+    } catch(e) {}
+  }
+
+  function once(src){
+    out.innerHTML = '';
+    var id = 'seltran' + (++seq) + '_' + Math.floor(Math.random()*1e6);
+    return mermaid.render(id, src);
+  }
+
+  // Kotlin 侧 loadUrl 完成后调用：window.renderSeltran(源码)
+  window.renderSeltran = function(src){
+    if (!window.mermaid) {
+      showErr('本地 mermaid.min.js 未加载', src || '');
+      return;
+    }
+    var raw = String(src == null ? '' : src).replace(/\r\n/g,'\n').trim();
+    init();
+    if (!raw) { showErr('图表源码为空', raw); return; }
+    once(raw).then(function(r){
+      lastSvg = r.svg;
+      out.innerHTML = r.svg;
+      document.title = 'H' + Math.ceil((out.scrollHeight || 180) + 16);
+      setTimeout(report, 80); setTimeout(report, 260); setTimeout(report, 700);
+    }).catch(function(e1){
+      var fixed = autoFix(raw);
+      if (fixed !== raw) {
+        once(fixed).then(function(r){
+          lastSvg = r.svg;
+          out.innerHTML = r.svg;
+          document.title = 'H' + Math.ceil((out.scrollHeight || 180) + 16);
+          setTimeout(report, 80); setTimeout(report, 260); setTimeout(report, 700);
+        }).catch(function(e2){ showErr((e2 && e2.message) || String(e2), fixed); });
+      } else {
+        showErr((e1 && e1.message) || String(e1), raw);
+      }
+    });
+  };
+
+  // 导出当前渲染好的 SVG（供 Kotlin evaluateJavascript 取回）
+  window.exportSeltranSvg = function(){ return lastSvg; };
+})();
+</script></body></html>

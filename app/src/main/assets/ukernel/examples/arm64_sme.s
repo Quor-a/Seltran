@@ -1,4 +1,4 @@
-; arm64_sme.s — FEAT_SME ZA 教学子集 (固定 SVL=128) 端到端语义验证
+; arm64_sme.s — FEAT_SME ZA 子集 (默认 SVL=128, UK_SME_SVL 可变) 端到端验证
 ; 用法: ./build/ukernel --api 37 --arm64 examples/arm64_sme.s
 ;
 ; 编码由 NDK clang 14 -march=armv9-a+sme 汇编器做独立 oracle 对拍
@@ -80,19 +80,21 @@ _start:
     cmp x5, x10
     b.ne .Lfail
 
-    ; ---- SMOPA / UMOPA (int8 外积累加) 到 ZA0.S tile ----
+    ; ---- SMOPA / UMOPA (4xint8 点积外积 -> int32) 到 ZA0.S tile ----
+    ; ZA[0][0]=2*(1+4+9+16)=60, ZA[0][3]=2*(13+28+45+64)=300
     ld1b {z1.b}, p0/z, [x0]              ; 恢复整数 byte: [1..16]
     ld1b {z2.b}, p0/z, [x0]
     zero {za0.s}
+    ptrue p1.b                       ; phase46: 整数 MOPA 谓词源元素粒度
     smopa za0.s, p1/m, p1/m, z1.b, z2.b
     umopa za0.s, p1/m, p1/m, z1.b, z2.b
     mova z9.s, p1/m, za0h.s[w12, #0]   ; tile 行 0 (r=0)
     umov w5, v9.s[0]
-    movz x10, #2
+    movz x10, #60
     cmp x5, x10
     b.ne .Lfail
     umov w5, v9.s[3]
-    movz x10, #8
+    mov x10, #300
     cmp x5, x10
     b.ne .Lfail
 

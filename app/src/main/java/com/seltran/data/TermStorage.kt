@@ -761,17 +761,22 @@ b64=$(printf '%s' "${'$'}cmd" | base64 | tr -d '\n' | tr '+/' '-_' | tr -d '=')
 url="http://127.0.0.1:${'$'}{PORT}/exec?b64=${'$'}{b64}&token=${'$'}{TOKEN}"
 tmp="${'$'}{TMPDIR:-/tmp}/.sel-out.$$"
 trap 'rm -f "${'$'}tmp"' EXIT HUP INT TERM
+# 宿主桥对 /exec 统一回 200，成败由 body 首行标记（1=成功 0=业务失败）给出，
+# curl 与 busybox wget 都能完整拿到错误正文；用 tail 去掉首行标记后原样输出。
 if command -v curl >/dev/null 2>&1; then
-  code=$(curl -sS -o "${'$'}tmp" -w '%{http_code}' "${'$'}url" 2>/dev/null)
+  curl -fsS -o "${'$'}tmp" "${'$'}url" 2>/dev/null
   crc=${'$'}?
-  printf '%s\n' "$(cat "${'$'}tmp" 2>/dev/null)"
-  { [ "${'$'}crc" -eq 0 ] && [ "${'$'}code" = "200" ]; } || exit 1
 else
   busybox wget -qO "${'$'}tmp" "${'$'}url" 2>/dev/null
-  wrc=${'$'}?
-  printf '%s\n' "$(cat "${'$'}tmp" 2>/dev/null)"
-  [ "${'$'}wrc" -eq 0 ] || exit 1
+  crc=${'$'}?
 fi
+if [ "${'$'}crc" -ne 0 ] || [ ! -s "${'$'}tmp" ]; then
+  echo "sel: 宿主桥不可用（网络/端口错误）" >&2
+  exit 1
+fi
+flag=$(head -n 1 "${'$'}tmp" 2>/dev/null)
+tail -n +2 "${'$'}tmp" 2>/dev/null
+[ "${'$'}flag" = "1" ] || exit 1
 exit 0
 """
 
@@ -846,8 +851,12 @@ exit 0
             }
             val ok = result.first
             val body = result.second
-            val bytes = body.toByteArray(Charsets.UTF_8)
-            val status = if (ok) "200 OK" else "400 Bad Request"
+            // /exec 统一返回 200，成败放 body 首行标记（1=成功 0=业务失败），
+            // 避免 busybox wget 遇到 HTTP 400 时丢弃 body（导致业务错误正文只剩一个换行）。
+            // 其余 endpoint（selmount 的 /ls、/sync）仍按 200/400 判成败，协议不变。
+            val payload = if (path == "/exec") (if (ok) "1\n" else "0\n") + body else body
+            val bytes = payload.toByteArray(Charsets.UTF_8)
+            val status = if (path == "/exec" || ok) "200 OK" else "400 Bad Request"
             val head = "HTTP/1.1 $status\r\nContent-Type: text/plain; charset=utf-8\r\n" +
                 "Content-Length: ${bytes.size}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
             val out = c.getOutputStream()

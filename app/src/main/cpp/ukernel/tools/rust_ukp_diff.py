@@ -105,6 +105,60 @@ with tempfile.TemporaryDirectory() as td:
               (name, py.returncode != 0, rs.returncode != 0))
         if bad_py and bad_rs: neg += 1
 
+# ---- registry 样本 (SELinux 机制 phase28, DEV-RUST-1 销账) ----
+# constraints/validatetrans 登记 kind 9/10 尾段 6: 有效样本 Rust 须
+# 接受 (陈旧二进制在此红, 不再登记偏差冒充), kind=11/重复登记
+# Rust 与 Python 两边都拒绝。只登记不决策, 放行结论不变。
+with tempfile.TemporaryDirectory() as td:
+    cil = os.path.join(td, 'reg.cil')
+    reg = os.path.join(td, 'reg.ukp')
+    open(cil, 'w').write(
+        '(type app_data_file)\n(class file (open read write))\n'
+        '(role object_r)\n'
+        '(constraint file "perms=0x6[read,write] expr=attr:l1l2:domby" '
+        '"expr_tree=attr:l1l2:domby")\n'
+        '(validatetrans file "perms=0x0[] expr=names:xtarget:eq:names=2" '
+        '"expr_tree=names:xtarget:eq:names=2")\n')
+    pk = run([sys.executable, R('tools', 'ukp_pack.py'), '--api', '37',
+              '--no-av-check', '--no-inject', '-o', reg, cil])
+    check(pk.returncode == 0, 'registry 样本打包 (kind 9/10)')
+    if pk.returncode == 0:
+        raw = open(reg, 'rb').read()
+        rs = run([A.rust, '--ukp-rs-check', reg])
+        py = run(PY_CHECK + [reg])
+        check(rs.returncode == 0 and py.returncode == 0,
+              'registry 有效样本 Rust/Python 均接受 (尾段 6 已识)')
+        pat = bytes([10, 4, 0]) + b'file'
+        idx = raw.rfind(pat)
+        kind11 = bytearray(raw)
+        if idx >= 0:
+            kind11[idx] = 11
+        # 重复: 尾段 6 计数在首条记录前 4 字节; 由末条记录回溯
+        # 首条长度 = kind + 4 个 u16 串, 串长从样本串本身算。
+        sys.path.insert(0, R('tools'))
+        import ukp_format
+        q0 = ukp_format.Policy(reg)
+        rec_lens = [1 + sum(2 + len(s.encode()) for s in rec[1:])
+                    for rec in q0.registry]
+        tail6 = len(raw) - sum(rec_lens) - 4
+        dup = bytearray(raw)
+        dup[tail6:tail6 + 4] = (len(q0.registry) + 1).to_bytes(4, 'little')
+        dup = bytes(dup) + raw[idx:]
+        # phase34: c 槽树叶同长篡改 (domby->dombz) 树-RPN 漂移,
+        # Python/Rust 加载期均须拒绝 (陈旧 Rust 二进制在此红)
+        drift = raw.replace(b'expr_tree=attr:l1l2:domby',
+                            b'expr_tree=attr:l1l2:dombz')
+        for name, blob in [('registry kind=11', bytes(kind11)),
+                           ('registry 重复登记', dup),
+                           ('registry 树-RPN 漂移', drift)]:
+            f = os.path.join(td, 'reg-bad.ukp')
+            open(f, 'wb').write(blob)
+            py = run(PY_CHECK + [f])
+            rs = run([A.rust, '--ukp-rs-check', f])
+            check(py.returncode != 0 and rs.returncode != 0,
+                  '负向对照 %s: Python 拒绝=%s / Rust 拒绝=%s' %
+                  (name, py.returncode != 0, rs.returncode != 0))
+
 # ---- AArch64 目标上的 Rust UKP 校验 (QEMU 实跑) ----
 if os.path.isfile(A.arm) and os.access(A.qemu, os.X_OK):
     q = run([A.qemu, A.arm, '--ukp-rs-check', R('build', 'policies', 'android37.ukp')])

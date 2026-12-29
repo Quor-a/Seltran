@@ -1,0 +1,1852 @@
+{
+ "distro": "alpine",
+ "method": "package license applied per file; per-file headers not read",
+ "file_entries": 337,
+ "license_counts": {
+  "MIT": 73,
+  "GPL-2.0-only": 80,
+  "MPL-2.0 AND MIT": 3,
+  "BSD-3-Clause OR GPL-2.0-only": 4,
+  "Apache-2.0": 15,
+  "MIT AND BSD-2-Clause AND GPL-2.0-or-later": 7,
+  "BSD-2-Clause": 152,
+  "Zlib": 3
+ },
+ "packages": [
+  {
+   "name": "alpine-base",
+   "version": "3.24.4-r0",
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": ".PKGINFO",
+     "license": "MIT",
+     "source": "package-level"
+    }
+   ]
+  },
+  {
+   "name": "alpine-baselayout",
+   "version": "3.7.2-r1",
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": ".PKGINFO",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": ".pre-install",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": ".pre-upgrade",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": ".post-upgrade",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": ".post-install",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/crontabs/root",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/modprobe.d/aliases.conf",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/modprobe.d/blacklist.conf",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/modprobe.d/i386.conf",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/motd",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/profile.d/20locale.sh",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/profile.d/README",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/profile.d/color_prompt.sh.disabled",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/lib/sysctl.d/00-alpine.conf",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    }
+   ]
+  },
+  {
+   "name": "alpine-baselayout-data",
+   "version": "3.7.2-r1",
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": ".PKGINFO",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/fstab",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/group",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/hostname",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/hosts",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/inittab",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/modules",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/nsswitch.conf",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/passwd",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/profile",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/protocols",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/services",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/shadow",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/shells",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/sysctl.conf",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    }
+   ]
+  },
+  {
+   "name": "alpine-conf",
+   "version": "3.22.0-r0",
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": ".PKGINFO",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/lbu/lbu.conf",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/bin/uniso",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/lib/dasd-functions.sh",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/lib/libalpine.sh",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/sbin/copy-modloop",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/sbin/genfstab",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/sbin/lbu",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/sbin/setup-acf",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/sbin/setup-alpine",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/sbin/setup-apkcache",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/sbin/setup-apkrepos",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/sbin/setup-bootable",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/sbin/setup-desktop",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/sbin/setup-devd",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/sbin/setup-disk",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/sbin/setup-dns",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/sbin/setup-hostname",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/sbin/setup-interfaces",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/sbin/setup-keymap",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/sbin/setup-lbu",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/sbin/setup-mta",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/sbin/setup-ntp",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/sbin/setup-proxy",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/sbin/setup-sshd",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/sbin/setup-timezone",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/sbin/setup-user",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/sbin/setup-wayland-base",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/sbin/setup-xen-dom0",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/sbin/setup-xorg-base",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/sbin/update-conf",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/sbin/update-kernel",
+     "license": "MIT",
+     "source": "package-level"
+    }
+   ]
+  },
+  {
+   "name": "alpine-keys",
+   "version": "2.6-r0",
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": ".PKGINFO",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/apk/keys/alpine-devel@lists.alpinelinux.org-58199dcc.rsa.pub",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/apk/keys/alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-4a6a0840.rsa.pub",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-5243ef4b.rsa.pub",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-524d27bb.rsa.pub",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-5261cecb.rsa.pub",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-58199dcc.rsa.pub",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-58cbb476.rsa.pub",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-58e4f17d.rsa.pub",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-5e69ca50.rsa.pub",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-60ac2099.rsa.pub",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-6165ee59.rsa.pub",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-61666e3f.rsa.pub",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-616a9724.rsa.pub",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-616abc23.rsa.pub",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-616ac3bc.rsa.pub",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-616adfeb.rsa.pub",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-616db30d.rsa.pub",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/share/apk/keys/alpine-devel@lists.alpinelinux.org-66ba20fe.rsa.pub",
+     "license": "MIT",
+     "source": "package-level"
+    }
+   ]
+  },
+  {
+   "name": "alpine-release",
+   "version": "3.24.4-r0",
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": ".PKGINFO",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/alpine-release",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/issue",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/secfixes.d/alpine",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/lib/os-release",
+     "license": "MIT",
+     "source": "package-level"
+    }
+   ]
+  },
+  {
+   "name": "apk-tools",
+   "version": "3.0.15-r0",
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": ".PKGINFO",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "sbin/apk",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    }
+   ]
+  },
+  {
+   "name": "busybox",
+   "version": "1.37.0-r35",
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": ".PKGINFO",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": ".post-install",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": ".post-upgrade",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": ".trigger",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "bin/busybox",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/busybox-paths.d/busybox",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/logrotate.d/acpid",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/network/if-up.d/dad",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/securetty",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/udhcpc/udhcpc.conf",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/share/udhcpc/default.script",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    }
+   ]
+  },
+  {
+   "name": "busybox-binsh",
+   "version": "1.37.0-r35",
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": ".PKGINFO",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    }
+   ]
+  },
+  {
+   "name": "busybox-ifupdown",
+   "version": "1.37.0-r35",
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": ".PKGINFO",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    }
+   ]
+  },
+  {
+   "name": "busybox-mdev-openrc",
+   "version": "1.37.0-r35",
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": ".PKGINFO",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/mdev",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    }
+   ]
+  },
+  {
+   "name": "busybox-openrc",
+   "version": "1.37.0-r35",
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": ".PKGINFO",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/acpi/PWRF/00000080",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/conf.d/crond",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/conf.d/klogd",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/conf.d/loadkmap",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/conf.d/ntpd",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/conf.d/rdate",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/conf.d/syslog",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/conf.d/watchdog",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/acpid",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/crond",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/klogd",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/loadkmap",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/ntpd",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/rdate",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/syslog",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/watchdog",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    }
+   ]
+  },
+  {
+   "name": "busybox-suid",
+   "version": "1.37.0-r35",
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": ".PKGINFO",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "bin/bbsuid",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    }
+   ]
+  },
+  {
+   "name": "ca-certificates-bundle",
+   "version": "20261020-r0",
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "license": "MPL-2.0 AND MIT",
+     "source": "package-level"
+    },
+    {
+     "path": ".PKGINFO",
+     "license": "MPL-2.0 AND MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/ssl/certs/ca-certificates.crt",
+     "license": "MPL-2.0 AND MIT",
+     "source": "package-level"
+    }
+   ]
+  },
+  {
+   "name": "libapk",
+   "version": "3.0.15-r0",
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": ".PKGINFO",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/lib/libapk.so.3.0.0",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    }
+   ]
+  },
+  {
+   "name": "libcap2",
+   "version": "2.78-r0",
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "license": "BSD-3-Clause OR GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": ".PKGINFO",
+     "license": "BSD-3-Clause OR GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/lib/libcap.so.2.78",
+     "license": "BSD-3-Clause OR GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/lib/libpsx.so.2.78",
+     "license": "BSD-3-Clause OR GPL-2.0-only",
+     "source": "package-level"
+    }
+   ]
+  },
+  {
+   "name": "libcrypto3",
+   "version": "3.5.10-r0",
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "license": "Apache-2.0",
+     "source": "package-level"
+    },
+    {
+     "path": ".PKGINFO",
+     "license": "Apache-2.0",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/ssl/ct_log_list.cnf",
+     "license": "Apache-2.0",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/ssl/ct_log_list.cnf.dist",
+     "license": "Apache-2.0",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/ssl/openssl.cnf",
+     "license": "Apache-2.0",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/ssl/openssl.cnf.dist",
+     "license": "Apache-2.0",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/lib/engines-3/afalg.so",
+     "license": "Apache-2.0",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/lib/engines-3/capi.so",
+     "license": "Apache-2.0",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/lib/engines-3/loader_attic.so",
+     "license": "Apache-2.0",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/lib/engines-3/padlock.so",
+     "license": "Apache-2.0",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/lib/libcrypto.so.3",
+     "license": "Apache-2.0",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/lib/ossl-modules/legacy.so",
+     "license": "Apache-2.0",
+     "source": "package-level"
+    }
+   ]
+  },
+  {
+   "name": "libssl3",
+   "version": "3.5.10-r0",
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "license": "Apache-2.0",
+     "source": "package-level"
+    },
+    {
+     "path": ".PKGINFO",
+     "license": "Apache-2.0",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/lib/libssl.so.3",
+     "license": "Apache-2.0",
+     "source": "package-level"
+    }
+   ]
+  },
+  {
+   "name": "mdev-conf",
+   "version": "4.10-r2",
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": ".PKGINFO",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/mdev.conf",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "lib/mdev/dvbdev",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "lib/mdev/persistent-storage",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "lib/mdev/ptpdev",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "lib/mdev/usbdev",
+     "license": "MIT",
+     "source": "package-level"
+    }
+   ]
+  },
+  {
+   "name": "musl",
+   "version": "1.2.6-r3",
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": ".PKGINFO",
+     "license": "MIT",
+     "source": "package-level"
+    },
+    {
+     "path": "lib/ld-musl-aarch64.so.1",
+     "license": "MIT",
+     "source": "package-level"
+    }
+   ]
+  },
+  {
+   "name": "musl-utils",
+   "version": "1.2.6-r3",
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "license": "MIT AND BSD-2-Clause AND GPL-2.0-or-later",
+     "source": "package-level"
+    },
+    {
+     "path": ".PKGINFO",
+     "license": "MIT AND BSD-2-Clause AND GPL-2.0-or-later",
+     "source": "package-level"
+    },
+    {
+     "path": "sbin/ldconfig",
+     "license": "MIT AND BSD-2-Clause AND GPL-2.0-or-later",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/bin/getconf",
+     "license": "MIT AND BSD-2-Clause AND GPL-2.0-or-later",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/bin/getent",
+     "license": "MIT AND BSD-2-Clause AND GPL-2.0-or-later",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/bin/iconv",
+     "license": "MIT AND BSD-2-Clause AND GPL-2.0-or-later",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/bin/ldd",
+     "license": "MIT AND BSD-2-Clause AND GPL-2.0-or-later",
+     "source": "package-level"
+    }
+   ]
+  },
+  {
+   "name": "openrc",
+   "version": "0.63.2-r0",
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": ".PKGINFO",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": ".post-install",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": ".post-upgrade",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "bin/rc-status",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/conf.d/bootmisc",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/conf.d/consolefont",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/conf.d/devfs",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/conf.d/dmesg",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/conf.d/fsck",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/conf.d/hwclock",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/conf.d/killprocs",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/conf.d/localmount",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/conf.d/modloop",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/conf.d/modules",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/conf.d/mtab",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/conf.d/net-online",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/conf.d/netmount",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/conf.d/seedrng",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/conf.d/staticroute",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/conf.d/swap",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/conf.d/swclock",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/binfmt",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/bootmisc",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/cgroups",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/consolefont",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/devfs",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/dmesg",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/firstboot",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/fsck",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/hostname",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/hwclock",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/hwdrivers",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/killprocs",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/local",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/localmount",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/loopback",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/machine-id",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/modloop",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/modules",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/mount-ro",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/mtab",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/net-online",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/netmount",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/networking",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/numlock",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/osclock",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/procfs",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/root",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/runsvdir",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/s6-svscan",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/save-keymaps",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/save-termencoding",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/savecache",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/seedrng",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/staticroute",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/swap",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/swclock",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/sysctl",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/sysfs",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/sysfsconf",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/termencoding",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/local.d/README",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/logrotate.d/openrc",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/rc.conf",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/sysctl.d/README",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "sbin/mkmntdirs",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "sbin/openrc",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "sbin/openrc-run",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "sbin/rc-service",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "sbin/rc-sstat",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "sbin/rc-update",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "sbin/start-stop-daemon",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "sbin/supervise-daemon",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/lib/libeinfo.so.1",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/lib/librc.so.1",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/checkpath",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/ebegin",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/eend",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/eerror",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/eerrorn",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/eindent",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/einfo",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/einfon",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/eoutdent",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/esyslog",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/eval_ecolors",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/ewaitfile",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/ewarn",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/ewarnn",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/ewend",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/fstabinfo",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/get_options",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/is_newer_than",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/is_older_than",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/kill_all",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/mountinfo",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/on_ac_power",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/rc-depend",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/save_options",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/service_crashed",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/service_get_value",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/service_hotplugged",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/service_inactive",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/service_set_value",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/service_started",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/service_started_daemon",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/service_starting",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/service_stopped",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/service_stopping",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/service_wasinactive",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/shell_var",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/vebegin",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/veend",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/veindent",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/veinfo",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/veoutdent",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/vewarn",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/vewend",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/sbin/mark_service_crashed",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/sbin/mark_service_failed",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/sbin/mark_service_hotplugged",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/sbin/mark_service_inactive",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/sbin/mark_service_started",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/sbin/mark_service_starting",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/sbin/mark_service_stopped",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/sbin/mark_service_stopping",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/sbin/mark_service_wasinactive",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/sbin/rc-abort",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/sbin/seedrng",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/sbin/swclock",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/sh/binfmt.sh",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/sh/cgroup-release-agent.sh",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/sh/functions.sh",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/sh/gendepends.sh",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/sh/init-early.sh",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/sh/init.sh",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/sh/openrc-run.sh",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/sh/openrc-user.sh",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/sh/rc-cgroup.sh",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/sh/rc-functions.sh",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/sh/rc-mount.sh",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/sh/runit.sh",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/sh/s6-svscanboot.sh",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/sh/s6.sh",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/sh/start-stop-daemon.sh",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/sh/supervise-daemon.sh",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/version",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    }
+   ]
+  },
+  {
+   "name": "openrc-user",
+   "version": "0.63.2-r0",
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": ".PKGINFO",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "etc/init.d/user",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/libexec/rc/bin/openrc-user",
+     "license": "BSD-2-Clause",
+     "source": "package-level"
+    }
+   ]
+  },
+  {
+   "name": "scanelf",
+   "version": "1.3.9-r1",
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": ".PKGINFO",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/bin/scanelf",
+     "license": "GPL-2.0-only",
+     "source": "package-level"
+    }
+   ]
+  },
+  {
+   "name": "zlib",
+   "version": "1.4-r0",
+   "files": [
+    {
+     "path": ".SIGN.RSA.alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub",
+     "license": "Zlib",
+     "source": "package-level"
+    },
+    {
+     "path": ".PKGINFO",
+     "license": "Zlib",
+     "source": "package-level"
+    },
+    {
+     "path": "usr/lib/libz.so.1.4",
+     "license": "Zlib",
+     "source": "package-level"
+    }
+   ]
+  }
+ ]
+}

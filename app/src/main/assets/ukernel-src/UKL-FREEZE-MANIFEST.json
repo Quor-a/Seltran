@@ -1,0 +1,1427 @@
+{
+ "blockers": [
+  "B3/B4 无 tag/异常边",
+  "F1 验证器类型层/燃料上界证明/异常边缺失 (头/能力层已入 inc)",
+  "成本 calibrated=false src-L3: 宿主微基准序已拟合, 真机量级带未采集",
+  "真机证据包缺失 (batch-70 未连真机), 参数维持 L3",
+  "legacy 无头语料能力需求未知不求交 (迁移债, ukl_migrate.py 静态扫描限)"
+ ],
+ "components": {
+  "capability_table": {
+   "cost_registry": [
+    {
+     "cap": 17,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 23,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 24,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 25,
+     "cost": 4096,
+     "klass": "ctl"
+    },
+    {
+     "cap": 29,
+     "cost": 4096,
+     "klass": "ctl"
+    },
+    {
+     "cap": 35,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 46,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 48,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 52,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 53,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 56,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 57,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 62,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 63,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 64,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 65,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 66,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 67,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 68,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 73,
+     "cost": 8192,
+     "klass": "heavy"
+    },
+    {
+     "cap": 79,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 80,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 81,
+     "cost": 8192,
+     "klass": "heavy"
+    },
+    {
+     "cap": 82,
+     "cost": 8192,
+     "klass": "heavy"
+    },
+    {
+     "cap": 83,
+     "cost": 8192,
+     "klass": "heavy"
+    },
+    {
+     "cap": 84,
+     "cost": 8192,
+     "klass": "heavy"
+    },
+    {
+     "cap": 88,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 90,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 91,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 93,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 94,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 96,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 101,
+     "cost": 8192,
+     "klass": "heavy"
+    },
+    {
+     "cap": 112,
+     "cost": 4096,
+     "klass": "ctl"
+    },
+    {
+     "cap": 113,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 114,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 115,
+     "cost": 8192,
+     "klass": "heavy"
+    },
+    {
+     "cap": 124,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 153,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 160,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 166,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 167,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 168,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 169,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 172,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 173,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 174,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 175,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 176,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 177,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 178,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 179,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 214,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 215,
+     "cost": 8192,
+     "klass": "heavy"
+    },
+    {
+     "cap": 222,
+     "cost": 8192,
+     "klass": "heavy"
+    },
+    {
+     "cap": 226,
+     "cost": 8192,
+     "klass": "heavy"
+    },
+    {
+     "cap": 227,
+     "cost": 8192,
+     "klass": "heavy"
+    },
+    {
+     "cap": 267,
+     "cost": 8192,
+     "klass": "heavy"
+    },
+    {
+     "cap": 278,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 291,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 1024,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1025,
+     "cost": 4096,
+     "klass": "ctl"
+    },
+    {
+     "cap": 1026,
+     "cost": 1024,
+     "klass": "avc"
+    },
+    {
+     "cap": 1027,
+     "cost": 4096,
+     "klass": "ctl"
+    },
+    {
+     "cap": 1028,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 1029,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1030,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1031,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1032,
+     "cost": 4096,
+     "klass": "ctl"
+    },
+    {
+     "cap": 1033,
+     "cost": 8192,
+     "klass": "heavy"
+    },
+    {
+     "cap": 1034,
+     "cost": 4096,
+     "klass": "ctl"
+    },
+    {
+     "cap": 1035,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1036,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1037,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1038,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1039,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1040,
+     "cost": 1024,
+     "klass": "avc"
+    },
+    {
+     "cap": 1041,
+     "cost": 1024,
+     "klass": "avc"
+    },
+    {
+     "cap": 1042,
+     "cost": 1024,
+     "klass": "avc"
+    },
+    {
+     "cap": 1043,
+     "cost": 1024,
+     "klass": "avc"
+    },
+    {
+     "cap": 1044,
+     "cost": 1024,
+     "klass": "avc"
+    },
+    {
+     "cap": 1045,
+     "cost": 1024,
+     "klass": "avc"
+    },
+    {
+     "cap": 1046,
+     "cost": 1024,
+     "klass": "avc"
+    },
+    {
+     "cap": 1047,
+     "cost": 1024,
+     "klass": "avc"
+    },
+    {
+     "cap": 1048,
+     "cost": 1024,
+     "klass": "avc"
+    },
+    {
+     "cap": 1049,
+     "cost": 1024,
+     "klass": "avc"
+    },
+    {
+     "cap": 1050,
+     "cost": 1024,
+     "klass": "avc"
+    },
+    {
+     "cap": 1051,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1052,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 1053,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1054,
+     "cost": 1024,
+     "klass": "avc"
+    },
+    {
+     "cap": 1055,
+     "cost": 1024,
+     "klass": "avc"
+    },
+    {
+     "cap": 1056,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1057,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1058,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1059,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1060,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1061,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1062,
+     "cost": 4096,
+     "klass": "ctl"
+    },
+    {
+     "cap": 1063,
+     "cost": 4096,
+     "klass": "ctl"
+    },
+    {
+     "cap": 1064,
+     "cost": 4096,
+     "klass": "ctl"
+    },
+    {
+     "cap": 1065,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1066,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1067,
+     "cost": 4096,
+     "klass": "ctl"
+    },
+    {
+     "cap": 1068,
+     "cost": 4096,
+     "klass": "ctl"
+    },
+    {
+     "cap": 1069,
+     "cost": 4096,
+     "klass": "ctl"
+    },
+    {
+     "cap": 1070,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1071,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1072,
+     "cost": 4096,
+     "klass": "ctl"
+    },
+    {
+     "cap": 1073,
+     "cost": 4096,
+     "klass": "ctl"
+    },
+    {
+     "cap": 1074,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1075,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1076,
+     "cost": 4096,
+     "klass": "ctl"
+    },
+    {
+     "cap": 1077,
+     "cost": 4096,
+     "klass": "ctl"
+    },
+    {
+     "cap": 1078,
+     "cost": 4096,
+     "klass": "ctl"
+    },
+    {
+     "cap": 1079,
+     "cost": 4096,
+     "klass": "ctl"
+    },
+    {
+     "cap": 1080,
+     "cost": 1024,
+     "klass": "ctl"
+    },
+    {
+     "cap": 71,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 72,
+     "cost": 8192,
+     "klass": "heavy"
+    },
+    {
+     "cap": 123,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 216,
+     "cost": 8192,
+     "klass": "heavy"
+    },
+    {
+     "cap": 233,
+     "cost": 4096,
+     "klass": "ctl"
+    },
+    {
+     "cap": 261,
+     "cost": 4096,
+     "klass": "ctl"
+    },
+    {
+     "cap": 276,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 283,
+     "cost": 4096,
+     "klass": "ctl"
+    },
+    {
+     "cap": 285,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 293,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 437,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 439,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 32,
+     "cost": 4096,
+     "klass": "ctl"
+    },
+    {
+     "cap": 54,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 55,
+     "cost": 2048,
+     "klass": "io"
+    },
+    {
+     "cap": 165,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 436,
+     "cost": 4096,
+     "klass": "ctl"
+    },
+    {
+     "cap": 1081,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1082,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1083,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1084,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1085,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1086,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1087,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1088,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1089,
+     "cost": 1024,
+     "klass": "query"
+    },
+    {
+     "cap": 1090,
+     "cost": 1024,
+     "klass": "query"
+    }
+   ],
+   "demand_set_in_module": "header caps= (bit0); 加载期与授予集求交, 被撤销/未登记能力 rc=126 拒绝; legacy 无需求集不求交",
+   "dispatch_cases": [
+    17,
+    23,
+    24,
+    25,
+    29,
+    32,
+    35,
+    46,
+    48,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    62,
+    63,
+    64,
+    65,
+    66,
+    67,
+    68,
+    71,
+    72,
+    73,
+    79,
+    80,
+    81,
+    82,
+    83,
+    84,
+    88,
+    90,
+    91,
+    93,
+    94,
+    96,
+    101,
+    112,
+    113,
+    114,
+    115,
+    123,
+    124,
+    153,
+    160,
+    165,
+    166,
+    167,
+    168,
+    169,
+    172,
+    173,
+    174,
+    175,
+    176,
+    177,
+    178,
+    179,
+    214,
+    215,
+    216,
+    222,
+    226,
+    227,
+    233,
+    261,
+    267,
+    276,
+    278,
+    283,
+    285,
+    291,
+    293,
+    436,
+    437,
+    439,
+    1024,
+    1025,
+    1026,
+    1027,
+    1028,
+    1029,
+    1030,
+    1031,
+    1032,
+    1033,
+    1034,
+    1035,
+    1036,
+    1037,
+    1038,
+    1039,
+    1040,
+    1041,
+    1042,
+    1043,
+    1044,
+    1045,
+    1046,
+    1047,
+    1048,
+    1049,
+    1050,
+    1051,
+    1052,
+    1053,
+    1054,
+    1055,
+    1056,
+    1057,
+    1058,
+    1059,
+    1060,
+    1061,
+    1062,
+    1063,
+    1064,
+    1065,
+    1066,
+    1067,
+    1068,
+    1069,
+    1070,
+    1071,
+    1072,
+    1073,
+    1074,
+    1075,
+    1076,
+    1077,
+    1078,
+    1079,
+    1080,
+    1081,
+    1082,
+    1083,
+    1084,
+    1085,
+    1086,
+    1087,
+    1088,
+    1089,
+    1090
+   ],
+   "note": "能力=uk_sys_inner 顶层分派 syscall 号; 逐项成本登记封顶 [512,8192]; 新增分派 case 未同步登记即 registry!=dispatch 漂移红",
+   "private_cases": [
+    1024,
+    1025,
+    1026,
+    1027,
+    1028,
+    1029,
+    1030,
+    1031,
+    1032,
+    1033,
+    1034,
+    1035,
+    1036,
+    1037,
+    1038,
+    1039,
+    1040,
+    1041,
+    1042,
+    1043,
+    1044,
+    1045,
+    1046,
+    1047,
+    1048,
+    1049,
+    1050,
+    1051,
+    1052,
+    1053,
+    1054,
+    1055,
+    1056,
+    1057,
+    1058,
+    1059,
+    1060,
+    1061,
+    1062,
+    1063,
+    1064,
+    1065,
+    1066,
+    1067,
+    1068,
+    1069,
+    1070,
+    1071,
+    1072,
+    1073,
+    1074,
+    1075,
+    1076,
+    1077,
+    1078,
+    1079,
+    1080,
+    1081,
+    1082,
+    1083,
+    1084,
+    1085,
+    1086,
+    1087,
+    1088,
+    1089,
+    1090
+   ],
+   "private_range": [
+    1024,
+    1090
+   ],
+   "registry_equals_dispatch": true,
+   "unknown_syscall": "-ENOSYS (实测登记, 见九格矩阵 cell-8); 未声明能力同 -ENOSYS"
+  },
+  "cost_table": {
+   "calibrated": false,
+   "cap_cost_ceil": 8192,
+   "cap_cost_deny": 512,
+   "cap_cost_floor": 512,
+   "fuel_call_multiplier": 2,
+   "fuel_default": 200000000,
+   "fuel_memory_multiplier": 32,
+   "implemented_in_inc": true,
+   "implemented_in_vm": true,
+   "measured_order": "alu~=call/ret(0.83-1.08x) << mem(14.6-25.1x) << AVC(530/586x) << syscall getpid(885-1220x) (fuel-microbench-phase5.json)",
+   "note": "燃料逐指令执行前扣, 耗尽确定性 trap rc=124 带 pc/cost/remaining; inc 层 harness + 出厂 binary 双层实测, 接入状态见 implemented_in_vm; 无真机证据包 calibrated=false 维持 src-L3",
+   "per_opcode": {
+    "add": 1,
+    "addi": 1,
+    "and": 1,
+    "andi": 1,
+    "call": 2,
+    "cmp": 1,
+    "div": 1,
+    "divi": 1,
+    "halt": 1,
+    "jg": 1,
+    "jl": 1,
+    "jmp": 1,
+    "jnz": 1,
+    "jz": 1,
+    "load": 32,
+    "loadi": 1,
+    "loadw": 32,
+    "mod": 1,
+    "modi": 1,
+    "mov": 1,
+    "mul": 1,
+    "muli": 1,
+    "nop": 1,
+    "or": 1,
+    "ori": 1,
+    "pop": 1,
+    "push": 1,
+    "ret": 1,
+    "shl": 1,
+    "shr": 1,
+    "store": 32,
+    "storew": 32,
+    "sub": 1,
+    "subi": 1,
+    "syscall": 512,
+    "xor": 1,
+    "xori": 1
+   },
+   "previous_version": "1 (隐式旧表 mem x4/call x8; 显式 cost=1 头拒绝迁移)",
+   "rule": "base=1, call=2/ret=1, mem=32, 能力逐项登记封顶[512,8192] (query/avc=1024, io=2048, ctl=4096, heavy=8192, deny=512); 价格序 base<call<<mem<<cap 与宿主实测序 call<mem<<cap 一致",
+   "src": "src-L3",
+   "state": "FREEZE-PARTIAL",
+   "version": 2,
+   "weakness": 0.5
+  },
+  "encoding_table": {
+   "form_legend": "0=无 1=rA,imm 2=rA,rB 3=rA,rB,rC 4=rA,rB,imm 5=label 6=imm 7=rA",
+   "op_max": 37,
+   "opcodes": [
+    {
+     "code": 0,
+     "form": 0,
+     "name": "nop",
+     "op": "OP_NOP"
+    },
+    {
+     "code": 1,
+     "form": 1,
+     "name": "loadi",
+     "op": "OP_LOADI"
+    },
+    {
+     "code": 2,
+     "form": 2,
+     "name": "mov",
+     "op": "OP_MOV"
+    },
+    {
+     "code": 3,
+     "form": 3,
+     "name": "add",
+     "op": "OP_ADD"
+    },
+    {
+     "code": 4,
+     "form": 3,
+     "name": "sub",
+     "op": "OP_SUB"
+    },
+    {
+     "code": 5,
+     "form": 3,
+     "name": "mul",
+     "op": "OP_MUL"
+    },
+    {
+     "code": 6,
+     "form": 3,
+     "name": "and",
+     "op": "OP_AND"
+    },
+    {
+     "code": 7,
+     "form": 3,
+     "name": "or",
+     "op": "OP_OR"
+    },
+    {
+     "code": 8,
+     "form": 3,
+     "name": "xor",
+     "op": "OP_XOR"
+    },
+    {
+     "code": 9,
+     "form": 3,
+     "name": "shl",
+     "op": "OP_SHL"
+    },
+    {
+     "code": 10,
+     "form": 3,
+     "name": "shr",
+     "op": "OP_SHR"
+    },
+    {
+     "code": 11,
+     "form": 3,
+     "name": "div",
+     "op": "OP_DIV"
+    },
+    {
+     "code": 12,
+     "form": 3,
+     "name": "mod",
+     "op": "OP_MOD"
+    },
+    {
+     "code": 13,
+     "form": 4,
+     "name": "addi",
+     "op": "OP_ADDI"
+    },
+    {
+     "code": 14,
+     "form": 4,
+     "name": "subi",
+     "op": "OP_SUBI"
+    },
+    {
+     "code": 15,
+     "form": 4,
+     "name": "muli",
+     "op": "OP_MULI"
+    },
+    {
+     "code": 16,
+     "form": 4,
+     "name": "divi",
+     "op": "OP_DIVI"
+    },
+    {
+     "code": 17,
+     "form": 4,
+     "name": "modi",
+     "op": "OP_MODI"
+    },
+    {
+     "code": 18,
+     "form": 4,
+     "name": "andi",
+     "op": "OP_ANDI"
+    },
+    {
+     "code": 19,
+     "form": 4,
+     "name": "ori",
+     "op": "OP_ORI"
+    },
+    {
+     "code": 20,
+     "form": 4,
+     "name": "xori",
+     "op": "OP_XORI"
+    },
+    {
+     "code": 21,
+     "form": 2,
+     "name": "cmp",
+     "op": "OP_CMP"
+    },
+    {
+     "code": 22,
+     "form": 5,
+     "name": "jmp",
+     "op": "OP_JMP"
+    },
+    {
+     "code": 23,
+     "form": 5,
+     "name": "jz",
+     "op": "OP_JZ"
+    },
+    {
+     "code": 24,
+     "form": 5,
+     "name": "jnz",
+     "op": "OP_JNZ"
+    },
+    {
+     "code": 25,
+     "form": 5,
+     "name": "jg",
+     "op": "OP_JG"
+    },
+    {
+     "code": 26,
+     "form": 5,
+     "name": "jl",
+     "op": "OP_JL"
+    },
+    {
+     "code": 27,
+     "form": 5,
+     "name": "call",
+     "op": "OP_CALL"
+    },
+    {
+     "code": 28,
+     "form": 0,
+     "name": "ret",
+     "op": "OP_RET"
+    },
+    {
+     "code": 29,
+     "form": 7,
+     "name": "push",
+     "op": "OP_PUSH"
+    },
+    {
+     "code": 30,
+     "form": 7,
+     "name": "pop",
+     "op": "OP_POP"
+    },
+    {
+     "code": 31,
+     "form": 4,
+     "name": "load",
+     "op": "OP_LOAD"
+    },
+    {
+     "code": 32,
+     "form": 4,
+     "name": "store",
+     "op": "OP_STORE"
+    },
+    {
+     "code": 33,
+     "form": 4,
+     "name": "loadw",
+     "op": "OP_LOADW"
+    },
+    {
+     "code": 34,
+     "form": 4,
+     "name": "storew",
+     "op": "OP_STOREW"
+    },
+    {
+     "code": 35,
+     "form": 0,
+     "name": "syscall",
+     "op": "OP_SYSCALL"
+    },
+    {
+     "code": 36,
+     "form": 6,
+     "name": "halt",
+     "op": "OP_HALT"
+    }
+   ],
+   "reserved_bits": "w0 高字节为操作数 c, 无保留位登记 (57 A3 部分阻断)",
+   "unknown_opcode": "汇编期拒绝 rc=2; 验证器 op>=OP_MAX 拒绝 rc=126",
+   "verifier_form": [
+    0,
+    1,
+    2,
+    3,
+    3,
+    3,
+    3,
+    3,
+    3,
+    3,
+    3,
+    3,
+    3,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    2,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    0,
+    7,
+    7,
+    4,
+    4,
+    4,
+    4,
+    0,
+    6
+   ]
+  },
+  "isa": {
+   "feature_bits": {
+    "bit0_cap_demand": 1,
+    "bit1_fuel_budget": 2,
+    "known_mask": 7,
+    "unknown_bits": "fail-closed 加载拒绝 rc=126"
+   },
+   "flags_reg": 14,
+   "format": "text assembly -> 2xu32 words (w0=op|a<<8|b<<16|c<<24, w1=imm32)",
+   "implemented_in": "src/uk_ukl.inc",
+   "integrated_into_runtime": true,
+   "legacy_no_header": "v0 接受运行, 按成本表 v2 扣燃料, 能力需求未知不求交 (迁移债, tools/ukl_migrate.py)",
+   "major_version": 1,
+   "module_header": ".ukl UKL1 major=1 features=<bits> cost=2 caps=<csv|none> [fuel=<n>] (首个非注释行, 至多一行)",
+   "name": "ukl",
+   "note": "未知主版本/特性位/成本版本/畸形头一律拒绝不降级 legacy; 出厂运行时接入状态见 integrated_into_runtime",
+   "registers": 16,
+   "stack_depth": 256
+  },
+  "trap_tag_registry": {
+   "errno_defines": {
+    "UK_EACCES": 13,
+    "UK_EAGAIN": 11,
+    "UK_EBADF": 9,
+    "UK_EBUSY": 16,
+    "UK_ECHILD": 10,
+    "UK_EEXIST": 17,
+    "UK_EFAULT": 14,
+    "UK_EINTR": 4,
+    "UK_EINVAL": 22,
+    "UK_EIO": 5,
+    "UK_EISDIR": 21,
+    "UK_ELOOP": 40,
+    "UK_ENAMETOOLONG": 36,
+    "UK_ENODEV": 19,
+    "UK_ENOENT": 2,
+    "UK_ENOMEM": 12,
+    "UK_ENOSPC": 28,
+    "UK_ENOSYS": 38,
+    "UK_ENOTDIR": 20,
+    "UK_ENOTEMPTY": 39,
+    "UK_ENOTSUP": 95,
+    "UK_ENOTTY": 25,
+    "UK_ENXIO": 6,
+    "UK_EOVERFLOW": 75,
+    "UK_EPERM": 1,
+    "UK_EPIPE": 32,
+    "UK_ERANGE": 34,
+    "UK_EROFS": 30,
+    "UK_ESPIPE": 29,
+    "UK_ESRCH": 3,
+    "UK_ETIMEDOUT": 110,
+    "UK_EXDEV": 18
+   },
+   "exit_codes": {
+    "124": "step limit / fuel exhausted (诊断区分, pc 确定, 不可续跑)",
+    "125": "stack overflow / empty pop",
+    "126": "ukl verify reject / module header reject / capability load reject",
+    "127": "bad opcode (防御)",
+    "2": "assemble error"
+   },
+   "note": "无 throw/catch/tag opcode (57 B3/B4 仍阻断); trap 不可捕获因无 handler 而平凡成立",
+   "tag_registry": null
+  },
+  "vector_set": {
+   "examples_ukl": {
+    "aosp_contexts_demo.ukl": "4df02e079cde8079",
+    "aosp_hooks.ukl": "94c860004b9f18c5",
+    "cap_info.ukl": "dac34384a2707c20",
+    "cond_xperm_demo.ukl": "c2011f79e46cd9ca",
+    "cross_version.ukl": "94bc966c3a15751d",
+    "exec_demo.ukl": "dc07cab6905c0f5a",
+    "file_contexts_regex_demo.ukl": "7c2615ee2369b5d9",
+    "filename_trans_demo.ukl": "a65507de846da8e2",
+    "hello.ukl": "c2257ac91785f32e",
+    "hooks_demo.ukl": "76b72e4766234653",
+    "hw_gpu_demo.ukl": "4d04791b820fb81d",
+    "imported_policy.ukl": "732d1dcd01fa58bc",
+    "keystore2_namespace_demo.ukl": "c8d4f385483acd0f",
+    "property_contexts_demo.ukl": "34230d48d6f95ecb",
+    "runtime_devices.ukl": "cd412dd1db24611f",
+    "selinux_demo.ukl": "c62d8567124d921f",
+    "xperm_demo.ukl": "ba57127eb9e3fb9c"
+   },
+   "isa_version_binding": {
+    "cost_version": 2,
+    "isa_major": 1,
+    "legacy_corpus_major": 0,
+    "magic": "UKL1"
+   },
+   "note": "向量=examples/*.ukl legacy v0 语料, 与 ISA major1/cost2 双号绑定登记; 混版改任一号即清单漂移红"
+  },
+  "verifier": {
+   "layers": [
+    "opcode 合法",
+    "寄存器号<16 (按 form)",
+    "跳转/调用目标在代码内",
+    "模块头/版本/特性位 (uk_ukl.inc)",
+    "能力需求求交+执行期未声明拦截 (uk_ukl.inc)"
+   ],
+   "missing_layers": [
+    "类型/栈效应 (寄存器 VM 无值栈)",
+    "燃料上界证明",
+    "异常边"
+   ],
+   "note": "结构层在 ukernel.c, 头/能力层在 uk_ukl.inc 已接入运行时; 非 batch-27 三层全绿 (57 F1 部分阻断)",
+   "source_sha256": "d433c84ce25780939951f8a33cdbd411ebcda488414c2f52b6ab5d8ad71d16f2"
+  },
+  "vertical_slice_evidence": {
+   "note": "纵切测试文件哈希; oracle C 类三仓第六阶段 D 已钉 commit 清零 (sail-arm 329d5009/ASLi 16260979/AARCHMRS 44c80854, 许可实物 src-L2, 见 GPU-ORACLE-phase6.md); 残余为引入前条件 (sail-arm 专利审查/ASLi 子模块/AARCHMRS schema/docs 逐文件登记), 非 oracle 用途阻断",
+   "test_file": "tests/vertical_slice_check.py",
+   "test_sha256": "89d4a5f7dfc770c904256a2e62069e361225278b6853ce22fe8984dde77db30e"
+  }
+ },
+ "frozen_subset": [
+  "encoding_table",
+  "verifier form 形态",
+  "module header v1 (inc)",
+  "cost table v2 价格序 (inc, L3)"
+ ],
+ "hashes": {
+  "capability_table": "5eb1eba36b4364bb432ccd296a7907b54dcc3b571a46d3a5dc07ec737e0b97ba",
+  "cost_table": "7b82fc189dff89e9924c8aec58aba2d0067de44223973f3ac59c570e7677d09e",
+  "encoding_table": "775e36c11eb7af43e9c87cfc69b0e207adbed6477962aefb2967567adb713f37",
+  "isa": "9e1a510c5fab19b4d43f48fd2666fbf5c6f602d1095948cc2dfa2aa50ead1e8f",
+  "trap_tag_registry": "769d06d5494b0be77672ae408a9d161b5d92e5eb766f3916bdb5f473432244d8",
+  "vector_set": "01c68a620e83545c3bfe2cd33e290872d5044955bf3663188bd76896a7d97946",
+  "verifier": "171885d2077f9c8f92d51731db03c148d400858fabcc9c088b9aff3c9d89487a",
+  "vertical_slice_evidence": "a2343e682cec44a35c514c55bbc8b9c1649807b74e6af63800d88647335f5cf5"
+ },
+ "manifest_hash": "adea73925ca9e665710a14f069229d7aea0dbaf23e4bfd0074e94734e73a2247",
+ "not_frozen": [
+  "trap/tag 注册表",
+  "cost calibrated 值",
+  "cost calibrated 值"
+ ],
+ "schema": "ukl-freeze-manifest/2",
+ "source_snapshot": {
+  "profiles.json_sha256_16": "2bce16267f9cd606",
+  "src/uk_ukl.inc_sha256_16": "d1cc25601ecca437",
+  "src/ukernel.c_sha256_16": "6231d8b6389370c9"
+ },
+ "state": "FREEZE-PARTIAL"
+}

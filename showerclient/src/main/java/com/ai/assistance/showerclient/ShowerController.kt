@@ -104,6 +104,17 @@ class ShowerController {
     @Volatile
     private var binaryHandler: ((ByteArray) -> Unit)? = null
 
+    /** 旁路帧监听：与悬浮窗解码用的 binaryHandler 并存，互不覆盖（Seltran视频流看屏工具用）。 */
+    private val frameListeners = java.util.concurrent.CopyOnWriteArrayList<(ByteArray) -> Unit>()
+
+    fun addFrameListener(listener: (ByteArray) -> Unit) {
+        frameListeners.add(listener)
+    }
+
+    fun removeFrameListener(listener: (ByteArray) -> Unit) {
+        frameListeners.remove(listener)
+    }
+
     fun setBinaryHandler(handler: ((ByteArray) -> Unit)?) {
         val framesToReplay: List<ByteArray>
         synchronized(binaryLock) {
@@ -141,6 +152,11 @@ class ShowerController {
                 }
             }
             handler?.invoke(data)
+            if (frameListeners.isNotEmpty()) {
+                for (l in frameListeners) {
+                    try { l(data) } catch (_: Exception) {}
+                }
+            }
         }
     }
 

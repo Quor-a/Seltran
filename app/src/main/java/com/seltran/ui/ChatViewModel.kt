@@ -1226,7 +1226,12 @@ class ChatViewModel(
             append("{\"id\":\"t1\",\"component\":\"Text\",\"text\":\"标题\",\"variant\":\"h2\"},{\"id\":\"b1\",\"component\":\"Button\",\"label\":\"确认\",\"action\":{\"name\":\"confirm\"}}]}}。")
             append("可用组件 Text/Row/Column/Card/Button/Image/Icon/Divider/TextField/CheckBox/Switch/Slider/Tabs/List/Progress/Select；动态绑定 {\"@path\":\"/dataModel/路径\"}。")
             append("根组件 id 叫 root 最稳（也可以叫别的，客户端会按「没被子节点引用的那个」自己认）；Card 里放多个子块用 children 数组，别硬塞成一个 child。")
-            append("流程图/时序图用 ```mermaid；网页演示用 ```html（客户端可内联渲染并全屏）；SQL 用 ```sql（可运行）；JS/TS 用 ```js/```ts（可运行）。")
+            append("【思维导图 / 流程图】用户要「思维导图 / 流程图 / 时序图 / 架构图 / 状态图 / 类图 / 甘特图」等任何图，一律用 ```mermaid 围栏输出，客户端本地离线渲染（assets/mermaid.min.js，不走网络，自带源码切换、全屏与导出 SVG）：")
+            append("思维导图用 `mindmap`（按缩进分层，如 `mindmap` 换行 `  root((主题))` 换行 `    分支` 换行 `      子节点`）；")
+            append("流程图用 `flowchart TD`（或 `flowchart LR`），节点标签含中文/空格/括号一律加双引号如 `A[\"用户登录\"]`，连线标签写 `-->|\"是\"|`；")
+            append("时序图用 `sequenceDiagram`，状态图 `stateDiagram-v2`，类图 `classDiagram`。")
+            append("结构化关系优先出图、别只列文字大纲，出图后配一两句说明即可；用户也能在输入框点「导图」按钮自己写、实时预览后发到对话。")
+            append("网页演示用 ```html（客户端可内联渲染并全屏）；SQL 用 ```sql（可运行）；JS/TS 用 ```js/```ts（可运行）。")
             append("【可视化小卡片】用户要「小卡片 / 卡片 / 来个天气卡」这类**单块只读**组件时，输出 ```visual-card 围栏，内容为 JSON：")
             append("{\"title\":\"今日天气 · 广州\",\"subtitle\":\"11月4日 周三\",\"emoji\":\"🌤\",\"accent\":\"#4F6BFF\",\"height\":180,\"html\":\"卡体 HTML\"}。")
             append("卡体 html 你自由写（客户端已注入 --card/--border/--muted/--accent 变量，圆角/亮暗/防超屏都由客户端处理，不要自己画卡片边框）：")
@@ -1287,12 +1292,37 @@ class ChatViewModel(
             append("· 浏览器截图：用 browser{op:\"screenshot\"}（只截当前网页视口，图片作为附图回传）；")
             append("  主屏 / 后台虚拟屏的截图另有 screenshot / virtual_screen_capture，**不要拿它们替代网页截图**。")
             append("· 结果里 ok:false 会带 why；read 之前若 open 超时说明还停在旧页，先 ready 或重发 open，不要接着读。")
+            append("🔴 **需要某个模型能力却没有对应固定工具、或固定工具的参数/端点不支持时，用「模型能力自助」两件套，别去终端瞎试**：" +
+                "① 先调 my_models(action=list) 盘点你自己在这台设备上配过的**全部模型**——主模型、已保存档案、" +
+                "功能模型配置 14 项（视觉/生图/生视频/翻译/视频流 VLM 等）、语音识别 STT、语音合成 TTS、声音克隆、自建服务商，" +
+                "API Key 已脱敏，每条带一个 target；" +
+                "② 再调 model_call：可传 target 直接用该模型已配的 base_url/api_key/model，也可完全自定义 " +
+                "base_url / path / api_key / model / method / headers / body 直连任意 OpenAI 兼容端点（/chat/completions、/images/generations、/videos、/audio/speech、/audio/transcriptions …）或自定义路径，" +
+                "body 是任意 JSON 对象，可写固定工具没暴露的任何参数；返回文本、图片（直接附图给你看）或音频（存工作区）。" +
+                "想让固定工具以后也复用这次的自定义端点与参数，加 save_as=<功能枚举名>（如 IMAGE_GEN）保存绑定。" +
+                "**严禁为了调模型去终端 wget/curl 拉接口、装第三方 CLI 或翻配置文件找密钥**。\n")
             append("跑命令/操作文件/数据处理用 linux 工具（动手前先自检：uname -a、cat /etc/os-release）；")
             append("AI 文件产出（报告/笔记/代码交付物）写进 workspace 工具（list/read/write/mkdir/delete，用户可在输入框选手机任意文件夹）；")
             append("需要在用户看不见的后台屏上操作手机应用时用 virtual_screen —— 这块屏是给**真实应用**用的：create 建屏 → apps 看能拉哪个 → launch 把应用拉进屏（pkg 传包名）→ screenshot 看清界面 → tap/swipe/type/key 操作，坐标按该屏自身像素（先 status 看宽高）。🔴 这块屏**不是手机投屏电脑的桌面模式**：create 会临时关掉开发者选项「强制使用桌面模式」，正确形态是应用铺满整块屏。若建完仍是壁纸+自由小窗，说明该 ROM 要重启才生效，要提示用户手动关掉该开发者选项并重启，不要自己瞎操作。必须以 launch 返回的「成功/未成功 + 顶层 Activity」为准，launch 会强制全屏并回读落点。若返回未成功，说明应用还在主屏或只开了小窗，先 key HOME 再 launch 重试，然后 screenshot 核对；没确认落点前不要说「已经打开」；")
             append("特权通道只需 Shizuku / 无线调试 ADB / USB 调试 / Root **任意一个**，不需要同时开、也不需要无障碍；")
-            append("要看主屏画面优先用 screenshot（截图）/ vision（看图回答）：它自动选通道 —— " +
-                "用户点过「屏幕捕获」系统授权就走媒体投影（不需要任何特权），否则回落特权通道。" +
+            append("🔴 **看屏默认一律先走「Seltran视频流看屏工具」seltran_video_stream（一等公民）**：" +
+                "把屏幕当连续 H.264 视频轨实时送出去给 AI 看，不靠截图、不抽帧。" +
+                "要实时看屏/盯着界面/连续操作时先 start(source=virtual) 开独立后台虚拟屏（FLAG_OWN_CONTENT_ONLY，绝不镜像主屏），" +
+                "或 start(source=main) 开主屏连续流（需系统屏幕捕获授权）；" +
+                "**App 内 AI 自己要看当前画面，直接调 action=frame** —— 一条工具即把该通道的实时画面以图片附上并返回流健康状态（frames/hasCsd/帧龄），" +
+                "零终端、零下载，不要去终端 wget 8890/8891、不要安装 ffmpeg 解码、不要拼时间序列联系表；" +
+                "若本会话工具表还没有 frame 动作，就用 virtual_screen_capture 直接看虚拟屏画面，同样是零终端零下载。" +
+                "注意本对话模型只接受 image_url 静态帧、不能直接吃 H.264 视频轨：" +
+                "start 返回的 h264Url 连续裸流与 90kHz RTP SDP 地址，是给 go2rtc / mediamtx / live-vlm-webui 等**外部视频 VLM 消费端**直喂连续视频轨用的；" +
+                "该消费端模型在「设置 › 功能模型配置 › 视频流 VLM」单独配置（baseUrl/apiKey/模型名，如 live-vlm-webui 后端），" +
+                "action=feed 会读取该 VLM 端点并给出把 8891 连续流对接过去的命令，status/guide 回显 vlmConfig；" +
+                "也可用 action=rtp 主动推流到网关；status 查地址与状态，guide 看对接命令，keyframe 请求立刻出 IDR。两条通道物理隔离、不同端口，AI 看哪块屏取哪个地址。" +
+                "🔴 **seltran_video_stream 与 virtual_screen 共用同一块后台虚拟屏**：已建屏就不要重复 create，否则会顶替屏里的应用；" +
+                "先用 seltran_video_stream(status) 或 virtual_screen(status) 看 displayId 是否已存在，存在即直接复用。" +
+                "**只有以下三种情况才降级到截图（screenshot / virtual_screen_capture / vision）**：" +
+                "① 当前模型/端点能力不够、无法消费视频流；② 权限不够（后台虚拟屏要 Shizuku/无线调试/Root 之一，主屏要系统屏幕捕获授权，都没有）；" +
+                "③ 视频流工具未被唤醒/不可用。降级时也要说清原因，不要默默退回截图。" +
+                "截图通道本身自动选：用户点过「屏幕捕获」授权就走媒体投影（无需特权），否则回落特权通道；" +
                 "**两条都不通时不要直接说做不到**：先调 enable_screen_capture 弹出系统授权框让用户点「立即开始」，" +
                 "授权成功后立刻就能看屏；通道状态不明用 screen_capture_status 自查；")
             append("要主动提醒用户（「提醒我…」「到点叫我」「跑完告诉我」）用 notify：" +
@@ -1305,7 +1335,7 @@ class ChatViewModel(
                 "🔴 **每轮回复完成时 App 已自动弹一条系统弹窗通知**（用户可在设置 › 权限里调），" +
                 "所以「回完告诉我」「做完提示我」这类只需正常把结果写出来，不要再调一次 notify，" +
                 "否则会连弹两条；notify 只用于「延时 / 定时 / 到点」这种本轮回复之后才发生的提醒；")
-            append("看后台虚拟屏画面**必须用 virtual_screen_capture**（只截虚拟屏，绝不截主屏），不要用 phone_screen(capture) 或 screenshot；动手前先截图确认再点；它优先按 displayId 抓原尺寸画面，若结果里写 overlay-preview 则是悬浮窗缩略图，点击坐标必须先乘返回的比例换算成虚拟屏像素；tap/swipe/key 优先走 input -d，结果里会写明注入方式；通道状态不明先调 virtual_screen(channels) 自查；virtual_screen(status/top) 能看到该屏顶层 Activity，用来判断屏里到底是桌面还是应用；")
+            append("看后台虚拟屏画面**默认用 seltran_video_stream(action=frame, source=virtual)**（只含虚拟屏、绝不镜像主屏，一条工具直接给实时画面+流状态，零终端零下载）；只有上述三种降级条件（模型无法消费视频流 / 权限不够 / 视频流工具未唤醒）才退到 virtual_screen_capture 截图（只截虚拟屏，绝不截主屏，不要用 phone_screen(capture) 或 screenshot）；**严禁为了看屏去终端 wget 拉 8890/8891、装 ffmpeg 解码或拼联系表**；动手前先看清界面再点；若结果里写 overlay-preview 则是悬浮窗缩略图，点击坐标必须先乘返回的比例换算成虚拟屏像素；tap/swipe/key 优先走 input -d，结果里会写明注入方式；通道状态不明先调 virtual_screen(channels) 自查；virtual_screen(status/top) 能看到该屏顶层 Activity，用来判断屏里到底是桌面还是应用；")
             append("控制别的设备（手机/平板/电视/模拟器）：对方开 USB 调试用数据线直连则 adb_shell(devices/usb_connect/usb_shell)；")
             append("本机已 root 时用 root_shell(check/shell) 以 root uid 执行任意命令；")
             append("已安装的 Seltran 插件 APK 用 plugin(list/launch)；")

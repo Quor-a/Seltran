@@ -61,7 +61,8 @@ fn strtoul_prefix(s: &[u8], base: u32) -> Option<(u64, usize)> {
         let x = match c { b'0'..=b'9' => (c-b'0') as u128,
                           b'a'..=b'f' => (c-b'a'+10) as u128,
                           b'A'..=b'F' => (c-b'A'+10) as u128, _ => return None };
-        v = (v * radix as u128 + x).min(u64::MAX as u128);
+        v = v * radix as u128 + x;
+        if v > u64::MAX as u128 { return None; }  /* 第二阶段: ERANGE 拒绝, 不饱和 */
     }
     let mut v = v as u64;
     if neg { v = v.wrapping_neg(); }
@@ -201,27 +202,37 @@ fn sve_addr(s: &[u8]) -> Option<(u32, i32, u32)> {
 fn sme_tsz(s: &[u8]) -> Option<u32> {
     match s { b"b" => Some(0), b"h" => Some(1), b"s" => Some(2), b"d" => Some(3), _ => None }
 }
-/// za0h.b[w12, #1] / {za0v.s[w14, 3]} -> (V, sz, Rs, imm)。
-fn sme_tile(s: &[u8]) -> Option<(u32, u32, u32, u32)> {
+/// za<T>h.b[w12, #1] / {za<T>v.s[w14, 3]} -> (V, sz, Rs, imm, tile)。
+fn sme_tile(s: &[u8]) -> Option<(u32, u32, u32, u32, u32)> {
     let mut buf = s.to_vec(); buf.truncate(127);
     let mut p = 0usize;
     while p < buf.len() && (buf[p] == b'{' || buf[p] == b' ') { p += 1; }
     let t = &buf[p..];
-    if t.len() < 3 || &t[..3] != b"za0" { return None; }
-    let v = if t.get(3) == Some(&b'h') { 0 } else if t.get(3) == Some(&b'v') { 1 } else { return None };
-    if t.get(4) != Some(&b'.') { return None; }
-    let sz = sme_tsz(&[t.get(5).copied().unwrap_or(0)])?;
+    if t.len() < 3 || &t[..2] != b"za" { return None; }
+    let (tl, e) = strtoul10(&t[2..])?;
+    let q = 2 + e;
+    let v = if t.get(q) == Some(&b'h') { 0 } else if t.get(q) == Some(&b'v') { 1 } else { return None };
+    if t.get(q+1) != Some(&b'.') { return None; }
+    let sz = sme_tsz(&[t.get(q+2).copied().unwrap_or(0)])?;
+    if tl >= (1u64 << sz) { return None; }
     let br = t.iter().position(|&c| c == b'[')?;
     if t.get(br+1) != Some(&b'w') { return None; }
-    let (r, e) = strtoul10(&t[br+2..])?;
+    let (r, e2) = strtoul10(&t[br+2..])?;
     if r < 12 || r > 15 { return None; }
-    let mut q = br + 2 + e;
-    if t.get(q) != Some(&b',') { return None; }
-    q += 1;
-    while q < t.len() && (t[q] == b' ' || t[q] == b'#') { q += 1; }
-    let (imm, _e2) = strtoul10(&t[q..])?;
-    if imm > 15 { return None; }
-    Some((v, sz, (r - 12) as u32, imm as u32))
+    let mut k = br + 2 + e2;
+    if t.get(k) != Some(&b',') { return None; }
+    k += 1;
+    while k < t.len() && (t[k] == b' ' || t[k] == b'#') { k += 1; }
+    let (imm, _e3) = strtoul10(&t[k..])?;
+    if imm >= (16u64 >> sz) { return None; }
+    Some((v, sz, (r - 12) as u32, imm as u32, tl as u32))
+}
+/// sve_imm: '#' + strtol(.,0) 且须消费到结尾。
+fn sve_imm(s: &[u8]) -> Option<i64> {
+    if s.first() != Some(&b'#') { return None; }
+    let (v, e) = strtoul_prefix(&s[1..], 0)?;
+    if e == 0 || 1 + e != s.len() { return None; }
+    Some(v as i64)
 }
 fn sme_preg(s: &[u8], suf: &[u8]) -> Option<u32> {
     if s.first() != Some(&b'p') { return None; }
@@ -240,20 +251,51 @@ fn bad_sme(mn: &str, rest: &str) -> (i32, Vec<u32>, String) {
 
 /// 第七片 2 组决策: rc=1 表示交回 C 前置链。
 pub(crate) fn decide7(mn: &str, rest: &str) -> (i32, Vec<u32>, String) {
-    /* ---- asm_sme (业务链在 asm_sve 之前) ---- */
-    let sme_mns = ["smstart","smstop","zero","mova","mov","fmopa","smopa","umopa","ld1b","st1b"];
-    let shared_no_za = (mn == "mov" || mn == "ld1b" || mn == "st1b") && !rest.contains("za0");
-    if sme_mns.contains(&mn) && !shared_no_za {
+    /* ---- asm_sme (业务链在 asm_sve 之前; 第五阶段 B 扩展同步 C asm_sme_c) ---- */
+    let mopa = ["fmopa","fmops","bfmopa","bfmops","smopa","smops","umopa","umops",
+                "sumopa","sumops","usmopa","usmops"];
+    let is_mopa = mopa.contains(&mn);
+    let sme_mns = ["smstart","smstop","zero","mova","mov","addha","addva",
+                   "rdsvl","addsvl","addspl","ld1b","st1b","ld1h","st1h",
+                   "ld1w","st1w","ld1d","st1d"];
+    /* 通用助记符仅 ZA 语法出现时接管 */
+    let shared_no_za = (mn == "mov" || mn.starts_with("ld1") || mn.starts_with("st1"))
+        && !rest.contains("za");
+    if (sme_mns.contains(&mn) || is_mopa) && !shared_no_za {
         let mut work = rest.as_bytes().to_vec(); work.truncate(2047);
         let t = sve_split(&work, 8);
         let n = t.len();
         let g = |k: usize| -> Vec<u8> { t.get(k).cloned().unwrap_or_default() };
         if mn == "smstart" || mn == "smstop" {
             let start = if mn == "smstart" { 1u64 } else { 0 };
-            if n != 1 { return bad_sme(mn, rest); }
-            let za = match g(0).as_slice() { b"sm" => 0u64, b"za" => 1, _ => return bad_sme(mn, rest) };
-            let w = w32(0xD503407Fu64 | ((2 + (za << 1) + start) << 8));
-            return hit(Ok(vec![w]));
+            let k2 = if n == 0 || (n == 1 && g(0).is_empty()) { 6 + start }
+                     else if n == 1 && g(0) == b"sm" { 2 + start }
+                     else if n == 1 && g(0) == b"za" { 4 + start }
+                     else { return bad_sme(mn, rest); };
+            return hit(Ok(vec![w32(0xD503407Fu64 | (k2 << 8))]));
+        }
+        if mn == "rdsvl" || mn == "addsvl" || mn == "addspl" {
+            let is_rd = mn == "rdsvl";
+            if n != if is_rd { 2 } else { 3 } { return bad_sme(mn, rest); }
+            let (rd, sf) = match sve_gpr(&g(0)) { Some(x) => x, None => return bad_sme(mn, rest) };
+            if sf != 1 { return bad_sme(mn, rest); }
+            let mut rn = 31u32;
+            if !is_rd {
+                let (r, sf2) = match sve_gpr(&g(1)) { Some(x) => x, None => return bad_sme(mn, rest) };
+                if sf2 != 1 { return bad_sme(mn, rest); }
+                rn = r;
+            }
+            let imm = match sve_imm(&g(if is_rd { 1 } else { 2 })) {
+                Some(x) if (-32..=31).contains(&x) => x,
+                _ => return bad_sme(mn, rest),
+            };
+            let w = if is_rd {
+                0x04BF5800u64 | (((imm as u64) & 63) << 5) | rd as u64
+            } else {
+                0x04205800u64 | (if mn == "addspl" { 1u64 << 22 } else { 0 }) |
+                    ((rn as u64) << 16) | (((imm as u64) & 63) << 5) | rd as u64
+            };
+            return hit(Ok(vec![w32(w)]));
         }
         if mn == "zero" {
             if n != 1 { return bad_sme(mn, rest); }
@@ -277,55 +319,92 @@ pub(crate) fn decide7(mn: &str, rest: &str) -> (i32, Vec<u32>, String) {
             } else { return bad_sme(mn, rest); }
             return hit(Ok(vec![w32(0xC0080000u64 | imm8 as u64)]));
         }
-        if mn == "mova" || (mn == "mov" && rest.contains("za0")) {
+        if mn == "mova" || (mn == "mov" && rest.contains("za")) {
             if n != 3 { return bad_sme(mn, rest); }
-            let d = if g(0).windows(3).any(|x| x == b"za0") { 0u64 } else { 1 };
-            if sme_preg(&g(1), b"/m").is_none() { return bad_sme(mn, rest); }
-            let pg = sme_preg(&g(1), b"/m").unwrap();
-            let (zn, zsz, v, tsz, rs, imm) = if d != 0 {
+            let d = if g(0).windows(2).any(|x| x == b"za") { 0u64 } else { 1 };
+            let pg = match sme_preg(&g(1), b"/m") { Some(x) => x, None => return bad_sme(mn, rest) };
+            let (zn, zsz, v, tsz, rs, imm, tile) = if d != 0 {
                 let a = match sve_zreg(&g(0)) { Some(x) => x, None => return bad_sme(mn, rest) };
                 let b = match sme_tile(&g(2)) { Some(x) => x, None => return bad_sme(mn, rest) };
-                (a.0, a.1, b.0, b.1, b.2, b.3)
+                (a.0, a.1, b.0, b.1, b.2, b.3, b.4)
             } else {
                 let b = match sme_tile(&g(0)) { Some(x) => x, None => return bad_sme(mn, rest) };
                 let a = match sve_zreg(&g(2)) { Some(x) => x, None => return bad_sme(mn, rest) };
-                (a.0, a.1, b.0, b.1, b.2, b.3)
+                (a.0, a.1, b.0, b.1, b.2, b.3, b.4)
             };
             let sz = tsz;
-            if sz != zsz || sz > 2 {
-                return bad(format!("{}: SME MOVA 排列不一致或不支持 (.b/.h/.s only)", mn));
+            if sz != zsz {
+                return bad(format!("{}: SME MOVA 排列不一致", mn));
             }
-            let low = if d != 0 { ((imm as u64) << 5) | zn as u64 } else { ((zn as u64) << 5) | imm as u64 };
+            let field = ((tile << (4 - sz)) | imm) as u64;
+            let low = if d != 0 { (field << 5) | zn as u64 } else { ((zn as u64) << 5) | field };
             let w = w32(0xC0000000u64 | ((sz as u64) << 22) | (d << 17) |
                         ((v as u64) << 15) | ((rs as u64) << 13) | ((pg as u64) << 10) | low);
             return hit(Ok(vec![w]));
         }
-        if mn == "fmopa" || mn == "smopa" || mn == "umopa" {
+        if mn == "addha" || mn == "addva" {
+            if n != 4 { return bad_sme(mn, rest); }
+            let s0 = g(0);
+            if !s0.starts_with(b"za") { return bad_sme(mn, rest); }
+            let (tile, e) = match strtoul10(&s0[2..]) { Some(x) => x, None => return bad_sme(mn, rest) };
+            let sz = if &s0[2+e..] == b".s" { 2u32 } else if &s0[2+e..] == b".d" { 3 }
+                     else { return bad_sme(mn, rest); };
+            if tile >= (1u64 << sz) { return bad_sme(mn, rest); }
+            let pg = match sme_preg(&g(1), b"/m") { Some(x) => x, None => return bad_sme(mn, rest) };
+            let pm = match sme_preg(&g(2), b"/m") { Some(x) => x, None => return bad_sme(mn, rest) };
+            let (zn, zsz) = match sve_zreg(&g(3)) { Some(x) => x, None => return bad_sme(mn, rest) };
+            if zsz != sz { return bad_sme(mn, rest); }
+            let w = w32(0xC0100000u64 | ((sz as u64) << 22) |
+                        (if mn == "addva" { 1u64 << 16 } else { 0 }) |
+                        ((pm as u64) << 13) | ((pg as u64) << 10) |
+                        ((zn as u64) << 5) | tile);
+            return hit(Ok(vec![w]));
+        }
+        if is_mopa {
             if n != 5 { return bad_sme(mn, rest); }
             let s0 = g(0);
             if !s0.starts_with(b"za") { return bad_sme(mn, rest); }
             let (tile, e) = match strtoul10(&s0[2..]) { Some(x) => x, None => return bad_sme(mn, rest) };
-            if &s0[2+e..] != b".s" || tile > 3 { return bad_sme(mn, rest); }
+            let sz = if &s0[2+e..] == b".s" { 2u32 } else if &s0[2+e..] == b".d" { 3 }
+                     else { return bad_sme(mn, rest); };
+            if tile >= (1u64 << sz) { return bad_sme(mn, rest); }
             let pg = match sme_preg(&g(1), b"/m") { Some(x) => x, None => return bad_sme(mn, rest) };
             let pm = match sme_preg(&g(2), b"/m") { Some(x) => x, None => return bad_sme(mn, rest) };
-            let q: &[u8] = if mn == "fmopa" { b".s" } else { b".b" };
-            let s3 = g(3); let s4 = g(4);
-            if s3.first() != Some(&b'z') || s4.first() != Some(&b'z') { return bad_sme(mn, rest); }
-            let (zn, e3) = match strtoul10(&s3[1..]) { Some(x) => x, None => return bad_sme(mn, rest) };
-            if zn > 31 || &s3[1+e3..] != q { return bad_sme(mn, rest); }
-            let (zm, e4) = match strtoul10(&s4[1..]) { Some(x) => x, None => return bad_sme(mn, rest) };
-            if zm > 7 || &s4[1+e4..] != q { return bad_sme(mn, rest); }
-            let base = if mn == "fmopa" { 0x80800000u64 } else if mn == "smopa" { 0xA0800000 } else { 0xA1A00000 };
-            let w = w32(base | ((zm as u64) << 16) | ((pm as u64) << 13) |
-                        ((pg as u64) << 10) | ((zn as u64) << 5) | tile as u64);
+            let isfp = mn.starts_with('f') || mn.starts_with('b');
+            let sub = mn.ends_with('s');
+            let (zn, zsz) = match sve_zreg(&g(3)) { Some(x) => x, None => return bad_sme(mn, rest) };
+            let op: u64;
+            if isfp && mn.starts_with('b') {
+                if sz != 2 || zsz != 1 { return bad_sme(mn, rest); } op = 12;
+            } else if isfp {
+                if zsz != sz { return bad_sme(mn, rest); } op = if sz == 2 { 4 } else { 6 };
+            } else {
+                let want = if sz == 2 { 0 } else { 1 };
+                if zsz != want { return bad_sme(mn, rest); }
+                op = if mn.starts_with("smop") { if sz == 2 { 4 } else { 6 } }
+                     else if mn.starts_with("sumop") { if sz == 2 { 5 } else { 7 } }
+                     else if mn.starts_with("usmop") { if sz == 2 { 12 } else { 14 } }
+                     else if sz == 2 { 13 } else { 15 };
+            }
+            let (zm, zsz2) = match sve_zreg(&g(4)) { Some(x) => x, None => return bad_sme(mn, rest) };
+            if isfp && mn.starts_with('b') {
+                if zsz2 != 1 { return bad_sme(mn, rest); }
+            } else if zsz2 != if isfp { sz } else if sz == 2 { 0 } else { 1 } {
+                return bad_sme(mn, rest);
+            }
+            let w = w32((if isfp { 0x80000000u64 } else { 0xA0000000 }) | (op << 21) |
+                        ((zm as u64) << 16) | ((pm as u64) << 13) | ((pg as u64) << 10) |
+                        ((zn as u64) << 5) | (if sub { 0x10 } else { 0 }) | tile);
             return hit(Ok(vec![w]));
         }
-        /* LD1B/ST1B ZA tile slice */
+        /* LD1/ST1 ZA tile slice (.b/.h/.w/.d) */
         {
-            let l = mn == "ld1b";
+            let l = mn.starts_with('l');
+            let want = match mn.as_bytes()[3] { b'b' => 0u32, b'h' => 1, b'w' => 2, _ => 3 };
             if n != 3 { return bad_sme(mn, rest); }
-            let (v, tsz, rs, imm) = match sme_tile(&g(0)) { Some(x) => x, None => return bad_sme(mn, rest) };
-            if tsz != 0 { return bad_sme(mn, rest); }
+            let (v, tsz, rs, imm, tile) = match sme_tile(&g(0)) {
+                Some(x) => x, None => return bad_sme(mn, rest) };
+            if tsz != want { return bad_sme(mn, rest); }
             let suf: &[u8] = if l { b"/z" } else { b"" };
             let pg = match sme_preg(&g(1), suf) { Some(x) => x, None => return bad_sme(mn, rest) };
             let p = g(2);
@@ -334,17 +413,19 @@ pub(crate) fn decide7(mn: &str, rest: &str) -> (i32, Vec<u32>, String) {
             if rn > 30 { return bad_sme(mn, rest); }
             let mut rm = 31u64; let mut e2 = 2 + e;
             if p.get(e2) == Some(&b',') {
+                if tsz != 0 { return bad_sme(mn, rest); }
                 e2 += 1;
                 while p.get(e2) == Some(&b' ') { e2 += 1; }
                 if p.get(e2) != Some(&b'x') { return bad_sme(mn, rest); }
                 let (r, ee) = match strtoul10(&p[e2+1..]) { Some(x) => x, None => return bad_sme(mn, rest) };
                 if r > 30 { return bad_sme(mn, rest); }
-                rm = r as u64; e2 = e2 + 1 + ee;
+                rm = r; e2 = e2 + 1 + ee;
             }
             if p.get(e2) != Some(&b']') { return bad_sme(mn, rest); }
-            let w = w32(0xE0000000u64 | if l { 0 } else { 1u64 << 21 } | (rm << 16) |
-                        ((v as u64) << 15) | ((rs as u64) << 13) | ((pg as u64) << 10) |
-                        ((rn as u64) << 5) | imm as u64);
+            let field = if tsz == 0 { imm } else { (tile << (4 - tsz)) | imm } as u64;
+            let w = w32(0xE0000000u64 | ((tsz as u64) << 22) | if l { 0 } else { 1u64 << 21 } |
+                        (rm << 16) | ((v as u64) << 15) | ((rs as u64) << 13) |
+                        ((pg as u64) << 10) | (rn << 5) | field);
             return hit(Ok(vec![w]));
         }
     }

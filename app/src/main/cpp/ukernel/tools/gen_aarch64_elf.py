@@ -144,7 +144,7 @@ def build(args, payload):
            Phdr(PT_LOAD, PF_R | PF_W, 0x1000, 0x1000, 0x1000, 0x600, 0x600 + args.bss, 0x1000)]
     if has_dyn:
         phs.append(Phdr(PT_DYNAMIC, PF_R | PF_W, DYN_OFF, DYN_VA, DYN_VA, len(dyn)*16, len(dyn)*16, 8))
-    if args.bad == 'VADDR': phs[1] = Phdr(PT_LOAD, PF_R|PF_W, 0x1000, 0x90000, 0x90000, 0x600, 0x600, 0x1000)
+    if args.bad == 'VADDR': phs[1] = Phdr(PT_LOAD, PF_R|PF_W, 0x1000, 0x40000000, 0x40000000, 0x600, 0x600, 0x1000)  # 内存线: 超 1GiB-8MiB 上限
     if args.bad == 'PHSEG': phs[1] = Phdr(PT_LOAD, PF_R|PF_W, 0x1000, 0x1001, 0x1001, 0x600, 0x600, 0x1000)  # 不对齐
     if args.bad == 'FILESZ': phs[1] = Phdr(PT_LOAD, PF_R|PF_W, 0x1000, 0x1000, 0x1000, 0x700, 0x600, 0x1000)
     PHOFF, PHNUM = 0x40, len(phs)

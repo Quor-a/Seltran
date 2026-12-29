@@ -108,6 +108,31 @@ pub(crate) fn decide4(mn: &str, rest: &str) -> (i32, Vec<u32>, String) {
         if tok.len() != 3 || !tok[2].starts_with('#') {
             return bad(format!("{}: 需要 vD.T, vN.T, #shift", mn));
         }
+        if !tok[0].starts_with('v') {   /* 标量饱和窄化 (phase34) */
+            if q || (o.opc5 == 16 && o.u == 0) || (o.opc5 == 17 && o.u == 0) {
+                return bad(format!("{}: 无此标量形 (非饱和 shrn/rshrn 仅向量)", mn));
+            }
+            let mut reg = [0u32;2]; let mut arr = [String::new(),String::new()];
+            for k in 0..2 {
+                let z = sf_parse_reg(&tok[k]);
+                if z.is_none() || z.as_ref().unwrap().2 >= 0 {
+                    return bad(format!("{}: 需要标量寄存器 '{}'", mn, tok[k]));
+                }
+                reg[k] = z.as_ref().unwrap().0; arr[k] = z.unwrap().1;
+            }
+            let esz = match (arr[0].as_str(), arr[1].as_str()) {
+                ("b", "h") => 8u64, ("h", "s") => 16, ("s", "d") => 32,
+                _ => return bad(format!("{}: 标量形应为 bN,hN | hN,sN | sN,dN", mn)),
+            };
+            let sh = match parse_c_ulong(&tok[2][1..]) {
+                Some(x) => x, None => return bad(format!("{}: 右移量应为 1..{}", mn, esz)),
+            };
+            if sh < 1 || sh > esz { return bad(format!("{}: 右移量应为 1..{}", mn, esz)); }
+            let immval = 2*esz - sh;
+            return hit(enc_word(30, &[1, o.u as u64, immval >> 3, immval & 7,
+                                      o.opc5 as u64, reg[1] as u64, reg[0] as u64])
+                       .map(|v| vec![v[0] | (1u32 << 28)]));
+        }
         let mut reg = [0u32;2]; let mut arr = [String::new(),String::new()];
         for k in 0..2 {
             let z = sf_parse_reg(&tok[k]);

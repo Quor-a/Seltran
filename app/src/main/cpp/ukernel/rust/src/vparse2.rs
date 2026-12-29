@@ -128,6 +128,27 @@ pub(crate) fn decide2(mn: &str, rest: &str) -> (i32, Vec<u32>, String) {
     if mn == "fabd" {
         let tok = strtok_comma(rest, 3);
         if tok.len() != 3 { return bad("fabd: 需要 vD.T, vN.T, vM.T".into()); }
+        /* phase36: 标量 fabd hN/sN/dN */
+        if !tok[0].starts_with('v') {
+            let mut reg = [0u32;3]; let mut arr = [String::new(),String::new(),String::new()];
+            for k in 0..3 {
+                let z = sf_parse_reg(&tok[k]);
+                if z.is_none() || z.as_ref().unwrap().2 >= 0 ||
+                   z.as_ref().unwrap().1.len() != 1 ||
+                   !matches!(z.as_ref().unwrap().1.as_str(), "h"|"s"|"d") {
+                    return bad(format!("fabd: 需要带排列的向量寄存器 '{}'", tok[k]));
+                }
+                reg[k] = z.as_ref().unwrap().0; arr[k] = z.unwrap().1;
+            }
+            if arr[0] != arr[1] || arr[0] != arr[2] { return bad("fabd: 三个操作数排列必须一致".into()); }
+            let w = if arr[0] == "h" {
+                0x7EC21400u32 | (reg[2]<<16) | (reg[1]<<5) | reg[0]
+            } else {
+                0x7EA0D400u32 | ((if arr[0] == "d" { 1u32 } else { 0 })<<22) |
+                (reg[2]<<16) | (reg[1]<<5) | reg[0]
+            };
+            return hit(Ok(vec![w]));
+        }
         let mut reg = [0u32;3]; let mut arr = [String::new(),String::new(),String::new()];
         for k in 0..3 {
             let z = sf_parse_reg(&tok[k]);

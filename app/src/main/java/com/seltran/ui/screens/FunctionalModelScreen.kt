@@ -135,8 +135,11 @@ fun FunctionalModelScreen(
             }
         }
 
-        // ── ② 功能列表（视觉/生成 在前，文本在后）──
+        // ── ② 功能列表（实时看屏 / 视觉生成 在前，文本在后）──
         val groups = listOf(
+            "实时看屏（连续视频流）" to listOf(
+                SeltranFunctionType.VIDEO_STREAM_VLM,
+            ),
             "视觉与生成" to listOf(
                 SeltranFunctionType.IMAGE_RECOGNITION,
                 SeltranFunctionType.IMAGE_GEN,
@@ -237,6 +240,7 @@ private fun FunctionConfigCard(
     var cUrl by remember { mutableStateOf(binding.baseUrl) }
     var cKey by remember { mutableStateOf(binding.apiKey) }
     var cModel by remember { mutableStateOf(binding.model) }
+    var cExtra by remember { mutableStateOf(binding.extraParams) }
 
     LaunchedEffect(testResult) {
         if (testResult != null) {
@@ -252,8 +256,10 @@ private fun FunctionConfigCard(
         binding.model.isNotBlank() -> binding.model
         else -> "（未填模型名）"
     }
-    // 生成类必须单独配置：主对话模型基本都不做生成，回落到主模型只会得到一个难懂的 400
-    val generationType = type == SeltranFunctionType.IMAGE_GEN || type == SeltranFunctionType.VIDEO_GEN
+    // 生成类与视频流 VLM 必须单独配置：主对话模型既不做生成、也不吃连续视频轨，回落到主模型只会得到难懂的 400
+    val generationType = type == SeltranFunctionType.IMAGE_GEN ||
+        type == SeltranFunctionType.VIDEO_GEN ||
+        type == SeltranFunctionType.VIDEO_STREAM_VLM
     val needsOwnConfig = generationType && useGlobal
 
     FrostCard(
@@ -308,7 +314,9 @@ private fun FunctionConfigCard(
                             if (needsOwnConfig) {
                                 Spacer(Modifier.height(3.dp))
                                 Text(
-                                    "需要单独指定一个生成模型，主对话模型不能用来生成",
+                                    if (type == SeltranFunctionType.VIDEO_STREAM_VLM)
+                                        "请单独配置视频流 VLM 端点（如 live-vlm-webui 后端），主对话模型只吃静态图、不吃连续视频轨"
+                                    else "需要单独指定一个生成模型，主对话模型不能用来生成",
                                     fontSize = 11.sp, color = Err, lineHeight = 15.sp,
                                 )
                             }
@@ -370,7 +378,7 @@ private fun FunctionConfigCard(
                         subtitle = global.model.ifBlank { "主模型未配置" },
                         selected = useGlobal,
                         onClick = {
-                            cUrl = ""; cKey = ""; cModel = ""
+                            cUrl = ""; cKey = ""; cModel = ""; cExtra = ""
                             onSelect(SeltranFunctionModelBinding(useGlobal = true))
                             expanded = false
                         },
@@ -382,7 +390,7 @@ private fun FunctionConfigCard(
                             subtitle = listOf(p.model, hostOf(p.url)).filter { it.isNotBlank() }.joinToString(" · "),
                             selected = !useGlobal && binding.model == p.model && binding.baseUrl == p.url,
                             onClick = {
-                                cUrl = p.url; cKey = p.key; cModel = p.model
+                                cUrl = p.url; cKey = p.key; cModel = p.model; cExtra = ""
                                 onSelect(
                                     SeltranFunctionModelBinding(
                                         useGlobal = false, model = p.model, baseUrl = p.url, apiKey = p.key,
@@ -422,10 +430,23 @@ private fun FunctionConfigCard(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
+                        Spacer(Modifier.height(6.dp))
+                        GlassTextField(
+                            value = cExtra, onValueChange = { cExtra = it },
+                            label = { Text("额外参数 JSON（可选，如 {\"size\":\"1536x1024\"}）", fontSize = 11.sp) },
+                            singleLine = false,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                             GlassTextButton(onClick = {
                                 if (cUrl.isBlank() || cKey.isBlank() || cModel.isBlank()) {
                                     testResult = false to "三项都要填"
+                                    return@GlassTextButton
+                                }
+                                if (cExtra.isNotBlank() && runCatching {
+                                        org.json.JSONObject(cExtra)
+                                    }.isFailure) {
+                                    testResult = false to "额外参数必须是合法 JSON 对象"
                                     return@GlassTextButton
                                 }
                                 onSelect(
@@ -434,6 +455,7 @@ private fun FunctionConfigCard(
                                         model = cModel.trim(),
                                         baseUrl = cUrl.trim(),
                                         apiKey = cKey.trim(),
+                                        extraParams = cExtra.trim(),
                                     ),
                                 )
                                 showCustom = false

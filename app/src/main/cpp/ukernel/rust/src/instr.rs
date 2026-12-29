@@ -95,7 +95,231 @@ fn decide(c: &Ctx) -> Dec {
     let one = |k: u32, a: &[u64]| -> Result<Vec<u32>, String> { enc_word(k, a).map(|w| vec![w]) };
 
     /* --- 伪指令与系统指令 --- */
-    if matches!(mn, "nop" | "yield" | "wfe" | "sev") { return hit(Ok(vec![0xD503201F])); }
+    /* 第二阶段: hint 家族真实编码 (此前 yield/wfe/sev 全发 NOP) */
+    if let Some(w) = match mn {
+        "nop" => Some(0xD503201Fu32), "yield" => Some(0xD503203F),
+        "wfe" => Some(0xD503205F), "wfi" => Some(0xD503207F),
+        "sev" => Some(0xD503209F), "sevl" => Some(0xD50320BF),
+        "esb" => Some(0xD503221F), "csdb" => Some(0xD503229F),
+        "clrex" => Some(0xD503305F), "ssbb" => Some(0xD50330FF),
+        "pssbb" => Some(0xD50334FF), _ => None,
+    } { return hit(Ok(vec![w])); }
+    if mn == "hint" {
+        return hit((|| {
+            c.need(1)?;
+            let imm = parse_expr(c.t(0), &c.syms, c.pass)
+                .filter(|v| *v <= 127)
+                .ok_or_else(|| "hint: bad imm".to_string())?;
+            Ok(vec![0xD503201Fu32 | ((imm as u32) << 5)])
+        })());
+    }
+    if matches!(mn, "dmb" | "dsb" | "isb") {
+        return hit((|| {
+            let opts: [(&str, u32); 12] = [("sy",15),("st",14),("ld",13),("ish",11),
+                ("ishst",10),("ishld",9),("nsh",7),("nshst",6),("nshld",5),
+                ("osh",3),("oshst",2),("oshld",1)];
+            let mut crm = 15u32; let mut found = c.n() == 0;
+            if c.n() >= 1 {
+                for (nm, v) in opts { if c.t(0) == nm { crm = v; found = true; } }
+            }
+            if !found { return Err(format!("{}: bad barrier option", mn)); }
+            if mn == "isb" {
+                if crm != 15 { return Err("isb: only sy".to_string()); }
+                return Ok(vec![0xD5033FDF]);
+            }
+            Ok(vec![(if mn == "dsb" { 0xD503309Fu32 } else { 0xD50330BF }) | (crm << 8)])
+        })());
+    }
+    if mn == "mrs" || mn == "msr" {
+        return hit((|| {
+            let sr: [(&str, u32, u32); 9] = [
+                ("nzcv",0xD53B4200,0xD51B4200),("daif",0xD53B4220,0xD51B4220),
+                ("fpcr",0xD53B4400,0xD51B4400),("fpsr",0xD53B4420,0xD51B4420),
+                ("currentel",0xD5384240,0),("ctr_el0",0xD53B0020,0),
+                ("dczid_el0",0xD53B00E0,0),("cntfrq_el0",0xD53BE000,0),
+                ("cntvct_el0",0xD53BE040,0)];
+            let is_mrs = mn == "mrs";
+            c.need(2)?;
+            let nm = if is_mrs { c.t(1) } else { c.t(0) };
+            for (n2, rd, wr) in sr {
+                if nm != n2 { continue; }
+                if !is_mrs && wr == 0 {
+                    return Err(format!("msr: {} read-only here", nm));
+                }
+                let (r1, _, _) = c.reg(if is_mrs { 0 } else { 1 })?;
+                return Ok(vec![(if is_mrs { rd } else { wr }) | r1]);
+            }
+            Err(format!("{}: unsupported sysreg '{}'", mn, nm))
+        })());
+    }
+    if mn == "dc" || mn == "ic" {
+        return hit((|| {
+            let ops: [(&str, u32); 9] = [
+                ("zva",0xD50B7420),("cvau",0xD50B7B20),("cvac",0xD50B7A20),
+                ("civac",0xD50B7E20),("cvap",0xD50B7C20),("cvadp",0xD50B7D20),
+                ("ivau",0xD50B7520),("iallu",0xD508751F),("ialluis",0xD508711F)];
+            c.need(1)?;
+            for (nm, w) in ops {
+                if c.t(0) != nm { continue; }
+                if w & 31 == 31 { return Ok(vec![w]); }
+                c.need(2)?; let (r1, _, _) = c.reg(1)?;
+                return Ok(vec![w | r1]);
+            }
+            Err(format!("{}: unsupported op '{}'", mn, c.t(0)))
+        })());
+    }
+    if mn == "prfm" || mn == "prfum" {
+        return hit((|| {
+            let prf: [(&str, u32); 18] = [
+                ("pldl1keep",0),("pldl1strm",1),("pldl2keep",2),("pldl2strm",3),
+                ("pldl3keep",4),("pldl3strm",5),("plil1keep",8),("plil1strm",9),
+                ("plil2keep",10),("plil2strm",11),("plil3keep",12),("plil3strm",13),
+                ("pstl1keep",16),("pstl1strm",17),("pstl2keep",18),("pstl2strm",19),
+                ("pstl3keep",20),("pstl3strm",21)];
+            c.need(2)?;
+            let op = if c.t(0).starts_with('#') {
+                match parse_expr(c.t(0), &c.syms, c.pass) {
+                    Some(v) if v <= 31 => v as u32,
+                    _ => return Err("prfm: bad prfop".to_string()),
+                }
+            } else {
+                match prf.iter().find(|(nm, _)| *nm == c.t(0)) {
+                    Some((_, v)) => *v,
+                    None => return Err(format!("prfm: bad prfop '{}'", c.t(0))),
+                }
+            };
+            let (rn, _, _) = c.reg(1)?;
+            let mut o: i64 = 0;
+            if c.n() >= 3 {
+                o = parse_expr(c.t(2), &c.syms, c.pass)
+                    .map(|v| v as i64)
+                    .ok_or_else(|| "prfm: bad offset".to_string())?;
+            }
+            if mn == "prfum" || o < 0 || o & 7 != 0 {
+                if !(-256..=255).contains(&o) {
+                    return Err("prfum: offset range".to_string());
+                }
+                return Ok(vec![0xF8800000u32 | (((o as u32) & 0x1FF) << 12) | (rn << 5) | op]);
+            }
+            if o > 32760 { return Err("prfm: offset range".to_string()); }
+            Ok(vec![0xF9800000u32 | ((o as u32 >> 3) << 10) | (rn << 5) | op])
+        })());
+    }
+    if matches!(mn, "adc"|"adcs"|"sbc"|"sbcs"|"ngc"|"ngcs") {
+        return hit((|| {
+            let is_ngc = mn.starts_with("ngc");
+            let op = if mn.starts_with('s') || is_ngc { 1u32 } else { 0 };
+            let sbit = if mn.ends_with('s') { 1u32 } else { 0 };
+            let (rd, i64_1, rn, rm): (u32, i32, u32, u32);
+            if is_ngc {
+                c.need(2)?;
+                let a = c.reg(0)?; rd = a.0; i64_1 = a.2; rm = c.reg(1)?.0; rn = 31;
+            } else {
+                c.need(3)?;
+                let a = c.reg(0)?; rd = a.0; i64_1 = a.2;
+                rn = c.reg(1)?.0; rm = c.reg(2)?.0;
+            }
+            Ok(vec![((i64_1 as u32) << 31) | (op << 30) | (sbit << 29) |
+                    0x1A000000 | (rm << 16) | (rn << 5) | rd])
+        })());
+    }
+    if matches!(mn, "neg"|"negs"|"mvn") {
+        return hit((|| {
+            c.need(2)?;
+            let (rd, _, i64_1) = c.reg(0)?;
+            let (rm, _, _) = c.reg(1)?;
+            let (mut shift, mut amt) = (0u32, 0u32);
+            if c.n() >= 3 {
+                if let Some((t, a)) = parse_shift(c.t(2).as_bytes()) {
+                    shift = t; amt = a;
+                }
+            }
+            let sf = (i64_1 as u32) << 31;
+            if mn == "mvn" {
+                Ok(vec![sf | 0x2A200000 | (shift << 22) | (rm << 16) |
+                        (amt << 10) | (31 << 5) | rd])
+            } else {
+                let sbit = if mn == "negs" { 1u32 << 29 } else { 0 };
+                Ok(vec![sf | (1 << 30) | sbit | 0x0B000000 | (shift << 22) |
+                        (rm << 16) | (amt << 10) | (31 << 5) | rd])
+            }
+        })());
+    }
+    if mn == "ccmp" || mn == "ccmn" {
+        return hit((|| {
+            c.need(4)?;
+            let (rn, _, i64_1) = c.reg(0)?;
+            let cc = cond_code(c.t(3).as_bytes());
+            if cc < 0 { return Err("ccmp: bad condition".to_string()); }
+            let nzcv = match parse_expr(c.t(2), &c.syms, c.pass) {
+                Some(v) if v <= 15 => v as u32,
+                _ => return Err("ccmp: bad nzcv".to_string()),
+            };
+            let sf = (i64_1 as u32) << 31;
+            if c.t(1).starts_with('#') {
+                let imm = match parse_expr(c.t(1), &c.syms, c.pass) {
+                    Some(v) if v <= 31 => v as u32,
+                    _ => return Err("ccmp: bad imm5".to_string()),
+                };
+                return Ok(vec![sf | (if mn == "ccmp" { 0x7A400800 } else { 0x3A400800 }) |
+                               (imm << 16) | ((cc as u32) << 12) | (rn << 5) | nzcv]);
+            }
+            let (rm, _, _) = c.reg(1)?;
+            Ok(vec![sf | (if mn == "ccmp" { 0x7A400000 } else { 0x3A400000 }) |
+                    (rm << 16) | ((cc as u32) << 12) | (rn << 5) | nzcv])
+        })());
+    }
+    if mn == "mov" && c.rest.contains('[') {
+        /* MOV lane 别名: mov vN.T[i], wN = INS; mov wN, vN.s[i]/xN, vN.d[i] = UMOV */
+        return hit((|| {
+            let parts: Vec<&str> = c.rest.split(',').map(|x| x.trim()).collect();
+            if parts.len() != 2 { return Err("mov: bad operand".to_string()); }
+            let lane = |s: &str| -> Option<(u32, u8, u32)> {
+                let b = s.as_bytes();
+                if b.first() != Some(&b'v') { return None; }
+                let dot = s.find('.')?;
+                let reg: u32 = s[1..dot].parse().ok()?;
+                if reg > 31 { return None; }
+                let el = *b.get(dot + 1)?;
+                if !matches!(el, b'b'|b'h'|b's'|b'd') { return None; }
+                let lb = s.find('[')?; let rb = s.find(']')?;
+                let idx: u32 = s[lb+1..rb].trim().parse().ok()?;
+                Some((reg, el, idx))
+            };
+            let copy = |q: u32, el: u8, idx: u32, imm4: u32, rn: u32, rd: u32|
+                -> Result<Vec<u32>, String> {
+                let esz = match el { b'b' => 8, b'h' => 16, b's' => 32, _ => 64 };
+                if idx > 128 / esz - 1 {
+                    return Err("ins: lane 索引越界".to_string());
+                }
+                let sh = match esz { 8 => 1, 16 => 2, 32 => 3, _ => 4 };
+                let imm5 = (idx << sh) | (1u32 << (sh - 1));
+                Ok(vec![(q << 30) | 0x0E000000 | (imm5 << 16) | (imm4 << 11) |
+                        (1 << 10) | (rn << 5) | rd])
+            };
+            if let Some((vreg, el, idx)) = lane(parts[0]) {
+                let (g, _, _) = parse_reg(parts[1].as_bytes())
+                    .ok_or_else(|| format!("bad register '{}'", parts[1]))?;
+                if (el == b'd') != parts[1].starts_with('x') {
+                    return Err("ins: D 元素用 x 源, B/H/S 元素用 w 源".to_string());
+                }
+                return copy(1, el, idx, 3, g, vreg);
+            }
+            if let Some((vreg, el, idx)) = lane(parts[1]) {
+                if el != b's' && el != b'd' {
+                    return Err("mov: B/H lane 到 GPR 无 MOV 别名, 请用 umov".to_string());
+                }
+                let (g, _, _) = parse_reg(parts[0].as_bytes())
+                    .ok_or_else(|| format!("bad register '{}'", parts[0]))?;
+                let q = if parts[0].starts_with('x') { 1 } else { 0 };
+                if el == b'd' && q == 0 {
+                    return Err("mov: D 元素要求 Xd".to_string());
+                }
+                return copy(q, el, idx, 7, vreg, g);
+            }
+            Err("mov: bad operand".to_string())
+        })());
+    }
     if matches!(mn, "svc" | "hlt" | "brk") {
         return hit((|| {
             let base: u32 = if mn == "svc" { 0xD4000001 }
@@ -127,6 +351,14 @@ fn decide(c: &Ctx) -> Dec {
         if cc >= 0 {
             return hit((|| { c.need(1)?; let off = c.rel(0)?;
                              one(6, &[cc as u64, off as u64]) })());
+        }
+    }
+    if mn.as_bytes().len() >= 3 && &mn.as_bytes()[..3] == b"bc." {
+        /* BC.cond (FEAT_HBC): cond bit4 = hint, kind6 直拼 */
+        let cc = cond_code(&mn.as_bytes()[3..]);
+        if cc >= 0 {
+            return hit((|| { c.need(1)?; let off = c.rel(0)?;
+                             one(6, &[(cc | 16) as u64, off as u64]) })());
         }
     }
     if mn == "cbz" || mn == "cbnz" {
@@ -386,6 +618,7 @@ fn decide(c: &Ctx) -> Dec {
         return hit((|| {
             let (size, opc) = (h[2], h[3]);
             let is_ldur = mn == "ldur"; let is_stur = mn == "stur";
+            let is_tr = mn.starts_with("ldtr") || mn.starts_with("sttr");
             if c.n() == 2 && !c.rest.contains('[') {
                 let (rd,_,_) = c.reg(0)?;
                 let t = parse_expr(c.t(1), &c.syms, c.pass).ok_or_else(||
@@ -410,7 +643,8 @@ fn decide(c: &Ctx) -> Dec {
                     return one(17, &[size, opc, rd as u64, rn as u64, rm as u64, 3, sbit]);
                 }
             }
-            if is_ldur || is_stur { sub = 0; }
+            if is_tr { sub = 2; }
+            else if is_ldur || is_stur { sub = 0; }
             else if c.post != 0 { sub = 1; }
             else if c.pre != 0 { sub = 3; }
             one(16, &[size, opc, rd as u64, rn as u64, o as u64, sub])

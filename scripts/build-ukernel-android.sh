@@ -43,16 +43,56 @@ fi
 cd "$SRC"
 # -static preferred (runs both in terminal guest and from SeltranShell); fallback PIE.
 # arm64_tls_align.s only adds a 64-byte aligned .tdata section (AArch64 PT_TLS constraint).
-"$CC" -std=c99 -O2 -Wall -Wextra -D_POSIX_C_SOURCE=200809L -Isrc \
-      -static -o "$OUT.tmp" src/ukernel.c src/uk_arm64.c src/uk_arm64_asm.c tools/arm64_tls_align.s || \
-"$CC" -std=c99 -O2 -Wall -Wextra -D_POSIX_C_SOURCE=200809L -Isrc \
-      -pie -fPIE -o "$OUT.tmp" src/ukernel.c src/uk_arm64.c src/uk_arm64_asm.c
+"$CC" -std=c99 -O2 -Wall -Wextra -D_POSIX_C_SOURCE=200809L -DUK_WITH_X86 -Isrc \
+      -static -o "$OUT.tmp" src/ukernel.c src/uk_arm64.c src/uk_arm64_asm.c src/uk_x86.c tools/arm64_tls_align.s -lm || \
+"$CC" -std=c99 -O2 -Wall -Wextra -D_POSIX_C_SOURCE=200809L -DUK_WITH_X86 -Isrc \
+      -pie -fPIE -o "$OUT.tmp" src/ukernel.c src/uk_arm64.c src/uk_arm64_asm.c src/uk_x86.c -lm
 mv "$OUT.tmp" "$OUT"
 
 # Sync policies and examples into assets (shared by terminal + SeltranShell).
+# Copy full policies dir (.ukp/.cil/.json/.bin) and append examples (keeping
+# Seltran-specific .ukl examples that upstream does not carry).
 mkdir -p "$ASSETS/policies" "$ASSETS/examples"
-cp "$SRC"/policies/*.ukp "$ASSETS/policies/"
+cp "$SRC"/policies/* "$ASSETS/policies/"
 cp "$SRC"/examples/* "$ASSETS/examples/"
+
+# Sync full ukernel source tree -> assets/ukernel-src (used by `ukernel forge` on-device
+# self-development). Single source of truth = cpp/ukernel; exclude build artifacts, keep
+# Seltran-specific forge/ scripts. Keeps forge's source tree in lockstep with libukernel.so.
+SRC_ASSETS="$ROOT/app/src/main/assets/ukernel-src"
+if [ -n "$PY" ]; then
+"$PY" - "$SRC" "$SRC_ASSETS" <<'PY'
+import os, shutil, sys
+src, dst = sys.argv[1], sys.argv[2]
+forge = os.path.join(dst, 'forge')
+backup = {}
+if os.path.isdir(forge):
+    for f in os.listdir(forge):
+        p = os.path.join(forge, f)
+        if os.path.isfile(p):
+            backup[f] = (open(p, 'rb').read(), os.access(p, os.X_OK))
+if os.path.isdir(dst):
+    shutil.rmtree(dst)
+os.makedirs(dst)
+for dp, dn, fn in os.walk(src):
+    rel = os.path.relpath(dp, src)
+    if rel == '.':
+        dn[:] = [d for d in dn if d not in ('build', '.gitignore')]
+    else:
+        dn[:] = [d for d in dn if d not in ('build', '.git')]
+    out = dst if rel == '.' else os.path.join(dst, rel)
+    os.makedirs(out, exist_ok=True)
+    for f in fn:
+        shutil.copy2(os.path.join(dp, f), os.path.join(out, f))
+if backup:
+    os.makedirs(forge, exist_ok=True)
+    for name, (data, exe) in backup.items():
+        p = os.path.join(forge, name)
+        with open(p, 'wb') as o:
+            o.write(data)
+        os.chmod(p, 0o755 if exe else 0o644)
+PY
+fi
 
 if [ -n "$PY" ]; then
 "$PY" - "$OUT" <<'PY'

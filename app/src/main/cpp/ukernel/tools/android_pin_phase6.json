@@ -1,0 +1,2403 @@
+{
+ "apis": {
+  "26": {
+   "files": {
+    "kernel_binder_c": {
+     "bytes": 180816,
+     "metrics": {
+      "lines": 6181
+     },
+     "path": "drivers/android/binder.c",
+     "ref": "refs/heads/deprecated/android-4.9",
+     "ref_commit": "7fe05eede1c8945dad20ebc63564a80d6927ef06",
+     "repo": "kernel/common",
+     "sha256": "b2d15030254394ef3b3bb6e722e1c5db0ec7832227d777babd4fa96f28d19537",
+     "status": "OK",
+     "url": "https://android.googlesource.com/kernel/common/+/refs/heads/deprecated/android-4.9/drivers/android/binder.c?format=TEXT"
+    },
+    "kernel_binder_h": {
+     "bytes": 16035,
+     "metrics": {
+      "bc_codes": [
+       "BC_ACQUIRE",
+       "BC_ACQUIRE_DONE",
+       "BC_ACQUIRE_RESULT",
+       "BC_ATTEMPT_ACQUIRE",
+       "BC_CLEAR_DEATH_NOTIFICATION",
+       "BC_DEAD_BINDER_DONE",
+       "BC_DECREFS",
+       "BC_ENTER_LOOPER",
+       "BC_EXIT_LOOPER",
+       "BC_FREE_BUFFER",
+       "BC_INCREFS",
+       "BC_INCREFS_DONE",
+       "BC_REGISTER_LOOPER",
+       "BC_RELEASE",
+       "BC_REPLY",
+       "BC_REPLY_SG",
+       "BC_REQUEST_DEATH_NOTIFICATION",
+       "BC_TRANSACTION",
+       "BC_TRANSACTION_SG"
+      ],
+      "br_codes": [
+       "BR_ACQUIRE",
+       "BR_ACQUIRE_RESULT",
+       "BR_ATTEMPT_ACQUIRE",
+       "BR_CLEAR_DEATH_NOTIFICATION_DONE",
+       "BR_DEAD_BINDER",
+       "BR_DEAD_REPLY",
+       "BR_DECREFS",
+       "BR_ERROR",
+       "BR_FAILED_REPLY",
+       "BR_FINISHED",
+       "BR_INCREFS",
+       "BR_NOOP",
+       "BR_OK",
+       "BR_RELEASE",
+       "BR_REPLY",
+       "BR_SPAWN_LOOPER",
+       "BR_TRANSACTION",
+       "BR_TRANSACTION_COMPLETE",
+       "BR_TRANSACTION_SEC_CTX"
+      ],
+      "protocol_version": "7"
+     },
+     "path": "include/uapi/linux/android/binder.h",
+     "ref": "refs/heads/deprecated/android-4.9",
+     "ref_commit": "7fe05eede1c8945dad20ebc63564a80d6927ef06",
+     "repo": "kernel/common",
+     "sha256": "7b9116b9392c65636ba7db02775254434c665bcaff2644feed48e3bb8d055a0a",
+     "status": "OK",
+     "url": "https://android.googlesource.com/kernel/common/+/refs/heads/deprecated/android-4.9/include/uapi/linux/android/binder.h?format=TEXT"
+    },
+    "libbinder_ibinder_h": {
+     "bytes": 6663,
+     "metrics": {
+      "transaction_codes": [
+       "DUMP_TRANSACTION",
+       "FIRST_CALL_TRANSACTION",
+       "INTERFACE_TRANSACTION",
+       "LAST_CALL_TRANSACTION",
+       "PING_TRANSACTION",
+       "SHELL_COMMAND_TRANSACTION",
+       "SYSPROPS_TRANSACTION"
+      ]
+     },
+     "path": "libs/binder/include/binder/IBinder.h",
+     "ref": "refs/tags/android-8.0.0_r1",
+     "ref_commit": "7d951867416234a6f3228eb9d888009184b1d0b7",
+     "repo": "platform/frameworks/native",
+     "sha256": "1aa7e78c867ace889ac774b1ab9c8208bb1fd93a3b1a1729b0d5d6fc8a1cba17",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-8.0.0_r1/libs/binder/include/binder/IBinder.h?format=TEXT"
+    },
+    "seccomp_app": {
+     "bytes": 5398,
+     "metrics": {
+      "entry_lines": 48
+     },
+     "path": "libc/SECCOMP_WHITELIST.TXT",
+     "ref": "refs/tags/android-8.0.0_r1",
+     "ref_commit": "f711b078b9656f7dbb52a046a7f992a450e8fa13",
+     "repo": "platform/bionic",
+     "sha256": "b0043986ade58013455e371dcdf4bcc408250cea207a46d1d58edb37611f9846",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/bionic/+/refs/tags/android-8.0.0_r1/libc/SECCOMP_WHITELIST.TXT?format=TEXT"
+    },
+    "selinux_access_vectors": {
+     "bytes": 8056,
+     "metrics": {
+      "class_count": 91,
+      "common_count": 5
+     },
+     "path": "private/access_vectors",
+     "ref": "refs/tags/android-8.0.0_r1",
+     "ref_commit": "d7a2f2bccec24294db02acd2a89540bc375442a0",
+     "repo": "platform/system/sepolicy",
+     "sha256": "6b4e94939e4b3bf0db191d1edfb37abab5b083c7580d9a8cddf98417a03e81e0",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-8.0.0_r1/private/access_vectors?format=TEXT"
+    },
+    "selinux_security_classes": {
+     "bytes": 2690,
+     "metrics": {},
+     "path": "private/security_classes",
+     "ref": "refs/tags/android-8.0.0_r1",
+     "ref_commit": "d7a2f2bccec24294db02acd2a89540bc375442a0",
+     "repo": "platform/system/sepolicy",
+     "sha256": "2ec70844243ec08841b7942258e6b0dafc6a8e3051d9f55027862b934e398d0a",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-8.0.0_r1/private/security_classes?format=TEXT"
+    }
+   },
+   "kernel_branch": "deprecated/android-4.9",
+   "kernel_note": "备选 3.18/4.4; deprecated/android-3.18 实测404",
+   "tag": "android-8.0.0_r1"
+  },
+  "27": {
+   "files": {
+    "kernel_binder_c": {
+     "bytes": 180816,
+     "metrics": {
+      "lines": 6181
+     },
+     "path": "drivers/android/binder.c",
+     "ref": "refs/heads/deprecated/android-4.9",
+     "ref_commit": "7fe05eede1c8945dad20ebc63564a80d6927ef06",
+     "repo": "kernel/common",
+     "sha256": "b2d15030254394ef3b3bb6e722e1c5db0ec7832227d777babd4fa96f28d19537",
+     "status": "OK",
+     "url": "https://android.googlesource.com/kernel/common/+/refs/heads/deprecated/android-4.9/drivers/android/binder.c?format=TEXT"
+    },
+    "kernel_binder_h": {
+     "bytes": 16035,
+     "metrics": {
+      "bc_codes": [
+       "BC_ACQUIRE",
+       "BC_ACQUIRE_DONE",
+       "BC_ACQUIRE_RESULT",
+       "BC_ATTEMPT_ACQUIRE",
+       "BC_CLEAR_DEATH_NOTIFICATION",
+       "BC_DEAD_BINDER_DONE",
+       "BC_DECREFS",
+       "BC_ENTER_LOOPER",
+       "BC_EXIT_LOOPER",
+       "BC_FREE_BUFFER",
+       "BC_INCREFS",
+       "BC_INCREFS_DONE",
+       "BC_REGISTER_LOOPER",
+       "BC_RELEASE",
+       "BC_REPLY",
+       "BC_REPLY_SG",
+       "BC_REQUEST_DEATH_NOTIFICATION",
+       "BC_TRANSACTION",
+       "BC_TRANSACTION_SG"
+      ],
+      "br_codes": [
+       "BR_ACQUIRE",
+       "BR_ACQUIRE_RESULT",
+       "BR_ATTEMPT_ACQUIRE",
+       "BR_CLEAR_DEATH_NOTIFICATION_DONE",
+       "BR_DEAD_BINDER",
+       "BR_DEAD_REPLY",
+       "BR_DECREFS",
+       "BR_ERROR",
+       "BR_FAILED_REPLY",
+       "BR_FINISHED",
+       "BR_INCREFS",
+       "BR_NOOP",
+       "BR_OK",
+       "BR_RELEASE",
+       "BR_REPLY",
+       "BR_SPAWN_LOOPER",
+       "BR_TRANSACTION",
+       "BR_TRANSACTION_COMPLETE",
+       "BR_TRANSACTION_SEC_CTX"
+      ],
+      "protocol_version": "7"
+     },
+     "path": "include/uapi/linux/android/binder.h",
+     "ref": "refs/heads/deprecated/android-4.9",
+     "ref_commit": "7fe05eede1c8945dad20ebc63564a80d6927ef06",
+     "repo": "kernel/common",
+     "sha256": "7b9116b9392c65636ba7db02775254434c665bcaff2644feed48e3bb8d055a0a",
+     "status": "OK",
+     "url": "https://android.googlesource.com/kernel/common/+/refs/heads/deprecated/android-4.9/include/uapi/linux/android/binder.h?format=TEXT"
+    },
+    "libbinder_ibinder_h": {
+     "bytes": 6663,
+     "metrics": {
+      "transaction_codes": [
+       "DUMP_TRANSACTION",
+       "FIRST_CALL_TRANSACTION",
+       "INTERFACE_TRANSACTION",
+       "LAST_CALL_TRANSACTION",
+       "PING_TRANSACTION",
+       "SHELL_COMMAND_TRANSACTION",
+       "SYSPROPS_TRANSACTION"
+      ]
+     },
+     "path": "libs/binder/include/binder/IBinder.h",
+     "ref": "refs/tags/android-8.1.0_r1",
+     "ref_commit": "f2b791587c15ec5028d0b266d415c631a4078916",
+     "repo": "platform/frameworks/native",
+     "sha256": "1aa7e78c867ace889ac774b1ab9c8208bb1fd93a3b1a1729b0d5d6fc8a1cba17",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-8.1.0_r1/libs/binder/include/binder/IBinder.h?format=TEXT"
+    },
+    "seccomp_app": {
+     "bytes": 5604,
+     "metrics": {
+      "entry_lines": 51
+     },
+     "path": "libc/SECCOMP_WHITELIST.TXT",
+     "ref": "refs/tags/android-8.1.0_r1",
+     "ref_commit": "fcabaf45b7a17a2b67b3a7cc019da4b396966bce",
+     "repo": "platform/bionic",
+     "sha256": "bc6b9dfbdfce97a601144b4780b89e4f65c19018fb13337220a7d4762e32a357",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/bionic/+/refs/tags/android-8.1.0_r1/libc/SECCOMP_WHITELIST.TXT?format=TEXT"
+    },
+    "selinux_access_vectors": {
+     "bytes": 8127,
+     "metrics": {
+      "class_count": 92,
+      "common_count": 5
+     },
+     "path": "private/access_vectors",
+     "ref": "refs/tags/android-8.1.0_r1",
+     "ref_commit": "f77a0b157b5a6efeb65df01579adc753280ecca2",
+     "repo": "platform/system/sepolicy",
+     "sha256": "f9e264bf5e349e03471535b7e963eb221027fc26d3986ebe4935de253a10e5db",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-8.1.0_r1/private/access_vectors?format=TEXT"
+    },
+    "selinux_security_classes": {
+     "bytes": 2707,
+     "metrics": {},
+     "path": "private/security_classes",
+     "ref": "refs/tags/android-8.1.0_r1",
+     "ref_commit": "f77a0b157b5a6efeb65df01579adc753280ecca2",
+     "repo": "platform/system/sepolicy",
+     "sha256": "1aa41731ba578d8bd37d4198dd00265a2e03cb92839d89ed7420f5d1011ca233",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-8.1.0_r1/private/security_classes?format=TEXT"
+    }
+   },
+   "kernel_branch": "deprecated/android-4.9",
+   "kernel_note": "备选 4.4",
+   "tag": "android-8.1.0_r1"
+  },
+  "28": {
+   "files": {
+    "kernel_binder_c": {
+     "bytes": 181068,
+     "metrics": {
+      "lines": 6179
+     },
+     "path": "drivers/android/binder.c",
+     "ref": "refs/heads/deprecated/android-4.14",
+     "ref_commit": "8c29afa6013897f201e7188d27eb2c60564070f9",
+     "repo": "kernel/common",
+     "sha256": "2e0831234f97da0520c61147c6cf39953692330b1858b81407a1778669703053",
+     "status": "OK",
+     "url": "https://android.googlesource.com/kernel/common/+/refs/heads/deprecated/android-4.14/drivers/android/binder.c?format=TEXT"
+    },
+    "kernel_binder_h": {
+     "bytes": 16098,
+     "metrics": {
+      "bc_codes": [
+       "BC_ACQUIRE",
+       "BC_ACQUIRE_DONE",
+       "BC_ACQUIRE_RESULT",
+       "BC_ATTEMPT_ACQUIRE",
+       "BC_CLEAR_DEATH_NOTIFICATION",
+       "BC_DEAD_BINDER_DONE",
+       "BC_DECREFS",
+       "BC_ENTER_LOOPER",
+       "BC_EXIT_LOOPER",
+       "BC_FREE_BUFFER",
+       "BC_INCREFS",
+       "BC_INCREFS_DONE",
+       "BC_REGISTER_LOOPER",
+       "BC_RELEASE",
+       "BC_REPLY",
+       "BC_REPLY_SG",
+       "BC_REQUEST_DEATH_NOTIFICATION",
+       "BC_TRANSACTION",
+       "BC_TRANSACTION_SG"
+      ],
+      "br_codes": [
+       "BR_ACQUIRE",
+       "BR_ACQUIRE_RESULT",
+       "BR_ATTEMPT_ACQUIRE",
+       "BR_CLEAR_DEATH_NOTIFICATION_DONE",
+       "BR_DEAD_BINDER",
+       "BR_DEAD_REPLY",
+       "BR_DECREFS",
+       "BR_ERROR",
+       "BR_FAILED_REPLY",
+       "BR_FINISHED",
+       "BR_INCREFS",
+       "BR_NOOP",
+       "BR_OK",
+       "BR_RELEASE",
+       "BR_REPLY",
+       "BR_SPAWN_LOOPER",
+       "BR_TRANSACTION",
+       "BR_TRANSACTION_COMPLETE",
+       "BR_TRANSACTION_SEC_CTX"
+      ],
+      "protocol_version": "7"
+     },
+     "path": "include/uapi/linux/android/binder.h",
+     "ref": "refs/heads/deprecated/android-4.14",
+     "ref_commit": "8c29afa6013897f201e7188d27eb2c60564070f9",
+     "repo": "kernel/common",
+     "sha256": "1d987e7ddbfb8a308b1066b839693d93c0210d4f4d2ceef4c33f8174930d8817",
+     "status": "OK",
+     "url": "https://android.googlesource.com/kernel/common/+/refs/heads/deprecated/android-4.14/include/uapi/linux/android/binder.h?format=TEXT"
+    },
+    "libbinder_ibinder_h": {
+     "bytes": 6663,
+     "metrics": {
+      "transaction_codes": [
+       "DUMP_TRANSACTION",
+       "FIRST_CALL_TRANSACTION",
+       "INTERFACE_TRANSACTION",
+       "LAST_CALL_TRANSACTION",
+       "PING_TRANSACTION",
+       "SHELL_COMMAND_TRANSACTION",
+       "SYSPROPS_TRANSACTION"
+      ]
+     },
+     "path": "libs/binder/include/binder/IBinder.h",
+     "ref": "refs/tags/android-9.0.0_r1",
+     "ref_commit": "d62837ea7d41be3c6f77a2ddbb54837ce052e3d3",
+     "repo": "platform/frameworks/native",
+     "sha256": "1aa7e78c867ace889ac774b1ab9c8208bb1fd93a3b1a1729b0d5d6fc8a1cba17",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-9.0.0_r1/libs/binder/include/binder/IBinder.h?format=TEXT"
+    },
+    "seccomp_app": {
+     "bytes": 1225,
+     "metrics": {
+      "entry_lines": 0
+     },
+     "path": "libc/SECCOMP_WHITELIST_APP.TXT",
+     "ref": "refs/tags/android-9.0.0_r1",
+     "ref_commit": "196632fb3c59ebbf1184d791a3e7124dd0c3f22b",
+     "repo": "platform/bionic",
+     "sha256": "cdfb23aff0a7745341d9207ea1c293b2e5be924df523e87ab649745e55c77066",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/bionic/+/refs/tags/android-9.0.0_r1/libc/SECCOMP_WHITELIST_APP.TXT?format=TEXT"
+    },
+    "selinux_access_vectors": {
+     "bytes": 8196,
+     "metrics": {
+      "class_count": 93,
+      "common_count": 5
+     },
+     "path": "private/access_vectors",
+     "ref": "refs/tags/android-9.0.0_r1",
+     "ref_commit": "215ae4854cefa6404b8b60beea5d42822f7f8288",
+     "repo": "platform/system/sepolicy",
+     "sha256": "73ebfc117bcc6f89e812646c660d7225d4a8d5874e8ff98b5d6c30193da04cba",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-9.0.0_r1/private/access_vectors?format=TEXT"
+    },
+    "selinux_security_classes": {
+     "bytes": 2717,
+     "metrics": {},
+     "path": "private/security_classes",
+     "ref": "refs/tags/android-9.0.0_r1",
+     "ref_commit": "215ae4854cefa6404b8b60beea5d42822f7f8288",
+     "repo": "platform/system/sepolicy",
+     "sha256": "1e5e363adfb593078c48d1da39bcbbff63219787575636a7036868e0351b964f",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-9.0.0_r1/private/security_classes?format=TEXT"
+    }
+   },
+   "kernel_branch": "deprecated/android-4.14",
+   "kernel_note": "备选 4.4/4.9",
+   "tag": "android-9.0.0_r1"
+  },
+  "29": {
+   "files": {
+    "kernel_binder_c": {
+     "bytes": 181786,
+     "metrics": {
+      "lines": 6202
+     },
+     "path": "drivers/android/binder.c",
+     "ref": "refs/heads/deprecated/android-4.19",
+     "ref_commit": "280f881918f4355defc34f34f7bf0b7308597b7a",
+     "repo": "kernel/common",
+     "sha256": "c0a0cf1068ef28db77aec266877304e2da072dddf0aa2b2f9ee593b39a14fe2e",
+     "status": "OK",
+     "url": "https://android.googlesource.com/kernel/common/+/refs/heads/deprecated/android-4.19/drivers/android/binder.c?format=TEXT"
+    },
+    "kernel_binder_h": {
+     "bytes": 16098,
+     "metrics": {
+      "bc_codes": [
+       "BC_ACQUIRE",
+       "BC_ACQUIRE_DONE",
+       "BC_ACQUIRE_RESULT",
+       "BC_ATTEMPT_ACQUIRE",
+       "BC_CLEAR_DEATH_NOTIFICATION",
+       "BC_DEAD_BINDER_DONE",
+       "BC_DECREFS",
+       "BC_ENTER_LOOPER",
+       "BC_EXIT_LOOPER",
+       "BC_FREE_BUFFER",
+       "BC_INCREFS",
+       "BC_INCREFS_DONE",
+       "BC_REGISTER_LOOPER",
+       "BC_RELEASE",
+       "BC_REPLY",
+       "BC_REPLY_SG",
+       "BC_REQUEST_DEATH_NOTIFICATION",
+       "BC_TRANSACTION",
+       "BC_TRANSACTION_SG"
+      ],
+      "br_codes": [
+       "BR_ACQUIRE",
+       "BR_ACQUIRE_RESULT",
+       "BR_ATTEMPT_ACQUIRE",
+       "BR_CLEAR_DEATH_NOTIFICATION_DONE",
+       "BR_DEAD_BINDER",
+       "BR_DEAD_REPLY",
+       "BR_DECREFS",
+       "BR_ERROR",
+       "BR_FAILED_REPLY",
+       "BR_FINISHED",
+       "BR_INCREFS",
+       "BR_NOOP",
+       "BR_OK",
+       "BR_RELEASE",
+       "BR_REPLY",
+       "BR_SPAWN_LOOPER",
+       "BR_TRANSACTION",
+       "BR_TRANSACTION_COMPLETE",
+       "BR_TRANSACTION_SEC_CTX"
+      ],
+      "protocol_version": "7"
+     },
+     "path": "include/uapi/linux/android/binder.h",
+     "ref": "refs/heads/deprecated/android-4.19",
+     "ref_commit": "280f881918f4355defc34f34f7bf0b7308597b7a",
+     "repo": "kernel/common",
+     "sha256": "1d987e7ddbfb8a308b1066b839693d93c0210d4f4d2ceef4c33f8174930d8817",
+     "status": "OK",
+     "url": "https://android.googlesource.com/kernel/common/+/refs/heads/deprecated/android-4.19/include/uapi/linux/android/binder.h?format=TEXT"
+    },
+    "libbinder_ibinder_h": {
+     "bytes": 8002,
+     "metrics": {
+      "transaction_codes": [
+       "DUMP_TRANSACTION",
+       "FIRST_CALL_TRANSACTION",
+       "INTERFACE_TRANSACTION",
+       "LAST_CALL_TRANSACTION",
+       "PING_TRANSACTION",
+       "SHELL_COMMAND_TRANSACTION",
+       "SYSPROPS_TRANSACTION"
+      ]
+     },
+     "path": "libs/binder/include/binder/IBinder.h",
+     "ref": "refs/tags/android-10.0.0_r1",
+     "ref_commit": "2173449d9dccb15b87c9df5d373dc32e1dcabed6",
+     "repo": "platform/frameworks/native",
+     "sha256": "761583a9eb96adeb2db260cce1b478d90614cde9f177c9e10c331401bd16b87a",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-10.0.0_r1/libs/binder/include/binder/IBinder.h?format=TEXT"
+    },
+    "seccomp_app": {
+     "bytes": 2735,
+     "metrics": {
+      "entry_lines": 19
+     },
+     "path": "libc/SECCOMP_WHITELIST_APP.TXT",
+     "ref": "refs/tags/android-10.0.0_r1",
+     "ref_commit": "290c0cb5044b643e5d6cbcb1a5b275541ca3a89e",
+     "repo": "platform/bionic",
+     "sha256": "46b2fe70fa645154344c3792737fa547212076e3505205f555d071bcd0057497",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/bionic/+/refs/tags/android-10.0.0_r1/libc/SECCOMP_WHITELIST_APP.TXT?format=TEXT"
+    },
+    "selinux_access_vectors": {
+     "bytes": 8391,
+     "metrics": {
+      "class_count": 97,
+      "common_count": 5
+     },
+     "path": "private/access_vectors",
+     "ref": "refs/tags/android-10.0.0_r1",
+     "ref_commit": "0defd4f424055c8449ee07269bb14e7fc6873040",
+     "repo": "platform/system/sepolicy",
+     "sha256": "0d86c8dd8d04c095c41177b5d34ab2ae22231f4d06aae3afb588b2ed438228e8",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-10.0.0_r1/private/access_vectors?format=TEXT"
+    },
+    "selinux_security_classes": {
+     "bytes": 2813,
+     "metrics": {},
+     "path": "private/security_classes",
+     "ref": "refs/tags/android-10.0.0_r1",
+     "ref_commit": "0defd4f424055c8449ee07269bb14e7fc6873040",
+     "repo": "platform/system/sepolicy",
+     "sha256": "a3f99c334d93d358c303fa74c121e850a65a244118ed32588b5d7a9466997ff4",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-10.0.0_r1/private/security_classes?format=TEXT"
+    }
+   },
+   "kernel_branch": "deprecated/android-4.19",
+   "kernel_note": "备选 4.9/4.14",
+   "tag": "android-10.0.0_r1"
+  },
+  "30": {
+   "files": {
+    "kernel_binder_c": {
+     "bytes": 203237,
+     "metrics": {
+      "lines": 7027
+     },
+     "path": "drivers/android/binder.c",
+     "ref": "refs/heads/android11-5.4",
+     "ref_commit": "91d385eb2a413918a037a93089f8e29910fdf707",
+     "repo": "kernel/common",
+     "sha256": "4d6d057a92adc38187739670ebeef27b6e2c7c2c03ac0fad7a1839414f5e42a8",
+     "status": "OK",
+     "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android11-5.4/drivers/android/binder.c?format=TEXT"
+    },
+    "kernel_binder_h": {
+     "bytes": 18076,
+     "metrics": {
+      "bc_codes": [
+       "BC_ACQUIRE",
+       "BC_ACQUIRE_DONE",
+       "BC_ACQUIRE_RESULT",
+       "BC_ATTEMPT_ACQUIRE",
+       "BC_CLEAR_DEATH_NOTIFICATION",
+       "BC_CLEAR_FREEZE_NOTIFICATION",
+       "BC_DEAD_BINDER_DONE",
+       "BC_DECREFS",
+       "BC_ENTER_LOOPER",
+       "BC_EXIT_LOOPER",
+       "BC_FREEZE_NOTIFICATION_DONE",
+       "BC_FREE_BUFFER",
+       "BC_INCREFS",
+       "BC_INCREFS_DONE",
+       "BC_REGISTER_LOOPER",
+       "BC_RELEASE",
+       "BC_REPLY",
+       "BC_REPLY_SG",
+       "BC_REQUEST_DEATH_NOTIFICATION",
+       "BC_REQUEST_FREEZE_NOTIFICATION",
+       "BC_TRANSACTION",
+       "BC_TRANSACTION_SG"
+      ],
+      "br_codes": [
+       "BR_ACQUIRE",
+       "BR_ACQUIRE_RESULT",
+       "BR_ATTEMPT_ACQUIRE",
+       "BR_CLEAR_DEATH_NOTIFICATION_DONE",
+       "BR_CLEAR_FREEZE_NOTIFICATION_DONE",
+       "BR_DEAD_BINDER",
+       "BR_DEAD_REPLY",
+       "BR_DECREFS",
+       "BR_ERROR",
+       "BR_FAILED_REPLY",
+       "BR_FINISHED",
+       "BR_FROZEN_BINDER",
+       "BR_FROZEN_REPLY",
+       "BR_INCREFS",
+       "BR_NOOP",
+       "BR_OK",
+       "BR_ONEWAY_SPAM_SUSPECT",
+       "BR_RELEASE",
+       "BR_REPLY",
+       "BR_SPAWN_LOOPER",
+       "BR_TRANSACTION",
+       "BR_TRANSACTION_COMPLETE",
+       "BR_TRANSACTION_SEC_CTX"
+      ],
+      "protocol_version": "7"
+     },
+     "path": "include/uapi/linux/android/binder.h",
+     "ref": "refs/heads/android11-5.4",
+     "ref_commit": "91d385eb2a413918a037a93089f8e29910fdf707",
+     "repo": "kernel/common",
+     "sha256": "7845fd3269c8726dffb0383f665b9c01124fdbdc3596c7723fec9f073a0e0807",
+     "status": "OK",
+     "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android11-5.4/include/uapi/linux/android/binder.h?format=TEXT"
+    },
+    "libbinder_ibinder_h": {
+     "bytes": 10463,
+     "metrics": {
+      "transaction_codes": [
+       "DEBUG_PID_TRANSACTION",
+       "DUMP_TRANSACTION",
+       "EXTENSION_TRANSACTION",
+       "FIRST_CALL_TRANSACTION",
+       "INTERFACE_TRANSACTION",
+       "LAST_CALL_TRANSACTION",
+       "PING_TRANSACTION",
+       "SHELL_COMMAND_TRANSACTION",
+       "SYSPROPS_TRANSACTION"
+      ]
+     },
+     "path": "libs/binder/include/binder/IBinder.h",
+     "ref": "refs/tags/android-11.0.0_r1",
+     "ref_commit": "b8293fd0e0fdf278b0adc7315bf04fafd48b9ca7",
+     "repo": "platform/frameworks/native",
+     "sha256": "138f372acf63a746f215cde7ccfa76d7073abed49442510d003871967fc5ef69",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-11.0.0_r1/libs/binder/include/binder/IBinder.h?format=TEXT"
+    },
+    "seccomp_app": {
+     "bytes": 1801,
+     "metrics": {
+      "entry_lines": 22
+     },
+     "path": "libc/SECCOMP_WHITELIST_APP.TXT",
+     "ref": "refs/tags/android-11.0.0_r1",
+     "ref_commit": "050b1b17b292418ca009ff0e07f25d1c036db246",
+     "repo": "platform/bionic",
+     "sha256": "02d743e75a07cad7c868d6df8b8de203b2c9360952e8016a4218959a067ebc83",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/bionic/+/refs/tags/android-11.0.0_r1/libc/SECCOMP_WHITELIST_APP.TXT?format=TEXT"
+    },
+    "selinux_access_vectors": {
+     "bytes": 8332,
+     "metrics": {
+      "class_count": 99,
+      "common_count": 5
+     },
+     "path": "private/access_vectors",
+     "ref": "refs/tags/android-11.0.0_r1",
+     "ref_commit": "d0e936ce557427037fb1fcb013c24e425ac37b8d",
+     "repo": "platform/system/sepolicy",
+     "sha256": "9683c6b24d88a12825bab6bcadf5428b48566f953aa69b820470912d8524c71e",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-11.0.0_r1/private/access_vectors?format=TEXT"
+    },
+    "selinux_security_classes": {
+     "bytes": 2945,
+     "metrics": {},
+     "path": "private/security_classes",
+     "ref": "refs/tags/android-11.0.0_r1",
+     "ref_commit": "d0e936ce557427037fb1fcb013c24e425ac37b8d",
+     "repo": "platform/system/sepolicy",
+     "sha256": "093f1b3edbeaf95f1cbfa9260c02ddaab7e671e3d63dd4b11b528ce326067a6c",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-11.0.0_r1/private/security_classes?format=TEXT"
+    }
+   },
+   "kernel_branch": "android11-5.4",
+   "kernel_note": "备选 4.14/4.19; GKI1.0",
+   "tag": "android-11.0.0_r1"
+  },
+  "31": {
+   "files": {
+    "kernel_binder_c": {
+     "bytes": 206002,
+     "metrics": {
+      "lines": 7111
+     },
+     "path": "drivers/android/binder.c",
+     "ref": "refs/heads/android12-5.10",
+     "ref_commit": "1a83dacb829f807df81b2883709da2005a4d72e5",
+     "repo": "kernel/common",
+     "sha256": "1c9c7dbe1dcfd3cc7654e8333b95de725cab85cca439fe2a63126627cf125bbc",
+     "status": "OK",
+     "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android12-5.10/drivers/android/binder.c?format=TEXT"
+    },
+    "kernel_binder_h": {
+     "bytes": 18072,
+     "metrics": {
+      "bc_codes": [
+       "BC_ACQUIRE",
+       "BC_ACQUIRE_DONE",
+       "BC_ACQUIRE_RESULT",
+       "BC_ATTEMPT_ACQUIRE",
+       "BC_CLEAR_DEATH_NOTIFICATION",
+       "BC_CLEAR_FREEZE_NOTIFICATION",
+       "BC_DEAD_BINDER_DONE",
+       "BC_DECREFS",
+       "BC_ENTER_LOOPER",
+       "BC_EXIT_LOOPER",
+       "BC_FREEZE_NOTIFICATION_DONE",
+       "BC_FREE_BUFFER",
+       "BC_INCREFS",
+       "BC_INCREFS_DONE",
+       "BC_REGISTER_LOOPER",
+       "BC_RELEASE",
+       "BC_REPLY",
+       "BC_REPLY_SG",
+       "BC_REQUEST_DEATH_NOTIFICATION",
+       "BC_REQUEST_FREEZE_NOTIFICATION",
+       "BC_TRANSACTION",
+       "BC_TRANSACTION_SG"
+      ],
+      "br_codes": [
+       "BR_ACQUIRE",
+       "BR_ACQUIRE_RESULT",
+       "BR_ATTEMPT_ACQUIRE",
+       "BR_CLEAR_DEATH_NOTIFICATION_DONE",
+       "BR_CLEAR_FREEZE_NOTIFICATION_DONE",
+       "BR_DEAD_BINDER",
+       "BR_DEAD_REPLY",
+       "BR_DECREFS",
+       "BR_ERROR",
+       "BR_FAILED_REPLY",
+       "BR_FINISHED",
+       "BR_FROZEN_BINDER",
+       "BR_FROZEN_REPLY",
+       "BR_INCREFS",
+       "BR_NOOP",
+       "BR_OK",
+       "BR_ONEWAY_SPAM_SUSPECT",
+       "BR_RELEASE",
+       "BR_REPLY",
+       "BR_SPAWN_LOOPER",
+       "BR_TRANSACTION",
+       "BR_TRANSACTION_COMPLETE",
+       "BR_TRANSACTION_SEC_CTX"
+      ],
+      "protocol_version": "7"
+     },
+     "path": "include/uapi/linux/android/binder.h",
+     "ref": "refs/heads/android12-5.10",
+     "ref_commit": "1a83dacb829f807df81b2883709da2005a4d72e5",
+     "repo": "kernel/common",
+     "sha256": "8727561af69913e6da45b7f5c80bf86f60baf408ec37def70054dc3e70bfe95d",
+     "status": "OK",
+     "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android12-5.10/include/uapi/linux/android/binder.h?format=TEXT"
+    },
+    "libbinder_ibinder_h": {
+     "bytes": 11157,
+     "metrics": {
+      "transaction_codes": [
+       "DEBUG_PID_TRANSACTION",
+       "DUMP_TRANSACTION",
+       "EXTENSION_TRANSACTION",
+       "FIRST_CALL_TRANSACTION",
+       "INTERFACE_TRANSACTION",
+       "LAST_CALL_TRANSACTION",
+       "LIKE_TRANSACTION",
+       "PING_TRANSACTION",
+       "SHELL_COMMAND_TRANSACTION",
+       "SYSPROPS_TRANSACTION",
+       "TWEET_TRANSACTION"
+      ]
+     },
+     "path": "libs/binder/include/binder/IBinder.h",
+     "ref": "refs/tags/android-12.0.0_r1",
+     "ref_commit": "3e846409f064570d19769748a3050882c29fa999",
+     "repo": "platform/frameworks/native",
+     "sha256": "a5ca9776aede4a8fda51edb002bc307790a99dbfaa3930c98a8c209f8f1f86c8",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-12.0.0_r1/libs/binder/include/binder/IBinder.h?format=TEXT"
+    },
+    "seccomp_app": {
+     "bytes": 1801,
+     "metrics": {
+      "entry_lines": 22
+     },
+     "path": "libc/SECCOMP_ALLOWLIST_APP.TXT",
+     "ref": "refs/tags/android-12.0.0_r1",
+     "ref_commit": "e1c42ccac8c56db870a352e234250445bdf7c6c5",
+     "repo": "platform/bionic",
+     "sha256": "74a01e7cb9086d4c1ce87e017cf362e8fcf79f769e63fedee7952d925b25c194",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/bionic/+/refs/tags/android-12.0.0_r1/libc/SECCOMP_ALLOWLIST_APP.TXT?format=TEXT"
+    },
+    "selinux_access_vectors": {
+     "bytes": 8735,
+     "metrics": {
+      "class_count": 102,
+      "common_count": 5
+     },
+     "path": "private/access_vectors",
+     "ref": "refs/tags/android-12.0.0_r1",
+     "ref_commit": "c4442922039a9b01d6428d95be45a67d321ae4c4",
+     "repo": "platform/system/sepolicy",
+     "sha256": "15fb5c639a282c0c972947da562ecf9fd26531bb45df48644c693c49d05f05c7",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-12.0.0_r1/private/access_vectors?format=TEXT"
+    },
+    "selinux_security_classes": {
+     "bytes": 3129,
+     "metrics": {},
+     "path": "private/security_classes",
+     "ref": "refs/tags/android-12.0.0_r1",
+     "ref_commit": "c4442922039a9b01d6428d95be45a67d321ae4c4",
+     "repo": "platform/system/sepolicy",
+     "sha256": "628a4c5570cf5bd5762b89c3c7096f6900f2e2be07f5d7f39702744fd9fe4fa9",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-12.0.0_r1/private/security_classes?format=TEXT"
+    }
+   },
+   "kernel_branch": "android12-5.10",
+   "kernel_note": "功能档 android12-5.4",
+   "tag": "android-12.0.0_r1"
+  },
+  "32": {
+   "files": {
+    "kernel_binder_c": {
+     "bytes": 206002,
+     "metrics": {
+      "lines": 7111
+     },
+     "path": "drivers/android/binder.c",
+     "ref": "refs/heads/android12-5.10",
+     "ref_commit": "1a83dacb829f807df81b2883709da2005a4d72e5",
+     "repo": "kernel/common",
+     "sha256": "1c9c7dbe1dcfd3cc7654e8333b95de725cab85cca439fe2a63126627cf125bbc",
+     "status": "OK",
+     "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android12-5.10/drivers/android/binder.c?format=TEXT"
+    },
+    "kernel_binder_h": {
+     "bytes": 18072,
+     "metrics": {
+      "bc_codes": [
+       "BC_ACQUIRE",
+       "BC_ACQUIRE_DONE",
+       "BC_ACQUIRE_RESULT",
+       "BC_ATTEMPT_ACQUIRE",
+       "BC_CLEAR_DEATH_NOTIFICATION",
+       "BC_CLEAR_FREEZE_NOTIFICATION",
+       "BC_DEAD_BINDER_DONE",
+       "BC_DECREFS",
+       "BC_ENTER_LOOPER",
+       "BC_EXIT_LOOPER",
+       "BC_FREEZE_NOTIFICATION_DONE",
+       "BC_FREE_BUFFER",
+       "BC_INCREFS",
+       "BC_INCREFS_DONE",
+       "BC_REGISTER_LOOPER",
+       "BC_RELEASE",
+       "BC_REPLY",
+       "BC_REPLY_SG",
+       "BC_REQUEST_DEATH_NOTIFICATION",
+       "BC_REQUEST_FREEZE_NOTIFICATION",
+       "BC_TRANSACTION",
+       "BC_TRANSACTION_SG"
+      ],
+      "br_codes": [
+       "BR_ACQUIRE",
+       "BR_ACQUIRE_RESULT",
+       "BR_ATTEMPT_ACQUIRE",
+       "BR_CLEAR_DEATH_NOTIFICATION_DONE",
+       "BR_CLEAR_FREEZE_NOTIFICATION_DONE",
+       "BR_DEAD_BINDER",
+       "BR_DEAD_REPLY",
+       "BR_DECREFS",
+       "BR_ERROR",
+       "BR_FAILED_REPLY",
+       "BR_FINISHED",
+       "BR_FROZEN_BINDER",
+       "BR_FROZEN_REPLY",
+       "BR_INCREFS",
+       "BR_NOOP",
+       "BR_OK",
+       "BR_ONEWAY_SPAM_SUSPECT",
+       "BR_RELEASE",
+       "BR_REPLY",
+       "BR_SPAWN_LOOPER",
+       "BR_TRANSACTION",
+       "BR_TRANSACTION_COMPLETE",
+       "BR_TRANSACTION_SEC_CTX"
+      ],
+      "protocol_version": "7"
+     },
+     "path": "include/uapi/linux/android/binder.h",
+     "ref": "refs/heads/android12-5.10",
+     "ref_commit": "1a83dacb829f807df81b2883709da2005a4d72e5",
+     "repo": "kernel/common",
+     "sha256": "8727561af69913e6da45b7f5c80bf86f60baf408ec37def70054dc3e70bfe95d",
+     "status": "OK",
+     "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android12-5.10/include/uapi/linux/android/binder.h?format=TEXT"
+    },
+    "libbinder_ibinder_h": {
+     "bytes": 11157,
+     "metrics": {
+      "transaction_codes": [
+       "DEBUG_PID_TRANSACTION",
+       "DUMP_TRANSACTION",
+       "EXTENSION_TRANSACTION",
+       "FIRST_CALL_TRANSACTION",
+       "INTERFACE_TRANSACTION",
+       "LAST_CALL_TRANSACTION",
+       "LIKE_TRANSACTION",
+       "PING_TRANSACTION",
+       "SHELL_COMMAND_TRANSACTION",
+       "SYSPROPS_TRANSACTION",
+       "TWEET_TRANSACTION"
+      ]
+     },
+     "path": "libs/binder/include/binder/IBinder.h",
+     "ref": "refs/tags/android-12.1.0_r1",
+     "ref_commit": "89c808424fbce9e40c0d4e0d1920b3c64a191b7f",
+     "repo": "platform/frameworks/native",
+     "sha256": "a5ca9776aede4a8fda51edb002bc307790a99dbfaa3930c98a8c209f8f1f86c8",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-12.1.0_r1/libs/binder/include/binder/IBinder.h?format=TEXT"
+    },
+    "seccomp_app": {
+     "bytes": 1801,
+     "metrics": {
+      "entry_lines": 22
+     },
+     "path": "libc/SECCOMP_ALLOWLIST_APP.TXT",
+     "ref": "refs/tags/android-12.1.0_r1",
+     "ref_commit": "11fa611f2c52e17e23f679869724278e2becc862",
+     "repo": "platform/bionic",
+     "sha256": "74a01e7cb9086d4c1ce87e017cf362e8fcf79f769e63fedee7952d925b25c194",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/bionic/+/refs/tags/android-12.1.0_r1/libc/SECCOMP_ALLOWLIST_APP.TXT?format=TEXT"
+    },
+    "selinux_access_vectors": {
+     "bytes": 8735,
+     "metrics": {
+      "class_count": 102,
+      "common_count": 5
+     },
+     "path": "private/access_vectors",
+     "ref": "refs/tags/android-12.1.0_r1",
+     "ref_commit": "44c1ccff681ee6e51b4517c825e9d461cfcd4758",
+     "repo": "platform/system/sepolicy",
+     "sha256": "15fb5c639a282c0c972947da562ecf9fd26531bb45df48644c693c49d05f05c7",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-12.1.0_r1/private/access_vectors?format=TEXT"
+    },
+    "selinux_security_classes": {
+     "bytes": 3129,
+     "metrics": {},
+     "path": "private/security_classes",
+     "ref": "refs/tags/android-12.1.0_r1",
+     "ref_commit": "44c1ccff681ee6e51b4517c825e9d461cfcd4758",
+     "repo": "platform/system/sepolicy",
+     "sha256": "628a4c5570cf5bd5762b89c3c7096f6900f2e2be07f5d7f39702744fd9fe4fa9",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-12.1.0_r1/private/security_classes?format=TEXT"
+    }
+   },
+   "kernel_branch": "android12-5.10",
+   "kernel_note": "12L",
+   "tag": "android-12.1.0_r1"
+  },
+  "33": {
+   "files": {
+    "kernel_binder_c": {
+     "bytes": 210353,
+     "metrics": {
+      "lines": 7278
+     },
+     "path": "drivers/android/binder.c",
+     "ref": "refs/heads/android13-5.15",
+     "ref_commit": "f0804c70c8ba1d2b6e84a49c7d7c0e04be05e37b",
+     "repo": "kernel/common",
+     "sha256": "8555aa11a3650fc2ab6b794d183c3306d4c9a1f4a091a95b995ef29ae9f91a0a",
+     "status": "OK",
+     "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android13-5.15/drivers/android/binder.c?format=TEXT"
+    },
+    "kernel_binder_h": {
+     "bytes": 18072,
+     "metrics": {
+      "bc_codes": [
+       "BC_ACQUIRE",
+       "BC_ACQUIRE_DONE",
+       "BC_ACQUIRE_RESULT",
+       "BC_ATTEMPT_ACQUIRE",
+       "BC_CLEAR_DEATH_NOTIFICATION",
+       "BC_CLEAR_FREEZE_NOTIFICATION",
+       "BC_DEAD_BINDER_DONE",
+       "BC_DECREFS",
+       "BC_ENTER_LOOPER",
+       "BC_EXIT_LOOPER",
+       "BC_FREEZE_NOTIFICATION_DONE",
+       "BC_FREE_BUFFER",
+       "BC_INCREFS",
+       "BC_INCREFS_DONE",
+       "BC_REGISTER_LOOPER",
+       "BC_RELEASE",
+       "BC_REPLY",
+       "BC_REPLY_SG",
+       "BC_REQUEST_DEATH_NOTIFICATION",
+       "BC_REQUEST_FREEZE_NOTIFICATION",
+       "BC_TRANSACTION",
+       "BC_TRANSACTION_SG"
+      ],
+      "br_codes": [
+       "BR_ACQUIRE",
+       "BR_ACQUIRE_RESULT",
+       "BR_ATTEMPT_ACQUIRE",
+       "BR_CLEAR_DEATH_NOTIFICATION_DONE",
+       "BR_CLEAR_FREEZE_NOTIFICATION_DONE",
+       "BR_DEAD_BINDER",
+       "BR_DEAD_REPLY",
+       "BR_DECREFS",
+       "BR_ERROR",
+       "BR_FAILED_REPLY",
+       "BR_FINISHED",
+       "BR_FROZEN_BINDER",
+       "BR_FROZEN_REPLY",
+       "BR_INCREFS",
+       "BR_NOOP",
+       "BR_OK",
+       "BR_ONEWAY_SPAM_SUSPECT",
+       "BR_RELEASE",
+       "BR_REPLY",
+       "BR_SPAWN_LOOPER",
+       "BR_TRANSACTION",
+       "BR_TRANSACTION_COMPLETE",
+       "BR_TRANSACTION_SEC_CTX"
+      ],
+      "protocol_version": "7"
+     },
+     "path": "include/uapi/linux/android/binder.h",
+     "ref": "refs/heads/android13-5.15",
+     "ref_commit": "f0804c70c8ba1d2b6e84a49c7d7c0e04be05e37b",
+     "repo": "kernel/common",
+     "sha256": "8727561af69913e6da45b7f5c80bf86f60baf408ec37def70054dc3e70bfe95d",
+     "status": "OK",
+     "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android13-5.15/include/uapi/linux/android/binder.h?format=TEXT"
+    },
+    "libbinder_ibinder_h": {
+     "bytes": 12311,
+     "metrics": {
+      "transaction_codes": [
+       "DEBUG_PID_TRANSACTION",
+       "DUMP_TRANSACTION",
+       "EXTENSION_TRANSACTION",
+       "FIRST_CALL_TRANSACTION",
+       "INTERFACE_TRANSACTION",
+       "LAST_CALL_TRANSACTION",
+       "LIKE_TRANSACTION",
+       "PING_TRANSACTION",
+       "SET_RPC_CLIENT_TRANSACTION",
+       "SHELL_COMMAND_TRANSACTION",
+       "SYSPROPS_TRANSACTION",
+       "TWEET_TRANSACTION"
+      ]
+     },
+     "path": "libs/binder/include/binder/IBinder.h",
+     "ref": "refs/tags/android-13.0.0_r1",
+     "ref_commit": "583dd3a83a7a969dd765b41c494468145bd1b4d9",
+     "repo": "platform/frameworks/native",
+     "sha256": "863d67eee75666edd430bea0144495905c87e12bd03a0d9b14f5b87a23c3cd7e",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-13.0.0_r1/libs/binder/include/binder/IBinder.h?format=TEXT"
+    },
+    "seccomp_app": {
+     "bytes": 1801,
+     "metrics": {
+      "entry_lines": 22
+     },
+     "path": "libc/SECCOMP_ALLOWLIST_APP.TXT",
+     "ref": "refs/tags/android-13.0.0_r1",
+     "ref_commit": "0b981d1ec055efaef86d8a5d402cf1b3167ba10b",
+     "repo": "platform/bionic",
+     "sha256": "74a01e7cb9086d4c1ce87e017cf362e8fcf79f769e63fedee7952d925b25c194",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/bionic/+/refs/tags/android-13.0.0_r1/libc/SECCOMP_ALLOWLIST_APP.TXT?format=TEXT"
+    },
+    "selinux_access_vectors": {
+     "bytes": 8861,
+     "metrics": {
+      "class_count": 103,
+      "common_count": 5
+     },
+     "path": "private/access_vectors",
+     "ref": "refs/tags/android-13.0.0_r1",
+     "ref_commit": "6f6029407a5e7059e2ae2ac2e6cfd0c9b4e00509",
+     "repo": "platform/system/sepolicy",
+     "sha256": "7b8fd09bec3178579641ff97a95d1578b3454a82636c16a21a7b6de7f6de31d4",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-13.0.0_r1/private/access_vectors?format=TEXT"
+    },
+    "selinux_security_classes": {
+     "bytes": 3194,
+     "metrics": {},
+     "path": "private/security_classes",
+     "ref": "refs/tags/android-13.0.0_r1",
+     "ref_commit": "6f6029407a5e7059e2ae2ac2e6cfd0c9b4e00509",
+     "repo": "platform/system/sepolicy",
+     "sha256": "f7654fb3943db7ebf3b2088b58bedf1a8e03152feaa1fe466234877a0e575214",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-13.0.0_r1/private/security_classes?format=TEXT"
+    }
+   },
+   "kernel_branch": "android13-5.15",
+   "kernel_note": "功能档 android13-5.10",
+   "tag": "android-13.0.0_r1"
+  },
+  "34": {
+   "files": {
+    "kernel_binder_c": {
+     "bytes": 213814,
+     "metrics": {
+      "lines": 7385
+     },
+     "path": "drivers/android/binder.c",
+     "ref": "refs/heads/android14-6.1",
+     "ref_commit": "d183e54960abf0206eb2df410c2a9ab2c36b6030",
+     "repo": "kernel/common",
+     "sha256": "2253ca85e0a0ad94fa8cf9ea66ac56381af76afc20daebcb55f1512b2f062608",
+     "status": "OK",
+     "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android14-6.1/drivers/android/binder.c?format=TEXT"
+    },
+    "kernel_binder_h": {
+     "bytes": 18677,
+     "metrics": {
+      "bc_codes": [
+       "BC_ACQUIRE",
+       "BC_ACQUIRE_DONE",
+       "BC_ACQUIRE_RESULT",
+       "BC_ATTEMPT_ACQUIRE",
+       "BC_CLEAR_DEATH_NOTIFICATION",
+       "BC_CLEAR_FREEZE_NOTIFICATION",
+       "BC_DEAD_BINDER_DONE",
+       "BC_DECREFS",
+       "BC_ENTER_LOOPER",
+       "BC_EXIT_LOOPER",
+       "BC_FREEZE_NOTIFICATION_DONE",
+       "BC_FREE_BUFFER",
+       "BC_INCREFS",
+       "BC_INCREFS_DONE",
+       "BC_REGISTER_LOOPER",
+       "BC_RELEASE",
+       "BC_REPLY",
+       "BC_REPLY_SG",
+       "BC_REQUEST_DEATH_NOTIFICATION",
+       "BC_REQUEST_FREEZE_NOTIFICATION",
+       "BC_TRANSACTION",
+       "BC_TRANSACTION_SG"
+      ],
+      "br_codes": [
+       "BR_ACQUIRE",
+       "BR_ACQUIRE_RESULT",
+       "BR_ATTEMPT_ACQUIRE",
+       "BR_CLEAR_DEATH_NOTIFICATION_DONE",
+       "BR_CLEAR_FREEZE_NOTIFICATION_DONE",
+       "BR_DEAD_BINDER",
+       "BR_DEAD_REPLY",
+       "BR_DECREFS",
+       "BR_ERROR",
+       "BR_FAILED_REPLY",
+       "BR_FINISHED",
+       "BR_FROZEN_BINDER",
+       "BR_FROZEN_REPLY",
+       "BR_INCREFS",
+       "BR_NOOP",
+       "BR_OK",
+       "BR_ONEWAY_SPAM_SUSPECT",
+       "BR_RELEASE",
+       "BR_REPLY",
+       "BR_SPAWN_LOOPER",
+       "BR_TRANSACTION",
+       "BR_TRANSACTION_COMPLETE",
+       "BR_TRANSACTION_SEC_CTX"
+      ],
+      "protocol_version": "7"
+     },
+     "path": "include/uapi/linux/android/binder.h",
+     "ref": "refs/heads/android14-6.1",
+     "ref_commit": "d183e54960abf0206eb2df410c2a9ab2c36b6030",
+     "repo": "kernel/common",
+     "sha256": "fe247e8519211a91977acd6da14f0e2ae623c1f3b9f82f132dced8eff83d08a6",
+     "status": "OK",
+     "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android14-6.1/include/uapi/linux/android/binder.h?format=TEXT"
+    },
+    "libbinder_ibinder_h": {
+     "bytes": 12659,
+     "metrics": {
+      "transaction_codes": [
+       "DEBUG_PID_TRANSACTION",
+       "DUMP_TRANSACTION",
+       "EXTENSION_TRANSACTION",
+       "FIRST_CALL_TRANSACTION",
+       "INTERFACE_TRANSACTION",
+       "LAST_CALL_TRANSACTION",
+       "LIKE_TRANSACTION",
+       "PING_TRANSACTION",
+       "SET_RPC_CLIENT_TRANSACTION",
+       "SHELL_COMMAND_TRANSACTION",
+       "START_RECORDING_TRANSACTION",
+       "STOP_RECORDING_TRANSACTION",
+       "SYSPROPS_TRANSACTION",
+       "TWEET_TRANSACTION"
+      ]
+     },
+     "path": "libs/binder/include/binder/IBinder.h",
+     "ref": "refs/tags/android-14.0.0_r1",
+     "ref_commit": "bfcf75076e562945bae131a4929f29a90d0d2481",
+     "repo": "platform/frameworks/native",
+     "sha256": "151a20ca667f552f5433a8cf7d655b5f68db68f7da9ecf8d1486bbd711f339dc",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-14.0.0_r1/libs/binder/include/binder/IBinder.h?format=TEXT"
+    },
+    "seccomp_app": {
+     "bytes": 1986,
+     "metrics": {
+      "entry_lines": 23
+     },
+     "path": "libc/SECCOMP_ALLOWLIST_APP.TXT",
+     "ref": "refs/tags/android-14.0.0_r1",
+     "ref_commit": "e4df46f213d8d363017dce7ded5d1f2159614425",
+     "repo": "platform/bionic",
+     "sha256": "399da338f268dd52d9fe5ad66a023317158f28b4889d7d110c3c54f3a3d44f43",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/bionic/+/refs/tags/android-14.0.0_r1/libc/SECCOMP_ALLOWLIST_APP.TXT?format=TEXT"
+    },
+    "selinux_access_vectors": {
+     "bytes": 8910,
+     "metrics": {
+      "class_count": 104,
+      "common_count": 5
+     },
+     "path": "private/access_vectors",
+     "ref": "refs/tags/android-14.0.0_r1",
+     "ref_commit": "7595d4f4c36d27150d247701f3f87fb512b68d18",
+     "repo": "platform/system/sepolicy",
+     "sha256": "8ac253a1da233f0f5a99c6e1144f607dfe3c56526856e2c3a27524dfbd66f5ba",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-14.0.0_r1/private/access_vectors?format=TEXT"
+    },
+    "selinux_security_classes": {
+     "bytes": 3210,
+     "metrics": {},
+     "path": "private/security_classes",
+     "ref": "refs/tags/android-14.0.0_r1",
+     "ref_commit": "7595d4f4c36d27150d247701f3f87fb512b68d18",
+     "repo": "platform/system/sepolicy",
+     "sha256": "b9afa6d21b841f19843873055689f1620d8c578e03cd53201ce777594ac9b11e",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-14.0.0_r1/private/security_classes?format=TEXT"
+    }
+   },
+   "kernel_branch": "android14-6.1",
+   "kernel_note": "功能档 android14-5.15",
+   "tag": "android-14.0.0_r1"
+  },
+  "35": {
+   "files": {
+    "kernel_binder_c": {
+     "bytes": 213917,
+     "metrics": {
+      "lines": 7378
+     },
+     "path": "drivers/android/binder.c",
+     "ref": "refs/heads/android15-6.6",
+     "ref_commit": "c0a5051a72853684b8d1badb447b68bed00a3f92",
+     "repo": "kernel/common",
+     "sha256": "60f725cc3478e577c18b20925bff0cb078e39c2838181d910efd45653005509a",
+     "status": "OK",
+     "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android15-6.6/drivers/android/binder.c?format=TEXT"
+    },
+    "kernel_binder_h": {
+     "bytes": 18811,
+     "metrics": {
+      "bc_codes": [
+       "BC_ACQUIRE",
+       "BC_ACQUIRE_DONE",
+       "BC_ACQUIRE_RESULT",
+       "BC_ATTEMPT_ACQUIRE",
+       "BC_CLEAR_DEATH_NOTIFICATION",
+       "BC_CLEAR_FREEZE_NOTIFICATION",
+       "BC_DEAD_BINDER_DONE",
+       "BC_DECREFS",
+       "BC_ENTER_LOOPER",
+       "BC_EXIT_LOOPER",
+       "BC_FREEZE_NOTIFICATION_DONE",
+       "BC_FREE_BUFFER",
+       "BC_INCREFS",
+       "BC_INCREFS_DONE",
+       "BC_REGISTER_LOOPER",
+       "BC_RELEASE",
+       "BC_REPLY",
+       "BC_REPLY_SG",
+       "BC_REQUEST_DEATH_NOTIFICATION",
+       "BC_REQUEST_FREEZE_NOTIFICATION",
+       "BC_TRANSACTION",
+       "BC_TRANSACTION_SG"
+      ],
+      "br_codes": [
+       "BR_ACQUIRE",
+       "BR_ACQUIRE_RESULT",
+       "BR_ATTEMPT_ACQUIRE",
+       "BR_CLEAR_DEATH_NOTIFICATION_DONE",
+       "BR_CLEAR_FREEZE_NOTIFICATION_DONE",
+       "BR_DEAD_BINDER",
+       "BR_DEAD_REPLY",
+       "BR_DECREFS",
+       "BR_ERROR",
+       "BR_FAILED_REPLY",
+       "BR_FINISHED",
+       "BR_FROZEN_BINDER",
+       "BR_FROZEN_REPLY",
+       "BR_INCREFS",
+       "BR_NOOP",
+       "BR_OK",
+       "BR_ONEWAY_SPAM_SUSPECT",
+       "BR_RELEASE",
+       "BR_REPLY",
+       "BR_SPAWN_LOOPER",
+       "BR_TRANSACTION",
+       "BR_TRANSACTION_COMPLETE",
+       "BR_TRANSACTION_PENDING_FROZEN",
+       "BR_TRANSACTION_SEC_CTX"
+      ],
+      "protocol_version": "7"
+     },
+     "path": "include/uapi/linux/android/binder.h",
+     "ref": "refs/heads/android15-6.6",
+     "ref_commit": "c0a5051a72853684b8d1badb447b68bed00a3f92",
+     "repo": "kernel/common",
+     "sha256": "27e299b437f14800ce8437e13fe329760bd93200ecc041de12fc00e17e13d1ef",
+     "status": "OK",
+     "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android15-6.6/include/uapi/linux/android/binder.h?format=TEXT"
+    },
+    "libbinder_ibinder_h": {
+     "bytes": 12692,
+     "metrics": {
+      "transaction_codes": [
+       "DEBUG_PID_TRANSACTION",
+       "DUMP_TRANSACTION",
+       "EXTENSION_TRANSACTION",
+       "FIRST_CALL_TRANSACTION",
+       "INTERFACE_TRANSACTION",
+       "LAST_CALL_TRANSACTION",
+       "LIKE_TRANSACTION",
+       "PING_TRANSACTION",
+       "SET_RPC_CLIENT_TRANSACTION",
+       "SHELL_COMMAND_TRANSACTION",
+       "START_RECORDING_TRANSACTION",
+       "STOP_RECORDING_TRANSACTION",
+       "SYSPROPS_TRANSACTION",
+       "TWEET_TRANSACTION"
+      ]
+     },
+     "path": "libs/binder/include/binder/IBinder.h",
+     "ref": "refs/tags/android-15.0.0_r1",
+     "ref_commit": "f7274fca5e36082674740bc6c976f73c4578d009",
+     "repo": "platform/frameworks/native",
+     "sha256": "781a3665c5b9d8eaaf9ad2baea661e7ec9581a9b99c3e4479d66fd6b9889e8eb",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-15.0.0_r1/libs/binder/include/binder/IBinder.h?format=TEXT"
+    },
+    "seccomp_app": {
+     "bytes": 1986,
+     "metrics": {
+      "entry_lines": 23
+     },
+     "path": "libc/SECCOMP_ALLOWLIST_APP.TXT",
+     "ref": "refs/tags/android-15.0.0_r1",
+     "ref_commit": "361ba86734fb2821a6adcfdf775db8abd04e0de0",
+     "repo": "platform/bionic",
+     "sha256": "399da338f268dd52d9fe5ad66a023317158f28b4889d7d110c3c54f3a3d44f43",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/bionic/+/refs/tags/android-15.0.0_r1/libc/SECCOMP_ALLOWLIST_APP.TXT?format=TEXT"
+    },
+    "selinux_access_vectors": {
+     "bytes": 9075,
+     "metrics": {
+      "class_count": 106,
+      "common_count": 5
+     },
+     "path": "private/access_vectors",
+     "ref": "refs/tags/android-15.0.0_r1",
+     "ref_commit": "ad1c4255c49d57fe885894a8b690c0dfd542100b",
+     "repo": "platform/system/sepolicy",
+     "sha256": "406ae10d0e73be78020cb8b093c2f97863215c22efeed754718e4e62a5bf98d2",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-15.0.0_r1/private/access_vectors?format=TEXT"
+    },
+    "selinux_security_classes": {
+     "bytes": 3249,
+     "metrics": {},
+     "path": "private/security_classes",
+     "ref": "refs/tags/android-15.0.0_r1",
+     "ref_commit": "ad1c4255c49d57fe885894a8b690c0dfd542100b",
+     "repo": "platform/system/sepolicy",
+     "sha256": "441776ee028409fd4129d3f1a35508888a86d90f675bb329508b3566757cdc56",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-15.0.0_r1/private/security_classes?format=TEXT"
+    }
+   },
+   "kernel_branch": "android15-6.6",
+   "kernel_note": "功能档 android14-6.1",
+   "tag": "android-15.0.0_r1"
+  },
+  "36": {
+   "files": {
+    "kernel_binder_c": {
+     "bytes": 220883,
+     "metrics": {
+      "lines": 7641
+     },
+     "path": "drivers/android/binder.c",
+     "ref": "refs/heads/android16-6.12",
+     "ref_commit": "e7bfa0cef142bfc8d0d7da32134301e3d6f80098",
+     "repo": "kernel/common",
+     "sha256": "7d8f034536074edf3d38f1ac11fedef2f37715445ef65f231b99e77e0d34f7c4",
+     "status": "OK",
+     "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android16-6.12/drivers/android/binder.c?format=TEXT"
+    },
+    "kernel_binder_h": {
+     "bytes": 18838,
+     "metrics": {
+      "bc_codes": [
+       "BC_ACQUIRE",
+       "BC_ACQUIRE_DONE",
+       "BC_ACQUIRE_RESULT",
+       "BC_ATTEMPT_ACQUIRE",
+       "BC_CLEAR_DEATH_NOTIFICATION",
+       "BC_CLEAR_FREEZE_NOTIFICATION",
+       "BC_DEAD_BINDER_DONE",
+       "BC_DECREFS",
+       "BC_ENTER_LOOPER",
+       "BC_EXIT_LOOPER",
+       "BC_FREEZE_NOTIFICATION_DONE",
+       "BC_FREE_BUFFER",
+       "BC_INCREFS",
+       "BC_INCREFS_DONE",
+       "BC_REGISTER_LOOPER",
+       "BC_RELEASE",
+       "BC_REPLY",
+       "BC_REPLY_SG",
+       "BC_REQUEST_DEATH_NOTIFICATION",
+       "BC_REQUEST_FREEZE_NOTIFICATION",
+       "BC_TRANSACTION",
+       "BC_TRANSACTION_SG"
+      ],
+      "br_codes": [
+       "BR_ACQUIRE",
+       "BR_ACQUIRE_RESULT",
+       "BR_ATTEMPT_ACQUIRE",
+       "BR_CLEAR_DEATH_NOTIFICATION_DONE",
+       "BR_CLEAR_FREEZE_NOTIFICATION_DONE",
+       "BR_DEAD_BINDER",
+       "BR_DEAD_REPLY",
+       "BR_DECREFS",
+       "BR_ERROR",
+       "BR_FAILED_REPLY",
+       "BR_FINISHED",
+       "BR_FROZEN_BINDER",
+       "BR_FROZEN_REPLY",
+       "BR_INCREFS",
+       "BR_NOOP",
+       "BR_OK",
+       "BR_ONEWAY_SPAM_SUSPECT",
+       "BR_RELEASE",
+       "BR_REPLY",
+       "BR_SPAWN_LOOPER",
+       "BR_TRANSACTION",
+       "BR_TRANSACTION_COMPLETE",
+       "BR_TRANSACTION_PENDING_FROZEN",
+       "BR_TRANSACTION_SEC_CTX"
+      ],
+      "protocol_version": "7"
+     },
+     "path": "include/uapi/linux/android/binder.h",
+     "ref": "refs/heads/android16-6.12",
+     "ref_commit": "e7bfa0cef142bfc8d0d7da32134301e3d6f80098",
+     "repo": "kernel/common",
+     "sha256": "b0ea8b02b6c78541dbe4008182908c6fcd9d491982559ecd027fafc0eee8ef05",
+     "status": "OK",
+     "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android16-6.12/include/uapi/linux/android/binder.h?format=TEXT"
+    },
+    "libbinder_ibinder_h": {
+     "bytes": 15198,
+     "metrics": {
+      "transaction_codes": [
+       "DEBUG_PID_TRANSACTION",
+       "DUMP_TRANSACTION",
+       "EXTENSION_TRANSACTION",
+       "FIRST_CALL_TRANSACTION",
+       "INTERFACE_TRANSACTION",
+       "LAST_CALL_TRANSACTION",
+       "LIKE_TRANSACTION",
+       "PING_TRANSACTION",
+       "SET_RPC_CLIENT_TRANSACTION",
+       "SHELL_COMMAND_TRANSACTION",
+       "START_RECORDING_TRANSACTION",
+       "STOP_RECORDING_TRANSACTION",
+       "SYSPROPS_TRANSACTION",
+       "TWEET_TRANSACTION"
+      ]
+     },
+     "path": "libs/binder/include/binder/IBinder.h",
+     "ref": "refs/tags/android-16.0.0_r1",
+     "ref_commit": "2827a4a16b0340ecd07c2d5a6c89991799b362bb",
+     "repo": "platform/frameworks/native",
+     "sha256": "db6f9a6478a5b67ef5ff6c06d2ef02b59a02e841aaae63dff40981444e4852ce",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-16.0.0_r1/libs/binder/include/binder/IBinder.h?format=TEXT"
+    },
+    "seccomp_app": {
+     "bytes": 1786,
+     "metrics": {
+      "entry_lines": 23
+     },
+     "path": "libc/SECCOMP_ALLOWLIST_APP.TXT",
+     "ref": "refs/tags/android-16.0.0_r1",
+     "ref_commit": "09a271af557444c9a6b3f3146d6d474156fd6cdb",
+     "repo": "platform/bionic",
+     "sha256": "9b9c2e880d3601577b36bfec3a2afca6a2d65230546285c5e1ff1460975c0e9a",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/bionic/+/refs/tags/android-16.0.0_r1/libc/SECCOMP_ALLOWLIST_APP.TXT?format=TEXT"
+    },
+    "selinux_access_vectors": {
+     "bytes": 9169,
+     "metrics": {
+      "class_count": 107,
+      "common_count": 5
+     },
+     "path": "private/access_vectors",
+     "ref": "refs/tags/android-16.0.0_r1",
+     "ref_commit": "d4a7f392598cee96d9479a8ac0f84259c19b043a",
+     "repo": "platform/system/sepolicy",
+     "sha256": "b5ef4ee34dbc8fa9b382e42851d10e3328230662d0e9f9e178d92b889983206e",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-16.0.0_r1/private/access_vectors?format=TEXT"
+    },
+    "selinux_security_classes": {
+     "bytes": 3338,
+     "metrics": {},
+     "path": "private/security_classes",
+     "ref": "refs/tags/android-16.0.0_r1",
+     "ref_commit": "d4a7f392598cee96d9479a8ac0f84259c19b043a",
+     "repo": "platform/system/sepolicy",
+     "sha256": "b52321e0e436242c591f48ec8a341bab39d91da5def01d8e6b95b504c10aea64",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-16.0.0_r1/private/security_classes?format=TEXT"
+    }
+   },
+   "kernel_branch": "android16-6.12",
+   "kernel_note": "",
+   "tag": "android-16.0.0_r1"
+  },
+  "37": {
+   "files": {
+    "kernel_binder_c": {
+     "bytes": 216991,
+     "metrics": {
+      "lines": 7478
+     },
+     "path": "drivers/android/binder.c",
+     "ref": "refs/heads/android17-6.18",
+     "ref_commit": "ec13286298246e7ad746b1265f91a7470855e948",
+     "repo": "kernel/common",
+     "sha256": "475e2d3a512e3079442e9974be953b8465405325fed3c092fde4ff9707d0ab71",
+     "status": "OK",
+     "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android17-6.18/drivers/android/binder.c?format=TEXT"
+    },
+    "kernel_binder_h": {
+     "bytes": 18838,
+     "metrics": {
+      "bc_codes": [
+       "BC_ACQUIRE",
+       "BC_ACQUIRE_DONE",
+       "BC_ACQUIRE_RESULT",
+       "BC_ATTEMPT_ACQUIRE",
+       "BC_CLEAR_DEATH_NOTIFICATION",
+       "BC_CLEAR_FREEZE_NOTIFICATION",
+       "BC_DEAD_BINDER_DONE",
+       "BC_DECREFS",
+       "BC_ENTER_LOOPER",
+       "BC_EXIT_LOOPER",
+       "BC_FREEZE_NOTIFICATION_DONE",
+       "BC_FREE_BUFFER",
+       "BC_INCREFS",
+       "BC_INCREFS_DONE",
+       "BC_REGISTER_LOOPER",
+       "BC_RELEASE",
+       "BC_REPLY",
+       "BC_REPLY_SG",
+       "BC_REQUEST_DEATH_NOTIFICATION",
+       "BC_REQUEST_FREEZE_NOTIFICATION",
+       "BC_TRANSACTION",
+       "BC_TRANSACTION_SG"
+      ],
+      "br_codes": [
+       "BR_ACQUIRE",
+       "BR_ACQUIRE_RESULT",
+       "BR_ATTEMPT_ACQUIRE",
+       "BR_CLEAR_DEATH_NOTIFICATION_DONE",
+       "BR_CLEAR_FREEZE_NOTIFICATION_DONE",
+       "BR_DEAD_BINDER",
+       "BR_DEAD_REPLY",
+       "BR_DECREFS",
+       "BR_ERROR",
+       "BR_FAILED_REPLY",
+       "BR_FINISHED",
+       "BR_FROZEN_BINDER",
+       "BR_FROZEN_REPLY",
+       "BR_INCREFS",
+       "BR_NOOP",
+       "BR_OK",
+       "BR_ONEWAY_SPAM_SUSPECT",
+       "BR_RELEASE",
+       "BR_REPLY",
+       "BR_SPAWN_LOOPER",
+       "BR_TRANSACTION",
+       "BR_TRANSACTION_COMPLETE",
+       "BR_TRANSACTION_PENDING_FROZEN",
+       "BR_TRANSACTION_SEC_CTX"
+      ],
+      "protocol_version": "7"
+     },
+     "path": "include/uapi/linux/android/binder.h",
+     "ref": "refs/heads/android17-6.18",
+     "ref_commit": "ec13286298246e7ad746b1265f91a7470855e948",
+     "repo": "kernel/common",
+     "sha256": "b0ea8b02b6c78541dbe4008182908c6fcd9d491982559ecd027fafc0eee8ef05",
+     "status": "OK",
+     "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android17-6.18/include/uapi/linux/android/binder.h?format=TEXT"
+    },
+    "libbinder_ibinder_h": {
+     "bytes": 15272,
+     "metrics": {
+      "transaction_codes": [
+       "DEBUG_PID_TRANSACTION",
+       "DUMP_TRANSACTION",
+       "EXTENSION_TRANSACTION",
+       "FIRST_CALL_TRANSACTION",
+       "INTERFACE_TRANSACTION",
+       "LAST_CALL_TRANSACTION",
+       "LIKE_TRANSACTION",
+       "PING_TRANSACTION",
+       "SET_RPC_CLIENT_TRANSACTION",
+       "SHELL_COMMAND_TRANSACTION",
+       "START_RECORDING_TRANSACTION",
+       "STOP_RECORDING_TRANSACTION",
+       "SYSPROPS_TRANSACTION",
+       "TWEET_TRANSACTION"
+      ]
+     },
+     "path": "libs/binder/include/binder/IBinder.h",
+     "ref": "refs/tags/android-17.0.0_r1",
+     "ref_commit": "ae266dcb706d083868578cfedce381ef44488a07",
+     "repo": "platform/frameworks/native",
+     "sha256": "c1dc372af7342da636b6a3e6b15ae2c0998d77fb17d61733012cf5f169fbe410",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-17.0.0_r1/libs/binder/include/binder/IBinder.h?format=TEXT"
+    },
+    "seccomp_app": {
+     "bytes": 1701,
+     "metrics": {
+      "entry_lines": 22
+     },
+     "path": "libc/SECCOMP_ALLOWLIST_APP.TXT",
+     "ref": "refs/tags/android-17.0.0_r1",
+     "ref_commit": "06356e41c5ed7b12220b24c05ba4fdb873b126a7",
+     "repo": "platform/bionic",
+     "sha256": "8bc68ba9dbe187bcc9f98b5fcb5126c533c2be4d3bbd482a2b09fd09e4d81be0",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/bionic/+/refs/tags/android-17.0.0_r1/libc/SECCOMP_ALLOWLIST_APP.TXT?format=TEXT"
+    },
+    "selinux_access_vectors": {
+     "bytes": 9297,
+     "metrics": {
+      "class_count": 108,
+      "common_count": 5
+     },
+     "path": "private/access_vectors",
+     "ref": "refs/tags/android-17.0.0_r1",
+     "ref_commit": "e066568e98d86db31a9346d30977f3632fa7073c",
+     "repo": "platform/system/sepolicy",
+     "sha256": "dffafe0448e0177656226af19dd9a040e1191171dce3178fce12d5492fcbd4c5",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-17.0.0_r1/private/access_vectors?format=TEXT"
+    },
+    "selinux_security_classes": {
+     "bytes": 3355,
+     "metrics": {},
+     "path": "private/security_classes",
+     "ref": "refs/tags/android-17.0.0_r1",
+     "ref_commit": "e066568e98d86db31a9346d30977f3632fa7073c",
+     "repo": "platform/system/sepolicy",
+     "sha256": "eb7576df4b9c3d95e22b0407d55c6cd91a5947debe2dcca002f25f2054541009",
+     "status": "OK",
+     "url": "https://android.googlesource.com/platform/system/sepolicy/+/refs/tags/android-17.0.0_r1/private/security_classes?format=TEXT"
+    }
+   },
+   "kernel_branch": "android17-6.18",
+   "kernel_note": "GKI分支代际, 非每台设备 uname",
+   "tag": "android-17.0.0_r1"
+  }
+ },
+ "fetched_at_utc": "2026-12-28T04:59:41+00:00",
+ "honesty": "status=FAILED 的项未核实, 禁止引用其推断值; branch 为浮动头, 以 ref_commit 钉版",
+ "kernel_profiles": {
+  "android11-5.4": {
+   "binder_c": {
+    "bytes": 203237,
+    "metrics": {
+     "lines": 7027
+    },
+    "path": "drivers/android/binder.c",
+    "ref": "refs/heads/android11-5.4",
+    "ref_commit": "91d385eb2a413918a037a93089f8e29910fdf707",
+    "repo": "kernel/common",
+    "sha256": "4d6d057a92adc38187739670ebeef27b6e2c7c2c03ac0fad7a1839414f5e42a8",
+    "status": "OK",
+    "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android11-5.4/drivers/android/binder.c?format=TEXT"
+   },
+   "bytes": 18076,
+   "metrics": {
+    "bc_codes": [
+     "BC_ACQUIRE",
+     "BC_ACQUIRE_DONE",
+     "BC_ACQUIRE_RESULT",
+     "BC_ATTEMPT_ACQUIRE",
+     "BC_CLEAR_DEATH_NOTIFICATION",
+     "BC_CLEAR_FREEZE_NOTIFICATION",
+     "BC_DEAD_BINDER_DONE",
+     "BC_DECREFS",
+     "BC_ENTER_LOOPER",
+     "BC_EXIT_LOOPER",
+     "BC_FREEZE_NOTIFICATION_DONE",
+     "BC_FREE_BUFFER",
+     "BC_INCREFS",
+     "BC_INCREFS_DONE",
+     "BC_REGISTER_LOOPER",
+     "BC_RELEASE",
+     "BC_REPLY",
+     "BC_REPLY_SG",
+     "BC_REQUEST_DEATH_NOTIFICATION",
+     "BC_REQUEST_FREEZE_NOTIFICATION",
+     "BC_TRANSACTION",
+     "BC_TRANSACTION_SG"
+    ],
+    "br_codes": [
+     "BR_ACQUIRE",
+     "BR_ACQUIRE_RESULT",
+     "BR_ATTEMPT_ACQUIRE",
+     "BR_CLEAR_DEATH_NOTIFICATION_DONE",
+     "BR_CLEAR_FREEZE_NOTIFICATION_DONE",
+     "BR_DEAD_BINDER",
+     "BR_DEAD_REPLY",
+     "BR_DECREFS",
+     "BR_ERROR",
+     "BR_FAILED_REPLY",
+     "BR_FINISHED",
+     "BR_FROZEN_BINDER",
+     "BR_FROZEN_REPLY",
+     "BR_INCREFS",
+     "BR_NOOP",
+     "BR_OK",
+     "BR_ONEWAY_SPAM_SUSPECT",
+     "BR_RELEASE",
+     "BR_REPLY",
+     "BR_SPAWN_LOOPER",
+     "BR_TRANSACTION",
+     "BR_TRANSACTION_COMPLETE",
+     "BR_TRANSACTION_SEC_CTX"
+    ],
+    "protocol_version": "7"
+   },
+   "path": "include/uapi/linux/android/binder.h",
+   "ref": "refs/heads/android11-5.4",
+   "ref_commit": "91d385eb2a413918a037a93089f8e29910fdf707",
+   "repo": "kernel/common",
+   "sha256": "7845fd3269c8726dffb0383f665b9c01124fdbdc3596c7723fec9f073a0e0807",
+   "status": "OK",
+   "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android11-5.4/include/uapi/linux/android/binder.h?format=TEXT"
+  },
+  "android12-5.10": {
+   "binder_c": {
+    "bytes": 206002,
+    "metrics": {
+     "lines": 7111
+    },
+    "path": "drivers/android/binder.c",
+    "ref": "refs/heads/android12-5.10",
+    "ref_commit": "1a83dacb829f807df81b2883709da2005a4d72e5",
+    "repo": "kernel/common",
+    "sha256": "1c9c7dbe1dcfd3cc7654e8333b95de725cab85cca439fe2a63126627cf125bbc",
+    "status": "OK",
+    "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android12-5.10/drivers/android/binder.c?format=TEXT"
+   },
+   "bytes": 18072,
+   "metrics": {
+    "bc_codes": [
+     "BC_ACQUIRE",
+     "BC_ACQUIRE_DONE",
+     "BC_ACQUIRE_RESULT",
+     "BC_ATTEMPT_ACQUIRE",
+     "BC_CLEAR_DEATH_NOTIFICATION",
+     "BC_CLEAR_FREEZE_NOTIFICATION",
+     "BC_DEAD_BINDER_DONE",
+     "BC_DECREFS",
+     "BC_ENTER_LOOPER",
+     "BC_EXIT_LOOPER",
+     "BC_FREEZE_NOTIFICATION_DONE",
+     "BC_FREE_BUFFER",
+     "BC_INCREFS",
+     "BC_INCREFS_DONE",
+     "BC_REGISTER_LOOPER",
+     "BC_RELEASE",
+     "BC_REPLY",
+     "BC_REPLY_SG",
+     "BC_REQUEST_DEATH_NOTIFICATION",
+     "BC_REQUEST_FREEZE_NOTIFICATION",
+     "BC_TRANSACTION",
+     "BC_TRANSACTION_SG"
+    ],
+    "br_codes": [
+     "BR_ACQUIRE",
+     "BR_ACQUIRE_RESULT",
+     "BR_ATTEMPT_ACQUIRE",
+     "BR_CLEAR_DEATH_NOTIFICATION_DONE",
+     "BR_CLEAR_FREEZE_NOTIFICATION_DONE",
+     "BR_DEAD_BINDER",
+     "BR_DEAD_REPLY",
+     "BR_DECREFS",
+     "BR_ERROR",
+     "BR_FAILED_REPLY",
+     "BR_FINISHED",
+     "BR_FROZEN_BINDER",
+     "BR_FROZEN_REPLY",
+     "BR_INCREFS",
+     "BR_NOOP",
+     "BR_OK",
+     "BR_ONEWAY_SPAM_SUSPECT",
+     "BR_RELEASE",
+     "BR_REPLY",
+     "BR_SPAWN_LOOPER",
+     "BR_TRANSACTION",
+     "BR_TRANSACTION_COMPLETE",
+     "BR_TRANSACTION_SEC_CTX"
+    ],
+    "protocol_version": "7"
+   },
+   "path": "include/uapi/linux/android/binder.h",
+   "ref": "refs/heads/android12-5.10",
+   "ref_commit": "1a83dacb829f807df81b2883709da2005a4d72e5",
+   "repo": "kernel/common",
+   "sha256": "8727561af69913e6da45b7f5c80bf86f60baf408ec37def70054dc3e70bfe95d",
+   "status": "OK",
+   "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android12-5.10/include/uapi/linux/android/binder.h?format=TEXT"
+  },
+  "android12-5.4": {
+   "binder_c": {
+    "bytes": 203790,
+    "metrics": {
+     "lines": 7046
+    },
+    "path": "drivers/android/binder.c",
+    "ref": "refs/heads/android12-5.4",
+    "ref_commit": "250657e3e4fa0189d0ebf710093551ba4a1ea9c1",
+    "repo": "kernel/common",
+    "sha256": "30b4350c318f577a6e3eb27a6f1b72c9dab4de3bf28e02f097d51ab426a1f24d",
+    "status": "OK",
+    "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android12-5.4/drivers/android/binder.c?format=TEXT"
+   },
+   "bytes": 18076,
+   "metrics": {
+    "bc_codes": [
+     "BC_ACQUIRE",
+     "BC_ACQUIRE_DONE",
+     "BC_ACQUIRE_RESULT",
+     "BC_ATTEMPT_ACQUIRE",
+     "BC_CLEAR_DEATH_NOTIFICATION",
+     "BC_CLEAR_FREEZE_NOTIFICATION",
+     "BC_DEAD_BINDER_DONE",
+     "BC_DECREFS",
+     "BC_ENTER_LOOPER",
+     "BC_EXIT_LOOPER",
+     "BC_FREEZE_NOTIFICATION_DONE",
+     "BC_FREE_BUFFER",
+     "BC_INCREFS",
+     "BC_INCREFS_DONE",
+     "BC_REGISTER_LOOPER",
+     "BC_RELEASE",
+     "BC_REPLY",
+     "BC_REPLY_SG",
+     "BC_REQUEST_DEATH_NOTIFICATION",
+     "BC_REQUEST_FREEZE_NOTIFICATION",
+     "BC_TRANSACTION",
+     "BC_TRANSACTION_SG"
+    ],
+    "br_codes": [
+     "BR_ACQUIRE",
+     "BR_ACQUIRE_RESULT",
+     "BR_ATTEMPT_ACQUIRE",
+     "BR_CLEAR_DEATH_NOTIFICATION_DONE",
+     "BR_CLEAR_FREEZE_NOTIFICATION_DONE",
+     "BR_DEAD_BINDER",
+     "BR_DEAD_REPLY",
+     "BR_DECREFS",
+     "BR_ERROR",
+     "BR_FAILED_REPLY",
+     "BR_FINISHED",
+     "BR_FROZEN_BINDER",
+     "BR_FROZEN_REPLY",
+     "BR_INCREFS",
+     "BR_NOOP",
+     "BR_OK",
+     "BR_ONEWAY_SPAM_SUSPECT",
+     "BR_RELEASE",
+     "BR_REPLY",
+     "BR_SPAWN_LOOPER",
+     "BR_TRANSACTION",
+     "BR_TRANSACTION_COMPLETE",
+     "BR_TRANSACTION_SEC_CTX"
+    ],
+    "protocol_version": "7"
+   },
+   "path": "include/uapi/linux/android/binder.h",
+   "ref": "refs/heads/android12-5.4",
+   "ref_commit": "250657e3e4fa0189d0ebf710093551ba4a1ea9c1",
+   "repo": "kernel/common",
+   "sha256": "7845fd3269c8726dffb0383f665b9c01124fdbdc3596c7723fec9f073a0e0807",
+   "status": "OK",
+   "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android12-5.4/include/uapi/linux/android/binder.h?format=TEXT"
+  },
+  "android13-5.10": {
+   "binder_c": {
+    "bytes": 206137,
+    "metrics": {
+     "lines": 7130
+    },
+    "path": "drivers/android/binder.c",
+    "ref": "refs/heads/android13-5.10",
+    "ref_commit": "a06fcf7c2c720f89d006f2679adec058833bc4db",
+    "repo": "kernel/common",
+    "sha256": "75f75c5e84d53de3bb0001d45878dd664b0dcf5651796579dae1b398bd84b9d9",
+    "status": "OK",
+    "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android13-5.10/drivers/android/binder.c?format=TEXT"
+   },
+   "bytes": 18072,
+   "metrics": {
+    "bc_codes": [
+     "BC_ACQUIRE",
+     "BC_ACQUIRE_DONE",
+     "BC_ACQUIRE_RESULT",
+     "BC_ATTEMPT_ACQUIRE",
+     "BC_CLEAR_DEATH_NOTIFICATION",
+     "BC_CLEAR_FREEZE_NOTIFICATION",
+     "BC_DEAD_BINDER_DONE",
+     "BC_DECREFS",
+     "BC_ENTER_LOOPER",
+     "BC_EXIT_LOOPER",
+     "BC_FREEZE_NOTIFICATION_DONE",
+     "BC_FREE_BUFFER",
+     "BC_INCREFS",
+     "BC_INCREFS_DONE",
+     "BC_REGISTER_LOOPER",
+     "BC_RELEASE",
+     "BC_REPLY",
+     "BC_REPLY_SG",
+     "BC_REQUEST_DEATH_NOTIFICATION",
+     "BC_REQUEST_FREEZE_NOTIFICATION",
+     "BC_TRANSACTION",
+     "BC_TRANSACTION_SG"
+    ],
+    "br_codes": [
+     "BR_ACQUIRE",
+     "BR_ACQUIRE_RESULT",
+     "BR_ATTEMPT_ACQUIRE",
+     "BR_CLEAR_DEATH_NOTIFICATION_DONE",
+     "BR_CLEAR_FREEZE_NOTIFICATION_DONE",
+     "BR_DEAD_BINDER",
+     "BR_DEAD_REPLY",
+     "BR_DECREFS",
+     "BR_ERROR",
+     "BR_FAILED_REPLY",
+     "BR_FINISHED",
+     "BR_FROZEN_BINDER",
+     "BR_FROZEN_REPLY",
+     "BR_INCREFS",
+     "BR_NOOP",
+     "BR_OK",
+     "BR_ONEWAY_SPAM_SUSPECT",
+     "BR_RELEASE",
+     "BR_REPLY",
+     "BR_SPAWN_LOOPER",
+     "BR_TRANSACTION",
+     "BR_TRANSACTION_COMPLETE",
+     "BR_TRANSACTION_SEC_CTX"
+    ],
+    "protocol_version": "7"
+   },
+   "path": "include/uapi/linux/android/binder.h",
+   "ref": "refs/heads/android13-5.10",
+   "ref_commit": "a06fcf7c2c720f89d006f2679adec058833bc4db",
+   "repo": "kernel/common",
+   "sha256": "8727561af69913e6da45b7f5c80bf86f60baf408ec37def70054dc3e70bfe95d",
+   "status": "OK",
+   "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android13-5.10/include/uapi/linux/android/binder.h?format=TEXT"
+  },
+  "android13-5.15": {
+   "binder_c": {
+    "bytes": 210353,
+    "metrics": {
+     "lines": 7278
+    },
+    "path": "drivers/android/binder.c",
+    "ref": "refs/heads/android13-5.15",
+    "ref_commit": "f0804c70c8ba1d2b6e84a49c7d7c0e04be05e37b",
+    "repo": "kernel/common",
+    "sha256": "8555aa11a3650fc2ab6b794d183c3306d4c9a1f4a091a95b995ef29ae9f91a0a",
+    "status": "OK",
+    "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android13-5.15/drivers/android/binder.c?format=TEXT"
+   },
+   "bytes": 18072,
+   "metrics": {
+    "bc_codes": [
+     "BC_ACQUIRE",
+     "BC_ACQUIRE_DONE",
+     "BC_ACQUIRE_RESULT",
+     "BC_ATTEMPT_ACQUIRE",
+     "BC_CLEAR_DEATH_NOTIFICATION",
+     "BC_CLEAR_FREEZE_NOTIFICATION",
+     "BC_DEAD_BINDER_DONE",
+     "BC_DECREFS",
+     "BC_ENTER_LOOPER",
+     "BC_EXIT_LOOPER",
+     "BC_FREEZE_NOTIFICATION_DONE",
+     "BC_FREE_BUFFER",
+     "BC_INCREFS",
+     "BC_INCREFS_DONE",
+     "BC_REGISTER_LOOPER",
+     "BC_RELEASE",
+     "BC_REPLY",
+     "BC_REPLY_SG",
+     "BC_REQUEST_DEATH_NOTIFICATION",
+     "BC_REQUEST_FREEZE_NOTIFICATION",
+     "BC_TRANSACTION",
+     "BC_TRANSACTION_SG"
+    ],
+    "br_codes": [
+     "BR_ACQUIRE",
+     "BR_ACQUIRE_RESULT",
+     "BR_ATTEMPT_ACQUIRE",
+     "BR_CLEAR_DEATH_NOTIFICATION_DONE",
+     "BR_CLEAR_FREEZE_NOTIFICATION_DONE",
+     "BR_DEAD_BINDER",
+     "BR_DEAD_REPLY",
+     "BR_DECREFS",
+     "BR_ERROR",
+     "BR_FAILED_REPLY",
+     "BR_FINISHED",
+     "BR_FROZEN_BINDER",
+     "BR_FROZEN_REPLY",
+     "BR_INCREFS",
+     "BR_NOOP",
+     "BR_OK",
+     "BR_ONEWAY_SPAM_SUSPECT",
+     "BR_RELEASE",
+     "BR_REPLY",
+     "BR_SPAWN_LOOPER",
+     "BR_TRANSACTION",
+     "BR_TRANSACTION_COMPLETE",
+     "BR_TRANSACTION_SEC_CTX"
+    ],
+    "protocol_version": "7"
+   },
+   "path": "include/uapi/linux/android/binder.h",
+   "ref": "refs/heads/android13-5.15",
+   "ref_commit": "f0804c70c8ba1d2b6e84a49c7d7c0e04be05e37b",
+   "repo": "kernel/common",
+   "sha256": "8727561af69913e6da45b7f5c80bf86f60baf408ec37def70054dc3e70bfe95d",
+   "status": "OK",
+   "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android13-5.15/include/uapi/linux/android/binder.h?format=TEXT"
+  },
+  "android14-5.15": {
+   "binder_c": {
+    "bytes": 210360,
+    "metrics": {
+     "lines": 7255
+    },
+    "path": "drivers/android/binder.c",
+    "ref": "refs/heads/android14-5.15",
+    "ref_commit": "1047c020f728e177fa41e559874b40ac510d72f0",
+    "repo": "kernel/common",
+    "sha256": "4b99350782a9809f2675fbd141437985afb94caa3f07b612aec3918ee3c30560",
+    "status": "OK",
+    "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android14-5.15/drivers/android/binder.c?format=TEXT"
+   },
+   "bytes": 18206,
+   "metrics": {
+    "bc_codes": [
+     "BC_ACQUIRE",
+     "BC_ACQUIRE_DONE",
+     "BC_ACQUIRE_RESULT",
+     "BC_ATTEMPT_ACQUIRE",
+     "BC_CLEAR_DEATH_NOTIFICATION",
+     "BC_CLEAR_FREEZE_NOTIFICATION",
+     "BC_DEAD_BINDER_DONE",
+     "BC_DECREFS",
+     "BC_ENTER_LOOPER",
+     "BC_EXIT_LOOPER",
+     "BC_FREEZE_NOTIFICATION_DONE",
+     "BC_FREE_BUFFER",
+     "BC_INCREFS",
+     "BC_INCREFS_DONE",
+     "BC_REGISTER_LOOPER",
+     "BC_RELEASE",
+     "BC_REPLY",
+     "BC_REPLY_SG",
+     "BC_REQUEST_DEATH_NOTIFICATION",
+     "BC_REQUEST_FREEZE_NOTIFICATION",
+     "BC_TRANSACTION",
+     "BC_TRANSACTION_SG"
+    ],
+    "br_codes": [
+     "BR_ACQUIRE",
+     "BR_ACQUIRE_RESULT",
+     "BR_ATTEMPT_ACQUIRE",
+     "BR_CLEAR_DEATH_NOTIFICATION_DONE",
+     "BR_CLEAR_FREEZE_NOTIFICATION_DONE",
+     "BR_DEAD_BINDER",
+     "BR_DEAD_REPLY",
+     "BR_DECREFS",
+     "BR_ERROR",
+     "BR_FAILED_REPLY",
+     "BR_FINISHED",
+     "BR_FROZEN_BINDER",
+     "BR_FROZEN_REPLY",
+     "BR_INCREFS",
+     "BR_NOOP",
+     "BR_OK",
+     "BR_ONEWAY_SPAM_SUSPECT",
+     "BR_RELEASE",
+     "BR_REPLY",
+     "BR_SPAWN_LOOPER",
+     "BR_TRANSACTION",
+     "BR_TRANSACTION_COMPLETE",
+     "BR_TRANSACTION_PENDING_FROZEN",
+     "BR_TRANSACTION_SEC_CTX"
+    ],
+    "protocol_version": "7"
+   },
+   "path": "include/uapi/linux/android/binder.h",
+   "ref": "refs/heads/android14-5.15",
+   "ref_commit": "1047c020f728e177fa41e559874b40ac510d72f0",
+   "repo": "kernel/common",
+   "sha256": "a617f72a5d93446159f62e34ea38dd704df7a6cccbaca9b3889264e96440bfa8",
+   "status": "OK",
+   "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android14-5.15/include/uapi/linux/android/binder.h?format=TEXT"
+  },
+  "android14-6.1": {
+   "binder_c": {
+    "bytes": 213814,
+    "metrics": {
+     "lines": 7385
+    },
+    "path": "drivers/android/binder.c",
+    "ref": "refs/heads/android14-6.1",
+    "ref_commit": "d183e54960abf0206eb2df410c2a9ab2c36b6030",
+    "repo": "kernel/common",
+    "sha256": "2253ca85e0a0ad94fa8cf9ea66ac56381af76afc20daebcb55f1512b2f062608",
+    "status": "OK",
+    "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android14-6.1/drivers/android/binder.c?format=TEXT"
+   },
+   "bytes": 18677,
+   "metrics": {
+    "bc_codes": [
+     "BC_ACQUIRE",
+     "BC_ACQUIRE_DONE",
+     "BC_ACQUIRE_RESULT",
+     "BC_ATTEMPT_ACQUIRE",
+     "BC_CLEAR_DEATH_NOTIFICATION",
+     "BC_CLEAR_FREEZE_NOTIFICATION",
+     "BC_DEAD_BINDER_DONE",
+     "BC_DECREFS",
+     "BC_ENTER_LOOPER",
+     "BC_EXIT_LOOPER",
+     "BC_FREEZE_NOTIFICATION_DONE",
+     "BC_FREE_BUFFER",
+     "BC_INCREFS",
+     "BC_INCREFS_DONE",
+     "BC_REGISTER_LOOPER",
+     "BC_RELEASE",
+     "BC_REPLY",
+     "BC_REPLY_SG",
+     "BC_REQUEST_DEATH_NOTIFICATION",
+     "BC_REQUEST_FREEZE_NOTIFICATION",
+     "BC_TRANSACTION",
+     "BC_TRANSACTION_SG"
+    ],
+    "br_codes": [
+     "BR_ACQUIRE",
+     "BR_ACQUIRE_RESULT",
+     "BR_ATTEMPT_ACQUIRE",
+     "BR_CLEAR_DEATH_NOTIFICATION_DONE",
+     "BR_CLEAR_FREEZE_NOTIFICATION_DONE",
+     "BR_DEAD_BINDER",
+     "BR_DEAD_REPLY",
+     "BR_DECREFS",
+     "BR_ERROR",
+     "BR_FAILED_REPLY",
+     "BR_FINISHED",
+     "BR_FROZEN_BINDER",
+     "BR_FROZEN_REPLY",
+     "BR_INCREFS",
+     "BR_NOOP",
+     "BR_OK",
+     "BR_ONEWAY_SPAM_SUSPECT",
+     "BR_RELEASE",
+     "BR_REPLY",
+     "BR_SPAWN_LOOPER",
+     "BR_TRANSACTION",
+     "BR_TRANSACTION_COMPLETE",
+     "BR_TRANSACTION_SEC_CTX"
+    ],
+    "protocol_version": "7"
+   },
+   "path": "include/uapi/linux/android/binder.h",
+   "ref": "refs/heads/android14-6.1",
+   "ref_commit": "d183e54960abf0206eb2df410c2a9ab2c36b6030",
+   "repo": "kernel/common",
+   "sha256": "fe247e8519211a91977acd6da14f0e2ae623c1f3b9f82f132dced8eff83d08a6",
+   "status": "OK",
+   "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android14-6.1/include/uapi/linux/android/binder.h?format=TEXT"
+  },
+  "android15-6.6": {
+   "binder_c": {
+    "bytes": 213917,
+    "metrics": {
+     "lines": 7378
+    },
+    "path": "drivers/android/binder.c",
+    "ref": "refs/heads/android15-6.6",
+    "ref_commit": "c0a5051a72853684b8d1badb447b68bed00a3f92",
+    "repo": "kernel/common",
+    "sha256": "60f725cc3478e577c18b20925bff0cb078e39c2838181d910efd45653005509a",
+    "status": "OK",
+    "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android15-6.6/drivers/android/binder.c?format=TEXT"
+   },
+   "bytes": 18811,
+   "metrics": {
+    "bc_codes": [
+     "BC_ACQUIRE",
+     "BC_ACQUIRE_DONE",
+     "BC_ACQUIRE_RESULT",
+     "BC_ATTEMPT_ACQUIRE",
+     "BC_CLEAR_DEATH_NOTIFICATION",
+     "BC_CLEAR_FREEZE_NOTIFICATION",
+     "BC_DEAD_BINDER_DONE",
+     "BC_DECREFS",
+     "BC_ENTER_LOOPER",
+     "BC_EXIT_LOOPER",
+     "BC_FREEZE_NOTIFICATION_DONE",
+     "BC_FREE_BUFFER",
+     "BC_INCREFS",
+     "BC_INCREFS_DONE",
+     "BC_REGISTER_LOOPER",
+     "BC_RELEASE",
+     "BC_REPLY",
+     "BC_REPLY_SG",
+     "BC_REQUEST_DEATH_NOTIFICATION",
+     "BC_REQUEST_FREEZE_NOTIFICATION",
+     "BC_TRANSACTION",
+     "BC_TRANSACTION_SG"
+    ],
+    "br_codes": [
+     "BR_ACQUIRE",
+     "BR_ACQUIRE_RESULT",
+     "BR_ATTEMPT_ACQUIRE",
+     "BR_CLEAR_DEATH_NOTIFICATION_DONE",
+     "BR_CLEAR_FREEZE_NOTIFICATION_DONE",
+     "BR_DEAD_BINDER",
+     "BR_DEAD_REPLY",
+     "BR_DECREFS",
+     "BR_ERROR",
+     "BR_FAILED_REPLY",
+     "BR_FINISHED",
+     "BR_FROZEN_BINDER",
+     "BR_FROZEN_REPLY",
+     "BR_INCREFS",
+     "BR_NOOP",
+     "BR_OK",
+     "BR_ONEWAY_SPAM_SUSPECT",
+     "BR_RELEASE",
+     "BR_REPLY",
+     "BR_SPAWN_LOOPER",
+     "BR_TRANSACTION",
+     "BR_TRANSACTION_COMPLETE",
+     "BR_TRANSACTION_PENDING_FROZEN",
+     "BR_TRANSACTION_SEC_CTX"
+    ],
+    "protocol_version": "7"
+   },
+   "path": "include/uapi/linux/android/binder.h",
+   "ref": "refs/heads/android15-6.6",
+   "ref_commit": "c0a5051a72853684b8d1badb447b68bed00a3f92",
+   "repo": "kernel/common",
+   "sha256": "27e299b437f14800ce8437e13fe329760bd93200ecc041de12fc00e17e13d1ef",
+   "status": "OK",
+   "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android15-6.6/include/uapi/linux/android/binder.h?format=TEXT"
+  },
+  "android16-6.12": {
+   "binder_c": {
+    "bytes": 220883,
+    "metrics": {
+     "lines": 7641
+    },
+    "path": "drivers/android/binder.c",
+    "ref": "refs/heads/android16-6.12",
+    "ref_commit": "e7bfa0cef142bfc8d0d7da32134301e3d6f80098",
+    "repo": "kernel/common",
+    "sha256": "7d8f034536074edf3d38f1ac11fedef2f37715445ef65f231b99e77e0d34f7c4",
+    "status": "OK",
+    "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android16-6.12/drivers/android/binder.c?format=TEXT"
+   },
+   "bytes": 18838,
+   "metrics": {
+    "bc_codes": [
+     "BC_ACQUIRE",
+     "BC_ACQUIRE_DONE",
+     "BC_ACQUIRE_RESULT",
+     "BC_ATTEMPT_ACQUIRE",
+     "BC_CLEAR_DEATH_NOTIFICATION",
+     "BC_CLEAR_FREEZE_NOTIFICATION",
+     "BC_DEAD_BINDER_DONE",
+     "BC_DECREFS",
+     "BC_ENTER_LOOPER",
+     "BC_EXIT_LOOPER",
+     "BC_FREEZE_NOTIFICATION_DONE",
+     "BC_FREE_BUFFER",
+     "BC_INCREFS",
+     "BC_INCREFS_DONE",
+     "BC_REGISTER_LOOPER",
+     "BC_RELEASE",
+     "BC_REPLY",
+     "BC_REPLY_SG",
+     "BC_REQUEST_DEATH_NOTIFICATION",
+     "BC_REQUEST_FREEZE_NOTIFICATION",
+     "BC_TRANSACTION",
+     "BC_TRANSACTION_SG"
+    ],
+    "br_codes": [
+     "BR_ACQUIRE",
+     "BR_ACQUIRE_RESULT",
+     "BR_ATTEMPT_ACQUIRE",
+     "BR_CLEAR_DEATH_NOTIFICATION_DONE",
+     "BR_CLEAR_FREEZE_NOTIFICATION_DONE",
+     "BR_DEAD_BINDER",
+     "BR_DEAD_REPLY",
+     "BR_DECREFS",
+     "BR_ERROR",
+     "BR_FAILED_REPLY",
+     "BR_FINISHED",
+     "BR_FROZEN_BINDER",
+     "BR_FROZEN_REPLY",
+     "BR_INCREFS",
+     "BR_NOOP",
+     "BR_OK",
+     "BR_ONEWAY_SPAM_SUSPECT",
+     "BR_RELEASE",
+     "BR_REPLY",
+     "BR_SPAWN_LOOPER",
+     "BR_TRANSACTION",
+     "BR_TRANSACTION_COMPLETE",
+     "BR_TRANSACTION_PENDING_FROZEN",
+     "BR_TRANSACTION_SEC_CTX"
+    ],
+    "protocol_version": "7"
+   },
+   "path": "include/uapi/linux/android/binder.h",
+   "ref": "refs/heads/android16-6.12",
+   "ref_commit": "e7bfa0cef142bfc8d0d7da32134301e3d6f80098",
+   "repo": "kernel/common",
+   "sha256": "b0ea8b02b6c78541dbe4008182908c6fcd9d491982559ecd027fafc0eee8ef05",
+   "status": "OK",
+   "url": "https://android.googlesource.com/kernel/common/+/refs/heads/android16-6.12/include/uapi/linux/android/binder.h?format=TEXT"
+  }
+ },
+ "schema": "ukernel-android-pin/6",
+ "source": "android.googlesource.com gitiles ?format=TEXT (真下载, sha256 对解码后原文)",
+ "summary": {
+  "failed": 0,
+  "ok": 90,
+  "total": 90
+ }
+}

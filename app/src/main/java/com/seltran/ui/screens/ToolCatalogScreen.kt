@@ -236,7 +236,7 @@ private data class ToolGroupUi(
 /** 组的固定展示顺序：先日常能力，再调试，最后外部接入。 */
 private val GROUP_ORDER = listOf(
     "浏览器", "终端与命令行", "手机数据", "看屏与截图", "虚拟屏", "文件与工作区",
-    "视觉与生成", "语音", "提醒", "主动能力", "自动化", "脚本匣", "工具包",
+    "视觉与生成", "模型能力", "语音", "提醒", "主动能力", "自动化", "脚本匣", "工具包",
     "技能", "用户与记忆", "基础能力", "插件", "外部连接",
 )
 
@@ -263,6 +263,8 @@ private fun groupLabelOf(name: String, source: String): String = when {
     name.startsWith("virtual_screen") -> "虚拟屏"
     name == "screenshot" || name == "vision" ||
         name == "enable_screen_capture" || name == "screen_capture_status" -> "看屏与截图"
+    name == "seltran_video_stream" -> "Seltran视频流看屏"
+    name == "my_models" || name == "model_call" -> "模型能力"
     name == "workspace" -> "文件与工作区"
     name == "user_profile" || name == "memory" -> "用户与记忆"
     name == "notify" -> "提醒"
@@ -284,6 +286,7 @@ private fun groupSubtitle(label: String): String = when (label) {
     "虚拟屏" -> "在独立后台上操作真实应用"
     "文件与工作区" -> "读写设备上的文件与工作区"
     "视觉与生成" -> "看图、生图、生成视频、写文档"
+    "模型能力" -> "盘点自己已配的全部模型、用自定义端点与参数调任意模型"
     "语音" -> "朗读与音色"
     "提醒" -> "系统提醒、锁屏全屏提醒"
     "主动能力" -> "事件钩子、后台长任务"

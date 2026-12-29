@@ -6,7 +6,7 @@
   python3 tools/ukp_diff.py policies/android26.ukp policies/android37.ukp
   python3 tools/ukp_diff.py --matrix policies/
 """
-import argparse, os, sys
+import sys, argparse, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ukp_format import Policy
 
@@ -62,4 +62,9 @@ def main():
     else: ap.error('需要两个 .ukp 文件，或 --matrix DIR')
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except (ValueError, IndexError, KeyError, OSError) as e:
+        # 坏输入干净报错, 不抛 traceback (模糊测试发现)
+        print('error: %s' % e, file=sys.stderr)
+        sys.exit(2)

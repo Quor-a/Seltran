@@ -1,0 +1,240 @@
+{
+ "distro": "alpine",
+ "release": "v3.24",
+ "arch": "aarch64",
+ "index_url": "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/APKINDEX.tar.gz",
+ "index_sha256": "16dd7d28b49012a53c5c70c0f50ec10485e987069fba811744acf23da19c864e",
+ "index_packages": 5986,
+ "root": "alpine-base",
+ "closure_count": 25,
+ "missing": [],
+ "apk_total_bytes": 4544551,
+ "installed_total_bytes": 13572959,
+ "packages": [
+  {
+   "name": "alpine-base",
+   "version": "3.24.4-r0",
+   "apk_bytes": 1310,
+   "installed_bytes": 0,
+   "license": "MIT",
+   "checksum": "Q1z1vWSH3rU06HtLWw/fBHZJQ7X0o=",
+   "depends": "alpine-baselayout alpine-conf alpine-release apk-tools busybox busybox-mdev-openrc busybox-openrc busybox-suid musl-utils openrc"
+  },
+  {
+   "name": "alpine-baselayout",
+   "version": "3.7.2-r1",
+   "apk_bytes": 8265,
+   "installed_bytes": 6552,
+   "license": "GPL-2.0-only",
+   "checksum": "Q17hOhjufinXWHIBdAPVnASE2s2WM=",
+   "depends": "alpine-baselayout-data=3.7.2-r1 /bin/sh"
+  },
+  {
+   "name": "alpine-baselayout-data",
+   "version": "3.7.2-r1",
+   "apk_bytes": 10780,
+   "installed_bytes": 19034,
+   "license": "GPL-2.0-only",
+   "checksum": "Q1MzfIPSHI6xFODUuydeVh3TSTvbg=",
+   "depends": ""
+  },
+  {
+   "name": "alpine-conf",
+   "version": "3.22.0-r0",
+   "apk_bytes": 66200,
+   "installed_bytes": 246119,
+   "license": "MIT",
+   "checksum": "Q14fuFKLboZMBg6gIF4GweJ587jLA=",
+   "depends": "openrc>=0.24.1-r6 busybox>=1.26.1-r3 so:libc.musl-aarch64.so.1"
+  },
+  {
+   "name": "alpine-keys",
+   "version": "2.6-r0",
+   "apk_bytes": 12708,
+   "installed_bytes": 12510,
+   "license": "MIT",
+   "checksum": "Q1ZEDSgayIcU2W6hJkHMark83sG4w=",
+   "depends": ""
+  },
+  {
+   "name": "alpine-release",
+   "version": "3.24.4-r0",
+   "apk_bytes": 2074,
+   "installed_bytes": 343,
+   "license": "MIT",
+   "checksum": "Q1trM4D57Jg4mSgG3VMqmqWB61JP0=",
+   "depends": "alpine-keys"
+  },
+  {
+   "name": "apk-tools",
+   "version": "3.0.15-r0",
+   "apk_bytes": 59022,
+   "installed_bytes": 135248,
+   "license": "GPL-2.0-only",
+   "checksum": "Q16PoTbb0HggH4IrdGL77HMR8vElc=",
+   "depends": "musl>=1.2.3_git20230424 libcrypto3>=3.5 libapk=3.0.15-r0 ca-certificates-bundle so:libapk.so.3.0.0 so:libc.musl-aarch64.so.1 so:libz.so.1"
+  },
+  {
+   "name": "busybox",
+   "version": "1.37.0-r35",
+   "apk_bytes": 522531,
+   "installed_bytes": 928168,
+   "license": "GPL-2.0-only",
+   "checksum": "Q1zgSQU58Bbvoiv3YbDBGv2UIGFOo=",
+   "depends": "so:libc.musl-aarch64.so.1"
+  },
+  {
+   "name": "busybox-binsh",
+   "version": "1.37.0-r35",
+   "apk_bytes": 1539,
+   "installed_bytes": 1,
+   "license": "GPL-2.0-only",
+   "checksum": "Q1pA9VfkdDN6Btc6vzBoCPLRVzHT4=",
+   "depends": "busybox=1.37.0-r35"
+  },
+  {
+   "name": "busybox-ifupdown",
+   "version": "1.37.0-r35",
+   "apk_bytes": 1298,
+   "installed_bytes": 0,
+   "license": "GPL-2.0-only",
+   "checksum": "Q1fNek0eQLAVc1oirjn6kFxSSPzLI=",
+   "depends": ""
+  },
+  {
+   "name": "busybox-mdev-openrc",
+   "version": "1.37.0-r35",
+   "apk_bytes": 2012,
+   "installed_bytes": 745,
+   "license": "GPL-2.0-only",
+   "checksum": "Q19y9M9mjIUnXL9t1wR36kfVTcPMk=",
+   "depends": "openrc>=0.24.1-r6 mdev-conf"
+  },
+  {
+   "name": "busybox-openrc",
+   "version": "1.37.0-r35",
+   "apk_bytes": 3734,
+   "installed_bytes": 2619,
+   "license": "GPL-2.0-only",
+   "checksum": "Q1CiTtD8/JiTFhSgQQdzhH/Jqo6CE=",
+   "depends": "openrc>=0.24.1-r6"
+  },
+  {
+   "name": "busybox-suid",
+   "version": "1.37.0-r35",
+   "apk_bytes": 4224,
+   "installed_bytes": 67392,
+   "license": "GPL-2.0-only",
+   "checksum": "Q1+1krHUMjvpiBbvIpjwe83X0FTbM=",
+   "depends": "busybox=1.37.0-r35 so:libc.musl-aarch64.so.1"
+  },
+  {
+   "name": "ca-certificates-bundle",
+   "version": "20261020-r0",
+   "apk_bytes": 107099,
+   "installed_bytes": 178791,
+   "license": "MPL-2.0 AND MIT",
+   "checksum": "Q11TztRkPmb8I4jKteprSsaIu3KW8=",
+   "depends": ""
+  },
+  {
+   "name": "libapk",
+   "version": "3.0.15-r0",
+   "apk_bytes": 145038,
+   "installed_bytes": 330488,
+   "license": "GPL-2.0-only",
+   "checksum": "Q1YJ8YoGMRxV8yRLUfP3QMdmqdvLA=",
+   "depends": "so:libc.musl-aarch64.so.1 so:libcrypto.so.3 so:libssl.so.3 so:libz.so.1"
+  },
+  {
+   "name": "libcap2",
+   "version": "2.78-r0",
+   "apk_bytes": 23993,
+   "installed_bytes": 134744,
+   "license": "BSD-3-Clause OR GPL-2.0-only",
+   "checksum": "Q1D7Zbhf6Z1RNJmW3yLAyqdd+IIxw=",
+   "depends": "so:libc.musl-aarch64.so.1"
+  },
+  {
+   "name": "libcrypto3",
+   "version": "3.5.10-r0",
+   "apk_bytes": 2288433,
+   "installed_bytes": 4961766,
+   "license": "Apache-2.0",
+   "checksum": "Q1OXsiES9Qsub/V5R7TGceAEPWKfU=",
+   "depends": "so:libc.musl-aarch64.so.1"
+  },
+  {
+   "name": "libssl3",
+   "version": "3.5.10-r0",
+   "apk_bytes": 374376,
+   "installed_bytes": 868240,
+   "license": "Apache-2.0",
+   "checksum": "Q1hawxoa7AxQkIMLIjWFFgtDqNhNY=",
+   "depends": "libcrypto3=3.5.10-r0 so:libc.musl-aarch64.so.1 so:libcrypto.so.3"
+  },
+  {
+   "name": "mdev-conf",
+   "version": "4.10-r2",
+   "apk_bytes": 5659,
+   "installed_bytes": 10542,
+   "license": "MIT",
+   "checksum": "Q1UfrI9NR9gsptkcqLKJelBLuCvUY=",
+   "depends": ""
+  },
+  {
+   "name": "musl",
+   "version": "1.2.6-r3",
+   "apk_bytes": 417730,
+   "installed_bytes": 723480,
+   "license": "MIT",
+   "checksum": "Q1LxWdAiUjx6a3hymmYymFy3cU++Y=",
+   "depends": ""
+  },
+  {
+   "name": "musl-utils",
+   "version": "1.2.6-r3",
+   "apk_bytes": 16883,
+   "installed_bytes": 202534,
+   "license": "MIT AND BSD-2-Clause AND GPL-2.0-or-later",
+   "checksum": "Q1w4Ehr//R8t12gfesZgWKPNcj0DA=",
+   "depends": "scanelf so:libc.musl-aarch64.so.1"
+  },
+  {
+   "name": "openrc",
+   "version": "0.63.2-r0",
+   "apk_bytes": 376164,
+   "installed_bytes": 4474832,
+   "license": "BSD-2-Clause",
+   "checksum": "Q1y/7Fnpz+FulB2wv3d46R4Cgd/Zc=",
+   "depends": "ifupdown-any openrc-user=0.63.2-r0 /bin/sh so:libc.musl-aarch64.so.1 so:libcap.so.2"
+  },
+  {
+   "name": "openrc-user",
+   "version": "0.63.2-r0",
+   "apk_bytes": 6625,
+   "installed_bytes": 68379,
+   "license": "BSD-2-Clause",
+   "checksum": "Q1pLwqeP51u2Clep9YV0t11hRpe5Q=",
+   "depends": "so:libc.musl-aarch64.so.1 so:libeinfo.so.1"
+  },
+  {
+   "name": "scanelf",
+   "version": "1.3.9-r1",
+   "apk_bytes": 31798,
+   "installed_bytes": 67424,
+   "license": "GPL-2.0-only",
+   "checksum": "Q13IwcpjYtZI8DZAGEuviRS2K2Q/s=",
+   "depends": "so:libc.musl-aarch64.so.1"
+  },
+  {
+   "name": "zlib",
+   "version": "1.4-r0",
+   "apk_bytes": 55056,
+   "installed_bytes": 133008,
+   "license": "Zlib",
+   "checksum": "Q1cAnIFG+QhV4gjN8LYPNd8Iv+wcM=",
+   "depends": "so:libc.musl-aarch64.so.1"
+  }
+ ]
+}

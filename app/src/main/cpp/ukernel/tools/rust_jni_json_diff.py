@@ -55,19 +55,48 @@ class Buf:
         k = s.find(b'\0')
         self.put(s[:k] if k >= 0 else s)
     def fmt(self, s):
-        # C vsnprintf(t,512,fmt,...) + strlen(t): 最多 511 字节
-        self.put(s[:511])
+        # 第二阶段: jb_fmt 测长+堆分配, 不再 512 截断
+        self.put(s)
     def json(self, s, n=None):
+        # 第二阶段: 严格 UTF-8 校验, 非法字节 -> \ufffd, 4 字节 -> 代理对
         if s is None: return
         if n is None: n = len(s)
-        for c in bytes(s[:n]):
-            if c == 0x22: self.put(b'\\"')
-            elif c == 0x5c: self.put(b'\\\\')
-            elif c == 0x0a: self.put(b'\\n')
-            elif c == 0x0d: self.put(b'\\r')
-            elif c == 0x09: self.put(b'\\t')
-            elif c < 0x20: self.fmt(('\\u%04x' % c).encode())
-            else: self.put(bytes([c]))
+        data = bytes(s[:n]); i = 0
+        while i < len(data):
+            c = data[i]
+            if c < 0x80:
+                if c == 0x22: self.put(b'\\"')
+                elif c == 0x5c: self.put(b'\\\\')
+                elif c == 0x0a: self.put(b'\\n')
+                elif c == 0x0d: self.put(b'\\r')
+                elif c == 0x09: self.put(b'\\t')
+                elif c < 0x20: self.fmt(('\\u%04x' % c).encode())
+                else: self.put(bytes([c]))
+                i += 1; continue
+            length = 0; cp = 0; lo, hi = 0x80, 0xbf
+            if 0xc2 <= c <= 0xdf: length, cp = 2, c & 0x1f
+            elif 0xe0 <= c <= 0xef:
+                length, cp = 3, c & 0x0f
+                if c == 0xe0: lo = 0xa0
+                if c == 0xed: hi = 0x9f
+            elif 0xf0 <= c <= 0xf4:
+                length, cp = 4, c & 0x07
+                if c == 0xf0: lo = 0x90
+                if c == 0xf4: hi = 0x8f
+            if (not length or i + length > len(data) or
+                    not lo <= data[i+1] <= hi or
+                    (length > 2 and data[i+2] & 0xc0 != 0x80) or
+                    (length > 3 and data[i+3] & 0xc0 != 0x80)):
+                self.put(b'\\ufffd'); i += 1; continue
+            cp = (cp << 6) | (data[i+1] & 0x3f)
+            if length > 2: cp = (cp << 6) | (data[i+2] & 0x3f)
+            if length > 3: cp = (cp << 6) | (data[i+3] & 0x3f)
+            if length == 4:
+                v = cp - 0x10000
+                self.fmt(('\\u%04x\\u%04x' % (0xd800 + (v >> 10), 0xdc00 + (v & 0x3ff))).encode())
+            else:
+                self.put(data[i:i+length])
+            i += length
     def field_str(self, key, s, n, comma):
         self.fmt(b'"' + key + b'":"')
         self.json(s, n)
@@ -176,7 +205,7 @@ def hxb(b): return b.hex() if b else '-'
 def build_bin():
     cmd = ['gcc','-std=c99','-O2','-Wall','-Wextra','-Wno-misleading-indentation',
            '-Wno-unused-function','-Wno-format-truncation',
-           '-D_POSIX_C_SOURCE=200809L','-DUK_WITH_RUST_UKP','-Dmain=ukernel_cli_main',
+           '-D_POSIX_C_SOURCE=200809L','-DUK_WITH_RUST_UKP','-DUK_JNI_DIAG','-Dmain=ukernel_cli_main',
            '-Isrc','-Itools/jni_stubs','-Irust/include',
            'tools/jni_json_diff_main.c','src/uk_arm64.c','src/uk_arm64_asm.c',
            RSLIB,'-lm','-ldl','-lpthread','-o','build/jni/jni_json_diff']

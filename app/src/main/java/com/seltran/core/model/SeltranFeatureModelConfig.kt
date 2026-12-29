@@ -33,6 +33,7 @@ enum class SeltranFunctionType(val label: String, val desc: String) {
     IMAGE_RECOGNITION("图像识别", "图片理解使用的模型"),
     AUDIO_RECOGNITION("语音识别", "语音转写使用的模型"),
     VIDEO_RECOGNITION("视频识别", "视频理解使用的模型"),
+    VIDEO_STREAM_VLM("视频流 VLM", "连续视频流直喂 AI 使用的 VLM 模型/消费端（如 live-vlm-webui 及其后端）"),
     VIDEO_CALL("视频通话", "视频通话实时对话使用的模型"),
     IMAGE_GEN("图像生成", "图片生成使用的模型"),
     VIDEO_GEN("视频生成", "视频生成使用的模型"),
@@ -43,6 +44,7 @@ data class SeltranFunctionModelBinding(
     val model: String = "",        // 独立模型名（useGlobal=false 时有效）
     val baseUrl: String = "",      // 独立基础URL（useGlobal=false 时有效）
     val apiKey: String = "",       // 独立API密钥（useGlobal=false 时有效）
+    val extraParams: String = "",  // 自定义请求参数（JSON 对象字符串，合并进该功能的请求体；AI 可写自定义端点不支持的参数）
 )
 
 class SeltranFunctionModelConfigRepository(context: Context) {
@@ -57,6 +59,7 @@ class SeltranFunctionModelConfigRepository(context: Context) {
                 model = prefs.getString("${key.name}_model", "") ?: "",
                 baseUrl = prefs.getString("${key.name}_base_url", "") ?: "",
                 apiKey = prefs.getString("${key.name}_api_key", "") ?: "",
+                extraParams = prefs.getString("${key.name}_extra_params", "") ?: "",
             )
         }
 
@@ -66,6 +69,7 @@ class SeltranFunctionModelConfigRepository(context: Context) {
             putString("${k.name}_model", b.model)
             putString("${k.name}_base_url", b.baseUrl)
             putString("${k.name}_api_key", b.apiKey)
+            putString("${k.name}_extra_params", b.extraParams)
         }
     }
 
@@ -75,6 +79,7 @@ class SeltranFunctionModelConfigRepository(context: Context) {
             model = prefs.getString("${type.name}_model", "") ?: "",
             baseUrl = prefs.getString("${type.name}_base_url", "") ?: "",
             apiKey = prefs.getString("${type.name}_api_key", "") ?: "",
+            extraParams = prefs.getString("${type.name}_extra_params", "") ?: "",
         )
 
     fun setBinding(type: SeltranFunctionType, binding: SeltranFunctionModelBinding) = prefs.edit {
@@ -82,6 +87,7 @@ class SeltranFunctionModelConfigRepository(context: Context) {
         putString("${type.name}_model", binding.model)
         putString("${type.name}_base_url", binding.baseUrl)
         putString("${type.name}_api_key", binding.apiKey)
+        putString("${type.name}_extra_params", binding.extraParams)
     }
 
     fun resetAll() = prefs.edit {
@@ -90,6 +96,7 @@ class SeltranFunctionModelConfigRepository(context: Context) {
             putString("${k.name}_model", "")
             putString("${k.name}_base_url", "")
             putString("${k.name}_api_key", "")
+            putString("${k.name}_extra_params", "")
         }
     }
 

@@ -21,11 +21,57 @@ with zipfile.ZipFile(APK) as z:
     print("=== 1. 完整工具链 (nativeLibraryDir) ===")
     for so in ["lib/arm64-v8a/libbash.so", "lib/arm64-v8a/libbusybox.so",
                "lib/arm64-v8a/libproot.so", "lib/arm64-v8a/libloader.so",
-               "lib/arm64-v8a/liblibtalloc.so.2.so",
+               "lib/arm64-v8a/libtalloc.so",
                "lib/arm64-v8a/libpty.so"]:
         check(so in names, so)
         if so in names:
             check(is_aarch64_elf(z.read(so)), so + " 是 aarch64 ELF")
+
+    print("=== 1b. talloc 命名错位根治门禁（DT_NEEDED ↔ SONAME ↔ 文件名）===")
+    # 历史 bug：libproot.so 的 DT_NEEDED 写死 libtalloc.so.2，而 AGP 的 jniLibs
+    # 要求 lib*.so 结尾、不能带 .so.2 后缀，导致磁盘文件名与 DT_NEEDED 错位，
+    # 绕过 files/usr/bin 适配层裸连 APK/lib 必现 CANNOT LINK。
+    # 根治后三者统一为 libtalloc.so；这里读 APK 内真实 ELF 的 PT_DYNAMIC 校验，
+    # 防止后续不小心改回带版本号名或 DT_NEEDED。
+    def dyn_strings(data):
+        """从 aarch64 ELF 的 PT_DYNAMIC 解析 DT_NEEDED / DT_SONAME，不依赖 section table。"""
+        phoff, phentsize, phnum = struct.unpack_from("<Q", data, 32)[0], \
+                                  struct.unpack_from("<H", data, 54)[0], \
+                                  struct.unpack_from("<H", data, 56)[0]
+        loads, dyn = [], None
+        for i in range(phnum):
+            o = phoff + i * phentsize
+            t = struct.unpack_from("<I", data, o)[0]
+            va = struct.unpack_from("<Q", data, o + 16)[0]
+            fo = struct.unpack_from("<Q", data, o + 8)[0]
+            fs = struct.unpack_from("<Q", data, o + 32)[0]
+            if t == 1: loads.append((va, fo, fs))
+            if t == 2: dyn = (fo, fs)
+        if dyn is None: return [], None
+        def v2f(v):
+            for va, fo, fs in loads:
+                if va <= v < va + fs: return fo + (v - va)
+            return None
+        strtab = None; needed = []; soname = None
+        for j in range(0, dyn[1], 16):
+            tag, val = struct.unpack_from("<qQ", data, dyn[0] + j)
+            if tag == 5: strtab = val
+            elif tag == 1: needed.append(val)
+            elif tag == 14: soname = val
+            elif tag == 0: break
+        sf = v2f(strtab)
+        def cstr(off):
+            end = data.index(b"\0", off)
+            return data[off:end].decode("utf-8", "replace")
+        return [cstr(sf + v) for v in needed], (cstr(sf + soname) if soname is not None else None)
+
+    if "lib/arm64-v8a/libproot.so" in names and "lib/arm64-v8a/libtalloc.so" in names:
+        proot_needed, _ = dyn_strings(z.read("lib/arm64-v8a/libproot.so"))
+        _, talloc_soname = dyn_strings(z.read("lib/arm64-v8a/libtalloc.so"))
+        check("libtalloc.so" in proot_needed, "libproot.so DT_NEEDED 含 libtalloc.so")
+        check("libtalloc.so.2" not in proot_needed, "libproot.so DT_NEEDED 不再含 libtalloc.so.2")
+        check(talloc_soname == "libtalloc.so", f"libtalloc.so DT_SONAME={talloc_soname}")
+        check("lib/arm64-v8a/liblibtalloc.so.2.so" not in names, "旧错位名 liblibtalloc.so.2.so 已移除")
 
     print("=== 2. Alpine 3.24 rootfs 资产 ===")
     rootfs = next((n for n in names if "alpine-minirootfs-3.24.0" in n), None)
@@ -33,6 +79,219 @@ with zipfile.ZipFile(APK) as z:
     if rootfs:
         sz = z.getinfo(rootfs).file_size
         check(3_000_000 < sz < 12_000_000, f"Alpine rootfs 大小 {sz} 在 3-12MB")
+
+    print("=== 2b. Ubuntu 24.04 用户空间资产（SeltranShell 安卓层，无 rootfs，含真实 apt/dpkg）===")
+    # .pkg = gzip 流（避免 AGP 把 *.tar.gz 自动 gunzip 成 93MB 纯 tar）；兼容旧名
+    ub = next((n for n in ["assets/ukernel/userspace/ubuntu2404.pkg",
+                           "assets/ukernel/userspace/ubuntu2404.tar.gz",
+                           "assets/ukernel/userspace/ubuntu2404.tar"] if n in names), None)
+    check(ub is not None, "Ubuntu 24.04 用户空间资产存在")
+    if ub:
+        sz = z.getinfo(ub).file_size
+        check(20_000_000 < sz < 50_000_000, f"Ubuntu 用户态资产大小 {sz} 在 20-50MB（111 官方包含 python3，非完整 rootfs）")
+        raw = z.read(ub)
+        import tarfile, io
+        is_tar = raw[257:262] == b"ustar" or raw[263:265] == b"\x00\x00"
+        check(raw[:2] == b"\x1f\x8b" or is_tar, "Ubuntu 用户态资产是合法 tar/gzip 流")
+        try:
+            tf = tarfile.open(fileobj=io.BytesIO(raw), mode="r:*")
+            names_tar = set(n.lstrip("./") for n in tf.getnames())
+            check("usr/lib/os-release" in names_tar, "含 Ubuntu /usr/lib/os-release")
+            check("usr/lib/aarch64-linux-gnu/libc.so.6" in names_tar, "含 glibc libc.so.6")
+            check("usr/bin/getent" in names_tar, "含 getent（DNS 解析自检入口）")
+            check("usr/bin/bash" not in names_tar, "不含必崩 bash（P1 降级）")
+            # 真实包管理：apt/dpkg ELF + 配置 + 111 包状态库
+            for p in ["apt", "apt-get", "apt-cache", "apt-config",
+                      "dpkg", "dpkg-deb", "dpkg-query", "gpgv"]:
+                check("usr/bin/" + p in names_tar, "含真实包管理 ELF " + p)
+            check("etc/apt/sources.list" in names_tar, "含 /etc/apt/sources.list")
+            check("etc/apt/apt.conf.d/99seltran" in names_tar, "含 /etc/apt/apt.conf.d/99seltran")
+            check("var/lib/dpkg/status" in names_tar, "含 /var/lib/dpkg/status 包状态库")
+            check("usr/lib/aarch64-linux-gnu/libstdc++.so.6" in names_tar, "含 libstdc++6（apt C++ 运行库）")
+            for netf in ["etc/resolv.conf", "etc/hosts", "etc/nsswitch.conf",
+                         "etc/services", "etc/protocols"]:
+                check(netf in names_tar, "含网络/DNS 视图 " + netf)
+            for c in ["tr", "tail", "cut", "tee", "grep", "printf", "date", "du",
+                      "basename", "dirname", "true", "false", "sleep", "test",
+                      "env", "dd", "getent"]:
+                check("usr/bin/" + c in names_tar, "含 P3 命令 " + c)
+            # P0-1 执行位：Windows 打包曾丢失 Unix 执行位导致 sh 内 PATH 查找全
+            # Permission denied；核对关键 ELF 在 tar 内确为 0755。
+            for exe in ["usr/bin/apt", "usr/bin/apt-get", "usr/bin/dash",
+                        "usr/bin/ls", "usr/bin/sed", "usr/bin/getent",
+                        "usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1"]:
+                ti = tf.getmember(exe)
+                check(bool(ti.mode & 0o111), f"含执行位 {exe} (mode={oct(ti.mode)})")
+            # P0-2 dpkg -L/-S 依赖 /var/lib/dpkg/info/<pkg>.list
+            lists = [n for n in names_tar if n.startswith("var/lib/dpkg/info/") and n.endswith(".list")]
+            check(len(lists) >= 100, f"含 /var/lib/dpkg/info/*.list ({len(lists)} 个)")
+            check("var/lib/dpkg/info/coreutils.list" in names_tar, "含 coreutils.list (dpkg -L)")
+            check("etc/mtab" in names_tar, "含 /etc/mtab (df 挂载表)")
+            # 本轮新增：python3 官方包 + 合并 CA bundle（apt https 验签所需）
+            check("usr/bin/python3.12" in names_tar, "含 python3.12 官方 ELF")
+            check("usr/bin/pip3" in names_tar, "含 pip3")
+            check("etc/ssl/certs/ca-certificates.crt" in names_tar, "含合并 CA bundle (apt https 验签)")
+            check("usr/share/ca-certificates/mozilla" in names_tar, "含 Mozilla 根证书目录")
+        except Exception as e:
+            check(False, f"Ubuntu 用户态 tar 可读: {e}")
+
+    print("=== 2c. libukernel.so 含本轮内核特征（防打包旧 .so）===")
+    # AGP stripReleaseDebugSymbols 会剥离调试符号, 故不能做字节一致比对;
+    # 改为校验主线升级后的独有字符串常量 (Ubuntu 24.04 uname/distro 画像、
+    # 1GiB guest 内存上限、x86/vgpu/sock 主线特征) 同时出现在 APK 与磁盘产物中。
+    uk = "lib/arm64-v8a/libukernel.so"
+    disk = os.path.normpath(os.path.join(os.path.dirname(__file__), "..",
+                                         "app", "src", "main", "jniLibs", "arm64-v8a", "libukernel.so"))
+    check(uk in names, "APK 含 libukernel.so")
+    if uk in names:
+        a = z.read(uk)
+        check(is_aarch64_elf(a), "APK libukernel.so 是 aarch64 ELF")
+        check(b"PREEMPT" in a and b"6.8.0-31-generic" in a,
+              "APK libukernel.so 含 Ubuntu 24.04 uname 画像特征")
+        check(b"ubuntu2404" in a and b"--rootfs" in a, "APK libukernel.so 含 Ubuntu 用户态加载特征")
+        check(b"0..1024" in a, "APK libukernel.so 含 1GiB guest 内存上限特征 (--guest-mem-mb 0..1024)")
+        check(b"UK_FILE_MAX" in a and b"--dump-ksp" in a,
+              "APK libukernel.so 含主线升级特征 (动态 memfs + dump 兼容别名)")
+        check(1_000_000 < len(a) < 8_000_000, f"APK libukernel.so strip 后大小 {len(a)} B 合理")
+        if os.path.exists(disk):
+            b = open(disk, "rb").read()
+            check(is_aarch64_elf(b) and b"6.8.0-31-generic" in b and b"0..1024" in b,
+                  "磁盘 libukernel.so 同步为本轮新产物 (含主线升级 + 1GiB 上限)")
+
+    # 2d. forge 源码树资产与主线同源（防 assets/ukernel-src 残留旧 21-src 快照）
+    print("=== 2d. forge 源码树资产与本轮主线同源 ===")
+    for f in ("src/uk_x86.c", "src/uk_vgpu.inc", "src/uk_persist.inc",
+              "src/uk_sock.inc", "src/uk_gpu_abi2.inc", "src/uk_devvirt.inc",
+              "forge/build-native.sh", "forge/audit.py"):
+        check("assets/ukernel-src/" + f in names, f"源码树资产含 {f}")
+    src_asset = z.read("assets/ukernel-src/forge/build-native.sh") if "assets/ukernel-src/forge/build-native.sh" in names else b""
+    check(b"uk_x86.c" in src_asset and b"DUK_WITH_X86" in src_asset,
+          "forge/build-native.sh 源文件表含 uk_x86.c 与 -DUK_WITH_X86")
+    # .str 基址 4096 撞示例 printu 的 4096 scratch -> 字符串错位/数值全乱/
+    # GPU 节点路径损坏; C/Rust 同源上移 16384, 防旧快照回灌。
+    c_src = z.read("assets/ukernel-src/src/ukernel.c") if "assets/ukernel-src/src/ukernel.c" in names else b""
+    rs_src = z.read("assets/ukernel-src/rust/src/asm.rs") if "assets/ukernel-src/rust/src/asm.rs" in names else b""
+    check(b"memused = 16384" in c_src and b"16384usize" in rs_src,
+          ".str 基址 C/Rust 同源 16384 (避开示例 4096 scratch)")
+    rd = z.read("assets/ukernel/examples/root_direct.ukl") if "assets/ukernel/examples/root_direct.ukl" in names else b""
+    check(b"1082" in rd and b"UK_ROOT_DIRECT_INFO" in rd,
+          "root_direct.ukl 对齐当前能力面 ABI (1081..1089)")
+    # fork/exec 子进程: guest argv[0]/sys.executable 须为 guest 路径(去 --rootfs 前缀),
+    # 否则 subprocess/pip/venv 传宿主路径 execve ENOENT -> rc255;
+    # execve 加宿主路径回映射兜底; 终端默认 uksh 缺失回退 /bin/sh。
+    c_fix = z.read("assets/ukernel-src/src/ukernel.c") if "assets/ukernel-src/src/ukernel.c" in names else b""
+    f_fix = z.read("assets/ukernel-src/src/uk_f_slice.inc") if "assets/ukernel-src/src/uk_f_slice.inc" in names else b""
+    t_fix = z.read("assets/ukernel-src/src/uk_terminal.inc") if "assets/ukernel-src/src/uk_terminal.inc" in names else b""
+    check(b"guest_prog_opt" in c_fix and b"cand + rflen" in c_fix and
+          b"20000000000ull" in c_fix,
+          "arm64 --rootfs 用 guest 路径设 argv[0]/exe + 发行版步数上限")
+    check(b"memmove(raw, raw + rflen" in f_fix,
+          "execve 宿主 --rootfs 绝对路径回映射兜底")
+    check(b"uksh" in t_fix and b'"/bin/sh"' in t_fix,
+          "--terminal 默认 uksh 缺失回退 /bin/sh")
+
+    print("=== 2e. 拦截面全覆盖决策面 (allow-only) ===")
+    # 13 个拦截面均经统一 uk_surface_decision (cross-TU, 只放行、would-deny 记 FINDING)。
+    surf_hdr = z.read("assets/ukernel-src/src/uk_selinux.h") if "assets/ukernel-src/src/uk_selinux.h" in names else b""
+    surf_core = z.read("assets/ukernel-src/src/ukernel.c") if "assets/ukernel-src/src/ukernel.c" in names else b""
+    check(b"void uk_surface_decision(" in surf_hdr and
+          b"size_t uk_surface_matrix_export(" in surf_hdr,
+          "uk_selinux.h 声明跨 TU 拦截面决策面")
+    check(b"static const char *const uk_surface_names[]" in surf_core and
+          b'"cpu_native"' in surf_core and b'"selinux_core"' in surf_core and
+          b"uk_surface_matrix_dump" in surf_core,
+          "ukernel.c 实现 13 面决策面 + 覆盖矩阵导出")
+    for sf in ("uk_arm64.c", "uk_x86.c", "uk_arm64_asm.c", "uk_f_exec.inc",
+               "uk_devvirt.inc", "uk_vgpu.inc", "uk_gpu_executor.inc",
+               "uk_gpu_host.inc", "uk_gpu_abi2.inc", "uk_sock.inc"):
+        b = z.read("assets/ukernel-src/src/" + sf) if "assets/ukernel-src/src/" + sf in names else b""
+        check(b"uk_surface_decision(" in b, f"拦截面接线: {sf}")
+    # 磁盘 libukernel.so 与 APK 内同源, 含拦截面符号与面名
+    disk = "app/src/main/jniLibs/arm64-v8a/libukernel.so"
+    if os.path.exists(disk):
+        b = open(disk, "rb").read()
+        check(is_aarch64_elf(b) and b"surface=%s count=%llu" in b and
+              b"cpu_native" in b and b"selinux_core" in b and
+              b"policy_would_deny=1 surface=" in b and
+              b"UK_SURFACE_MATRIX" in b,
+              "磁盘 libukernel.so 含 13 拦截面决策面 (allow-only)")
+
+    print("=== 2f. 最优优先通道仲裁面 (best-first, 直通优先) ===")
+    check(b"int uk_channel_arbitrate(" in surf_hdr and
+          b"size_t uk_channel_matrix_export(" in surf_hdr and
+          b"UK_CH_HOST_DIRECT" in surf_hdr and b"UK_CH_VIRTUAL" in surf_hdr,
+          "uk_selinux.h 声明 best-first 通道仲裁 API 与优先级阶梯")
+    check(b"static const char *const uk_channel_names[]" in surf_core and
+          b'"host_direct"' in surf_core and b"uk_channel_matrix_dump" in surf_core and
+          b"--channel-arb-selftest" in surf_core and
+          b"UK_CHANNEL_MATRIX" in surf_core,
+          "ukernel.c 实现通道仲裁器 + 矩阵导出 + 自检")
+    # 真实通道择优分叉点经仲裁器驱动 (native/interp, syscall 直通优先, 各面)
+    for sf in ("uk_hwbridge.inc", "uk_sock.inc", "uk_f_exec.inc",
+               "uk_devvirt.inc", "uk_arm64.c", "uk_arm64_asm.c", "uk_x86.c"):
+        b = z.read("assets/ukernel-src/src/" + sf) if "assets/ukernel-src/src/" + sf in names else b""
+        check(b"uk_channel_arbitrate(" in b, f"通道仲裁接线: {sf}")
+    if os.path.exists(disk):
+        b = open(disk, "rb").read()
+        check(is_aarch64_elf(b) and b"channel=%s count=%llu" in b and
+              b"best_first=yes allow_only=yes" in b and
+              b"UK_CHANNEL_MATRIX" in b and b"--channel-arb-selftest" in b,
+              "磁盘 libukernel.so 含 best-first 通道仲裁面")
+
+    print("=== 2g. rootfs 加载器引导链 (解读 B: guest 用户态自研内核) ===")
+    check("assets/ukernel-src/examples/rootfs_cap_check.ukl" in names,
+          "内核态 capability 校验样例随源码树资产打包")
+    rbs = z.read("assets/ukernel-src/src/ukernel.c") if "assets/ukernel-src/src/ukernel.c" in names else b""
+    rbt = z.read("assets/ukernel-src/src/uk_terminal.inc") if "assets/ukernel-src/src/uk_terminal.inc" in names else b""
+    rbe = z.read("assets/ukernel-src/src/uk_sys_extra.inc") if "assets/ukernel-src/src/uk_sys_extra.inc" in names else b""
+    rbf = z.read("assets/ukernel-src/src/uk_f_slice.inc") if "assets/ukernel-src/src/uk_f_slice.inc" in names else b""
+    check(b"uk_cap_sync_euid(" in rbs and b"guest_pid" in rbs and
+          b"case 172: return (int32_t)uk_cur_proc(k)->guest_pid" in rbs,
+          "内核态 capability 同步 + PID ns 视图 (getpid)")
+    check(b"CLONE_NEWUSER" in rbe and b"0x10000000u" in rbe and
+          b"k->pid1_ns_id" in rbe,
+          "unshare 支持 CLONE_NEWUSER 提权 + CLONE_NEWPID PID1 登记")
+    check(b"rootfs_boot=OK" in rbt and b"kernel_model=guest-userspace" in rbt and
+          b"selinux_scope=guest-ukp" in rbt and b'0x10000000u | 0x00020000u | 0x20000000u' in rbt and
+          b"chdir(new_root)" in rbt and b"pivot_root" in rbt and
+          b"umount2" in rbt,
+          "引导链按修正时序 (NEWUSER/fork PID1/chdir/pivot_root/MNT_DETACH) + 术语解 B")
+    check(b'"uid_map"' in rbf and b'"gid_map"' in rbf and
+          b"uk_cap_has(p, UK_CAP_SYS_ADMIN)" in rbf and
+          b"uk_cap_has(p, UK_CAP_SYS_CHROOT)" in rbf,
+          "uid_map/gid_map 合成视图 + mount/chroot/pivot_root capability 校验")
+    gpol = z.read("assets/ukernel/policies/guest_distro.ukp") if "assets/ukernel/policies/guest_distro.ukp" in names else b""
+    check(b"ubuntu_loader" in gpol and b"ubuntu_init" in gpol and
+          b"dyntransition" in gpol and b"mounton" in gpol and
+          b"sys_chroot" in gpol,
+          "guest_distro.ukp 含 ubuntu_loader/ubuntu_init 与 dyntransition 授权")
+    if os.path.exists(disk):
+        b = open(disk, "rb").read()
+        check(is_aarch64_elf(b) and b"rootfs_boot=OK" in b and
+              b"kernel_model=guest-userspace" in b and
+              b"selinux_scope=guest-ukp" in b and b"uid_map" in b,
+              "磁盘 libukernel.so 含 rootfs 引导链与解 B 术语")
+
+    print("=== 2h. secpatch 安卓 8-17 公开安全修复对照资产 ===")
+    check("assets/secpatch/index.tsv" in names and
+          "assets/secpatch/checksums.sha256" in names,
+          "index.tsv (348 行 17 列) + checksums.sha256 随包")
+    idx = z.read("assets/secpatch/index.tsv").decode("utf-8") if "assets/secpatch/index.tsv" in names else ""
+    cs = z.read("assets/secpatch/checksums.sha256").decode("utf-8") if "assets/secpatch/checksums.sha256" in names else ""
+    check(len(idx.splitlines()) == 349 and "补丁sha256" in idx.splitlines()[0],
+          "index.tsv 348 行数据 + 17 列表头")
+    check(len(cs.splitlines()) == 275 and all(len(l.split("  ")) == 2 for l in cs.splitlines()),
+          "checksums.sha256 275 条 SHA-256 与 CVE 文件名")
+    patches = [n for n in names if n.startswith("assets/secpatch/patches/") and n.endswith(".patch")]
+    check(len(patches) == 275, "275 份按 CVE 去重的原始补丁")
+    # 逐条核对 checksums ↔ 补丁原文 SHA-256（防止污染/截断）
+    import hashlib as _hl
+    bad = 0
+    for l in cs.splitlines():
+        h, name = l.split("  ")
+        p = "assets/secpatch/patches/" + name
+        if p not in names or _hl.sha256(z.read(p)).hexdigest() != h: bad += 1
+    check(bad == 0, "275 份补丁 SHA-256 逐条与 checksums 一致")
 
     print("=== 3. proot loader ===")
     check("assets/linux_env/libproot-loader.so" in names, "libproot-loader.so")

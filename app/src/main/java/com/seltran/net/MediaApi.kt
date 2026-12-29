@@ -49,8 +49,14 @@ object MediaApi {
         .writeTimeout(120, TimeUnit.SECONDS)
         .build()
 
-    /** 一个功能最终落到哪个端点。 */
-    data class Endpoint(val baseUrl: String, val apiKey: String, val model: String, val fromGlobal: Boolean) {
+    /** 一个功能最终落到哪个端点。extraParams 是用户/AI 自定义的额外 JSON 请求参数。 */
+    data class Endpoint(
+        val baseUrl: String,
+        val apiKey: String,
+        val model: String,
+        val fromGlobal: Boolean,
+        val extraParams: String = "",
+    ) {
         val ready: Boolean get() = baseUrl.isNotBlank() && apiKey.isNotBlank() && model.isNotBlank()
         fun url(path: String): String {
             val b = baseUrl.trim().trimEnd('/')
@@ -77,6 +83,7 @@ object MediaApi {
         val base = b.baseUrl.trim()
         val key = b.apiKey.trim()
         val model = b.model.trim()
+        val extra = b.extraParams.trim()
         val allowFallback = when (type) {
             SeltranFunctionType.IMAGE_RECOGNITION,
             SeltranFunctionType.VIDEO_RECOGNITION,
@@ -90,7 +97,7 @@ object MediaApi {
         if (useGlobal || (allowFallback && base.isBlank() && key.isBlank())) {
             val g = global
             val m = if (model.isNotBlank()) model else g?.model.orEmpty()
-            return Endpoint(g?.url.orEmpty(), g?.key.orEmpty(), m, fromGlobal = true)
+            return Endpoint(g?.url.orEmpty(), g?.key.orEmpty(), m, fromGlobal = true, extraParams = extra)
         }
         val g = global
         return Endpoint(
@@ -98,7 +105,21 @@ object MediaApi {
             apiKey = key.ifBlank { g?.key.orEmpty() },
             model = model,
             fromGlobal = false,
+            extraParams = extra,
         )
+    }
+
+    /**
+     * 把自定义参数合并进请求体（extra 覆盖同名字段，可加任意新字段）。
+     * 非法 JSON 静默忽略，不拖垮主流程。
+     */
+    fun mergeExtra(body: String, extra: String): String {
+        if (extra.isBlank()) return body
+        return runCatching {
+            val b = json.parseToJsonElement(body) as? JsonObject ?: return body
+            val e = json.parseToJsonElement(extra) as? JsonObject ?: return body
+            JsonObject(b.toMap() + e.toMap()).toString()
+        }.getOrDefault(body)
     }
 
     // ---------- 文本翻译 ----------
@@ -312,6 +333,17 @@ object MediaApi {
                     "接口可达（模型 ${ep.model}）；真实生成请用 video_gen 工具"
                 else "接口返回异常：" + t.take(200)
             }
+            SeltranFunctionType.VIDEO_STREAM_VLM -> {
+                // 视频流 VLM 端点是「连续 H.264 轨直喂」的消费者，这里只验文本通道 + 鉴权；
+                // 真正接连续流由 seltran_video_stream 把 8891 /h264 或 /stream.sdp 对接过去。
+                val body = buildJsonObject {
+                    put("model", ep.model); put("stream", false); put("max_tokens", 8)
+                    put("messages", buildJsonArray { add(buildJsonObject { put("role", "user"); put("content", "ping，只回 ok") }) })
+                }
+                val text = postJson(ep.url("/chat/completions"), ep, body.toString())
+                "视频流 VLM 端点通道可用（模型 ${ep.model}，${text.take(40)}）；" +
+                    "连续视频轨对接用 seltran_video_stream(action=feed)"
+            }
             else -> {
                 val body = buildJsonObject {
                     put("model", ep.model)
@@ -332,11 +364,14 @@ object MediaApi {
     // ---------- HTTP ----------
 
     private fun postJson(url: String, ep: Endpoint, body: String, failOnHttpError: Boolean = true): String {
+        // 所有功能请求统一合并自定义参数（extra 覆盖同名键、可加任意新键）——
+        // 参数不被固定工具支持时，AI/用户可在此注入，无需改代码。
+        val finalBody = mergeExtra(body, ep.extraParams)
         val req = Request.Builder()
             .url(url)
             .addHeader("Authorization", "Bearer ${ep.apiKey}")
             .addHeader("Content-Type", "application/json")
-            .post(body.toRequestBody("application/json".toMediaType()))
+            .post(finalBody.toRequestBody("application/json".toMediaType()))
             .build()
         client.newCall(req).execute().use { resp ->
             val text = resp.body?.string().orEmpty()

@@ -177,21 +177,28 @@ pub fn line(text: &str, pos0: u32, pass: i32, syms: &[Sym]) -> UkRsLineOut {
         }
         return o;
     }
-    const DATA: [&[u8]; 5] = [b".str", b".ascii", b".quad", b".word", b".byte"];
+    const DATA: [&[u8]; 8] = [b".str", b".ascii", b".asciz", b".quad", b".xword", b".word", b".hword", b".byte"];
     if DATA.iter().any(|d| *d == mn) {
-        let mut q = 0;
-        while q < rest.len() && !is_space(rest[q]) { q += 1; }
-        if q >= 80 || q == 0 {
-            let msg = format!("{}: need name", String::from_utf8_lossy(mn));
-            seterr(&mut o, &msg); return o;
-        }
-        let name = trim(&rest[..q]).to_vec();
-        let e = skipws(&rest[q..]);
-        if pass == 1 {
+        // 无名形 (label: .byte 104,105 / .asciz "hi"): 首字节为
+        // 数值/字符串时不吞作名字, 数据照常入镜像 (tester U1)
+        let unnamed = matches!(rest.first(), Some(b'"') | Some(b'0'..=b'9')
+                               | Some(b'-') | Some(b'#'));
+        let (name, e): (Vec<u8>, &[u8]) = if unnamed {
+            (Vec::new(), rest)
+        } else {
+            let mut q = 0;
+            while q < rest.len() && !is_space(rest[q]) { q += 1; }
+            if q >= 80 || q == 0 {
+                let msg = format!("{}: need name", String::from_utf8_lossy(mn));
+                seterr(&mut o, &msg); return o;
+            }
+            (trim(&rest[..q]).to_vec(), skipws(&rest[q..]))
+        };
+        if pass == 1 && !name.is_empty() {
             if has_sym(syms, &name) { seterr(&mut o, "duplicate symbol"); return o; }
             push_label(&mut o, &name, pos);
         }
-        if mn == b".str" || mn == b".ascii" {
+        if mn == b".str" || mn == b".ascii" || mn == b".asciz" {
             let mut tmp: Vec<u8> = Vec::new();
             let mut j = 0;
             if e.first() != Some(&b'"') {
@@ -208,7 +215,7 @@ pub fn line(text: &str, pos0: u32, pass: i32, syms: &[Sym]) -> UkRsLineOut {
                 tmp.push(ch);
             }
             tmp.push(0);   // C 字符串以 NUL 结尾
-            if pass == 1 {
+            if pass == 1 && !name.is_empty() {
                 let mut ln = name.clone(); ln.extend_from_slice(b"_len");
                 push_const(&mut o, &ln, tmp.len() as u64 - 1);
             }
@@ -226,8 +233,9 @@ pub fn line(text: &str, pos0: u32, pass: i32, syms: &[Sym]) -> UkRsLineOut {
                     seterr(&mut o, &msg); return o;
                 }
             };
-            let bytes: Vec<u8> = if mn == b".quad" { (0..8).map(|i| (v >> (8*i)) as u8).collect() }
+            let bytes: Vec<u8> = if mn == b".quad" || mn == b".xword" { (0..8).map(|i| (v >> (8*i)) as u8).collect() }
                 else if mn == b".word" { vec![v as u8, (v>>8) as u8, (v>>16) as u8, (v>>24) as u8] }
+                else if mn == b".hword" { vec![v as u8, (v>>8) as u8] }
                 else { vec![v as u8] };
             if !push_bytes(&mut o, &bytes) { return o; }
         }

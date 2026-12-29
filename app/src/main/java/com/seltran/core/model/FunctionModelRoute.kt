@@ -44,6 +44,7 @@ object FunctionModelRoute {
         SeltranFunctionType.IMAGE_RECOGNITION to "vision 工具（看图）",
         SeltranFunctionType.AUDIO_RECOGNITION to null,
         SeltranFunctionType.VIDEO_RECOGNITION to null,
+        SeltranFunctionType.VIDEO_STREAM_VLM to "seltran_video_stream 连续视频流直喂（status/guide/feed 读取该端点）",
         SeltranFunctionType.VIDEO_CALL to null,
         SeltranFunctionType.IMAGE_GEN to "image_gen 工具",
         SeltranFunctionType.VIDEO_GEN to "video_gen 工具",

@@ -1,12 +1,12 @@
 LOCAL_PATH := $(call my-dir)
-COMMON_SRC := ../src/uk_arm64.c ../src/uk_arm64_asm.c
+COMMON_SRC := ../src/uk_arm64.c ../src/uk_arm64_asm.c ../src/uk_x86.c
 
 # (1) 与 build_android.sh 等价的静态 CLI 可执行文件 (adb shell 直接用)
 include $(CLEAR_VARS)
 LOCAL_MODULE     := ukernel_cli
 LOCAL_SRC_FILES  := ../src/ukernel.c $(COMMON_SRC)
 LOCAL_C_INCLUDES := $(LOCAL_PATH)/../src
-LOCAL_CFLAGS     += -std=c99 -O2 -Wall -Wextra -D_POSIX_C_SOURCE=200809L
+LOCAL_CFLAGS     += -std=c99 -O2 -Wall -Wextra -D_POSIX_C_SOURCE=200809L -DUK_WITH_X86
 LOCAL_LDFLAGS    += -static
 LOCAL_LDLIBS     += -lm
 include $(BUILD_EXECUTABLE)
@@ -26,8 +26,18 @@ include $(CLEAR_VARS)
 LOCAL_MODULE     := ukernel_jni
 LOCAL_SRC_FILES  := ukernel_jni.c $(COMMON_SRC)
 LOCAL_C_INCLUDES := $(LOCAL_PATH)/../src $(LOCAL_PATH)/../rust/include
+# 生产 .so 不定义 UK_JNI_DIAG: uk_jni_*_selftest 诊断入口不编入;
+# -fvisibility=hidden 只管本工程 C 单元, Rust staticlib 默认可见性符号
+# 靠 exports.map version script 在链接期收敛: dynsym 只导出 7 个 Java_*
+# (pthread 在 bionic libc 内)。--exclude-libs,ALL 为第二道: 静态库符号
+# 一律不导出, version script 漏登记新 JNI 方法时会链接期显形而非泄漏。
 LOCAL_CFLAGS     += -std=c99 -O2 -Wall -Wextra -D_POSIX_C_SOURCE=200809L \
-                    -Dmain=ukernel_cli_main -DUK_WITH_RUST_UKP
+                    -fvisibility=hidden \
+                    -Dmain=ukernel_cli_main -DUK_WITH_RUST_UKP -DUK_WITH_X86
+# 16KB 页对齐钉死 (API35+ 16KB 页设备, batch-60 正交维度): 不依赖 NDK 默认值。
+LOCAL_LDFLAGS    += -Wl,-z,max-page-size=16384 \
+                    -Wl,--version-script=$(LOCAL_PATH)/exports.map \
+                    -Wl,--exclude-libs,ALL
 LOCAL_STATIC_LIBRARIES := ukernel_rust_poc
 LOCAL_LDLIBS     += -lm
 include $(BUILD_SHARED_LIBRARY)

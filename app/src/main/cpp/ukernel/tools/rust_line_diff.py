@@ -13,7 +13,7 @@
 诊断输出 LINE-CASE / LINE-FIELDS / LINE-DIFF; 本工具用 Python 模型逐行
 复算 Rust out 的每个字段, 并要求 C 侧等价判定 eq=1。
 
-另验证业务路径不变: 3694 官方锚点、35 个 .s 镜像逐字节一致、QEMU 实跑。
+另验证业务路径不变: 3694 官方锚点、36 个 .s 镜像逐字节一致、QEMU 实跑。
 
 用法: python3 tools/rust_line_diff.py
 退出码 0=0 处分歧, 1=有分歧。
@@ -59,7 +59,8 @@ def parse_num(s):
     if i != len(s): return None
     v = 0
     for c in s[ds:i]:
-        v = min(v * radix + (int(c, 16) if radix == 16 else int(c)), M64)
+        v = v * radix + (int(c, 16) if radix == 16 else int(c))
+        if v > M64: return None  # ERANGE 拒绝
     if inner: v = (-v) & M64
     return (-v) & M64 if neg else v
 

@@ -91,9 +91,15 @@ class SeltranShellGatewayProvider : ContentProvider() {
                 exec(arg, extras, caller, uid)
             }
 
+            ShellPermission.METHOD_RUN -> {
+                gate(ctx, ShellPermission.SHELL_EXEC)
+                run(arg, extras, caller, uid)
+            }
+
             else -> throw SecurityException(
                 "未知方法 $method。可用：${ShellPermission.METHOD_PING} / " +
-                    "${ShellPermission.METHOD_STATUS} / ${ShellPermission.METHOD_EXEC}"
+                    "${ShellPermission.METHOD_STATUS} / ${ShellPermission.METHOD_EXEC} / " +
+                    "${ShellPermission.METHOD_RUN}"
             )
         }
     }
@@ -131,6 +137,32 @@ class SeltranShellGatewayProvider : ContentProvider() {
             putString("output", r.text)
             putStringArray("errors", r.errors.toTypedArray())
             putLong("timeoutMs", timeout)
+        }
+    }
+
+    /**
+     * 执行 SeltranShell 进程内**全部能力命令**（与对话、语音、终端共用同一个
+     * [com.seltran.shell.kit.SeltranShellEngine.runForAi] 入口，125 条内置命令全部可达）：
+     * ukernel / ubuntu / bash / uid0 / api / sysprop / settings / dumpsys / content / web /
+     * hub / app / screen / plugin / rga 等。与 [exec] 的区别：exec 是借特权通道跑真机
+     * shell 命令，run 是 App 进程内直调引擎（身份 = 本 App，看到的权限边界是真的）。
+     */
+    private fun run(arg: String?, extras: Bundle?, caller: String, uid: Int): Bundle {
+        val raw = (arg ?: extras?.getString("cmd")).orEmpty().trim()
+        if (raw.isEmpty()) {
+            throw IllegalArgumentException("缺少命令：call(\"run\", \"sysinfo\", null) 或 extras.putString(\"cmd\", \"sysinfo\")")
+        }
+        if (raw.toByteArray(Charsets.UTF_8).size > MAX_CMD_BYTES) {
+            throw IllegalArgumentException("命令过长（上限 $MAX_CMD_BYTES 字节）")
+        }
+        Log.i(TAG, "run caller=$caller uid=$uid cmd=${raw.take(200)}")
+        val output = runCatching { com.seltran.shell.kit.SeltranShellEngine.runForAi(raw) }
+            .getOrElse { "✘ 引擎执行异常：${it.javaClass.simpleName}: ${it.message}" }
+        return Bundle().apply {
+            putBoolean("ok", !output.startsWith("已拒绝执行") && !output.startsWith("✘ 引擎执行异常"))
+            putString("via", "engine")
+            putString("output", output)
+            putLong("timeoutMs", 0L)
         }
     }
 

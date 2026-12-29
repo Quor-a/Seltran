@@ -48,7 +48,7 @@ pub(crate) fn sf_parse_reg(s: &str) -> Option<(u32, String, i32)> {
     let mut idx = -1i32;
     if b.is_empty() { return None; }
     if b[0] != b'v' {
-        if !matches!(b[0], b's'|b'd'|b'h'|b'w'|b'x') { return None; }
+        if !matches!(b[0], b'b'|b's'|b'd'|b'h'|b'w'|b'x') { return None; }
         let arr = String::from_utf8_lossy(&b[..1]).into_owned();
         if (b[0] == b'w' || b[0] == b'x') && &b[1..] == b"zr" {
             return Some((31, arr, idx));
@@ -210,7 +210,22 @@ fn decide(mn: &str, rest: &str) -> (i32, Vec<u32>, String) {
         if z0.is_none() { return bad(format!("dup: 非法寄存器 '{}'", tok[0])); }
         if z1.is_none() { return bad(format!("dup: 非法寄存器 '{}'", tok[1])); }
         let (r0, a0, i0) = z0.unwrap(); let (r1, a1, i1) = z1.unwrap();
-        if !tok[0].starts_with('v') || i0 >= 0 {
+        if !tok[0].starts_with('v') {
+            /* 标量 DUP: dup b/h/s/dD, vN.E[idx] */
+            let el = tok[0].as_bytes()[0];
+            let ee = match el { b'b'=>8u64, b'h'=>16, b's'=>32, b'd'=>64, _=>0 };
+            if !matches!(el, b'b'|b'h'|b's'|b'd') || i0 >= 0 ||
+               !tok[1].starts_with('v') || i1 < 0 ||
+               a1.as_bytes()[0] != el || a1.len() != 1 {
+                return bad("dup: 标量目标应为 b/h/s/dD, vN.E[idx] 且宽度一致".into());
+            }
+            if (i1 as u64) > 128 / ee - 1 { return bad("dup: lane 索引越界".into()); }
+            let size = match ee { 8=>0u64, 16=>1, 32=>2, _=>3 };
+            let imm5 = ((i1 as u64) << (size + 1)) | (1u64 << size);
+            return hit(Ok(vec![0x5E000400u32 | ((imm5 as u32) << 16) |
+                               (r1 << 5) | r0]));
+        }
+        if i0 >= 0 {
             return bad("dup: 目标应为带排列的向量寄存器 vD.T".into());
         }
         let (q, size) = match sf_arrange(&a0) {
@@ -268,7 +283,8 @@ pub(crate) fn parse_c_ulong(s: &str) -> Option<u64> {
         let x = match c { b'0'..=b'9' => (c-b'0') as u128,
                           b'a'..=b'f' => (c-b'a'+10) as u128,
                           b'A'..=b'F' => (c-b'A'+10) as u128, _ => return None };
-        v = (v * radix as u128 + x).min(u64::MAX as u128);
+        v = v * radix as u128 + x;
+        if v > u64::MAX as u128 { return None; }  /* 第二阶段: ERANGE 拒绝, 不饱和 */
     }
     Some(v as u64)
 }

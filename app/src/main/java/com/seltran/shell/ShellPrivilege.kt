@@ -111,7 +111,10 @@ object ShellPrivilege {
     fun exec(cmd: String, timeoutMs: Long = 30_000): Exec {
         val c = cmd.trim()
         if (c.isEmpty()) return Exec(false, "", "命令为空")
-        if (!hasAny()) return Exec(false, "", hint())
+        // Ubuntu 24.04 用户态由 App 进程内 ukernel 真执行，不依赖任何特权通道；
+        // 即使四条通道全未开，root/ADB/Shizuku 投递的 `ubuntu` 也应放行到 execTagged。
+        val isUbuntu = c == "ubuntu" || c.startsWith("ubuntu ") || c.startsWith("ubuntu\t")
+        if (!hasAny() && !isUbuntu) return Exec(false, "", hint())
         return runCatching {
             val r = PrivilegedShell.execTagged(c, timeoutMs)
             if (r.ok) {

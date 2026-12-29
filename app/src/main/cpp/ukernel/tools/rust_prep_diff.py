@@ -13,7 +13,7 @@
 PREP-TOKS / PREP-DIFF; 本工具用 Python 模型逐行复算 n/pre/post/tok 列表,
 并要求 C/Rust 等价判定为 1。
 
-另验证业务路径不变: 3694 官方锚点、35 个 .s 镜像逐字节一致、QEMU 实跑。
+另验证业务路径不变: 3694 官方锚点、36 个 .s 镜像逐字节一致、QEMU 实跑。
 
 用法: python3 tools/rust_prep_diff.py
 退出码 0=0 处分歧, 1=有分歧。

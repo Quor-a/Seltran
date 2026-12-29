@@ -30,6 +30,7 @@ system/security/keystore2/src/permission.rs 的 check_key_permission 决定目�
   python3 tools/keystore2_contexts.py --lookup 102 policies/keystore2_key_contexts
   python3 tools/keystore2_contexts.py --to-cil out.cil policies/keystore2_key_contexts
 """
+import sys
 import argparse, os, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -196,4 +197,8 @@ def main():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (ValueError, IndexError, KeyError, OSError, RecursionError) as e:
+        print('error: %s' % e, file=sys.stderr)
+        sys.exit(2)

@@ -67,9 +67,11 @@ def parse_num(s):
     return n if -2147483648 <= n <= 2147483647 else None
 
 def split_args(s):
-    v = [trim(x) for x in s.split(',')[:4]]
+    allv = [trim(x) for x in s.split(',')]
+    over = len(allv) > 4
+    v = allv[:4]
     while v and not v[-1]: v.pop()
-    return v
+    return v, over
 
 def split_ws(s):
     """对齐 C 的 split_ws: 段结束后额外消费一个字符。"""
@@ -120,7 +122,12 @@ def assemble(text):
         s = trim(s.split(';',1)[0])
         if not s: continue
         if s.endswith(':') and s.find(':') == len(s)-1:
-            labs.append((trim(s[:-1]), len(ins))); continue
+            nm = trim(s[:-1])
+            if not nm or len(nm) >= 64:
+                return (None,None,None,E(lineno,"bad label name (empty or >=64)"))
+            if any(x[0] == nm for x in labs):
+                return (None,None,None,E(lineno,"duplicate label '%s'" % nm))
+            labs.append((nm, len(ins))); continue
         sp = next((i for i,c in enumerate(s) if c.isspace()), len(s))
         name, rest = s[:sp], trim(s[sp:])
         if len(name) >= 32: return (None,None,None,E(lineno,"bad mnemonic"))
@@ -130,16 +137,27 @@ def assemble(text):
                 if len(a) < 2: return (None,None,None,E(lineno,'.str needs name,"text"'))
                 val = cstr(unquote(a[1])); addr = memused; l = len(val)+1
                 if addr + l > UK_MEM: return (None,None,None,E(lineno,".str out of memory"))
+                if len(a[0]) >= 64:
+                    return (None,None,None,E(lineno,".str name >=64"))
+                if any(x[0] == a[0] for x in syms):
+                    return (None,None,None,E(lineno,"duplicate .str name '%s'" % a[0]))
                 mem[addr:addr+len(val)] = val; memused += l
                 syms.append((a[0], addr))
             else:
                 if len(a) < 3: return (None,None,None,E(lineno,'.file needs "path","ctx","content"'))
-                files.append((cstr(unquote(a[0]))[:127], cstr(unquote(a[1]))[:127],
-                              cstr(unquote(a[2]))[:1023]))
+                fp, fc, fct = cstr(unquote(a[0])), cstr(unquote(a[1])), cstr(unquote(a[2]))
+                if len(fp) >= 128 or len(fc) >= 128 or len(fct) >= 1024:
+                    return (None,None,None,E(lineno,
+                        ".file field too long (path/ctx<128, content<1024)"))
+                files.append((fp, fc, fct))
             continue
         if name not in OPBY: return (None,None,None,E(lineno,"unknown op '%s'" % name))
         op, form = OPBY[name]
-        a = split_args(rest)
+        a, over = split_args(rest)
+        want = [0,2,2,3,3,1,1,1][form]
+        if over or len(a) != want:
+            return (None,None,None,E(lineno,
+                "'%s' expects %d operands, got %d" % (name, want, 5 if over else len(a))))
         z = dict(w0=0, imm=0, r='', isref=False, issym=False, line=lineno)
         ra = rb = rc = 0
         if form == 6:
@@ -155,7 +173,10 @@ def assemble(text):
                 rb = parse_reg(a[1])
                 if rb is None: return (None,None,None,E(lineno,"bad reg"))
             last = a[1] if form == 1 else a[2]
-            if last.startswith('@'): z['r'] = last[1:]; z['issym'] = True
+            if last.startswith('@'):
+                if len(last[1:]) >= 64:
+                    return (None,None,None,E(lineno,"symbol ref >=64"))
+                z['r'] = last[1:]; z['issym'] = True
             else:
                 v = parse_num(last)
                 if v is None: return (None,None,None,E(lineno,"bad immediate '%s'" % last))
@@ -173,7 +194,8 @@ def assemble(text):
             ra = parse_reg(a[0])
             if ra is None: return (None,None,None,E(lineno,"bad reg"))
         elif form == 5:
-            if not a or not a[0]: return (None,None,None,E(lineno,"missing label"))
+            if not a or not a[0] or len(a[0]) >= 64:
+                return (None,None,None,E(lineno,"missing/too-long label"))
             z['r'] = a[0]; z['isref'] = True
         z['w0'] = op | (ra<<8) | (rb<<16) | (rc<<24)
         ins.append(z)

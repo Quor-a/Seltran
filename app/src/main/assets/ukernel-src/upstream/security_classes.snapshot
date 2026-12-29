@@ -1,0 +1,119 @@
+; ===========================================================================
+; AOSP platform/system/sepolicy/private/security_classes —— class 名单快照
+; 检索日期: 2026-12-18；来源: android.googlesource.com 官方页面（见 README.md）
+; 片段快照，非全量副本；"userspace" 标记表示该 class 由 userspace object
+; manager 强制（AOSP 官方注释）。
+; ===========================================================================
+
+class security
+class process
+class system
+class capability
+class filesystem
+class file
+class anon_inode
+class dir
+class fd
+class lnk_file
+class chr_file
+class blk_file
+class sock_file
+class fifo_file
+class socket
+class tcp_socket
+class udp_socket
+class rawip_socket
+class node
+class netif
+class netlink_socket
+class packet_socket
+class key_socket
+class unix_stream_socket
+class unix_dgram_socket
+class sem
+class msg
+class msgq
+class shm
+class ipc
+class netlink_route_socket
+class netlink_tcpdiag_socket
+class netlink_nflog_socket
+class netlink_xfrm_socket
+class netlink_selinux_socket
+class netlink_audit_socket
+class netlink_dnrt_socket
+class netlink_kobject_uevent_socket
+class appletalk_socket
+class packet
+class key
+class dccp_socket
+class memprotect
+class peer
+class capability2
+class kernel_service
+class tun_socket
+class binder
+class netlink_iscsi_socket
+class netlink_fib_lookup_socket
+class netlink_connector_socket
+class netlink_netfilter_socket
+class netlink_generic_socket
+class netlink_scsitransport_socket
+class netlink_rdma_socket
+class netlink_crypto_socket
+class infiniband_pkey
+class infiniband_endport
+class cap_userns
+class cap2_userns
+class sctp_socket
+class icmp_socket
+class ax25_socket
+class ipx_socket
+class netrom_socket
+class atmpvc_socket
+class x25_socket
+class rose_socket
+class decnet_socket
+class atmsvc_socket
+class rds_socket
+class irda_socket
+class pppox_socket
+class llc_socket
+class can_socket
+class tipc_socket
+class bluetooth_socket
+class iucv_socket
+class rxrpc_socket
+class isdn_socket
+class phonet_socket
+class ieee802154_socket
+class caif_socket
+class alg_socket
+class nfc_socket
+class vsock_socket
+class kcm_socket
+class qipcrtr_socket
+class smc_socket
+class xdp_socket
+class mctp_socket
+class process2
+class bpf
+class perf_event
+class io_uring
+class lockdown
+class user_namespace
+
+; ---- userspace object manager classes ----
+class property_service        # userspace
+class service_manager         # userspace
+class hwservice_manager       # userspace
+class keystore_key            # userspace
+class keystore2               # userspace
+class keystore2_key           # userspace
+class diced                   # userspace
+class drmservice              # userspace
+class tee_service             # userspace
+
+; ---- memfd_file: 内核 secclass_map 新增项，受 memfd_class policycap 保护 ----
+; (不是 security_classes 文件里的 userspace 类；由内核补丁引入)
+class memfd_file              # kernel-memfd_class

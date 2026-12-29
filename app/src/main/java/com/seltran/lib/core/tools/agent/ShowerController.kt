@@ -40,6 +40,13 @@ object ShowerController {
 
     fun setBinaryHandler(handler: ((ByteArray) -> Unit)?) = setBinaryHandler("default", handler)
 
+    /** 旁路帧监听（与悬浮窗解码 handler 并存，供「Seltran视频流看屏工具」把后台虚拟屏 H.264 连续流喂给 AI）。 */
+    fun addFrameListener(agentId: String, listener: (ByteArray) -> Unit) =
+        getInstance(agentId).addFrameListener(listener)
+
+    fun removeFrameListener(agentId: String, listener: (ByteArray) -> Unit) =
+        instances[agentId]?.removeFrameListener(listener)
+
     suspend fun requestScreenshot(agentId: String, timeoutMs: Long = 3000L): ByteArray? =
         getInstance(agentId).requestScreenshot(timeoutMs)
 

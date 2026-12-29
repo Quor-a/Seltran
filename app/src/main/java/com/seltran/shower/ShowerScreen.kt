@@ -72,10 +72,19 @@ object ShowerScreen {
         height: Int = 0,
         dpi: Int = 0,
     ): Int {
+        // 尺寸缺省按真机像素，与 上游 完全相同（提前算，供复用判定与建屏共用）
+        val metrics = context.resources.displayMetrics
+        val w = if (width > 0) width else metrics.widthPixels
+        val h = if (height > 0) height else metrics.heightPixels
+        val d = if (dpi > 0) dpi else metrics.densityDpi
+
         // ⓪ 关键：开发者选项「强制使用桌面模式」开着时，副屏会变成 PC 桌面 + 自由小窗，
         //    上游 的后台虚拟屏不是这个形态（应用应该铺满整块屏）。建屏期间临时关掉，
         //    并销毁已按桌面模式建出来的旧屏；destroy() 时把用户原设置还原。
-        prepareNonDesktopDisplay(agentId)
+        //    🔴 但只在真正需要（桌面模式开着 / 尺寸不一致）时才销毁旧屏：
+        //    virtual_screen 与 seltran_video_stream 共用同一块屏，绝不能因为重复 create
+        //    就把已在用的屏连同里面的应用一起销毁（FLAG_DESTROY_CONTENT_ON_REMOVAL）。
+        prepareNonDesktopDisplay(agentId, w, h, d)
 
         // ① 起服务进程（shower-server.jar / app_process）。已活着时直接复用缓存的 Binder。
         //    第一次可能因为服务进程刚被杀而超时，重试一次（服务端会自己 15 秒无客户端退出）。
@@ -97,11 +106,7 @@ object ShowerScreen {
             )
         }
 
-        // ② 建虚拟屏（尺寸缺省按真机像素，与 上游 完全相同）
-        val metrics = context.resources.displayMetrics
-        val w = if (width > 0) width else metrics.widthPixels
-        val h = if (height > 0) height else metrics.heightPixels
-        val d = if (dpi > 0) dpi else metrics.densityDpi
+        // ② 建虚拟屏：已有同尺寸屏时 ensureDisplay 走 reuse 分支，不会重建
         if (!ShowerController.ensureDisplay(agentId, context, w, h, d, bitrateKbps = 3000)) {
             throw IllegalStateException("Shower 建屏失败（ensureDisplay 返回 false），详见 /data/local/tmp/shower.log")
         }
@@ -123,24 +128,44 @@ object ShowerScreen {
 
     fun videoSize(agentId: String = DEFAULT_AGENT): Pair<Int, Int>? = ShowerController.getVideoSize(agentId)
 
-    /** 临时关掉全局「强制使用桌面模式」；返回是否成功关闭。 */
-    private suspend fun prepareNonDesktopDisplay(agentId: String) {
+    /** 对齐到 H.264 宏块尺寸（与 showerclient ShowerController.alignToCodecBlockSize 一致）。 */
+    private fun align16(v: Int): Int = ((v + 15) / 16) * 16
+
+    /**
+     * 临时关掉全局「强制使用桌面模式」，并仅在必要时销毁旧屏。
+     *
+     * 只在两种情况下销毁已存在的屏：① 桌面模式确实开着（旧屏是 PC 桌面形态，必须重建）；
+     * ② 请求的编码尺寸与现有屏不一致（必须重建）。其余情况一律复用现有屏，
+     * 避免 virtual_screen / seltran_video_stream 两个工具互相顶替、把屏里的应用一起销毁。
+     */
+    private suspend fun prepareNonDesktopDisplay(agentId: String, width: Int, height: Int, dpi: Int) {
         val read = runCatching {
             com.seltran.net.PrivilegedShell.exec(
                 "settings get global $FORCE_DESKTOP_MODE", 10_000,
             ).trim()
         }.getOrNull()
-        if (!read.isNullOrBlank() && read != "null") savedDesktopMode = read
-        runCatching {
-            com.seltran.net.PrivilegedShell.exec(
-                "settings put global $FORCE_DESKTOP_MODE 0", 10_000,
-            )
-        }.onFailure { Log.w(TAG, "关闭桌面模式失败：${it.message}") }
+        val desktopOn = !read.isNullOrBlank() && read != "null" && read != "0"
+        if (desktopOn) {
+            savedDesktopMode = read
+            runCatching {
+                com.seltran.net.PrivilegedShell.exec(
+                    "settings put global $FORCE_DESKTOP_MODE 0", 10_000,
+                )
+            }.onFailure { Log.w(TAG, "关闭桌面模式失败：${it.message}") }
+        }
 
-        // 旧屏是按桌面模式建的，必须销毁后重建，否则开关改了它还是 PC 桌面
-        if (ShowerController.getDisplayId(agentId) != null) {
+        val existingId = ShowerController.getDisplayId(agentId)
+        val existingSize = ShowerController.getVideoSize(agentId)
+        val targetW = align16(width)
+        val targetH = align16(height)
+        val sizeMismatch = existingSize != null &&
+            (existingSize.first != targetW || existingSize.second != targetH)
+        if (existingId != null && (desktopOn || sizeMismatch)) {
+            Log.d(TAG, "prepareNonDesktopDisplay: 销毁旧屏 displayId=$existingId（desktopOn=$desktopOn, sizeMismatch=$sizeMismatch）")
             ShowerController.shutdown(agentId)
             delay(300)
+        } else if (existingId != null) {
+            Log.d(TAG, "prepareNonDesktopDisplay: 复用现有屏 displayId=$existingId（不重建）")
         }
     }
 

@@ -61,10 +61,13 @@ fn parse_num(s: &str) -> Option<i32> {
 }
 
 /// 对齐 C 的 split_args: 最多 4 段, 逗号切分, 每段 trim, 去掉尾部空段。
-fn split_args(s: &str) -> Vec<String> {
-    let mut v: Vec<String> = s.split(',').take(4).map(trim).map(str::to_owned).collect();
+fn split_args(s: &str) -> (Vec<String>, bool) {
+    // 第二阶段对齐 C: >4 段为 over 哨兵, 调用方按操作数过多报错
+    let all: Vec<String> = s.split(',').map(trim).map(str::to_owned).collect();
+    let over = all.len() > 4;
+    let mut v: Vec<String> = all.into_iter().take(4).collect();
     while v.last().map_or(false, |x| x.is_empty()) { v.pop(); }
-    v
+    (v, over)
 }
 
 /// 对齐 C 的 split_ws: 按空白/逗号切分但保留引号内内容, 最多 4 段。
@@ -130,7 +133,11 @@ const OP_NAMES: [(&str, u8, u8); 37] = [
     let mut syms: Vec<Sym> = Vec::new();
     let mut files: Vec<InitFile> = Vec::new();
     let mut mem = vec![0u8; UK_MEM];
-    let mut memused = 0usize;
+    // S0 (phase20): .str 基址上移 4 页 (16384), 首字符串不再合法占用地址 0,
+    // 且避开所有示例 4096..10043 低址 scratch (printu 以 4096 作数字缓冲,
+    // 旧 4096 基址会覆写 .str 表导致字符串错位/数值全乱/GPU 节点路径损坏)。
+    // (NULL 精确拦截同源; src/ukernel.c uk_assemble_c 同步)
+    let mut memused = 16384usize;
     let mut lineno = 0u32;
 
     for raw in text.split('\n') {
@@ -144,6 +151,12 @@ const OP_NAMES: [(&str, u8, u8); 37] = [
         // 标签: 冒号必须在行尾
         if s.ends_with(':') && s.find(':') == Some(s.len()-1) {
             let nm = trim(&s[..s.len()-1]).to_owned();
+            if nm.is_empty() || nm.len() >= 64 {
+                return Err(err_at(lineno, "bad label name (empty or >=64)"));
+            }
+            if labs.iter().any(|x| x.name == nm) {
+                return Err(err_at(lineno, &format!("duplicate label '{}'", nm)));
+            }
             labs.push(Label { name: nm, idx: ins.len() as u32 });
             continue;
         }
@@ -161,6 +174,10 @@ const OP_NAMES: [(&str, u8, u8); 37] = [
                 let addr = memused;
                 let l = val.len() + 1;
                 if addr + l > UK_MEM { return Err(err_at(lineno, ".str out of memory")); }
+                if a[0].len() >= 64 { return Err(err_at(lineno, ".str name >=64")); }
+                if syms.iter().any(|x| x.name == a[0]) {
+                    return Err(err_at(lineno, &format!("duplicate .str name '{}'", a[0])));
+                }
                 mem[addr..addr + val.len()].copy_from_slice(&val);
                 memused += l;                        // 末尾 NUL 由 vec 初值提供
                 syms.push(Sym { name: a[0].clone(), addr: addr as u32 });
@@ -172,7 +189,10 @@ const OP_NAMES: [(&str, u8, u8); 37] = [
                 f.path.truncate(f.path.iter().position(|&x| x == 0).unwrap_or(f.path.len()));
                 f.ctx.truncate(f.ctx.iter().position(|&x| x == 0).unwrap_or(f.ctx.len()));
                 f.content.truncate(f.content.iter().position(|&x| x == 0).unwrap_or(f.content.len()));
-                f.path.truncate(127); f.ctx.truncate(127); f.content.truncate(1023);
+                if f.path.len() >= 128 || f.ctx.len() >= 128 || f.content.len() >= 1024 {
+                    return Err(err_at(lineno,
+                        ".file field too long (path/ctx<128, content<1024)"));
+                }
                 files.push(f);
             }
             continue;
@@ -180,7 +200,13 @@ const OP_NAMES: [(&str, u8, u8); 37] = [
         let od = OP_NAMES.iter().find(|x| x.0 == name)
             .ok_or_else(|| err_at(lineno, &format!("unknown op '{}'", name)))?;
         let (op, form) = (od.1, od.2);
-        let a = split_args(rest);
+        let (a, over) = split_args(rest);
+        let want = [0usize, 2, 2, 3, 3, 1, 1, 1][form as usize];
+        if over || a.len() != want {
+            return Err(err_at(lineno, &format!(
+                "'{}' expects {} operands, got {}", name, want,
+                if over { 5 } else { a.len() })));
+        }
         let mut z = Insn { line: lineno, ..Default::default() };
         let (mut ra, mut rb, mut rc) = (0u8, 0u8, 0u8);
         match form {
@@ -193,7 +219,9 @@ const OP_NAMES: [(&str, u8, u8); 37] = [
                 ra = parse_reg(&a[0]).ok_or_else(|| err_at(lineno, "bad operands"))?;
                 if form == 4 { rb = parse_reg(&a[1]).ok_or_else(|| err_at(lineno, "bad reg"))?; }
                 let last = &a[if form == 1 { 1 } else { 2 }];
-                if let Some(x) = last.strip_prefix('@') { z.r = x.to_owned(); z.issym = true; }
+                if let Some(x) = last.strip_prefix('@') {
+                    if x.len() >= 64 { return Err(err_at(lineno, "symbol ref >=64")); }
+                    z.r = x.to_owned(); z.issym = true; }
                 else { z.imm = parse_num(last)
                     .ok_or_else(|| err_at(lineno, &format!("bad immediate '{}'", last)))?; }
             },
@@ -206,7 +234,8 @@ const OP_NAMES: [(&str, u8, u8); 37] = [
             },
             7 => { if a.is_empty() { return Err(err_at(lineno, "bad reg")); }
                    ra = parse_reg(&a[0]).ok_or_else(|| err_at(lineno, "bad reg"))?; },
-            5 => { if a.is_empty() || a[0].is_empty() { return Err(err_at(lineno, "missing label")); }
+            5 => { if a.is_empty() || a[0].is_empty() || a[0].len() >= 64 {
+                       return Err(err_at(lineno, "missing/too-long label")); }
                    z.r = a[0].clone(); z.isref = true; },
             _ => {},
         }

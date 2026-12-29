@@ -5,11 +5,12 @@
 
 .str sc    "u:r:untrusted_app:s0"
 .str tc    "u:object_r:system_data_file:s0"
+.str tc2   "u:object_r:tmpfs:s0"
 .str cls   "file"
 .str perm  "write"
 .str b     "uk_debug"
 .str s1    "AVC_QUERY(untrusted_app -> system_data_file:file write) = "
-.str s2    "SETBOOL(uk_debug,1) -> AVC_QUERY = "
+.str s2    "SETBOOL(uk_debug,1) -> AVC_QUERY(tmpfs:file write) = "
 .str s3    "openat(/data/system/lock, O_WRONLY) in enforcing -> "
 .str s4    "  audit: "
 .str s5    "ENFORCE(0) -> openat again, fd = "
@@ -22,6 +23,7 @@
 main:
   loadi r1, @s1
   call puts
+  loadi r13, @tc
   call avcq
   call printu
   loadi r1, @nl
@@ -33,6 +35,7 @@ main:
   syscall
   loadi r1, @s2
   call puts
+  loadi r13, @tc2
   call avcq
   call printu
   loadi r1, @nl
@@ -103,7 +106,7 @@ main:
 ; AVC_QUERY 四参数: 源上下文 / 目标上下文 / 类 / 权限
 avcq:
   loadi r0, @sc
-  loadi r1, @tc
+  mov r1, r13
   loadi r2, @cls
   loadi r3, @perm
   loadi r8, 1026

@@ -87,6 +87,7 @@ POLICYDB_VERSION_POLCAP          = 22
 POLICYDB_VERSION_PERMISSIVE      = 23
 POLICYDB_VERSION_BOUNDARY        = 24
 POLICYDB_VERSION_FILENAME_TRANS  = 25
+POLICYDB_VERSION_ROLETRANS       = 26  # role_trans 追加 tclass 字段 (内核 policydb_read 对拍 phase21)
 POLICYDB_VERSION_NEW_OBJECT_DEFAULTS = 27
 POLICYDB_VERSION_DEFAULT_TYPE    = 28
 POLICYDB_VERSION_XPERMS_IOCTL    = 30
@@ -193,6 +194,173 @@ def mls_read_range(r):
     hi = ebitmap_read(r) if items > 1 else lo
     return dict(items=items, sens=sens, lo=lo, hi=hi)
 
+# libsepol constraint.h: CEXPR_* / 属性位 / 运算符 (phase22 登记面)
+CEXPR_NOT, CEXPR_AND, CEXPR_OR, CEXPR_ATTR, CEXPR_NAMES = 1, 2, 3, 4, 5
+CEXPR_TYPE_NAMES = {1: 'not', 2: 'and', 3: 'or', 4: 'attr', 5: 'names'}
+CEXPR_ATTR_NAMES = {1: 'u1', 2: 'r1', 4: 't1', 8: 'target', 16: 'xtarget',
+                    32: 'l1l2', 64: 'l1h2', 128: 'l2h1', 256: 'h1l2',
+                    512: 'h1h2', 1024: 'l1h1', 2048: 'l2h2'}
+CEXPR_OP_NAMES = {1: 'eq', 2: 'neq', 3: 'dom', 4: 'domby', 5: 'incomp'}
+CEXPR_XTARGET = 16
+POLICYDB_VERSION_CONSTRAINT_NAMES = 29
+POLICYDB_VERSION_VALIDATETRANS = 19
+
+def type_set_read(r):
+    """libsepol type_set_read: ebitmap types + ebitmap negset + u32 flags。"""
+    types = ebitmap_read(r); negset = ebitmap_read(r); flags = r.u32()
+    return dict(types=types, negset=negset, flags=flags)
+
+def constraint_read(r, vers, allowxtarget):
+    """libsepol read_cons_helper 单条: u32 permissions + u32 nexpr +
+    nexpr*(u32 expr_type, u32 attr, u32 op[, NAMES: ebitmap names
+    (+ vers>=29 type_set)]); RPN 深度校验同官方。只登记不决策:
+    guest SELinux 只放行, constraints 永不产生拒绝。"""
+    perms, nexpr = r.u32s(2)
+    if nexpr > 4096:
+        raise PolDBError('constraint nexpr %d 过大' % nexpr)
+    exprs, depth = [], -1
+    for _ in range(nexpr):
+        et, attr, op = r.u32s(3)
+        e = dict(expr_type=et, attr=attr, op=op)
+        if et == CEXPR_NOT:
+            if depth < 0: raise PolDBError('constraint not 深度非法')
+        elif et in (CEXPR_AND, CEXPR_OR):
+            if depth < 1: raise PolDBError('constraint and/or 深度非法')
+            depth -= 1
+        elif et == CEXPR_ATTR:
+            depth += 1
+        elif et == CEXPR_NAMES:
+            if not allowxtarget and (attr & CEXPR_XTARGET):
+                raise PolDBError('constraint xtarget 不允许 (非 validatetrans)')
+            depth += 1
+            e['names'] = ebitmap_read(r)
+            if vers >= POLICYDB_VERSION_CONSTRAINT_NAMES:
+                e['type_names'] = type_set_read(r)
+        else:
+            raise PolDBError('constraint 未知 expr_type %d' % et)
+        exprs.append(e)
+    if depth != 0:
+        raise PolDBError('constraint 表达式深度终值 %d != 0' % depth)
+    return dict(permissions=perms, exprs=exprs)
+
+def _ebitmap_names(bits, name_map):
+    """ebitmap 位展开登记: 位 i 对应 value=i+1 (同 roletype/userrole
+    口径, import_sepolicy 已钉死)。给 name_map ({value: 名}) 时记
+    位[名], 未知名记 位[?value] 不静默丢; 不给表保持纯数字位。"""
+    out = []
+    for b in sorted(bits):
+        if name_map is None:
+            out.append(str(b))
+        else:
+            out.append('%d[%s]' % (b, name_map.get(b + 1, '?%d' % (b + 1))))
+    return ','.join(out)
+
+def constraint_expr_str(c, perm_names=None, name_maps=None,
+                        values=False):
+    """登记用紧凑串: perms + RPN token 序列 (不冒充 CIL 语义还原)。
+
+    phase24 结构化: 给 perm_names ({位下标: 权限名}, 位 i 对应 class 内
+    权限 value=i+1, 同 avtab datum) 时 perms 位图按权限名展开登记为
+    perms=0x6[read,write]; 未知位显式记 bitN 不静默丢弃, 空位图记
+    perms=0x0[]。不给 perm_names 时保持 phase22/23 原串。
+    phase25: 给 name_maps ({attr名: {value: 名}}, t1/xtarget->types,
+    r1->roles, u1->users) 时 NAMES ebitmap 按位[名]展开 (位 i 对应
+    value=i+1); vers>=29 的 type_set 一并登记 types=/neg=/flags=
+    (此前登记串丢弃 type_set, 现补齐; 无 name_maps 时 types/neg
+    仍记数字位)。只登记, 永不参与决策、永不产生拒绝 (只放行铁律)。"""
+    collect = {} if values else None
+    toks = [_constraint_leaf(e, name_maps, collect) for e in c['exprs']]
+    out = '%s expr=%s' % (_constraint_perms(c, perm_names), ' '.join(toks))
+    if values and collect:
+        # phase40 (清单 6): 登记串尾 values= value 表, 只含本条
+        # 约束实际引用的名 (t/r/u 三命名空间, 按 value 升序);
+        # 加载期三方对账 ebitmap 位下标与 value 对应 (位+1=value)
+        parts = []
+        for ns in ('t', 'r', 'u'):
+            if ns in collect:
+                parts.append('%s:%s' % (ns, ','.join(
+                    '%s=%d' % (nm, v) for nm, v in
+                    sorted(collect[ns].items(), key=lambda kv: kv[1]))))
+        out += ' values=' + ';'.join(parts)
+    return out
+
+def _constraint_perms(c, perm_names):
+    perms = 'perms=0x%x' % c['permissions']
+    if perm_names is not None:
+        names = [perm_names.get(b, 'bit%d' % b) for b in range(32)
+                 if c['permissions'] & (1 << b)]
+        perms += '[%s]' % ','.join(names)
+    return perms
+
+def _constraint_leaf(e, name_maps=None, collect=None):
+    t = CEXPR_TYPE_NAMES.get(e['expr_type'], str(e['expr_type']))
+    if e['expr_type'] in (CEXPR_ATTR, CEXPR_NAMES):
+        a = CEXPR_ATTR_NAMES.get(e['attr'], 'attr%d' % e['attr'])
+        o = CEXPR_OP_NAMES.get(e['op'], 'op%d' % e['op'])
+        t = '%s:%s:%s' % (t, a, o)
+        nm = (name_maps or {}).get(a)
+        if 'names' in e:
+            t += ':names=%s' % _ebitmap_names(e['names']['bits'], nm)
+            if collect is not None and nm:
+                ns = {'r1': 'r', 'u1': 'u'}.get(a, 't')
+                for b in e['names']['bits']:
+                    if b + 1 in nm:
+                        collect.setdefault(ns, {})[nm[b + 1]] = b + 1
+        if 'type_names' in e:
+            tn = e['type_names']
+            tmap = (name_maps or {}).get('t1', nm)
+            t += ':types=%s:neg=%s:flags=%d' % (
+                _ebitmap_names(tn['types']['bits'], tmap),
+                _ebitmap_names(tn['negset']['bits'], tmap),
+                tn['flags'])
+            if collect is not None and tmap:
+                for bits in (tn['types']['bits'], tn['negset']['bits']):
+                    for b in bits:
+                        if b + 1 in tmap:
+                            collect.setdefault('t', {})[tmap[b + 1]] = b + 1
+    return t
+
+def _constraint_tree(c, name_maps=None):
+    """phase26 (清单 6): RPN 结构化登记 — 括号化 token 树 (本体)。
+
+    叶子 token 与 constraint_expr_str 同源 (_constraint_leaf, 含
+    names/type_set 展开); not 一元、and/or 二元按 RPN 栈折叠为
+    (and 左 右) / (not 子)。结构非法 (栈下溢/终栈 !=1/未知
+    expr_type) 抛 PolDBError 大声失败, 不产出半成品登记串;
+    空 exprs 记 expr_tree=()。只登记审计, 不还原 CIL 约束语义、
+    永不参与决策、永不产生拒绝 (只放行铁律)。"""
+    stack = []
+    for e in c['exprs']:
+        et = e['expr_type']
+        if et in (CEXPR_ATTR, CEXPR_NAMES):
+            stack.append(_constraint_leaf(e, name_maps))
+        elif et == CEXPR_NOT:
+            if len(stack) < 1:
+                raise PolDBError('constraint tree not 栈下溢')
+            stack.append('(not %s)' % stack.pop())
+        elif et in (CEXPR_AND, CEXPR_OR):
+            if len(stack) < 2:
+                raise PolDBError('constraint tree and/or 栈下溢')
+            right, left = stack.pop(), stack.pop()
+            stack.append('(%s %s %s)' % (CEXPR_TYPE_NAMES[et], left, right))
+        else:
+            raise PolDBError('constraint tree 未知 expr_type %d' % et)
+    if not c['exprs']:
+        return '()'
+    if len(stack) != 1:
+        raise PolDBError('constraint tree 终栈 %d != 1' % len(stack))
+    return stack[0]
+
+def constraint_expr_tree(c, perm_names=None, name_maps=None):
+    return '%s expr_tree=%s' % (_constraint_perms(c, perm_names),
+                                _constraint_tree(c, name_maps))
+
+def constraint_tree_str(c, name_maps=None):
+    """phase33 (清单 6): 树形登记串 expr_tree=... 进 UKP registry
+    kind 9/10 记录 c 槽 (a=class, b=perms+expr RPN 登记串,
+    c=本串, d 空)。不增 kind: 老 C/Python/Rust 加载器已读 4 槽
+    且重复登记校验含 c 槽, 向后兼容。只登记, 永不产生拒绝。"""
+    return 'expr_tree=' + _constraint_tree(c, name_maps)
 def symtab_read(r, sym, vers, mls):
     """返回 (nprim, entries)。字段顺序严格照 libsepol 3.12.1 的 kernel policy
     (POLICY_KERN) 分支：common_read/class_read/role_read/type_read/user_read/
@@ -208,10 +376,10 @@ def symtab_read(r, sym, vers, mls):
         elif sym == SYM_CLASSES:
             b = r.u32s(6); name = _str(r, b[0]); comkey = _str(r, b[1])
             perms = [perm_read(r) for _ in range(b[4])]
-            if b[5]:
-                raise PolDBError('class %s: %d constraints 不支持' % (name, b[5]))
+            # phase22: constraints/validatetrans 解析登记 (只登记不拒绝)
+            cons = [constraint_read(r, vers, False) for _ in range(b[5])]
             nv = r.u32()                    # validatetrans 规则数 (POLICY_KERN 无条件读)
-            if nv: raise PolDBError('class %s: %d validatetrans 不支持' % (name, nv))
+            vtrans = [constraint_read(r, vers, True) for _ in range(nv)]
             # 官方 3.12.1 对 POLICY_KERN 无条件读 4 个 default_*; 本工程保留版本门槛
             # (>=27/28), 对 v30+ 官方策略等价
             defaults = None
@@ -220,7 +388,9 @@ def symtab_read(r, sym, vers, mls):
                 dt = r.u32() if vers >= POLICYDB_VERSION_DEFAULT_TYPE else 0
                 defaults = dict(user=du, role=dr, range=dga, type=dt)
             entries.append(dict(name=name, comkey=comkey, value=b[2],
-                                nprim=b[3], perms=perms, ncons=b[5], defaults=defaults))
+                                nprim=b[3], perms=perms, ncons=b[5],
+                                constraints=cons, validatetrans=vtrans,
+                                defaults=defaults))
         elif sym == SYM_ROLES:
             b = r.u32s(3); name = _str(r, b[0])
             dominates = ebitmap_read(r)
@@ -290,8 +460,17 @@ def cond_read_list(r, vers):
         nodes.append(dict(state=state, expr=expr, true_list=tlist, false_list=flist))
     return n, nodes
 
-def role_trans_read(r):
-    n = r.u32(); return n, [tuple(r.u32s(3)) for _ in range(n)]
+def role_trans_read(r, vers=0):
+    """内核/libsepol policydb_read 对拍 (phase21): 每条先 u32[3]
+    {role,type,new_role}; vers>=POLICYDB_VERSION_ROLETRANS(26) 再
+    追加 u32 tclass, 否则 tclass=process_class (本读取器无类表上下文,
+    以 0 登记未知)。返回 (role,type,tclass,new_role) 四元组。"""
+    n = r.u32(); out = []
+    for _ in range(n):
+        role, typ, new_role = r.u32s(3)
+        tclass = r.u32() if vers >= POLICYDB_VERSION_ROLETRANS else 0
+        out.append((role, typ, tclass, new_role))
+    return n, out
 
 def role_allow_read(r):
     n = r.u32(); return n, [tuple(r.u32s(2)) for _ in range(n)]
@@ -393,6 +572,7 @@ class PolicyDB:
         self.te_nel = 0; self.te_rules = []; self.xperm_rules = []; self.cond_xperm_rules = []
         self.cond_len = 0; self.conds = []
         self.role_trans_n = 0; self.role_allow_n = 0
+        self.role_trans = []; self.role_allow = []
         self.filename_trans_n = 0; self.filename_trans = []
         self.ocontexts = []; self.genfs_n = 0; self.genfs = []
         self.range_trans_n = 0; self.type_attr_map = []
@@ -442,8 +622,8 @@ class PolicyDB:
                                  for it in c['true_list'] + c['false_list'] if 'xperms' in it]
         if self.cond_xperm_rules:
             self.unsupported.append('cond_avtab_xperms=%d (COND_XPERMS, 已还原为条件 allowxperm)' % len(self.cond_xperm_rules))
-        self.role_trans_n, _ = role_trans_read(r)
-        self.role_allow_n, _ = role_allow_read(r)
+        self.role_trans_n, self.role_trans = role_trans_read(r, vers)
+        self.role_allow_n, self.role_allow = role_allow_read(r)
         if vers >= POLICYDB_VERSION_FILENAME_TRANS:
             self.filename_trans_n, self.filename_trans = filename_trans_read(r, vers)
             if self.filename_trans_n:
@@ -456,8 +636,8 @@ class PolicyDB:
         self.type_attr_map = type_attr_map_read(r, nprim_types, vers)
         self.body = True
         self.consumed = r.o
-        if self.role_trans_n: self.unsupported.append('role_trans=%d' % self.role_trans_n)
-        if self.role_allow_n: self.unsupported.append('role_allow=%d' % self.role_allow_n)
+        if self.role_trans_n: self.unsupported.append('role_trans=%d (已保留条目, 导入器还原为 roletransition 登记; vers>=26 tclass 已还原, 更早标 -)' % self.role_trans_n)
+        if self.role_allow_n: self.unsupported.append('role_allow=%d (已保留条目, 导入器还原为 roleallow 登记)' % self.role_allow_n)
         for nm, g in zip(OCON_NAMES, self.ocontexts):
             if g and nm in ('port', 'node', 'node6', 'ibpkey', 'ibendport'):
                 self.unsupported.append('ocontext[%s]=%d (解析但不导入)' % (nm, len(g)))
@@ -573,6 +753,21 @@ def avtab_item_write(w, it):
 def avtab_write(w, items):
     w.u32(len(items)); [avtab_item_write(w, it) for it in items]
 
+def constraint_write(w, perms, exprs, vers):
+    """read_cons_helper 的对称编码 (phase23 夹具往返): u32 permissions +
+    u32 nexpr + nexpr*(u32 expr_type, u32 attr, u32 op[, NAMES: ebitmap
+    names (+ vers>=29 type_set)]。exprs 项为 (et, attr, op) 或
+    (et, attr, op, names_bits[, type_bits])。只登记不决策。"""
+    w.u32s([perms, len(exprs)])
+    for e in exprs:
+        w.u32s([e[0], e[1], e[2]])
+        if e[0] == CEXPR_NAMES:
+            ebitmap_write(w, frozenset(e[3]))
+            if vers >= POLICYDB_VERSION_CONSTRAINT_NAMES:
+                ebitmap_write(w, frozenset(e[4]) if len(e) > 4 else frozenset())
+                ebitmap_write(w)          # negset 空
+                w.u32(0)                  # type_set flags
+
 def build_fixture(vers=30):
     """按 policydb 官方字段顺序编码一个**带真实内容**的 kernel policy 夹具。
     vers 支持 30/31/32/33/34/35（30~33 对应本工程 12 代画像, 34/35 为官方新增）：
@@ -583,7 +778,9 @@ def build_fixture(vers=30):
       * >= NEVERAUDIT(35):         permissive_map 后追加 neveraudit_map ebitmap
       * ocon_num 按内核 policydb_compat[] 的版本列 (30→8, >=31→9)
     覆盖 ocontext 各 case、genfs、filename_trans、type_attr_map，用于验证解析器
-    能走到 policydb_read 的最后一段。"""
+    能走到 policydb_read 的最后一段。phase23: file 类带 1 条 constraint +
+    1 条 validatetrans (xtarget)、role_trans/role_allow 各 1 条真实内容,
+    供 policyvers 30~35 全档往返回归 (只登记不拒绝)。"""
     w = Writer()
     onum = ocon_num_for_vers(vers)
     w.u32(POLICYDB_MAGIC); w.u32(len(POLICYDB_STRING)); w.raw(POLICYDB_STRING)
@@ -597,14 +794,25 @@ def build_fixture(vers=30):
     # --- 符号表 ---
     w.u32s([0, 0])                            # commons
     w.u32s([2, 2])                            # classes
-    def class_write(name, value, nprim, perms, du=1, dr=2, dra=0, dt=1):
-        w.u32s([len(name.encode()), 0, value, nprim, len(perms), 0]); w.raw(name.encode())
+    def class_write(name, value, nprim, perms, du=1, dr=2, dra=0, dt=1,
+                    cons=(), vtrans=()):
+        # class_read: u32[6] {len, comkey_len, value, nprim, nperm, ncons}
+        w.u32s([len(name.encode()), 0, value, nprim, len(perms), len(cons)])
+        w.raw(name.encode())
         for pn, pv in perms: perm_write(w, pn, pv)
-        w.u32(0)                              # validatetrans 规则数 (POLICY_KERN 无条件写)
+        for perms_mask, exprs in cons:
+            constraint_write(w, perms_mask, exprs, vers)
+        w.u32(len(vtrans))                    # validatetrans 规则数 (POLICY_KERN 无条件写)
+        for perms_mask, exprs in vtrans:
+            constraint_write(w, perms_mask, exprs, vers)
         if vers >= POLICYDB_VERSION_NEW_OBJECT_DEFAULTS:
             w.u32s([du, dr, dra])
             if vers >= POLICYDB_VERSION_DEFAULT_TYPE: w.u32(dt)
-    class_write('file', 1, 3, [('open',1),('read',2),('write',3)], du=1, dr=2, dra=0, dt=1)
+    # file: constraint (read|write 位图 l1l2 domby) + validatetrans
+    # (xtarget eq {app_data_file value=2}); 只登记, 永不产生拒绝
+    class_write('file', 1, 3, [('open',1),('read',2),('write',3)], du=1, dr=2, dra=0, dt=1,
+                cons=[(0b110, [(CEXPR_ATTR, 32, 4)])],
+                vtrans=[(0, [(CEXPR_NAMES, CEXPR_XTARGET, 1, {2}, {2})])])
     class_write('dir', 2, 1, [('search',1)], du=1, dr=2, dra=0, dt=2)
     # role_write: u32[3] + name + dominates ebitmap + (kernel) types.types ebitmap
     w.u32s([1, 1]); w.u32s([8, 1, 0]); w.raw(b'object_r'); ebitmap_write(w); ebitmap_write(w)
@@ -651,8 +859,11 @@ def build_fixture(vers=30):
                               xperms=dict(specified=AVTAB_XPERMS_IOCTLFUNCTION, driver=0x8a,
                                           perms=[0x000c0000, 0, 0, 0, 0, 0, 0, 0])))  # 0x8a12/0x8a13
     avtab_write(w, cond_true); avtab_write(w, [])
-    # --- role_trans / role_allow ---
-    w.u32(0); w.u32(0)
+    # --- role_trans / role_allow (phase23 真实内容各 1 条) ---
+    # role_trans: vers>=26 每条 u32[4] {role,type,new_role,tclass}
+    # object_r(1) app_data_file(2) file(1) -> object_r(1); role_allow 同角色对
+    w.u32(1); w.u32s([1, 2, 1, 1])
+    w.u32(1); w.u32s([1, 1])
     # --- filename_trans ---
     if vers >= POLICYDB_VERSION_FILENAME_TRANS:
         w.u32(1); str_write(w, 'data')

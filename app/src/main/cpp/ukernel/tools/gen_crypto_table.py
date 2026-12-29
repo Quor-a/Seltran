@@ -44,7 +44,8 @@ for i in range(len(T)):
         if (a['val']&common)==(b['val']&common): bad.append((a['mn'],b['mn']))
 print('判定重叠',bad)
 # 与现有 uk_arm64.c 所有常量判定冲突检查
-src=open('/data/workspace/android-ukernel/src/uk_arm64.c',encoding='utf-8').read()
+import os
+src=open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),'src/uk_arm64.c'),encoding='utf-8').read()
 pats=re.findall(r'\(w & 0x([0-9A-Fa-f]+)u?\) == 0x([0-9A-Fa-f]+)u?',src)
 hits=collections.Counter()
 for a in T:

@@ -19,11 +19,17 @@ import java.io.File;
  *
  * ── 为什么 Android 上这两个名字会同时出现 ──
  *
- * proot / Termux 场景里，libproot.so 的 DT_NEEDED 写死是
- * libtalloc.so.2 和 libandroid-shmem.so；但 APK 的 jniLibs 要求条目
- * 命名成 lib*.so，于是 talloc 以 libtalloc.so 打进包里，运行时再在
- * 应用私有目录建 libtalloc.so.2 → libtalloc.so 的软链，并把
- * LD_LIBRARY_PATH 指过去。两个名字都出现，正是这个绕法的痕迹。
+ * proot / Termux 场景里，libproot.so 的 DT_NEEDED 原本写死是
+ * libtalloc.so.2（带版本号的 SONAME）；但 APK 的 jniLibs 要求条目
+ * 命名成 lib*.so、不能带 .so.2 后缀，于是打包时文件名与 DT_NEEDED
+ * 错位，裸连 APK/lib 会报 cannot link: libtalloc.so.2 not found。
+ * 常见绕法是在应用私有目录建 libtalloc.so.2 → 实际库的软链，并把
+ * LD_LIBRARY_PATH 指过去。
+ *
+ * Seltran 已在构建层根治：重打包 talloc 为 libtalloc.so，并把
+ * libproot.so 的 DT_NEEDED、talloc 的 DT_SONAME 统一改成 libtalloc.so，
+ * 三者一致，从 APK 解出来即可直连；files/usr/bin 下仅保留一条
+ * libtalloc.so.2 → libtalloc.so 兼容软链供旧脚本兜底。
  *
  * ── 只读承诺 ──
  *
@@ -92,14 +98,17 @@ public final class CmdSolib implements Shell.Command {
         sb.append("    加载器也不校验加载到的文件 DT_SONAME 是否匹配 ——\n");
         sb.append("    名字对上了就加载，ABI 不兼容是运行到一半才崩。\n\n");
 
-        sb.append("── Android 上为什么两个名字同时出现 ──\n\n");
-        sb.append("  proot / Termux 的真实打包方式:\n");
-        sb.append("    libproot.so 的 DT_NEEDED = libtalloc.so.2（写死）\n");
-        sb.append("    但 APK jniLibs 要求条目命名成 lib*.so\n");
-        sb.append("    → 于是 talloc 以 libtalloc.so 打进包里\n");
-        sb.append("    → 运行时在应用私有目录建 libtalloc.so.2 → libtalloc.so\n");
-        sb.append("    → 并把 LD_LIBRARY_PATH 指向该目录\n\n");
-        sb.append("  看到这两个名字同时出现，基本就是这套绕法的痕迹。\n\n");
+        sb.append("── Android 上为什么两个名字会同时出现 ──\n\n");
+        sb.append("  proot / Termux 常见的历史打包方式:\n");
+        sb.append("    libproot.so 的 DT_NEEDED = libtalloc.so.2（带版本号）\n");
+        sb.append("    但 APK jniLibs 要求 lib*.so 结尾、不能带 .so.2\n");
+        sb.append("    → 文件名与 DT_NEEDED 错位，裸连 APK/lib 报 cannot link\n");
+        sb.append("    → 运行时建 libtalloc.so.2 → 实际库的软链 + LD_LIBRARY_PATH\n\n");
+        sb.append("  Seltran 的构建层根治（不再有上述错位）:\n");
+        sb.append("    libproot.so DT_NEEDED = libtalloc.so\n");
+        sb.append("    libtalloc.so DT_SONAME = libtalloc.so，文件名同名\n");
+        sb.append("    → 三者一致，从 APK 解出即可直连，无需软链\n");
+        sb.append("    → files/usr/bin 仅留 libtalloc.so.2 兼容软链兜底旧脚本\n\n");
 
         sb.append("── 常见误区 ──\n\n");
         sb.append("  1. 「缺 .so，复制一份就行」\n");

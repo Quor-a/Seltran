@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 """jni_contract_check.py — JNI 桥的静态契约校验 (无 Android SDK/NDK 时也能跑)。
 
-无 Java UI / Gradle 壳层；交付物止于 AArch64 CLI 与
-`libukernel_jni.so`。本工具把"能静态确定的全部一致性"逐条断言，
+第五阶段 H 起含 android-app/ APK 形态登记壳 (Java/Manifest, 未构建)。
+本工具把"能静态确定的全部一致性"逐条断言，
 与 tools/jni_harness.c 的动态 JNI 端到端一起构成可复核闭环:
   1. ukernel_jni.c 的 JNI 导出函数 <-> jni_harness.c 的声明集合
   2. JNI 函数名前缀 Java_org_ukernel_UkBridge_ 与固定包名/类名一致
@@ -12,7 +12,8 @@
      Application.mk 唯一目标 ABI = arm64-v8a
   5. jni 模块 include ../src/ukernel.c 复用内核层而不重复编译 CLI 主文件
   6. C 侧输出的 JSON 字段覆盖 CLI 等价信息
-  7. 仓库无 Java / Gradle / Manifest 壳层残留
+  7. android-app Java native 集合 <-> C 导出 <-> exports.map 三方一致;
+     Manifest package/minSdk 与登记一致; 壳外无 Java/Gradle/APK 残留
 用法: python3 tools/jni_contract_check.py
 """
 import os, re, sys
@@ -39,8 +40,8 @@ exports = {}
 for m in re.finditer(r'JNIEXPORT jstring JNICALL\s*\n(Java_org_ukernel_UkBridge_(\w+))\s*\(([^)]*)\)', C):
     full, name, args = m.group(1), m.group(2), m.group(3)
     exports[name] = [x.strip() for x in args.split(',') if x.strip()]
-chk(len(exports) == 5, 'JNI 桥声明 5 个 native 方法 (assemble/run/runUkl/runBytes/profiles)')
-chk(set(exports) == {'assemble', 'run', 'runUkl', 'runBytes', 'profiles'},
+chk(len(exports) == 11, 'JNI 桥声明 11 个 native 方法 (assemble/run/runUkl/runBytes/profiles/terminal/machineCaps/findingExport/deviceVirt/registerDeviceHost/gpuExecutor)')
+chk(set(exports) == {'assemble', 'run', 'runUkl', 'runBytes', 'profiles', 'terminal', 'machineCaps', 'findingExport', 'deviceVirt', 'registerDeviceHost', 'gpuExecutor'},
     'native 方法集合一致: %s' % sorted(exports))
 for name, cps in exports.items():
     got = [re.sub(r'\s+', ' ', p).strip() for p in cps]
@@ -82,15 +83,38 @@ out_keys = set(re.findall(r'jb_(?:cstr|str|num|bool)(?:_c)?\(&?[oob]*,\s*"(\w+)"
 out_keys |= set(re.findall(r'\\"(\w+)\\":', C))
 chk({'ok','err','output','trace','steps','exit','info','size','entry','disasm','text','count'} <= out_keys,
     'C 侧输出字段覆盖 CLI 等价信息 (ok/err/output/trace/steps/exit/...)')
+chk({'chan_req','chan_used','chan_reason','sepolicy','policyvers'} <= out_keys,
+    'terminal JSON 字段含双通道报告与画像 (chan_*/sepolicy/policyvers)')
 
-# 6. 无 Java / Gradle / Manifest 壳层残留
+# 6. android-app APK 形态登记壳三方一致 (第五阶段 H)
+JAVA = rd('android-app/src/org/ukernel/UkBridge.java')
+jnames = set(re.findall(r'public static native String (\w+)\(', JAVA))
+chk(jnames == set(exports),
+    'UkBridge.java native 集合与 C 导出一致: %s' % sorted(jnames))
+chk('System.loadLibrary("ukernel_jni")' in JAVA,
+    'UkBridge 加载 libukernel_jni.so')
+EMAP = rd('jni/exports.map')
+enames = set(re.findall(r'(Java_org_ukernel_UkBridge_\w+);', EMAP))
+chk(enames == set(PREFIX + n for n in exports),
+    'exports.map 导出集合与 C/Java 一致 (%d 个)' % len(enames))
+MANIFEST = rd('android-app/AndroidManifest.xml')
+chk('package="org.ukernel"' in MANIFEST and
+    'android:minSdkVersion="26"' in MANIFEST and
+    '.TerminalActivity' in MANIFEST and
+    'android.permission.INTERNET' not in MANIFEST,
+    'Manifest package/minSdk26/TerminalActivity/无 INTERNET 权限')
+ACT = rd('android-app/src/org/ukernel/TerminalActivity.java')
+chk('UkBridge.terminal(' in ACT, 'TerminalActivity 调用 UkBridge.terminal')
 leftovers = []
 for d, ds, fs in os.walk(ROOT):
-    ds[:] = [x for x in ds if x not in ('build', 'rust', '__pycache__')]
+    # seltran-shell/ 为第十五阶段切片 E 分离合并的 Seltran shell
+    # (GPL-3.0-or-later, 同一项目), 非 android-app 壳外残留
+    ds[:] = [x for x in ds if x not in ('build', 'rust', '__pycache__',
+                                         'android-app', 'seltran-shell')]
     for f in fs:
-        if f.endswith(('.java', '.apk', '.gradle', '.xml')) or f == 'AndroidManifest.xml':
+        if f.endswith(('.java', '.apk', '.gradle')) or f == 'AndroidManifest.xml':
             leftovers.append(os.path.relpath(os.path.join(d, f), ROOT))
-chk(not leftovers, '源码树无 Java/Gradle/Manifest 壳层残留 (%s)' % leftovers)
+chk(not leftovers, 'android-app 壳外无 Java/Gradle/APK 残留 (%s)' % leftovers)
 
 print()
 if fails:

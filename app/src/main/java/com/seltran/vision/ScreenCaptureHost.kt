@@ -35,8 +35,10 @@ object ScreenCaptureHost {
             ) { result ->
                 val data = result.data
                 if (result.resultCode == Activity.RESULT_OK && data != null) {
-                    ScreenCaptureService.start(activity.applicationContext, result.resultCode, data)
+                    val streamMode = com.seltran.vision.stream.LiveScreenStream.consumePendingMainRequest()
+                    ScreenCaptureService.start(activity.applicationContext, result.resultCode, data, streamMode)
                 } else {
+                    com.seltran.vision.stream.LiveScreenStream.consumePendingMainRequest()
                     runCatching {
                         Toast.makeText(
                             activity.applicationContext,
