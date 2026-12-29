@@ -716,12 +716,12 @@ static int uk_vk_flush(uk_gpu_host *h, uint32_t id, int invalidate) {
                (h->device, 1, &r) == UKVK_SUCCESS ? 0 : -UK_HW_EIO;
 }
 static int uk_vk_submit_cmdbuf(uk_gpu_host *h) {
-    ukvk_submit_info si; uint32_t stage = UKVK_PIPELINE_STAGE_COMPUTE |
-                                          UKVK_PIPELINE_STAGE_TRANSFER;
     uk_surface_decision("gpu_submit", "uk_vk_submit_cmdbuf", NULL);
     uk_channel_arbitrate(UK_CD_GPU,
-                         UK_CH_BIT(UK_CH_HOST_DIRECT) |
-                         UK_CH_BIT(UK_CH_VIRTUAL), "vk_submit_cmdbuf", NULL);
+    UK_CH_BIT(UK_CH_HOST_DIRECT) |
+    UK_CH_BIT(UK_CH_VIRTUAL), "vk_submit_cmdbuf", NULL);
+    ukvk_submit_info si; uint32_t stage = UKVK_PIPELINE_STAGE_COMPUTE |
+                                          UKVK_PIPELINE_STAGE_TRANSFER;
     memset(&si, 0, sizeof(si));
     si.sType = UKVK_STRUCTURE_TYPE_SUBMIT_INFO;
     si.commandBufferCount = 1;

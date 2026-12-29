@@ -85,6 +85,7 @@ import com.seltran.ui.theme.liquidWallpaper
  * - [Web]   assets 里的离线 JS / 字体，WebView 里跑，不参与 dex
  * - [Native] jniLibs/arm64-v8a 下的 .so：JNI 同进程加载，或独立静态可执行文件
  * - [Linux] assets/linux_env/ 的独立进程 / 根文件系统，属聚合分发（GPL 系列在这里）
+ * - [Aosp]  assets/aosp/ 与 assets/secpatch/ 的真源码与补丁，供 AI 阅读 / 真机执行，不链接进 dex
  * - [Asset] 形象、品牌图标、数据索引，走的是著作权与商标，不是代码许可
  * - [Test]  只在 JVM 单测里，不进 release APK
  */
@@ -93,6 +94,7 @@ internal enum class LibKind(val title: String, val hint: String) {
     Web("内置网页库", "assets 里的离线脚本与字体，WebView 内运行"),
     Native("原生库", "jniLibs/arm64-v8a 下的 .so，JNI 加载或独立可执行文件"),
     Linux("独立运行时", "assets/linux_env/ 的独立进程与根文件系统，属聚合分发"),
+    Aosp("真源码与补丁对照", "assets/aosp/ 与 assets/secpatch/ 逐文件真下载原样保留，钉版 commit+sha256，不链接进 dex"),
     Asset("素材", "形象、品牌标识与数据索引，走著作权与商标"),
     Test("仅测试", "只在 JVM 单测里，不进 APK"),
 }
@@ -350,6 +352,41 @@ internal fun licenseCatalog(): LicenseCatalog {
             note = "Alpine 的 C 库，静态链进该根文件系统内的程序。源码：musl.libc.org",
         ),
 
+        // ── 真源码与补丁对照：assets/aosp/ 与 assets/secpatch/ ──────────────
+        LibLic(
+            "AOSP 真源码与工具（Android 12–17，476 项）", "",
+            "各自原协议（Apache-2.0 / GPL-2.0 / LGPL-2.1 / BSD-2 / Public Domain）",
+            kind = LibKind.Aosp,
+            note = "assets/aosp/ 逐文件从 USTC AOSP 镜像 git show <commit>:<path> 精提原样保留，" +
+                "钉版 commit+sha256 见 manifest.json；覆盖 kernel / avb / binder / aidl / bootloader / " +
+                "root / initboot / partition / build / identity / selinux 共 11 类 × 6 代，" +
+                "供 `bootchain` / `selinux` 真机执行与源码回显，不链接进 dex。\n" +
+                "按仓库与子目录区分协议：\n" +
+                "· platform/*（system/core、frameworks/native、system/tools/aidl、build/soong、" +
+                "bootable/recovery、system/extras）、external/avb → Apache-2.0；\n" +
+                "· kernel/common（GPL-2.0）；\n" +
+                "· external/selinux 按子目录：libselinux = Public Domain（公有领域）、" +
+                "libsepol = LGPL-2.1、secilc = FreeBSD/BSD-2、" +
+                "checkpolicy 与 policycoreutils = GPL-2.0；\n" +
+                "各文件头为准，逐项与来源见 THIRD-PARTY-NOTICES.md §3.6。",
+        ),
+        LibLic(
+            "Android 公开安全补丁对照（275 CVE 原始 diff）", "",
+            "各上游仓库原协议（Apache-2.0 / GPL-2.0 等）",
+            kind = LibKind.Aosp,
+            note = "assets/secpatch/index.tsv（348 行 17 列）+ checksums.sha256 + patches/<CVE>.patch，" +
+                "按 CVE 去重的 275 份原始补丁，来自 Android Security Bulletin 与 AOSP/Linux 上游提交，" +
+                "严格只读、不含 PoC，供 `secpatch` 命令核对五方向；协议逐补丁随其来源仓库，不链接进 dex。",
+        ),
+        LibLic(
+            "ukernel 源码树与策略示例（android-ukernel）", "",
+            "GPL-3.0-or-later（本项目）/ LICENSES 副本",
+            kind = LibKind.Aosp,
+            note = "assets/ukernel-src/（含 LICENSE / LICENSES/ / LICENSE-SCOPE.md / THIRD-PARTY-NOTICES.md " +
+                "与 forge/PROTOCOL.md），由 `ukernel forge` 在工作区自主开发内核本身，随包供 GPL 源码义务履行；" +
+                "assets/ukernel/{policies,examples} 为 .ukp 策略与示例，本项目原创。",
+        ),
+
         // ── 素材 ──────────────────────────────────────────────────────────
         LibLic(
             "内置宠物形象「大肥鱼」（dsh-pet）", "",
@@ -388,6 +425,7 @@ internal fun licenseCatalog(): LicenseCatalog {
         "showerclient 虚拟屏模块" to "Apache-2.0",
         "文档与说明" to "CC BY 4.0",
         "内嵌 Linux 二进制与原生库（bash / busybox / proot / Alpine / Ubuntu 最小用户态 / Rust .so / ukernel）" to "各自原协议",
+        "随包真 AOSP 源码与 Android 安全补丁对照（assets/aosp/、assets/secpatch/）" to "各自原协议",
         "名称与图标" to "保留权利",
     )
     return LicenseCatalog(libs, selfScopes)
@@ -489,7 +527,10 @@ private fun licenseFull(lic: String): String = when (licFamilyOf(lic)) {
     LicFamily.Trademark ->
         "名称与标识为保留商标权，不随代码许可证授权。Fork 必须改名换标。"
     LicFamily.Other ->
-        "按上游项目许可证使用，版权归原作者所有。"
+        "按上游项目许可证使用，版权归原作者所有。\n" +
+            "本项目的 AOSP 真源码与 Android 安全补丁按仓库 / 子目录逐文件标注：" +
+            "Apache-2.0 / GPL-2.0 / LGPL-2.1 / BSD-2 / Public Domain，全文见 LICENSES/，" +
+            "逐项来源见 THIRD-PARTY-NOTICES.md §3.6。"
 }
 
 /* ════════════════════════════════════════════════════════════════════════════
@@ -633,7 +674,7 @@ fun LicensesContent(context: Context) {
             ) { openUrl("https://github.com/Quor-a/Seltran/blob/main/THIRD-PARTY-NOTICES.md") }
             SettingDivider()
             SettingNavRow(
-                "协议全文", "LICENSES/ 目录（Apache-2.0 / GPL / LGPL / MIT / X11 …）",
+                "协议全文", "LICENSES/ 目录（Apache-2.0 / GPL / LGPL / MIT / BSD / Public Domain / X11 …）",
             ) { openUrl("https://github.com/Quor-a/Seltran/tree/main/LICENSES") }
             SettingDivider()
             SettingNavRow(
@@ -644,7 +685,8 @@ fun LicensesContent(context: Context) {
         Spacer(Modifier.height(14.dp))
         Text(
             "清单随每次发版核对：APK 内 dex 按包名反查、assets 逐个读文件头、" +
-                "lib/ 逐个看 .so。GPL 组件的源码获取方式写在各自条目里。",
+                "lib/ 逐个看 .so、aosp/ 与 secpatch/ 逐文件对 manifest 钉版 sha256。" +
+                "GPL 组件的源码获取方式写在各自条目里。",
             fontSize = 10.sp, color = Ink4, lineHeight = 16.sp,
             modifier = Modifier.padding(horizontal = 4.dp),
         )

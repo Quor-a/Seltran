@@ -31,7 +31,10 @@
 #define UK_VGPU_ENODEV 19
 #define UK_VGPU_EINVAL 22
 #define UK_VGPU_ENOSPC 28
+#define UK_VGPU_ENOTTY 25 /* phase77 合成 fd 未知 ioctl */
+#define UK_VGPU_EACCES 13 /* phase78 prime mmap RO 共享写 */
 #define UK_VGPU_ENOSYS 38
+#define UK_VGPU_ETIME 62 /* phase61 syncobj wait 超时 (同步模型) */
 #define UK_VGPU_ETIMEDOUT 110
 
 enum { UK_VGPU_BACKEND_SOFTWARE = 0, /* 软件裁判, is_real=0 */
@@ -118,7 +121,20 @@ void uk_vgpu_get_caps(const uk_vgpu *v, uk_vgpu_caps *out);
 /* 打开 client: 返回 client_id (>=0) 或负 errno; quota 0=默认。
  * 每 client 独立显存额度/对象表视图/队列/fence 空间。 */
 int uk_vgpu_client_open(uk_vgpu *v, uint64_t vram_quota_bytes);
+/* phase129: render 节点 client (renderD128): 只可调
+ * DRM_RENDER_ALLOW 面, AUTH|RENDER_ALLOW 面 (GEM_CLOSE/
+ * PRIME) 免 AUTH_MAGIC 认证; 其余 -EACCES。guest 集成
+ * phase130 render 分流、phase131 per-open client
+ * (每 open 一 client, 末关 client_close)。 */
+int uk_vgpu_client_open_render(uk_vgpu *v, uint64_t vram_quota_bytes);
 int uk_vgpu_client_close(uk_vgpu *v, int client); /* 回收其全部对象/队列 */
+/* phase73/134: 登记 client 的 opener 身份 (pid/uid),
+ * 供 GET_CLIENT 回真值; 首盖章固定, 异身份重盖
+ * -EINVAL 零副作用, pid=0 -EINVAL, uid 可 0。
+ * phase138: uid(kuid)=0 opener 开即 authenticated
+ * (内核 capable(CAP_SYS_ADMIN) 口径)。 */
+int uk_vgpu_client_set_identity(uk_vgpu *v, int client,
+                                uint32_t pid, uint32_t uid);
 /* 调整 client 额度 (宿主内存压力): 只影响后续分配。 */
 int uk_vgpu_client_set_quota(uk_vgpu *v, int client, uint64_t quota);
 
@@ -158,11 +174,32 @@ typedef struct {
     int client; uint32_t queue; uint64_t fence; int status; /* 0/-errno */
     uint64_t frame_seq; /* PRESENT 完成时的帧序号, 否则 0 */
     uint64_t user_data; /* atomic PAGE_FLIP_EVENT 的 user_data, 否则 0 */
+    uint64_t time_ns; /* phase132: 入环时 vsync_last_ns
+     * (未锚定 0 如实), guest drm_event tv/time_ns 源 */
 } uk_vgpu_event;
 /* atomic PAGE_FLIP_EVENT 事件的 queue 标记 (非命令队列) */
 #define UK_VGPU_EVENT_PAGE_FLIP 0xFFFFFFFFu
-/* 取完成通知 (中断形态的轮询面): 1=有事件 0=无。 */
+/* phase65 WAIT_VBLANK EVENT 事件的 queue 标记 */
+#define UK_VGPU_EVENT_VBLANK 0xFFFFFFFEu
+/* phase96 CRTC_QUEUE_SEQUENCE 事件的 queue 标记
+ * (内核 DRM_EVENT_CRTC_SEQUENCE=0x03 的模型对应) */
+#define UK_VGPU_EVENT_CRTC_SEQUENCE 0xFFFFFFFDu
+/* 取完成通知 (中断形态的轮询面): 1=有事件 0=无。
+ * phase121: 环满丢弃优先丢入队 client 自身最旧事件
+ * (无自身事件才丢全局最旧), 丢弃计 stats.
+ * events_dropped 不无声; client 关闭/reset 清其环内
+ * 已投递事件, 槽复用不继承陈旧事件。 */
 int uk_vgpu_poll_event(uk_vgpu *v, uk_vgpu_event *out);
+/* phase132: per-file DRM 事件面 (内核 drm_read/
+ * drm_poll 按 drm_file event_list): 只取该 client
+ * 的 DRM 事件 (PAGE_FLIP/VBLANK/CRTC_SEQUENCE,
+ * submit 完成事件仍只走 C 全局环), 保环内序,
+ * 不动他人/非 DRM 事件。pending 回该 client
+ * 待读 DRM 事件数 (poll POLLIN 判定)。 */
+int uk_vgpu_poll_drm_event_client(uk_vgpu *v, int client,
+                                  uk_vgpu_event *out);
+uint32_t uk_vgpu_drm_event_pending(uk_vgpu *v, int client);
+uint32_t uk_vgpu_event_gen(uk_vgpu *v); /* 入环代际, epoll ET */
 /* fence 等待: 已完成返回其 status, 未提交序号 -EINVAL。 */
 int uk_vgpu_fence_wait(uk_vgpu *v, int client, uint32_t queue,
                        uint64_t fence);
@@ -210,14 +247,60 @@ int uk_vgpu_readback_front(uk_vgpu *v, uint8_t *rgba8, uint32_t bytes);
 /* ---- reset 语义 ---- */
 /* client reset: 清其队列/fence/对象, 其他 client 不受影响。 */
 int uk_vgpu_client_reset(uk_vgpu *v, int client);
-/* 设备 reset: 全 client 对象/队列/fence 清零, 模式保留, 计数
- * 登记 reset_count; 执行器与后端档保留 (宿主 GPU 不消失)。 */
+/* 设备 reset: 全 client 对象清零, KMS 属性态全回默认值
+ * (phase54: plane 全字段/connector 色彩+HDR/CRTC
+ * active+dpms+mode_id/管线三级/writeback/fence 指针,
+ * 陈旧事件与 IN_FENCE 登记失效), 计数登记 resets;
+ * 模式/执行器/后端档/client 与 fence 序号/blob 与 fb
+ * id 分配计数/frame_seq 保留 (宿主 GPU 与 guest 文件
+ * 面不消失, id 不复用); blob 句柄 reset 后仍可销毁。 */
 void uk_vgpu_device_reset(uk_vgpu *v);
 
 typedef struct {
     uint64_t submits, jobs, timeouts, resets, presents_onscreen,
              presents_offscreen, allocs, alloc_bytes_peak;
+    /* phase55 DIRTYFB: 成功调用/clip 总数/扫描面刷新次数 */
+    uint64_t dirtyfb_calls, dirtyfb_clips, dirtyfb_refreshes;
+    /* phase56 legacy PAGE_FLIP: 成功调用/EVENT 投递次数 */
+    uint64_t pageflip_calls, pageflip_events;
+    /* phase57 legacy CURSOR/CURSOR2: 成功调用/MOVE 次数 */
+    uint64_t cursor_calls, cursor_moves;
+    /* phase58 legacy GETGAMMA/SETGAMMA 成功次数 */
+    uint64_t gamma_gets, gamma_sets;
+    uint64_t getfb2_calls, closefb_calls; /* phase59 */
+    /* phase60 legacy client/GEM name: 成功次数 */
+    uint64_t auth_magic_calls, gem_flink_calls, gem_open_calls;
+    /* phase61 SYNCOBJ: 创建/成功等待/信号调用/eventfd 通知 */
+    uint64_t syncobj_creates, syncobj_waits, syncobj_signals,
+             syncobj_eventfd_notifies;
+    /* phase62 LEASE: 成功创建/直接 revoke 次数 */
+    uint64_t lease_creates, lease_revokes;
+    /* phase64 atomic OUT_FENCE/WRITEBACK_OUT_FENCE
+     * 发行真 fence fd 次数 (同步完成已 signal) */
+    uint64_t atomic_out_fences;
+    /* phase65 WAIT_VBLANK: 阻塞形成功/EVENT 投递次数 */
+    uint64_t vblank_waits, vblank_events;
+    /* phase66 pending flip: 节拍锚定后排队 flip 数 /
+     * pending 期间 PAGE_FLIP/atomic EVENT -EBUSY 次数 */
+    uint64_t pageflip_queued, pageflip_busy;
+    /* phase67 WAIT_VBLANK EVENT 锚定后排队数 (投递
+     * 仍计 vblank_events, 于到帧投递时计数) */
+    uint64_t vblank_queued;
+    /* phase68 guest close 合成 DRM fd 成功次数
+     * (fence/syncobj/lease 三段登记 fd) */
+    uint64_t guest_fd_closes;
+    /* phase69 guest dup 合成 DRM fd 成功次数
+     * (alias fd 0x8000 段, 与原 fd 共享登记对象) */
+    uint64_t guest_fd_dups;
+    /* phase96 CRTC_GET/QUEUE_SEQUENCE: 成功查询/
+     * 排队登记/事件投递 (missed 立即投递只计投递) */
+    uint64_t crtc_seq_gets, crtc_seq_queued, crtc_seq_events;
+    /* phase140: guest 阻塞 WAIT_VBLANK 推进节拍次数
+     * (guest 锚定面, delta>0 才计; EVENT 形不锚定) */
+    uint64_t vblank_guest_ticks;
     uint32_t clients_open, objects_live;
+    /* phase121: 事件环满丢弃事件数 (累计, reset 不清) */
+    uint64_t events_dropped;
 } uk_vgpu_stats;
 void uk_vgpu_get_stats(const uk_vgpu *v, uk_vgpu_stats *out);
 
@@ -248,14 +331,25 @@ int uk_vgpu_format_allocatable(const uk_vgpu *v, uint32_t guest_fmt);
     (0xC0000000u | ((uint32_t)(size) << 16) | (0x64u << 8) | (uint32_t)(nr))
 enum {
     UK_DRM_IOCTL_VERSION_NR = 0x00, UK_DRM_IOCTL_GET_UNIQUE_NR = 0x01,
-    UK_DRM_IOCTL_GET_MAGIC_NR = 0x02, UK_DRM_IOCTL_SET_MASTER_NR = 0x1e,
+    UK_DRM_IOCTL_GET_MAGIC_NR = 0x02,
+    /* phase60 legacy client/GEM name (drm.h 公开号) */
+    UK_DRM_IOCTL_GET_CLIENT_NR = 0x05,
+    UK_DRM_IOCTL_SET_VERSION_NR = 0x07,
+    UK_DRM_IOCTL_GEM_FLINK_NR = 0x0a,
+    UK_DRM_IOCTL_GEM_OPEN_NR = 0x0b,
+    UK_DRM_IOCTL_AUTH_MAGIC_NR = 0x11,
+    UK_DRM_IOCTL_SET_MASTER_NR = 0x1e,
     UK_DRM_IOCTL_DROP_MASTER_NR = 0x1f, UK_DRM_IOCTL_GET_CAP_NR = 0x0c,
     UK_DRM_IOCTL_SET_CLIENT_CAP_NR = 0x0d,
     UK_DRM_IOCTL_MODE_GETRESOURCES_NR = 0xa0,
     UK_DRM_IOCTL_MODE_GETCRTC_NR = 0xa1,
     UK_DRM_IOCTL_MODE_SETCRTC_NR = 0xa2,
+    UK_DRM_IOCTL_MODE_CURSOR_NR = 0xa3, /* phase57 */
+    UK_DRM_IOCTL_MODE_GETGAMMA_NR = 0xa4, /* phase58 */
+    UK_DRM_IOCTL_MODE_SETGAMMA_NR = 0xa5, /* phase58 */
     UK_DRM_IOCTL_MODE_GETENCODER_NR = 0xa6,
     UK_DRM_IOCTL_MODE_GETCONNECTOR_NR = 0xa7,
+    UK_DRM_IOCTL_MODE_GETFB_NR = 0xad, /* phase56 */
     UK_DRM_IOCTL_MODE_ADDFB_NR = 0xae,
     UK_DRM_IOCTL_MODE_RMFB_NR = 0xaf,
     UK_DRM_IOCTL_MODE_PAGE_FLIP_NR = 0xb0,
@@ -267,17 +361,43 @@ enum {
     UK_DRM_IOCTL_PRIME_HANDLE_TO_FD_NR = 0x2d,
     UK_DRM_IOCTL_PRIME_FD_TO_HANDLE_NR = 0x2e,
     UK_DRM_IOCTL_WAIT_VBLANK_NR = 0x3a,
+    /* phase96 CRTC-id vblank 面 (drm.h 公开号) */
+    UK_DRM_IOCTL_CRTC_GET_SEQUENCE_NR = 0x3b,
+    UK_DRM_IOCTL_CRTC_QUEUE_SEQUENCE_NR = 0x3c,
     /* phase20 atomic 面 (drm.h 公开 ABI 号) */
     UK_DRM_IOCTL_MODE_GETPROPERTY_NR = 0xaa,
+    UK_DRM_IOCTL_MODE_SETPROPERTY_NR = 0xab, /* phase58 */
+    UK_DRM_IOCTL_MODE_GETPROPBLOB_NR = 0xac, /* phase58 */
     UK_DRM_IOCTL_MODE_GETPLANE_RESOURCES_NR = 0xb5,
     UK_DRM_IOCTL_MODE_GETPLANE_NR = 0xb6,
     UK_DRM_IOCTL_MODE_SETPLANE_NR = 0xb7,
     UK_DRM_IOCTL_MODE_ADDFB2_NR = 0xb8,
     UK_DRM_IOCTL_MODE_OBJ_GETPROPERTIES_NR = 0xb9,
     UK_DRM_IOCTL_MODE_OBJ_SETPROPERTY_NR = 0xba,
+    UK_DRM_IOCTL_MODE_CURSOR2_NR = 0xbb, /* phase57 */
     UK_DRM_IOCTL_MODE_ATOMIC_NR = 0xbc,
     UK_DRM_IOCTL_MODE_CREATEPROPBLOB_NR = 0xbd,
-    UK_DRM_IOCTL_MODE_DESTROYPROPBLOB_NR = 0xbe
+    UK_DRM_IOCTL_MODE_DESTROYPROPBLOB_NR = 0xbe,
+    UK_DRM_IOCTL_MODE_GETFB2_NR = 0xce, /* phase59 */
+    UK_DRM_IOCTL_MODE_CLOSEFB_NR = 0xd0, /* phase59 */
+    /* phase62 LEASE 家族 (drm.h 公开号 0xc6-0xc9) */
+    UK_DRM_IOCTL_MODE_CREATE_LEASE_NR = 0xc6,
+    UK_DRM_IOCTL_MODE_LIST_LESSEES_NR = 0xc7,
+    UK_DRM_IOCTL_MODE_GET_LEASE_NR = 0xc8,
+    UK_DRM_IOCTL_MODE_REVOKE_LEASE_NR = 0xc9,
+    /* phase61 SYNCOBJ 家族 (drm.h 公开号, EVENTFD 0xcf) */
+    UK_DRM_IOCTL_SYNCOBJ_CREATE_NR = 0xbf,
+    UK_DRM_IOCTL_SYNCOBJ_DESTROY_NR = 0xc0,
+    UK_DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD_NR = 0xc1,
+    UK_DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE_NR = 0xc2,
+    UK_DRM_IOCTL_SYNCOBJ_WAIT_NR = 0xc3,
+    UK_DRM_IOCTL_SYNCOBJ_RESET_NR = 0xc4,
+    UK_DRM_IOCTL_SYNCOBJ_SIGNAL_NR = 0xc5,
+    UK_DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT_NR = 0xca,
+    UK_DRM_IOCTL_SYNCOBJ_QUERY_NR = 0xcb,
+    UK_DRM_IOCTL_SYNCOBJ_TRANSFER_NR = 0xcc,
+    UK_DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL_NR = 0xcd,
+    UK_DRM_IOCTL_SYNCOBJ_EVENTFD_NR = 0xcf
 };
 /* 结构体尺寸 (drm.h 布局核对): version 64, unique 16, get_cap 16,
  * card_res 64, mode_crtc 128, mode_connector 80, mode_encoder 20,
@@ -286,19 +406,43 @@ enum {
 #define UK_DRM_IOCTL_VERSION \
     UK_DRM_IOC(UK_DRM_IOCTL_VERSION_NR, 64)
 #define UK_DRM_IOCTL_GET_UNIQUE UK_DRM_IOC(UK_DRM_IOCTL_GET_UNIQUE_NR, 16)
+/* phase60 结构体尺寸 (drm.h 布局, u64 槽): auth 4,
+ * get_client 40 (idx0 auth4 pid8 uid16 magic24 iocs32),
+ * set_version 16, gem_flink 8 (handle0 name4),
+ * gem_open 16 (name0 handle4 size8)。 */
+#define UK_DRM_IOCTL_GET_MAGIC UK_DRM_IOC(UK_DRM_IOCTL_GET_MAGIC_NR, 4)
+#define UK_DRM_IOCTL_AUTH_MAGIC UK_DRM_IOC(UK_DRM_IOCTL_AUTH_MAGIC_NR, 4)
+#define UK_DRM_IOCTL_GET_CLIENT UK_DRM_IOC(UK_DRM_IOCTL_GET_CLIENT_NR, 40)
+#define UK_DRM_IOCTL_SET_VERSION \
+    UK_DRM_IOC(UK_DRM_IOCTL_SET_VERSION_NR, 16)
+#define UK_DRM_IOCTL_GEM_FLINK UK_DRM_IOC(UK_DRM_IOCTL_GEM_FLINK_NR, 8)
+#define UK_DRM_IOCTL_GEM_OPEN UK_DRM_IOC(UK_DRM_IOCTL_GEM_OPEN_NR, 16)
 #define UK_DRM_IOCTL_GET_CAP UK_DRM_IOC(UK_DRM_IOCTL_GET_CAP_NR, 16)
 #define UK_DRM_IOCTL_MODE_GETRESOURCES \
     UK_DRM_IOC(UK_DRM_IOCTL_MODE_GETRESOURCES_NR, 64)
 #define UK_DRM_IOCTL_MODE_GETCRTC UK_DRM_IOC(UK_DRM_IOCTL_MODE_GETCRTC_NR, 128)
 #define UK_DRM_IOCTL_MODE_SETCRTC UK_DRM_IOC(UK_DRM_IOCTL_MODE_SETCRTC_NR, 128)
+#define UK_DRM_IOCTL_MODE_CURSOR UK_DRM_IOC(UK_DRM_IOCTL_MODE_CURSOR_NR, 28)
+#define UK_DRM_IOCTL_MODE_CURSOR2 UK_DRM_IOC(UK_DRM_IOCTL_MODE_CURSOR2_NR, 36)
+#define UK_DRM_IOCTL_MODE_GETGAMMA \
+    UK_DRM_IOC(UK_DRM_IOCTL_MODE_GETGAMMA_NR, 32) /* phase58 */
+#define UK_DRM_IOCTL_MODE_SETGAMMA \
+    UK_DRM_IOC(UK_DRM_IOCTL_MODE_SETGAMMA_NR, 32) /* phase58 */
+#define UK_DRM_IOCTL_MODE_SETPROPERTY \
+    UK_DRM_IOC(UK_DRM_IOCTL_MODE_SETPROPERTY_NR, 16) /* phase58 */
+#define UK_DRM_IOCTL_MODE_GETPROPBLOB \
+    UK_DRM_IOC(UK_DRM_IOCTL_MODE_GETPROPBLOB_NR, 16) /* phase58 */
 #define UK_DRM_IOCTL_MODE_GETENCODER \
     UK_DRM_IOC(UK_DRM_IOCTL_MODE_GETENCODER_NR, 20)
 #define UK_DRM_IOCTL_MODE_GETCONNECTOR \
     UK_DRM_IOC(UK_DRM_IOCTL_MODE_GETCONNECTOR_NR, 80)
+#define UK_DRM_IOCTL_MODE_GETFB UK_DRM_IOC(UK_DRM_IOCTL_MODE_GETFB_NR, 28)
 #define UK_DRM_IOCTL_MODE_ADDFB UK_DRM_IOC(UK_DRM_IOCTL_MODE_ADDFB_NR, 28)
 #define UK_DRM_IOCTL_MODE_RMFB UK_DRM_IOC(UK_DRM_IOCTL_MODE_RMFB_NR, 4)
 #define UK_DRM_IOCTL_MODE_PAGE_FLIP \
     UK_DRM_IOC(UK_DRM_IOCTL_MODE_PAGE_FLIP_NR, 24)
+#define UK_DRM_IOCTL_MODE_DIRTYFB \
+    UK_DRM_IOC(UK_DRM_IOCTL_MODE_DIRTYFB_NR, 24) /* phase55 */
 #define UK_DRM_IOCTL_MODE_CREATE_DUMB \
     UK_DRM_IOC(UK_DRM_IOCTL_MODE_CREATE_DUMB_NR, 32)
 #define UK_DRM_IOCTL_MODE_MAP_DUMB \
@@ -311,6 +455,14 @@ enum {
 #define UK_DRM_IOCTL_PRIME_FD_TO_HANDLE \
     UK_DRM_IOC(UK_DRM_IOCTL_PRIME_FD_TO_HANDLE_NR, 12)
 #define UK_DRM_IOCTL_WAIT_VBLANK UK_DRM_IOC(UK_DRM_IOCTL_WAIT_VBLANK_NR, 24)
+/* phase96 结构体尺寸 (drm.h 布局): get_sequence 24
+ * (crtc_id0 active4 sequence8 sequence_ns16),
+ * queue_sequence 24 (crtc_id0 flags4 sequence8
+ * user_data16, sequence 入参目标/出参实际)。 */
+#define UK_DRM_IOCTL_CRTC_GET_SEQUENCE \
+    UK_DRM_IOC(UK_DRM_IOCTL_CRTC_GET_SEQUENCE_NR, 24)
+#define UK_DRM_IOCTL_CRTC_QUEUE_SEQUENCE \
+    UK_DRM_IOC(UK_DRM_IOCTL_CRTC_QUEUE_SEQUENCE_NR, 24)
 /* phase20 结构体尺寸 (drm.h 布局核对): get_property 64,
  * get_plane_res 16, get_plane 32, set_plane 48 (12 u32),
  * fb_cmd2 104 (modifier[4] u64 在偏移 72), obj_get_properties
@@ -337,6 +489,72 @@ enum {
     UK_DRM_IOC(UK_DRM_IOCTL_MODE_CREATEPROPBLOB_NR, 24)
 #define UK_DRM_IOCTL_MODE_DESTROYPROPBLOB \
     UK_DRM_IOC(UK_DRM_IOCTL_MODE_DESTROYPROPBLOB_NR, 4)
+#define UK_DRM_IOCTL_MODE_GETFB2 \
+    UK_DRM_IOC(UK_DRM_IOCTL_MODE_GETFB2_NR, 104) /* phase59 */
+#define UK_DRM_IOCTL_MODE_CLOSEFB \
+    UK_DRM_IOC(UK_DRM_IOCTL_MODE_CLOSEFB_NR, 8) /* phase59 */
+/* phase61 SYNCOBJ 结构体尺寸 (drm.h 布局, u64 槽):
+ * create 8 (handle0 flags4), destroy 8 (handle0 pad4),
+ * handle 16 (handle0 flags4 fd8 pad12),
+ * transfer 32 (src0 dst4 src_point8 dst_point16 flags24
+ * pad28), wait 40 (handles0 timeout8 count16 flags20
+ * first24 pad28 deadline32), timeline_wait 48 (handles0
+ * points8 timeout16 count24 flags28 first32 pad36
+ * deadline40), eventfd 24 (handle0 flags4 point8 fd16
+ * pad20), array 16 (handles0 count8 pad12),
+ * timeline_array 24 (handles0 points8 count16 flags20)。
+ * 同步模型: WAIT/TIMELINE_WAIT 不阻塞, 条件未满足立即
+ * -ETIME (guest 轮询/重试; 同 IN_FENCE -EAGAIN 同步
+ * 口径登记, 不假装已等待)。cap SYNCOBJ/TIMELINE=1。 */
+#define UK_DRM_IOCTL_SYNCOBJ_CREATE \
+    UK_DRM_IOC(UK_DRM_IOCTL_SYNCOBJ_CREATE_NR, 8)
+#define UK_DRM_IOCTL_SYNCOBJ_DESTROY \
+    UK_DRM_IOC(UK_DRM_IOCTL_SYNCOBJ_DESTROY_NR, 8)
+#define UK_DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD \
+    UK_DRM_IOC(UK_DRM_IOCTL_SYNCOBJ_HANDLE_TO_FD_NR, 16)
+#define UK_DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE \
+    UK_DRM_IOC(UK_DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE_NR, 16)
+#define UK_DRM_IOCTL_SYNCOBJ_WAIT \
+    UK_DRM_IOC(UK_DRM_IOCTL_SYNCOBJ_WAIT_NR, 40)
+#define UK_DRM_IOCTL_SYNCOBJ_RESET \
+    UK_DRM_IOC(UK_DRM_IOCTL_SYNCOBJ_RESET_NR, 16)
+#define UK_DRM_IOCTL_SYNCOBJ_SIGNAL \
+    UK_DRM_IOC(UK_DRM_IOCTL_SYNCOBJ_SIGNAL_NR, 16)
+#define UK_DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT \
+    UK_DRM_IOC(UK_DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT_NR, 48)
+#define UK_DRM_IOCTL_SYNCOBJ_QUERY \
+    UK_DRM_IOC(UK_DRM_IOCTL_SYNCOBJ_QUERY_NR, 24)
+#define UK_DRM_IOCTL_SYNCOBJ_TRANSFER \
+    UK_DRM_IOC(UK_DRM_IOCTL_SYNCOBJ_TRANSFER_NR, 32)
+#define UK_DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL \
+    UK_DRM_IOC(UK_DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL_NR, 24)
+#define UK_DRM_IOCTL_SYNCOBJ_EVENTFD \
+    UK_DRM_IOC(UK_DRM_IOCTL_SYNCOBJ_EVENTFD_NR, 24)
+/* phase62 LEASE 结构体尺寸 (drm_mode.h 布局, u64 槽):
+ * create_lease 24 (object_ids0 object_count8 flags12
+ * lessee_id16 fd20), list_lessees 16 (count0 pad4
+ * lessees_ptr8, u64 数组), get_lease 16 (count0 pad4
+ * objects_ptr8, u32 数组), revoke_lease 4 (lessee_id0)。
+ * flags 只接受 O_CLOEXEC (新 fd 形态登记, 非宿主 fd);
+ * 可租对象 CRTC/connector/plane (encoder 不可租),
+ * lessee 为新 client 槽, 撤销后 modeset 面 -EPERM。 */
+#define UK_DRM_IOCTL_MODE_CREATE_LEASE \
+    UK_DRM_IOC(UK_DRM_IOCTL_MODE_CREATE_LEASE_NR, 24)
+#define UK_DRM_IOCTL_MODE_LIST_LESSEES \
+    UK_DRM_IOC(UK_DRM_IOCTL_MODE_LIST_LESSEES_NR, 16)
+#define UK_DRM_IOCTL_MODE_GET_LEASE \
+    UK_DRM_IOC(UK_DRM_IOCTL_MODE_GET_LEASE_NR, 16)
+#define UK_DRM_IOCTL_MODE_REVOKE_LEASE \
+    UK_DRM_IOC(UK_DRM_IOCTL_MODE_REVOKE_LEASE_NR, 4)
+#define UK_DRM_LEASE_CLOEXEC 0x80000u /* O_CLOEXEC */
+enum { UK_DRM_SYNCOBJ_CREATE_SIGNALED = 1,
+       UK_DRM_SYNCOBJ_FD_TO_HANDLE_IMPORT_SYNC_FILE = 1,
+       UK_DRM_SYNCOBJ_HANDLE_TO_FD_EXPORT_SYNC_FILE = 1,
+       UK_DRM_SYNCOBJ_WAIT_ALL = 1,
+       UK_DRM_SYNCOBJ_WAIT_FOR_SUBMIT = 2,
+       UK_DRM_SYNCOBJ_WAIT_AVAILABLE = 4,
+       UK_DRM_SYNCOBJ_WAIT_DEADLINE = 8,
+       UK_DRM_SYNCOBJ_QUERY_LAST_SUBMITTED = 1 };
 #define UK_DRM_IOCTL_SET_MASTER \
     (0x00000000u | (0x64u << 8) | UK_DRM_IOCTL_SET_MASTER_NR)
 #define UK_DRM_IOCTL_DROP_MASTER \
@@ -385,6 +603,47 @@ enum { UK_DRM_CLIENT_CAP_STEREO_3D = 1,
 /* atomic flags (drm.h): PAGE_FLIP_EVENT/ASYNC 与 TEST_ONLY/
  * NONBLOCK/ALLOW_MODESET; 未知位 -EINVAL。EVENT 经 vgpu 事件环
  * (uk_vgpu_poll_event, queue=UK_VGPU_EVENT_PAGE_FLIP) 投递。 */
+/* DIRTYFB (phase55, drm_mode.h 公开 ABI): annotate 是
+ * 调用方对已完成变更的承诺 (copy 成对 src/dst 同尺寸,
+ * fill 单色), 非请求驱动代做拷贝/填充; 本面校验
+ * fb/flags/clips 边界, fb 已绑 plane 时重合成+present
+ * 刷新扫描面, 未绑只登记统计不假装刷新。 */
+enum { UK_DRM_MODE_FB_DIRTY_ANNOTATE_COPY = 0x01,
+       UK_DRM_MODE_FB_DIRTY_ANNOTATE_FILL = 0x02,
+       UK_DRM_MODE_FB_DIRTY_FLAGS = 0x03,
+       UK_DRM_MODE_FB_DIRTY_MAX_CLIPS = 256 };
+/* legacy cursor (phase57, drm_mode.h 公开 ABI):
+ * drm_mode_cursor 28B (flags0 crtc_id4 x8 y12 width16
+ * height20 handle24), cursor2 36B 尾加 hot_x28 hot_y32。
+ * flags BO=设图 (handle=0 隐藏) / MOVE=移位, 可组合;
+ * 尺寸上限同 CURSOR_WIDTH/HEIGHT cap 64。图面按
+ * ARGB8888 合成进 cursor plane (alpha 覆盖混合)。 */
+enum { UK_DRM_MODE_CURSOR_BO = 0x01,
+       UK_DRM_MODE_CURSOR_MOVE = 0x02,
+       UK_DRM_MODE_CURSOR_FLAGS = 0x03,
+       UK_DRM_CURSOR_MAX_W = 64, UK_DRM_CURSOR_MAX_H = 64 };
+/* WAIT_VBLANK type (drm.h drm_vblank_seq_type, phase65):
+ * ABSOLUTE=目标帧号 (0 沿既有口径=下一帧), RELATIVE=
+ * 相对当前帧偏移, HIGH_CRTC_MASK bits1-5 编 CRTC 号
+ * (本面仅 CRTC0, 非零 -EINVAL), EVENT=事件投递不阻塞
+ * (signal 字段=user_data), FLIP=等 flip 完成 (同步模型
+ * flip 已完成, 退化为下一 vblank), NEXTONMISS=目标已
+ * 过则等下一帧, SECONDARY=CRTC1 (不存在 -EINVAL),
+ * SIGNAL 内核不支持 -EINVAL; 未知位 -EINVAL。 */
+enum { UK_DRM_VBLANK_ABSOLUTE = 0x0,
+       UK_DRM_VBLANK_RELATIVE = 0x1,
+       UK_DRM_VBLANK_HIGH_CRTC_MASK = 0x3e,
+       UK_DRM_VBLANK_EVENT = 0x4000000,
+       UK_DRM_VBLANK_FLIP = 0x8000000,
+       UK_DRM_VBLANK_NEXTONMISS = 0x10000000,
+       UK_DRM_VBLANK_SECONDARY = 0x20000000,
+       UK_DRM_VBLANK_SIGNAL = 0x40000000 };
+/* CRTC_QUEUE_SEQUENCE flags (drm.h, phase96):
+ * RELATIVE=相对当前 sequence 偏移, NEXT_ON_MISS=
+ * 目标已过改排下一帧; 其余位 (含未入 UAPI 的
+ * FIRST_PIXEL_OUT 草案 0x4) -EINVAL。 */
+enum { UK_DRM_CRTC_SEQUENCE_RELATIVE = 0x1,
+       UK_DRM_CRTC_SEQUENCE_NEXT_ON_MISS = 0x2 };
 enum { UK_DRM_MODE_ATOMIC_TEST_ONLY = 0x0100,
        UK_DRM_MODE_ATOMIC_NONBLOCK = 0x0200,
        UK_DRM_MODE_ATOMIC_ALLOW_MODESET = 0x0400,
@@ -515,7 +774,11 @@ uint64_t uk_vgpu_vsync_wait_ns(uk_vgpu *v, uint64_t now_ns);
 /* vsync 节拍 present: 按 FIFO 语义计划上屏时刻
  * sched_out = max(now, next_vsync) 对齐到节拍; 真正上屏/离屏
  * 形态同 uk_vgpu_present 返回值。now 迟到超一周期计 missed
- * 并跳过错失节拍 (不追赶连发)。 */
+ * 并跳过错失节拍 (不追赶连发)。phase105: vblank
+ * off (ACTIVE=0/DPMS 非 On/disable) 时 tick 冻结
+ * -EBUSY 零副作用不推进帧号; 恢复首帧重锚相位
+ * 帧号只 +1, inactive 时长不计 missed。宿主
+ * wait_vblank off 时 -EINVAL 零回写。 */
 int uk_vgpu_present_vsync(uk_vgpu *v, uint64_t surface_handle,
                           uint64_t now_ns, uint64_t *sched_out,
                           uint64_t *frame_seq_out);
@@ -530,11 +793,146 @@ int uk_vgpu_wait_vblank(uk_vgpu *v, uint64_t now_ns, uint32_t sequence,
  * dma_fence 状态映射进来; 本模块不持有宿主 fd)。atomic 提交
  * 时 IN_FENCE_FD 指向已登记未 signal 的 fence: 整批 -EAGAIN
  * 不应用 (同步模型不阻塞等待, 不假装已 signal); TEST_ONLY
- * 只校验存在性口径不查 signal; 未登记 fd 维持 phase21 口径
- * (视为已 signal 登记, 兼容既有 guest)。signal 后可重提。 */
+ * 只校验存在性不查 signal; phase74 合成号段
+ * (>=0x4000) 未登记/已关/误用非 fence fd 整批
+ * -EINVAL (TEST_ONLY 同), 小号未登记维持 phase21
+ * 口径视为已 signal (真 sync_file 未映射兼容)。
+ * signal 后可重提。 */
 int uk_vgpu_fence_fd_register(uk_vgpu *v, int32_t fd, int signaled);
 int uk_vgpu_fence_fd_signal(uk_vgpu *v, int32_t fd);
 int uk_vgpu_fence_fd_unregister(uk_vgpu *v, int32_t fd);
+/* phase68 guest close 合成 DRM fd: fence 登记 fd
+ * (0x4000 OUT_FENCE/0x7000 EXPORT_SYNC_FILE/外部登记)
+ * 注销登记并清 syncobj export 跟踪 (关后 IMPORT_
+ * SYNC_FILE -EINVAL, 信号不复活); syncobj fd (0x5000)
+ * 释放 fd ref (holder/eventfd ref 保活不强杀, 关后
+ * FD_TO_HANDLE -EINVAL); lease fd (0x6000) 关闭
+ * lessee client (级联撤销子租约, 槽位回收);
+ * prime dmabuf fd (0x9000, phase75) 释放 obj ref
+ * (owner/importer 句柄保活不强杀, 关后 PRIME_
+ * FD_TO_HANDLE -EINVAL)。
+ * 成功 0 并计 guest_fd_closes; 未知 fd -2 (集成层
+ * 映射 guest -EBADF), 负 fd -EINVAL, 零副作用。
+ * range 形关 [first,last] 内全部合成 fd 回关闭数
+ * (close_range 面, CLOEXEC 形不关不调用)。 */
+int uk_vgpu_guest_fd_close(uk_vgpu *v, int32_t fd);
+uint32_t uk_vgpu_guest_fd_close_range(uk_vgpu *v,
+                                      uint32_t first,
+                                      uint32_t last);
+/* phase69 合成 DRM fd dup/poll/FD_CLOEXEC (phase68
+ * 登记余缺): dup 发行 alias fd (0x8000 段单调不
+ * 复用, min_fd 下限同 F_DUPFD) 与原 fd 共享同一
+ * 登记对象 (fence signaled/syncobj 对象/lease
+ * lessee), 任一先关只减引用, 末引用才真释放
+ * (fence 注销/syncobj fd ref 释放/lease lessee
+ * 关闭); dup alias 摊平指向原登记。dup_to 同
+ * dup3: new_fd 被合成 fd 占用先关之, new_fd==fd
+ * -EINVAL。poll 回 revents (fence/syncobj 已
+ * signal 回 POLLIN, lease 有待投事件回 POLLIN,
+ * 已撤销回 POLLERR), 未知 fd -2。cloexec 为
+ * per-fd 标志 (原 fd 与 alias 独立), range 形同
+ * close_range CLOEXEC 置标志回置数。未知 fd -2
+ * (集成层映射 -EBADF), 负 fd -EINVAL, alias 表
+ * 满 -ENOSPC, 均零副作用。 */
+int uk_vgpu_guest_fd_dup(uk_vgpu *v, int32_t fd, int cloexec,
+                         int32_t min_fd, int32_t *new_fd);
+int uk_vgpu_guest_fd_dup_to(uk_vgpu *v, int32_t fd,
+                            int32_t new_fd, int cloexec);
+int uk_vgpu_guest_fd_poll(uk_vgpu *v, int32_t fd,
+                          uint32_t events);
+int uk_vgpu_guest_fd_get_cloexec(uk_vgpu *v, int32_t fd);
+int uk_vgpu_guest_fd_set_cloexec(uk_vgpu *v, int32_t fd,
+                                int on);
+uint32_t uk_vgpu_guest_fd_cloexec_range(uk_vgpu *v,
+                                        uint32_t first,
+                                        uint32_t last);
+/* phase71 execve cloexec 合成 fd 关闭 (phase70 登记
+ * 余缺): 关闭全部 cloexec=1 的原 fd 与 alias
+ * (per-fd 独立, 非 cloexec 的原/alias 保活登记对象
+ * 引用计数同 phase69), 回关闭数。exec 集成层在
+ * guest fd CLOEXEC 关闭同点调用。 */
+uint32_t uk_vgpu_guest_fd_close_cloexec(uk_vgpu *v);
+/* phase72 合成 fd status flags (F_GETFL/F_SETFL):
+ * status 存登记对象 (open file description), 原 fd
+ * 与 alias 共享 O_APPEND(0x400)/O_NONBLOCK(0x800)
+ * (dup 共享口径, cloexec 仍 per-fd); get 回
+ * O_RDWR|status, set 只取两 bit 其余忽略不存。
+ * 未知 fd -2, 负 fd -EINVAL, 零副作用。 */
+int uk_vgpu_guest_fd_get_flags(uk_vgpu *v, int32_t fd);
+int uk_vgpu_guest_fd_set_flags(uk_vgpu *v, int32_t fd,
+                               uint32_t flags);
+/* phase77 合成 fd ioctl 面 (此前 guest ioctl 入口对
+ * 0x4000+ 号段恒 -EBADF, prime dmabuf 的
+ * DMA_BUF_IOCTL_SYNC/SET_NAME[_A/_B] 无路可达):
+ * prime fd 认 SYNC (0x40086200, flags READ1/WRITE2/
+ * END4, START/END 嵌套计数存登记对象 alias 共享,
+ * RO fd WRITE 同步 -EPERM, END 无配对 START
+ * -EINVAL 零副作用, 未知 flag 位 -EINVAL) 与
+ * SET_NAME/A/B (0x40206201/2/3, 32B 内须 NUL
+ * 结尾否则 -EINVAL 零副作用, 三槽独立); 其余
+ * 已知合成 fd (fence/syncobj/lease) 与 prime
+ * 未知 cmd 回 -ENOTTY, 未知 fd -2, 负 fd
+ * -EINVAL。name/cpu 计数查询面供门禁/诊断:
+ * which 0=name 1=A 2=B, 回字节数 (不含 NUL),
+ * cap 不足 -ENOSPC。 */
+#define UK_DMA_BUF_IOCTL_SYNC     0x40086200u
+#define UK_DMA_BUF_IOCTL_SET_NAME 0x40206201u
+#define UK_DMA_BUF_IOCTL_SET_NAME_A 0x40206202u
+#define UK_DMA_BUF_IOCTL_SET_NAME_B 0x40206203u
+int uk_vgpu_guest_fd_ioctl(uk_vgpu *v, int32_t fd,
+                           uint32_t cmd, const uint8_t *arg,
+                           uint32_t bytes);
+int uk_vgpu_prime_fd_name(uk_vgpu *v, int32_t fd,
+                          int which, char *buf, uint32_t cap);
+int uk_vgpu_prime_fd_cpu_access(uk_vgpu *v, int32_t fd,
+                                uint32_t *read_n,
+                                uint32_t *write_n);
+/* phase78 prime dmabuf mmap 面 (phase77 余缺 SYNC
+ * 半边之 mmap 半边): 此前 guest mmap 对合成号段
+ * 恒 -EBADF, prime fd 无路映射。mmap 登记 token
+ * (gen+槽编码, 持 obj 一 refs 保活: fd/GEM 句柄
+ * 先关映射仍在, 同真内核 VMA 持 dmabuf ref),
+ * prot 1R/2W/4X, shared 0/1; RO fd 共享写映射
+ * -EACCES, 私有写 COW 形接受 (写不回 obj);
+ * off 须页对齐, off+len 超 obj 字节 -EINVAL
+ * (drm_gem_prime_mmap 口径), 已知非 prime 合成
+ * fd -ENODEV, 未知 fd -2, 负 fd -EINVAL, 登记
+ * 表满 -ENOSPC, 均零副作用。token ref/release
+ * 供集成层 region 分裂/解除/ fork 拷贝计引用,
+ * 末引用释放 obj ref; 陈旧 token (gen 不符)
+ * -EINVAL 不误伤复用槽。read/write 按 token
+ * 访问 obj 数据 (稀疏未触碰读零, 写按需驻留),
+ * 越界 -EINVAL, write 须 fd writable 否则
+ * -EPERM (私有 COW 写只落 guest 页不经此面)。 */
+int uk_vgpu_prime_fd_mmap(uk_vgpu *v, int32_t fd,
+                          uint32_t prot, int shared,
+                          uint64_t off, uint64_t len,
+                          int32_t *token, uint64_t *size_out,
+                          int *writable_out);
+int uk_vgpu_prime_mmap_ref(uk_vgpu *v, int32_t token);
+int uk_vgpu_prime_mmap_release(uk_vgpu *v, int32_t token);
+int uk_vgpu_prime_mmap_read(uk_vgpu *v, int32_t token,
+                            uint64_t off, void *buf,
+                            uint32_t len);
+int uk_vgpu_prime_mmap_write(uk_vgpu *v, int32_t token,
+                             uint64_t off, const void *buf,
+                             uint32_t len);
+/* phase79: token 读写窗口执法 (此前可越窗访问
+ * 整个 obj): 只许 [map_off, map_off+map_len),
+ * map_len 为请求 len 页取整钳 obj 尾 (集成层
+ * region 页粒度同口径), 越窗 -EINVAL 零副作用。
+ * info 查询窗口/prot/shared/refs 及导出 fd 的
+ * SYNC CPU access 计数联动 (fd 槽 gen 守卫:
+ * fd 已关/槽复用 fd_alive=0 计数回 0 不误读)。 */
+int uk_vgpu_prime_mmap_info(uk_vgpu *v, int32_t token,
+                            uint64_t *off_out,
+                            uint64_t *len_out,
+                            uint32_t *prot_out,
+                            int *shared_out,
+                            uint32_t *refs_out,
+                            int *fd_alive_out,
+                            uint32_t *cpu_read_out,
+                            uint32_t *cpu_write_out);
 /* guest sink 缓冲保留槽登记 (executor draw 上传顶点/索引用
  * 60/61, guest 面明示保留不可占用): 返回条数, ids 可空。 */
 uint32_t uk_vgpu_reserved_sink_slots(uint32_t *ids, uint32_t cap);
@@ -547,7 +945,9 @@ int uk_vgpu_edid(const uk_vgpu *v, uint8_t *buf, uint32_t cap);
 /* /sys/class/drm/card0 + /proc 形态的设备描述文本: 由 caps 实测
  * 生成, 软件档如实写 software/is_real=0。phase53 起含动态面
  * crtc_color=d<degamma 项数>,c<CTM 在场>,g<gamma 项数> 与
- * hdr=<none|sdr|gamma|pq|hlg|rsvd> 当前设置, 文本守 <512B。
+ * hdr=<none|sdr|gamma|pq|hlg|rsvd> 当前设置, phase54 起
+ * conn=<colorspace>,<broadcast_rgb>,<max_bpc> 当前值,
+ * 文本守 <512B (fbmax 移出, caps max_fb 面仍在)。
  * 返回字节数, 不足 -ENOSPC。 */
 int uk_vgpu_sysfs_text(const uk_vgpu *v, char *buf, size_t cap);
 /* Alpine/Debian13/Ubuntu guest 内虚拟显卡可见面登记:

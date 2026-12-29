@@ -104,8 +104,9 @@ int bridge_exec(const char *command_line, int out_fd) {
     bad = bad || send_all(fd, hdr, 4) || send_all(fd, command_line, clen);
     if (bad) { close(fd); return -1; }
 
-    unsigned char okb[1];
-    if (recv_all(fd, okb, 1) != 0) { close(fd); return -1; }
+    unsigned char cb[4];  /* v2: int32 exitCode (大端), 替代旧的 byte ok */
+    if (recv_all(fd, cb, 4) != 0) { close(fd); return -1; }
+    uint32_t code = get_be32(cb);
     unsigned char lb[4];
     if (recv_all(fd, lb, 4) != 0) { close(fd); return -1; }
     uint32_t outlen = get_be32(lb);
@@ -123,5 +124,5 @@ int bridge_exec(const char *command_line, int out_fd) {
         (void)w;   /* 短写（管道满/下游关闭）由调用方SIGPIPE处理，这里不重试 */
     }
     free(out);
-    return okb[0] ? 0 : 1;
+    return (int)(code & 0xff);  /* 真实退出码透传：ukernel 42 -> $?=42 */
 }

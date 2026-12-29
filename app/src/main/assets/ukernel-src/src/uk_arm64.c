@@ -21,10 +21,10 @@
  * 因此 ADR/ADRP/LDR literal/B/BL 的 PC 相对语义与真机一致。
  */
 #define _POSIX_C_SOURCE 200809L
+#include "uk_selinux.h"
 #include <time.h>
 #include "uk_arm64.h"
 #include "uk_arm64_int.h"
-#include "uk_selinux.h"   /* 拦截面全覆盖决策面 (allow-only) */
 #include <math.h>   /* sqrt/sqrtf/fma/fmaf: C99 标准库 IEEE-754 正确舍入 */
 #include <stdlib.h>
 #include <string.h>
@@ -68,6 +68,8 @@ typedef struct {
     uint64_t pac_key;      /* guest 本地 PAC 密钥 (0=默认, 见 uk_arm64.h) */
     int lse2_on;           /* FEAT_LSE2 非对齐原子画像 (phase20) */
     uint32_t csselr_el1;   /* CSSELR_EL1 选择 (phase20: Level[3:1]/InD[0]) */
+    uint32_t accdata_el1;  /* ACCDATA_EL1[31:0] (phase94 FEAT_LS64_ACCDATA:
+                              ST64BV0 数据低 32 位; [63:32] RES0) */
     int ssbs, dit;         /* PSTATE.SSBS/DIT (phase20: 寄存器/立即数形同源) */
     int null_fault;        /* S0 (phase20): 数据访存命中地址 0 (1=读 2=写);
                               镜像平坦载于 0 起, 真 NULL 页未映射需镜像
@@ -109,6 +111,7 @@ static void a64_snapshot_from_cpu(const a64_cpu *c,
     s->lse2_on = c->lse2_on;
     memcpy(s->zt0, c->zt0, sizeof(s->zt0));
     s->fpmr = c->fpmr;
+    s->accdata_el1 = c->accdata_el1;
 }
 static void a64_snapshot_apply(a64_cpu *c,
                                const uk_arm64_cpu_snapshot *s) {
@@ -141,6 +144,7 @@ static void a64_snapshot_apply(a64_cpu *c,
     c->dit = !!s->dit; c->lse2_on = !!s->lse2_on;
     memcpy(c->zt0, s->zt0, sizeof(c->zt0));
     c->fpmr = s->fpmr & 0x3FFF7FC1FFULL;
+    c->accdata_el1 = s->accdata_el1;
     c->excl_valid = 0; c->excl_consec_false = 0;
 }
 
@@ -273,9 +277,9 @@ static int is_atomic(uint32_t w) {
      * (ldapur x0,[x1,#8]=d9408020)。旧代码落入 load-literal 被 NOP
      * 假装执行 (实测登记, 第四阶段 A 修)。 */
     if ((w & 0x3FE00C00u) == 0x19400000u) return 1;
-    /* FEAT_LRCPC3: STLUR/LDAPUR(S) 整数+SIMD (size 011001 V opc 0 imm9 00);
-     * bit21=1 同空间是 MTE STG/LDG 家族, 不在此认领。执行档位 rcpc3
-     * (UK_RCPC=rcpc3), 默认画像 rcpc2 时 UNDEF 与 ID 档一致。 */
+    /* STLUR/LDAPUR(S) 整数 (LRCPC2) + SIMD (LRCPC3) (size 011001 V opc 0 imm9 00);
+     * bit21=1 同空间是 MTE STG/LDG 家族, 不在此认领。执行档位 phase102:
+     * 整数 rcpc2, SIMD rcpc3, 与 ISAR1.LRCPC 档一致。 */
     if ((w & 0x3B200000u) == 0x19000000u) return 1;
     if ((w & 0x3F200C00u) == 0x38200000u) return 1;          /* LSE atomic ops */
     /* FEAT_LSFE FP 原子 (decode phase25): size 111100 A R 1 Rs opc 00
@@ -439,13 +443,30 @@ struct a64_wm {
     uint32_t ctr_el0;
     uint32_t dczid_el0, cntfrq_hz; uint64_t midr_el1; /* phase17 芯片校准 */
     uint64_t clidr_el1; uint32_t ccsidr_el1[16]; /* phase20 缓存 MRS 画像 */
+    int ccidx_on;          /* phase75 FEAT_CCIDX 64 位 CCSIDR 形 */
+    /* phase73 簇级几何表 (conf 同源复制; geo_n=0 旧口径) */
+    uint8_t cluster_geo_n;
+    uint64_t cluster_cpu_mask[4], cluster_clidr[4];
+    uint32_t cluster_ccsidr[4][16];
+    uint64_t (*affinity_fn)(void *ctx, uint32_t tid);
+    void *affinity_ctx;
     uint64_t rng, seq;
     a64_sb_entry sb[A64_SB_MAXCAP]; unsigned sb_n;
+    uint32_t *sb_page_cnt; /* 每页 sb 条目数 (本线程私有): 取指/读
+                            * 页计数为 0 时跳过 sb 全表扫描, 语义与
+                            * 统计不变 (apt store 解压热路径) */
     uint32_t *block_ver; uint32_t nblocks;      /* 64B 块版本 (监视失效) */
     uint32_t *code_gen; uint32_t npages;        /* 每页预解码 generation */
     uint64_t *d_dirty, *i_stale;                /* strict A 档行位图 (64 行/页) */
     uint8_t *fetch_view;                        /* strict A 档取指快照 */
-    struct { uint64_t pc; uint32_t gen, insn; int valid; } pre[256];
+    /* apt-store-perf: 预解码缓存 256->4096 并缓存分类桶 (bucket,
+     * -1=未分类)。gzip/apt store 热代码数十 KiB, 256 项直映
+     * 抖动使每指令重走 SME/MOPS/LDRA/SVE/crypto/桶分类链;
+     * 桶仅由 insn 字决定 (纯函数), 失效仍靠 pc+code_gen+insn
+     * 三重校验, 与旧预解码同口径。 */
+#define A64_PRE_N 4096u
+    struct { uint64_t pc; uint32_t gen, insn; int valid; int bucket; }
+        pre[A64_PRE_N];
     uk_arm64_weakmem_stats st;
 };
 static uint64_t a64_wm_rng(a64_cpu *c) {   /* xorshift64*, 调度随机流 */
@@ -486,8 +507,27 @@ static void a64_wm_global_written(a64_cpu *c, a64_mem *M, uint64_t addr, unsigne
         }
     }
 }
+static void a64_sb_page_add(a64_cpu *c, uint64_t addr, unsigned n, int delta) {
+    uint64_t p0, p1, p;
+    if (!c->wm->sb_page_cnt || !n) return;
+    p0 = addr / A64_WM_PAGE; p1 = (addr + n - 1) / A64_WM_PAGE;
+    for (p = p0; p <= p1 && p < c->wm->npages; p++)
+        c->wm->sb_page_cnt[p] = (uint32_t)((int32_t)c->wm->sb_page_cnt[p] + delta);
+}
+static int a64_sb_page_any(a64_cpu *c, uint64_t addr, unsigned n) {
+    uint64_t p0, p1, p;
+    if (!c->wm->sb_n) return 0;
+    if (!c->wm->sb_page_cnt || !n) return 1;
+    p0 = addr / A64_WM_PAGE; p1 = (addr + n - 1) / A64_WM_PAGE;
+    for (p = p0; p <= p1; p++) {
+        if (p >= c->wm->npages) return 1; /* 表外地址保守全扫 */
+        if (c->wm->sb_page_cnt[p]) return 1;
+    }
+    return 0;
+}
 static void a64_wm_drain_at(a64_cpu *c, a64_mem *M, unsigned idx) {
     a64_sb_entry e = c->wm->sb[idx]; unsigned i;
+    a64_sb_page_add(c, e.addr, e.size, -1);
     for (i = 0; i < e.size; i++)
         if (e.addr + i < M->sz) M->m[e.addr + i] = e.bytes[i];
     memmove(&c->wm->sb[idx], &c->wm->sb[idx + 1],
@@ -518,6 +558,7 @@ static unsigned a64_wm_drain_release(a64_cpu *c, a64_mem *M) {
 static unsigned a64_wm_drain_overlapping(a64_cpu *c, a64_mem *M,
                                          uint64_t addr, unsigned n) {
     unsigned i = 0, cnt = 0;
+    if (!a64_sb_page_any(c, addr, n)) return 0;
     while (i < c->wm->sb_n) {
         if (a64_wm_overlap(c->wm->sb[i].addr, c->wm->sb[i].size, addr, n)) {
             /* 保序: 先排空其全部先行, 再排它 */
@@ -541,6 +582,7 @@ static int a64_wm_store(a64_cpu *c, a64_mem *M, uint64_t addr, uint64_t val,
         if (c->wm->sb_n >= c->wm->capacity) a64_wm_drain_at(c, M, 0);
     }
     e = &c->wm->sb[c->wm->sb_n++];
+    a64_sb_page_add(c, addr, n, 1);
     e->addr = addr; e->size = (uint8_t)n; e->is_release = (uint8_t)is_release;
     e->seq = ++c->wm->seq;
     for (i = 0; i < n; i++) e->bytes[i] = (uint8_t)(val >> (8 * i));
@@ -556,13 +598,24 @@ static uint64_t a64_wm_read(a64_cpu *c, a64_mem *M, uint64_t addr, unsigned n) {
     if (!addr && n) { c->null_fault = 1; return 0; }   /* S0: ldr [0] */
     for (i = 0; i < n && i < 8; i++)
         b[i] = (addr + i < M->sz) ? M->m[addr + i] : 0;
-    for (k = 0; k < c->wm->sb_n; k++) {
-        a64_sb_entry *e = &c->wm->sb[k];
-        if (!a64_wm_overlap(e->addr, e->size, addr, n)) continue;
-        fwd = 1;
-        for (i = 0; i < n && i < 8; i++) {
-            uint64_t a = addr + i;
-            if (a >= e->addr && a < e->addr + e->size) b[i] = e->bytes[a - e->addr];
+    /* apt-store-perf: 逆序扫描 (最新 seq 先覆盖), 字节全覆盖即停;
+     * 旧正序全扫 sb (容量 32) 是 inflate 逐字节 load 热路径。
+     * forwarding_hits 口径不变: 任一重叠即计 (逆序先命中者已置位,
+     * 无重叠时仍全扫确认)。 */
+    if (a64_sb_page_any(c, addr, n)) {
+        unsigned covered = 0, full = (n >= 8) ? 0xFFu : ((1u << n) - 1u);
+        for (k = c->wm->sb_n; k-- > 0 && covered != full; ) {
+            a64_sb_entry *e = &c->wm->sb[k];
+            if (!a64_wm_overlap(e->addr, e->size, addr, n)) continue;
+            fwd = 1;
+            for (i = 0; i < n && i < 8; i++) {
+                uint64_t a = addr + i;
+                if (!(covered & (1u << i)) &&
+                    a >= e->addr && a < e->addr + e->size) {
+                    b[i] = e->bytes[a - e->addr];
+                    covered |= 1u << i;
+                }
+            }
         }
     }
     if (fwd) c->wm->st.forwarding_hits++;
@@ -602,15 +655,24 @@ static void a64_wm_direct_write(a64_cpu *c, a64_mem *M, uint64_t addr,
  * weakness=0 全排空 (串行调试档), =1000 只靠强制点/容量前进。 */
 static void a64_wm_schedule(a64_cpu *c, a64_mem *M) {
     unsigned i, cnt = 0, pick;
+    unsigned char ok[A64_SB_MAXCAP];
     if (!c->wm->sb_n) return;
     if (c->wm->weakness == 0) { a64_wm_drain_all(c, M); return; }
     if (c->wm->weakness >= 1000) return;
-    if ((a64_wm_rng(c) % 1000) >= 1000 - c->wm->weakness) return;
-    for (i = 0; i < c->wm->sb_n; i++) if (a64_wm_drainable(c, i)) cnt++;
+    /* apt-store-perf: 本函数每指令调用。旧口径两次 64 位取模
+     * (除法) + 两遍 O(n^2) drainable 扫描。改乘法映射取
+     * [0,1000)/[0,cnt) (概率分布不变, 同种子仍确定性重放,
+     * 只是随机流映射与旧版不同) + 单遍收集可排空下标。 */
+    if ((((a64_wm_rng(c) >> 32) * 1000u) >> 32) >=
+        1000u - c->wm->weakness) return;
+    for (i = 0; i < c->wm->sb_n; i++) {
+        ok[i] = (unsigned char)a64_wm_drainable(c, i);
+        cnt += ok[i];
+    }
     if (!cnt) return;
-    pick = (unsigned)(a64_wm_rng(c) % cnt);
+    pick = (unsigned)(((a64_wm_rng(c) >> 32) * cnt) >> 32);
     for (i = 0; i < c->wm->sb_n; i++)
-        if (a64_wm_drainable(c, i) && pick-- == 0) { a64_wm_drain_at(c, M, i); return; }
+        if (ok[i] && pick-- == 0) { a64_wm_drain_at(c, M, i); return; }
 }
 
 /* FEAT_MOPS 执行 (decode phase24): p/m/e 三段在本模型任一段都
@@ -697,8 +759,9 @@ static void a64_wm_strict_sync(a64_cpu *c, a64_mem *M) {
 }
 /* 取指: 先排空与取指重叠的缓冲条目 (指令边界切换, B 档写即见;
  * strict 档只落数据视图, 取指视图待维护序列+DSB 同步), 再查预解码缓存 */
-static uint32_t a64_wm_fetch(a64_cpu *c, a64_mem *M, uint64_t pc) {
-    unsigned slot = (unsigned)((pc >> 2) & 255);
+static uint32_t a64_wm_fetch(a64_cpu *c, a64_mem *M, uint64_t pc,
+                             int *bucket_out) {
+    unsigned slot = (unsigned)((pc >> 2) & (A64_PRE_N - 1u));
     uint32_t gen = (pc / A64_WM_PAGE < c->wm->npages)
                  ? c->wm->code_gen[pc / A64_WM_PAGE] : 0;
     uint32_t insn; unsigned i;
@@ -710,8 +773,10 @@ static uint32_t a64_wm_fetch(a64_cpu *c, a64_mem *M, uint64_t pc) {
     if (c->wm->pre[slot].valid && c->wm->pre[slot].pc == pc &&
         c->wm->pre[slot].gen == gen) {
         c->wm->st.predecode_hits++;
+        *bucket_out = c->wm->pre[slot].bucket;
         return c->wm->pre[slot].insn;
     }
+    *bucket_out = -1;
     c->wm->st.predecode_misses++;
     insn = 0;
     for (i = 0; i < 4; i++) {
@@ -722,6 +787,7 @@ static uint32_t a64_wm_fetch(a64_cpu *c, a64_mem *M, uint64_t pc) {
     }
     c->wm->pre[slot].pc = pc; c->wm->pre[slot].gen = gen;
     c->wm->pre[slot].insn = insn; c->wm->pre[slot].valid = 1;
+    c->wm->pre[slot].bucket = -1;
     return insn;
 }
 
@@ -785,6 +851,12 @@ static void a64_vput(uint64_t v[2], unsigned i, unsigned esz, uint64_t x) {
         v[1] = (v[1] & ~hm) | ((x >> (esz - hi)) & hm);
     }
 }
+/* phase65: 架构规则 (DDI0584 RWKYLB) 任何写 V0-V31 的 A64 指令
+ * 清 Z 可达高位 [VL-1:128]; 无长形/部分写例外 (QEMU 对 saddl/
+ * shll/fcvtl/eor3/ld1-lane 等保留高位为其实现异常, 登记不跟随)。 */
+static void a64_vzero_hi(a64_cpu *c, unsigned Rd) {
+    memset(&c->v[Rd][2], 0, sizeof(c->v[Rd]) - 2 * sizeof(uint64_t));
+}
 
 /* ---- 第四阶段 D: SVE 可变 VL 画像 / Z 寄存器全宽访问 -----------------------
  * 画像单一事实源 (batch-61 §2): sve_ver/sve_vl/sve_sub 一处配置,
@@ -797,7 +869,8 @@ static void a64_vput(uint64_t v[2], unsigned i, unsigned esz, uint64_t x) {
  * 不置位, 不与 SVE 位互推; EBF16 未声明。
  * ZFR0 字段: SVEver[3:0] (0=SVE,1=SVE2), AES[7:4] (1=AES,2=AES+PMULL),
  * BitPerm[19:16], BF16[23:20], SHA3[35:32], SM4[43:40], I8MM[47:44],
- * F32MM[55:52], F64MM[59:56]; PFR0.SVE[35:32]=1。
+ * F16MM[51:48] (phase90 FEAT_SVE_F16F32MM), F32MM[55:52],
+ * F64MM[59:56]; PFR0.SVE[35:32]=1。
  * SME (batch-76 §3): HWCAP2_SME=1<<23, I16I64=1<<24, F64F64=1<<25,
  * I8I32=1<<26, F16F32=1<<27, B16F32=1<<28, F32F32=1<<29
  * (四者 SME 基线 MOPA 语义落地恒置, phase44 F16F32 补齐:
@@ -809,32 +882,74 @@ static void a64_vput(uint64_t v[2], unsigned i, unsigned esz, uint64_t x) {
     UK_SVE_SUB_FP8 | UK_SVE_SUB_LUT)
     /* decode phase28 FP8 / phase42 LUT SVE 形须 SVE2 (clang 门) */
 static int a64_sve_profile_ok(int ver, unsigned vl, uint32_t sub) {
-    if (ver < 0 || ver > 3) return 0;   /* 3=SVE2.1 (phase20) */
+    if (ver < 0 || ver > 5) return 0;   /* 3=SVE2.1 (phase20),
+                                         * 4=SVE2p2/5=SVE2p3 (phase81) */
     if (vl != 128u && vl != 256u && vl != 512u) return 0;
-    if (sub & ~0x1FFFu) return 0;  /* phase42: +LUT 位12 */
+    if (sub & ~0x1FFFFu) return 0; /* phase95: +AES2 位16 */
     if (ver < 2 && (sub & UK_SVE_SUB_SVE2ONLY)) return 0;
     /* phase21 FEAT_SVE_B16B16: SVE2.1 非加宽 BF16, 须 ver>=3 且
      * BF16 同声明 (ID B16B16 与 BF16 字段同源, 不单独虚报)。 */
     if ((sub & UK_SVE_SUB_B16B16) &&
         (ver < 3 || !(sub & UK_SVE_SUB_BF16))) return 0;
+    /* phase84 FEAT_SVE_B16MM: B16B16 层级 =3 蕴含 =2/=1,
+     * 须 BFSCALE+B16B16+BF16 同声明 (新子位按层级收紧,
+     * 不动既有 BFSCALE 单独声明口径)。 */
+    if ((sub & UK_SVE_SUB_B16MM) &&
+        (ver < 3 || (sub & (UK_SVE_SUB_BF16 | UK_SVE_SUB_B16B16 |
+                            UK_SVE_SUB_BFSCALE)) !=
+                        (UK_SVE_SUB_BF16 | UK_SVE_SUB_B16B16 |
+                         UK_SVE_SUB_BFSCALE))) return 0;
     if ((sub & UK_SVE_SUB_PMULL) && !(sub & UK_SVE_SUB_AES)) return 0;
+    /* phase95 FEAT_SVE_AES2 层级: ZFR0.AES=3 蕴含 =2/=1,
+     * 须 AES+PMULL 同声明且 SVE2 (ver>=2)。 */
+    if ((sub & UK_SVE_SUB_AES2) &&
+        (ver < 2 || (sub & (UK_SVE_SUB_AES | UK_SVE_SUB_PMULL)) !=
+                        (UK_SVE_SUB_AES | UK_SVE_SUB_PMULL)))
+        return 0;
     return 1;
 }
 static int a64_sme_profile_ok(int32_t svl, uint32_t sub) {
     if (svl != 128 && svl != 256 && svl != 512) return 0;
     if (sub & ~(UK_SME_SUB_F64F64 | UK_SME_SUB_I16I64 |
                 UK_SME_SUB_SME2 | UK_SME_SUB_B16B16 |
-                UK_SME_SUB_F16F16 | UK_SME_SUB_FA64)) return 0;
+                UK_SME_SUB_F16F16 | UK_SME_SUB_FA64 |
+                UK_SME_SUB_SME2P1 | UK_SME_SUB_F8F16 |
+                UK_SME_SUB_F8F32 | UK_SME_SUB_TMOP |
+                UK_SME_SUB_MOP4 | UK_SME_SUB_SME2P2 | UK_SME_SUB_SME2P3 |
+                UK_SME_SUB_SBITPERM | UK_SME_SUB_AES |
+                UK_SME_SUB_SFEXPA | UK_SME_SUB_AES2)) return 0;
     /* phase33: B16B16/F16F16 是 SME2 子特性, 无 SME2 画像非法
-     * (与 hwbridge 一致性核对同口径, 不宣称孤立子位) */
-    if ((sub & (UK_SME_SUB_B16B16 | UK_SME_SUB_F16F16)) &&
+     * (与 hwbridge 一致性核对同口径, 不宣称孤立子位);
+     * phase58 SME2P1 同口径须 SME2 同声明。 */
+    if ((sub & (UK_SME_SUB_B16B16 | UK_SME_SUB_F16F16 |
+                UK_SME_SUB_SME2P1 | UK_SME_SUB_F8F16 |
+                UK_SME_SUB_F8F32 | UK_SME_SUB_TMOP |
+                UK_SME_SUB_MOP4 | UK_SME_SUB_SME2P2 | UK_SME_SUB_SME2P3 |
+                UK_SME_SUB_SBITPERM | UK_SME_SUB_AES |
+                UK_SME_SUB_SFEXPA | UK_SME_SUB_AES2)) &&
         !(sub & UK_SME_SUB_SME2)) return 0;
+    /* phase65: SME2p2 层级须 SME2p1 同声明 (clang sme2p2
+     * 蕴含 sme2p1; 画像显式口径同 SME2P1 须 SME2)。 */
+    if ((sub & UK_SME_SUB_SME2P2) && !(sub & UK_SME_SUB_SME2P1))
+        return 0;
+    /* phase56: SME2p3 层级须 SME2p2 同声明 (clang sme2p3
+     * 蕴含 sme2p2; 画像显式口径同 SME2P2 须 SME2P1)。 */
+    if ((sub & UK_SME_SUB_SME2P3) && !(sub & UK_SME_SUB_SME2P2))
+        return 0;
+    /* phase103: 流式多向量须 SSVE_AES (UK_SME_SUB_AES) 同声明 */
+    if ((sub & UK_SME_SUB_AES2) && !(sub & UK_SME_SUB_AES))
+        return 0;
     return 1;
 }
-int uk_arm64_sme_hwcap(int32_t svl, uint32_t sub, uint64_t *hwcap2) {
-    uint64_t h2 = 0;
+int uk_arm64_sme_hwcap_pair(int32_t svl, uint32_t sub,
+                            uint64_t *hwcap, uint64_t *hwcap2) {
+    uint64_t h = 0, h2 = 0;
     if (svl == 0) svl = 128;
-    if (svl < 0) { if (hwcap2) *hwcap2 = 0; return sub ? -1 : 0; }
+    if (svl < 0) {
+        if (hwcap) *hwcap = 0;
+        if (hwcap2) *hwcap2 = 0;
+        return sub ? -1 : 0;
+    }
     if (!a64_sme_profile_ok(svl, sub)) return -1;
     h2 |= 1ull << 23;                                 /* HWCAP2_SME */
     if (sub & UK_SME_SUB_I16I64) h2 |= 1ull << 24;
@@ -847,8 +962,93 @@ int uk_arm64_sme_hwcap(int32_t svl, uint32_t sub, uint64_t *hwcap2) {
     if (sub & UK_SME_SUB_B16B16) h2 |= 1ull << 41;    /* HWCAP2_SME_B16B16 (phase33) */
     if (sub & UK_SME_SUB_F16F16) h2 |= 1ull << 42;    /* HWCAP2_SME_F16F16 (phase33) */
     if (sub & UK_SME_SUB_FA64) h2 |= 1ull << 30;      /* HWCAP2_SME_FA64 (phase43) */
+    if (sub & UK_SME_SUB_SME2P1) h2 |= 1ull << 38;    /* HWCAP2_SME2P1 (phase58, Linux 位序 SME2=37 后) */
+    if (sub & UK_SME_SUB_F8F16) h2 |= 1ull << 58;     /* HWCAP2_SME_F8F16 (phase60) */
+    if (sub & UK_SME_SUB_F8F32) h2 |= 1ull << 59;     /* HWCAP2_SME_F8F32 (phase60) */
+    /* phase60 F8F16/F8F32 位号钉版: HWCAP2_SME_F8F16=58/
+     * SME_F8F32=59 (Linux elf_hwcaps 文档位序, 以既有锚点
+     * SME2=37/SME2P1=38/SME_B16B16=41/SME_F16F16=42/
+     * SVE_B16B16=45/LRCPC3=46 逐位计数核对一致)。 */
+    /* phase64 TMOP/MOP4 位钉版 (Linux elf_hwcaps +
+     * cpu-feature-registers): HWCAP_SME_STMOP/SME_SMOP4 在
+     * AT_HWCAP bit46/47 (非 HWCAP2), SMFR0.STMOP[16]/
+     * SMOP4[0] 同源 (a64_sme_id_smfr0)。此前误找 HWCAP2
+     * 未钉版少报, 现随画像声明置位。 */
+    if (sub & UK_SME_SUB_TMOP) h |= 1ull << 46;  /* HWCAP_SME_STMOP */
+    if (sub & UK_SME_SUB_MOP4) h |= 1ull << 47;  /* HWCAP_SME_SMOP4 */
+    if (sub & UK_SME_SUB_SME2P2) h |= 1ull << 42; /* HWCAP_SME2P2 (phase65, AT_HWCAP 非 HWCAP2, phase64 位序表) */
+    /* phase76 SBitPerm/AES/SFEXPA 位钉版 (phase64 elf_hwcaps
+     * 位序表 SME_SBITPERM43/SME_AES44/SME_SFEXPA45, 与
+     * SMFR0[25]/[24]/[23] 同源; clang 无 march 名, 位号
+     * 锚点为 Linux 位序 + kernel cpu-feature-registers)。 */
+    if (sub & UK_SME_SUB_SBITPERM) h |= 1ull << 43; /* HWCAP_SME_SBITPERM */
+    if (sub & UK_SME_SUB_AES) h |= 1ull << 44;      /* HWCAP_SME_AES */
+    if (sub & UK_SME_SUB_SFEXPA) h |= 1ull << 45;   /* HWCAP_SME_SFEXPA */
+    if (hwcap) *hwcap = h;
     if (hwcap2) *hwcap2 = h2;
     return 0;
+}
+int uk_arm64_sme_hwcap(int32_t svl, uint32_t sub, uint64_t *hwcap2) {
+    return uk_arm64_sme_hwcap_pair(svl, sub, NULL, hwcap2);
+}
+int uk_arm64_sme_hwcap3(int32_t svl, uint32_t sub, uint64_t *hwcap3) {
+    if (svl == 0) svl = 128;
+    if (hwcap3) *hwcap3 = 0;
+    if (svl < 0) return sub ? -1 : 0;
+    if (!a64_sme_profile_ok(svl, sub)) return -1;
+    /* phase79: HWCAP3_SME2P3=bit7 (Linux elf_hwcaps 位序),
+     * 与 SMFR0.SMEver=4 同源。phase80: SMFR0.LUT6=[61]
+     * 钉版 (Linux cpu-feature-registers), LUTI6 为 SME2p3
+     * 强制项且 LUT6 仅 SME2p3 时可为 1, 故 SME_LUT6
+     * bit6 与 SME2P3 bit7 同源同置。 */
+    if ((sub & UK_SME_SUB_SME2P3) && hwcap3)
+        *hwcap3 |= (1ull << 6) | (1ull << 7);
+    return 0;
+}
+int uk_arm64_sve_hwcap3(int32_t ver, uint32_t vl, uint32_t sub,
+                        uint64_t *hwcap3) {
+    if (ver == 0) ver = 1;
+    if (vl == 0) vl = 128;
+    if (hwcap3) *hwcap3 = 0;
+    if (ver < 0) return sub ? -1 : 0;
+    if (!a64_sve_profile_ok(ver, vl, sub)) return -1;
+    /* phase81: HWCAP3_SVE2P3=bit5/SVE_LUT6=bit11 (phase79
+     * 位号钉版), 与 ZFR0.SVEver=4/ISAR2.LUT=2 同源。
+     * LUTI6 为 SVE2p3 强制项且 ISAR2.LUT=2 仅
+     * SVE2p3/SME2p3 时合法 (kernel 2025 dpISA 讨论),
+     * 故两同源同置。SVE2P2 位在 AT_HWCAP bit41
+     * (phase82 钉版, uk_arm64_sve_hwcap 派生)。 */
+    if (ver >= 5 && hwcap3)
+        *hwcap3 |= (1ull << 5) | (1ull << 11);
+    /* phase84: HWCAP3_SVE_B16MM=bit4 (phase79 位号钉版,
+     * Linux elf_hwcaps: SVE+ZFR0.B16B16=3), 与 B16MM
+     * 画像/ZFR0 合成同源。此前少报登记。 */
+    if ((sub & UK_SVE_SUB_B16MM) && hwcap3)
+        *hwcap3 |= 1ull << 4;
+    return 0;
+}
+uint64_t uk_arm64_base_hwcap3(void) {
+    /* phase85: HWCAP3_LSFE=bit2 (phase79 位号钉版, Linux
+     * elf_hwcaps: ISAR3.LSFE=1), 与 LSFE 恒执行面/
+     * ISAR3 合成同源。此前少报登记。
+     * phase86: HWCAP3_F16F32DOT=bit9 (ISAR0.FHM>=2),
+     * FDOT FP16->FP32 向量+变索引恒执行 (decode
+     * phase27) 且 FMLAL/FMLSL (FHM=1) 恒执行, ISAR0
+     * 合成 FHM[51:48]=2 同源。
+     * phase87: HWCAP3_F16F32MM=bit10 (ISAR0.FHM>=3),
+     * FMMLA FP16->FP32 矩阵执行面补齐后 ISAR0 合成
+     * FHM=3 同源派生。
+     * phase89: HWCAP3_LS64=bit3 (ISAR1.LS64[63:60]>=1),
+     * LD64B/ST64B 执行面补齐后同源派生。phase93
+     * ST64BV 升 LS64=2 (FEAT_LS64_V), phase94
+     * ST64BV0/ACCDATA 升 LS64=3, bit3 不变;
+     * USCAT (LSE2 位) 与 LS64 无关未宣称登记不变。
+     * phase91: HWCAP3_F16MM=bit8 (FPFR0.F16MM2[15]=1),
+     * FMMLA 非加宽 FP16 矩阵执行面补齐后同源派生;
+     * SVE 形 (SVE2p2) 未建模, 位只宣称 AdvSIMD 面
+     * (Linux 位义同)。 */
+    return (1ull << 2) | (1ull << 3) | (1ull << 8) |
+           (1ull << 9) | (1ull << 10);
 }
 void uk_arm64_pac_bti_hwcap(int32_t pac_bti,
                             uint64_t *hwcap, uint64_t *hwcap2) {
@@ -866,6 +1066,19 @@ int uk_arm64_sve_hwcap(int32_t ver, uint32_t vl, uint32_t sub,
     h |= 1ull << 22;                                   /* HWCAP_SVE */
     if (ver >= 2) h2 |= 1ull << 1;                     /* HWCAP2_SVE2 */
     if (ver >= 3) h2 |= 1ull << 36;                    /* HWCAP2_SVE2P1 (phase20) */
+    /* phase82: HWCAP_SVE2P2=AT_HWCAP bit41 钉版 (Linux
+     * elf_hwcaps 位序 SVE_BFSCALE40/SVE2P2 41/SME2P2 42,
+     * 与 phase65 SME2P2=42 锚点一致); SVEver>=3 同源,
+     * SVE2p3 画像亦置 (功能蕴含口径)。 */
+    if (ver >= 4) h |= 1ull << 41;                     /* HWCAP_SVE2P2 */
+    /* phase96: HWCAP_SVE_ELTPERM=AT_HWCAP bit38 (Linux
+     * elf_hwcaps: SVE+ZFR0.EltPerm[15:12]>=1; Arm ZFR0
+     * 字段表钉版 EltPerm[15:12], SVE2p2 必备 =1:
+     * COMPACT .b/.h + EXPAND .b/.h/.s/.d, 执行门 phase46
+     * 已按此分级), 与 SVE2P2 画像/ZFR0 合成同源。此前
+     * 少报登记。EltPerm=2 的 128 位 ZIP/UZP/TRN 面未
+     * 建模, 只宣称 =1。 */
+    if (ver >= 4) h |= 1ull << 38;                     /* HWCAP_SVE_ELTPERM */
     if (sub & UK_SVE_SUB_AES) h2 |= 1ull << 2;
     if (sub & UK_SVE_SUB_PMULL) h2 |= 1ull << 3;
     if (sub & UK_SVE_SUB_BITPERM) h2 |= 1ull << 4;
@@ -879,6 +1092,23 @@ int uk_arm64_sve_hwcap(int32_t ver, uint32_t vl, uint32_t sub,
      * (Linux hwcap.h 下载实查, CHIP-PROFILES-phase15 §3.2:
      * 43 MOPS/44 HBC/45 SVE_B16B16); 与 ID ZFR0.B16B16 同源。 */
     if (sub & UK_SVE_SUB_B16B16) h2 |= 1ull << 45;
+    /* phase83: HWCAP_SVE_BFSCALE=AT_HWCAP bit40 (Linux
+     * elf_hwcaps: SVE+ZFR0.B16B16=2), 与 BFSCALE 画像/
+     * 执行门/ZFR0 合成同源。此前少报登记。 */
+    if (sub & UK_SVE_SUB_BFSCALE) h |= 1ull << 40;
+    /* phase95: HWCAP_SVE_AES2=AT_HWCAP bit39 (Linux
+     * elf_hwcaps: SVE+ZFR0.AES=3; 位序 SVE_F16MM37/
+     * SVE_ELTPERM38/SVE_AES2 39/BFSCALE40), 与 AES2
+     * 画像/执行门/ZFR0 合成同源。此前少报登记。 */
+    if (sub & UK_SVE_SUB_AES2) h |= 1ull << 39;
+    /* phase98: HWCAP_SVE_F16MM=AT_HWCAP bit37 (Linux
+     * elf_hwcaps: SVE+ZFR0.F16MM[51:48]=1; Arm ZFR0
+     * F16MM 字段即 FEAT_SVE_F16F32MM 加宽 FMMLA z.s,
+     * phase88 执行/phase90 ID 已落地), 与 F16F32MM
+     * 画像/执行门/ZFR0 合成同源。此前误登记无 hwcap
+     * 位少报。非加宽 FMMLA z.h (phase92, SVE2p2) 与
+     * AdvSIMD FHM 面不蕴含本位。 */
+    if (sub & UK_SVE_SUB_F16F32MM) h |= 1ull << 37;
     if (hwcap) *hwcap = h;
     if (hwcap2) *hwcap2 = h2;
     return 0;
@@ -893,6 +1123,8 @@ static int a64_sve_resolve(const uk_arm64_conf *cf, a64_cpu *c) {
         else if (!strcmp(e, "1")) ver = 1;
         else if (!strcmp(e, "2")) ver = 2;
         else if (!strcmp(e, "2.1") || !strcmp(e, "3")) ver = 3;
+        else if (!strcmp(e, "2.2") || !strcmp(e, "4")) ver = 4;
+        else if (!strcmp(e, "2.3") || !strcmp(e, "5")) ver = 5;
         else return -1;
     }
     if (!vl && (e = getenv("UK_SVE_VL")) != NULL && *e) {
@@ -901,7 +1133,7 @@ static int a64_sve_resolve(const uk_arm64_conf *cf, a64_cpu *c) {
         vl = (unsigned)v;
     }
     if (!sub && (e = getenv("UK_SVE_SUB")) != NULL && *e) {
-        /* 逗号分隔: aes,pmull,bitperm,sha3,sm4,i8mm,f32mm,f64mm,bf16,b16b16,fp8,faminmax,lut */
+        /* 逗号分隔: aes,pmull,bitperm,sha3,sm4,i8mm,f32mm,f64mm,bf16,b16b16,fp8,faminmax,lut,bfscale,b16mm,f16f32mm,aes2 */
         char buf[128]; char *tok, *save = NULL;
         if (strlen(e) >= sizeof(buf)) return -1;
         snprintf(buf, sizeof(buf), "%s", e);
@@ -920,6 +1152,10 @@ static int a64_sve_resolve(const uk_arm64_conf *cf, a64_cpu *c) {
             else if (!strcmp(tok, "fp8")) sub |= UK_SVE_SUB_FP8;
             else if (!strcmp(tok, "faminmax")) sub |= UK_SVE_SUB_FAMINMAX;
             else if (!strcmp(tok, "lut")) sub |= UK_SVE_SUB_LUT;
+            else if (!strcmp(tok, "bfscale")) sub |= UK_SVE_SUB_BFSCALE;
+            else if (!strcmp(tok, "b16mm")) sub |= UK_SVE_SUB_B16MM;
+            else if (!strcmp(tok, "f16f32mm")) sub |= UK_SVE_SUB_F16F32MM;
+            else if (!strcmp(tok, "aes2")) sub |= UK_SVE_SUB_AES2;
             else return -1;
         }
     }
@@ -953,6 +1189,17 @@ static int a64_sve_resolve(const uk_arm64_conf *cf, a64_cpu *c) {
               else if (!strcmp(tok, "b16b16")) ssub |= UK_SME_SUB_B16B16;
               else if (!strcmp(tok, "f16f16")) ssub |= UK_SME_SUB_F16F16;
               else if (!strcmp(tok, "fa64")) ssub |= UK_SME_SUB_FA64;
+              else if (!strcmp(tok, "sme2p1")) ssub |= UK_SME_SUB_SME2P1;
+              else if (!strcmp(tok, "f8f16")) ssub |= UK_SME_SUB_F8F16;
+              else if (!strcmp(tok, "f8f32")) ssub |= UK_SME_SUB_F8F32;
+              else if (!strcmp(tok, "tmop")) ssub |= UK_SME_SUB_TMOP;
+              else if (!strcmp(tok, "mop4")) ssub |= UK_SME_SUB_MOP4;
+              else if (!strcmp(tok, "sme2p2")) ssub |= UK_SME_SUB_SME2P2;
+              else if (!strcmp(tok, "sme2p3")) ssub |= UK_SME_SUB_SME2P3;
+              else if (!strcmp(tok, "sbitperm")) ssub |= UK_SME_SUB_SBITPERM;
+              else if (!strcmp(tok, "aes")) ssub |= UK_SME_SUB_AES;
+              else if (!strcmp(tok, "sfexpa")) ssub |= UK_SME_SUB_SFEXPA;
+              else if (!strcmp(tok, "aes2")) ssub |= UK_SME_SUB_AES2; /* phase103 */
               else return -1;
           }
       }
@@ -985,20 +1232,69 @@ static int a64_sve_gate(const a64_cpu *c, uint32_t w) {
     unsigned req = a64_sve_req(w);
     if (!c->sve_ver) {
         if (!c->streaming || !c->sme_svl) return 0;
-        if (req & A64_SVE_REQ_SVE2P2) return 0;  /* phase43 钉版 */
+        /* phase56: SVE2p3||SME2p3 形, 流式+SME2P3 声明放行 */
+        if ((req & A64_SVE_REQ_SVE2P3) &&
+            !(c->streaming && (c->sme_sub & UK_SME_SUB_SME2P3)))
+            return 0;
+        /* phase65: SVE2p2||SME2p2 形, 流式+SME2P2 声明放行;
+         * 非流式仍须 SVE2p2 画像 (未建模) UNDEF。 */
+        if ((req & A64_SVE_REQ_SVE2P2) &&
+            !(c->streaming && (c->sme_sub & UK_SME_SUB_SME2P2)))
+            return 0;
         /* phase21 PSEL: FEAT_SME 流式下放行 (SME-only 画像) */
         if (req & A64_SVE_REQ_SME_OR_SVE2P1) return 1;
         if (req & A64_SVE_REQ_SVE2P1)
             return !!(c->sme_sub & UK_SME_SUB_SME2) &&
                    !((req & A64_SVE_REQ_SUBMASK) & ~c->sve_sub);
+        /* phase76: 流式合法性子位 (SME-only 面): FEXPA 流式
+         * 须 SFEXPA 或 FA64 (FTSSEL 仍须 FA64); BitPerm/AES/
+         * PMULL 形流式须 SBITPERM/AES 声明, 否则 UNDEF
+         * (此前 FEXPA 在 SME-only 流式无门放行 = 过度放行)。 */
+        if (!(c->sme_sub & UK_SME_SUB_FA64) &&
+            a64_sve_class(w) == A64_SVE_FTRIG &&
+            !((c->sme_sub & UK_SME_SUB_SFEXPA) &&
+              ((w >> 22) & 3u) != 0u &&
+              ((w >> 16) & 63u) == 32u && ((w >> 10) & 7u) == 6u))
+            return 0;
+        if (req == (A64_SVE_REQ_SVE2 | A64_SVE_REQ_BITPERM))
+            return !!(c->sme_sub & UK_SME_SUB_SBITPERM);
+        if (req == (A64_SVE_REQ_SVE2 | A64_SVE_REQ_AES) ||
+            req == (A64_SVE_REQ_SVE2 | A64_SVE_REQ_PMULL))
+            return !!(c->sme_sub & UK_SME_SUB_AES);
+        /* phase103: SME-only 流式多向量须 SSVE_AES+AES2 子位
+         * 两者 (Arm AESE indexed 流式合法条件); 单 AES 不解锁 */
+        if (req == (A64_SVE_REQ_SVE2 | A64_SVE_REQ_AES |
+                    A64_SVE_REQ_AES2) ||
+            req == (A64_SVE_REQ_SVE2 | A64_SVE_REQ_PMULL |
+                    A64_SVE_REQ_AES2))
+            return (c->sme_sub & UK_SME_SUB_AES) &&
+                   (c->sme_sub & UK_SME_SUB_AES2);
         if (req & (A64_SVE_REQ_SVE2 | A64_SVE_REQ_SUBMASK)) return 0;
         return 1;
     }
-    if (req & A64_SVE_REQ_SVE2P2) return 0;  /* phase43 画像无
-        SVE2p2/SME2p2 档, FRINT32/64 钉版 UNDEF 不降级 */
+    /* phase56/81: SVE2p3||SME2p3 形 (SCVTF/UCVTF 加宽):
+     * 非流式须 SVE2p3 画像 (sve_ver>=5), 流式须 SME2P3
+     * 声明; 两者皆无 UNDEF 不降级。 */
+    if ((req & A64_SVE_REQ_SVE2P3) &&
+        !((!c->streaming && c->sve_ver >= 5) ||
+          (c->streaming && (c->sme_sub & UK_SME_SUB_SME2P3))))
+        return 0;
+    /* phase65/81: SVE2p2||SME2p2 形 (FRINT32/64, /Z):
+     * 非流式须 SVE2p2 画像 (sve_ver>=4), 流式须 SME2P2。 */
+    if ((req & A64_SVE_REQ_SVE2P2) &&
+        !((!c->streaming && c->sve_ver >= 4) ||
+          (c->streaming && (c->sme_sub & UK_SME_SUB_SME2P2))))
+        return 0;
     if ((req & A64_SVE_REQ_SME_OR_SVE2) && c->sve_ver < 2 &&
         !(c->streaming && c->sme_svl)) return 0;
-    if ((req & A64_SVE_REQ_SVE2) && c->sve_ver < 2) return 0;
+    if ((req & A64_SVE_REQ_SVE2) && c->sve_ver < 2 &&
+        !(c->streaming &&
+          ((req == (A64_SVE_REQ_SVE2 | A64_SVE_REQ_BITPERM) &&
+            (c->sme_sub & UK_SME_SUB_SBITPERM)) ||
+           ((req == (A64_SVE_REQ_SVE2 | A64_SVE_REQ_AES) ||
+             req == (A64_SVE_REQ_SVE2 | A64_SVE_REQ_PMULL)) &&
+            (c->sme_sub & UK_SME_SUB_AES)))))
+        return 0;   /* phase76: 流式子位声明满足 SVE2 侧需求 */
     /* phase20: SVE2.1/SME2 增量任一画像声明即放行 (Arm 编码页
      * FEAT_SME2 || FEAT_SVE2p1); 两者皆未声明 UNDEF 不降级。 */
     if ((req & A64_SVE_REQ_SVE2P1) && c->sve_ver < 3 &&
@@ -1007,17 +1303,47 @@ static int a64_sve_gate(const a64_cpu *c, uint32_t w) {
      * 与 phase20 的 SME2 门不同, 不混用。 */
     if ((req & A64_SVE_REQ_SME_OR_SVE2P1) && c->sve_ver < 3 &&
         !c->sme_svl) return 0;
+    /* phase95/103: AES2 多向量形须 AES2 声明: 非流式须 SVE
+     * 侧子位; 流式 SVE 侧或 SME 侧子位任一 (流式合法性另
+     * 须 SSVE_AES/FA64, 下方流式门核); 未声明 UNDEF。 */
+    if ((req & A64_SVE_REQ_AES2) &&
+        !(c->sve_sub & UK_SVE_SUB_AES2) &&
+        !(c->streaming && (c->sme_sub & UK_SME_SUB_AES2)))
+        return 0;
     { unsigned miss = (req & A64_SVE_REQ_SUBMASK) & ~c->sve_sub;
       /* phase28: SME B16B16 声明在流式下满足 B16B16 门 (与
        * ZFR0/SMFR0 同级派生一致); 非流式仍须 SVE 侧声明。 */
       if (miss == A64_SVE_REQ_B16B16 && c->streaming &&
           (c->sme_sub & UK_SME_SUB_B16B16)) miss = 0;
+      /* phase76: 流式 SBITPERM/AES 声明满足对应 SVE 子门
+       * (非流式仍须 SVE 侧声明, 子位不解锁非流式)。 */
+      if (c->streaming && (c->sme_sub & UK_SME_SUB_SBITPERM))
+          miss &= ~A64_SVE_REQ_BITPERM;
+      if (c->streaming && (c->sme_sub & UK_SME_SUB_AES))
+          miss &= ~(A64_SVE_REQ_AES | A64_SVE_REQ_PMULL);
       if (miss) return 0; }
     if (c->streaming && !(c->sme_sub & UK_SME_SUB_FA64)) {
         a64_sve_kind k = a64_sve_class(w);
         if (k == A64_SVE_MMLA_INT || k == A64_SVE_FMMLA) return 0;
         if (k == A64_SVE_BF16 && ((w >> 10) & 63u) == 0x39u &&
             ((w >> 22) & 3u) == 1u) return 0;      /* BFMMLA */
+        /* phase76: BitPerm/AES/PMULL 流式须 SBITPERM/AES
+         * 子位 (SVE 侧声明不解锁流式, 此前无门 = 过度放行)。 */
+        if ((req & A64_SVE_REQ_BITPERM) &&
+            !(c->sme_sub & UK_SME_SUB_SBITPERM)) return 0;
+        if ((req & (A64_SVE_REQ_AES | A64_SVE_REQ_PMULL)) &&
+            !(c->sme_sub & UK_SME_SUB_AES)) return 0;
+        /* decode phase31: trig/exp 加速四形 NONSTREAMING
+         * (FTMAD/FTSMUL/FTSSEL 流式须 FA64; phase76 FEXPA
+         * 流式 SFEXPA 声明亦合法, FTSSEL 不随之放行)。 */
+        if (k == A64_SVE_FTRIG &&
+            !((c->sme_sub & UK_SME_SUB_SFEXPA) &&
+              ((w >> 22) & 3u) != 0u &&
+              ((w >> 16) & 63u) == 32u && ((w >> 10) & 7u) == 6u))
+            return 0;
+        if (k == A64_SVE_FTERN &&
+            (((w >> 13) & 7u) == 4u || ((w >> 10) & 7u) == 3u))
+            return 0;
     }
     return 1;
 }
@@ -1026,20 +1352,45 @@ static uint64_t a64_sve_id_pfr0(const a64_cpu *c) {
 }
 static uint64_t a64_sve_id_zfr0(const a64_cpu *c) {
     uint64_t v = 0;
-    if (!c->sve_ver) return 0;
-    v |= (uint64_t)(c->sve_ver >= 3 ? 2u
-                    : c->sve_ver >= 2 ? 1u : 0u);          /* SVEver (2=SVE2.1) */
-    if (c->sve_sub & UK_SVE_SUB_AES)
-        v |= (uint64_t)((c->sve_sub & UK_SVE_SUB_PMULL) ? 2u : 1u) << 4;
+    if (!c->sve_ver && !c->sme_svl) return 0;
+    v |= (uint64_t)(c->sve_ver >= 2 ? (unsigned)c->sve_ver - 1u
+                    : 0u); /* SVEver[3:0]: 1=SVE2/2=SVE2.1/
+                            * 3=SVE2p2/4=SVE2p3 (phase81) */
+    { unsigned aes_lvl = 0;
+      if (c->sve_sub & UK_SVE_SUB_AES)
+          aes_lvl = (c->sve_sub & UK_SVE_SUB_AES2) ? 3u :
+                    (c->sve_sub & UK_SVE_SUB_PMULL) ? 2u : 1u;
+      /* phase103: SME 侧 SSVE_AES 单向量+PMULL128=2, +AES2
+       * 子位多向量=3, 与 SVE 侧取高 (ZFR0 在 SME-only 亦
+       * 存在, 此前恒 0 少报)。 */
+      if ((c->sme_sub & UK_SME_SUB_AES) && aes_lvl < 2u)
+          aes_lvl = 2u;
+      if ((c->sme_sub & UK_SME_SUB_AES2) && aes_lvl < 3u)
+          aes_lvl = 3u;
+      v |= (uint64_t)aes_lvl << 4; }
+    /* phase96: EltPerm[15:12]=1 (SVE2p2 必备, Arm ZFR0
+     * 字段表钉版; COMPACT .b/.h + EXPAND 全宽执行门
+     * phase46 已落地), ver<4 恒 0 不虚报。 */
+    if (c->sve_ver >= 4) v |= 1ull << 12;
     if (c->sve_sub & UK_SVE_SUB_BITPERM) v |= 1ull << 16;
     if (c->sve_sub & UK_SVE_SUB_BF16) v |= 1ull << 20;
     /* phase28: ZFR0.B16B16 与 SMFR0.B16B16 须同级 (Arm), 任一侧
      * 画像声明即两字段同置, 不出现一侧 1 一侧 0 的非法组合。 */
-    if ((c->sve_sub & UK_SVE_SUB_B16B16) ||
+    if (c->sve_sub & UK_SVE_SUB_B16MM)
+        v |= 3ull << 24; /* phase84: B16B16=3 (B16MM 级) */
+    else if (c->sve_sub & UK_SVE_SUB_BFSCALE)
+        v |= 2ull << 24; /* phase83: B16B16=2 (BFSCALE 级) */
+    else if ((c->sve_sub & UK_SVE_SUB_B16B16) ||
         (c->sme_sub & UK_SME_SUB_B16B16)) v |= 1ull << 24;
     if (c->sve_sub & UK_SVE_SUB_SHA3) v |= 1ull << 32;
     if (c->sve_sub & UK_SVE_SUB_SM4) v |= 1ull << 40;
     if (c->sve_sub & UK_SVE_SUB_I8MM) v |= 1ull << 44;
+    /* phase90: ZFR0.F16MM[51:48]=1 (FEAT_SVE_F16F32MM,
+     * Arm ZFR0 字段表钉版; phase88 执行面/画像门已落地,
+     * 此前字段恒 0 与宣称矛盾。phase98: AT_HWCAP
+     * SVE_F16MM bit37 同源派生; HWCAP3_F16F32MM 是
+     * AdvSIMD FHM 面, 不互推) */
+    if (c->sve_sub & UK_SVE_SUB_F16F32MM) v |= 1ull << 48;
     if (c->sve_sub & UK_SVE_SUB_F32MM) v |= 1ull << 52;
     if (c->sve_sub & UK_SVE_SUB_F64MM) v |= 1ull << 56;
     return v;
@@ -1054,7 +1405,13 @@ static uint64_t a64_sme_id_smfr0(const a64_cpu *c) {
     if (!c->sme_svl) return 0;
     /* SMEver[59:56]=0 (SME1) / 1 (SME2, phase20),
      * FA64[63] phase43 随画像声明, F16F32[35] phase44 基线恒置 */
-    if (c->sme_sub & UK_SME_SUB_SME2) v |= 1ull << 56;
+    if (c->sme_sub & UK_SME_SUB_SME2P3) {
+        v |= 4ull << 56;  /* SMEver=4 (phase56) */
+        v |= 1ull << 61;  /* LUT6[61] (phase80 钉版, LUTI6 强制) */
+    }
+    else if (c->sme_sub & UK_SME_SUB_SME2P2) v |= 3ull << 56;  /* SMEver=3 (phase65) */
+    else if (c->sme_sub & UK_SME_SUB_SME2P1) v |= 2ull << 56;  /* SMEver=2 (phase58) */
+    else if (c->sme_sub & UK_SME_SUB_SME2) v |= 1ull << 56;
     if (c->sme_sub & UK_SME_SUB_I16I64) v |= 0xFull << 52;
     if (c->sme_sub & UK_SME_SUB_F64F64) v |= 1ull << 48;
     /* phase28: B16B16[43]/F16F16[42] (Arm SMFR0 字段表); 此前
@@ -1064,6 +1421,21 @@ static uint64_t a64_sme_id_smfr0(const a64_cpu *c) {
         (c->sve_sub & UK_SVE_SUB_B16B16)) v |= 1ull << 43;
     if (c->sme_sub & UK_SME_SUB_F16F16) v |= 1ull << 42;
     if (c->sme_sub & UK_SME_SUB_FA64) v |= 1ull << 63;  /* FA64[63] */
+    /* phase60 SMFR0 字段钉版 (Arm SMFR0 字段表):
+     * F8F16[41]/F8F32[40] (B16B16[43]/F16F16[42] 之下)。 */
+    if (c->sme_sub & UK_SME_SUB_F8F16) v |= 1ull << 41;
+    if (c->sme_sub & UK_SME_SUB_F8F32) v |= 1ull << 40;
+    /* phase64 SMFR0 字段钉版 (Linux cpu-feature-registers):
+     * STMOP[16]/SMOP4[0] 随 TMOP/MOP4 画像声明, 与
+     * HWCAP_SME_STMOP[46]/SME_SMOP4[47] 同源。 */
+    /* phase76: SBitPerm[25]/AES[24]/SFEXPA[23] (Linux
+     * cpu-feature-registers SMFR0 字段表) 随画像声明,
+     * 与 HWCAP bit43/44/45 同源。 */
+    if (c->sme_sub & UK_SME_SUB_SBITPERM) v |= 1ull << 25;
+    if (c->sme_sub & UK_SME_SUB_AES) v |= 1ull << 24;
+    if (c->sme_sub & UK_SME_SUB_SFEXPA) v |= 1ull << 23;
+    if (c->sme_sub & UK_SME_SUB_TMOP) v |= 1ull << 16;  /* STMOP */
+    if (c->sme_sub & UK_SME_SUB_MOP4) v |= 1ull;        /* SMOP4 */
     v |= 0xFull << 36;                     /* I8I32 (MOPA .s 已落地) */
     v |= 1ull << 35;                       /* F16F32 (FMOPA .h->.s 基线) */
     v |= 1ull << 34;                       /* B16F32 (BFMOPA) */
@@ -1192,8 +1564,9 @@ static uint64_t a64_vfp_expand_n(uint32_t imm8, unsigned N) {
  * 实现: 精确值 = sign * (m + frac) * 2^e, m 为 __uint128_t, sticky 表示
  * 0<frac<1; 加/减/乘/FMA 精确, 除/开方算到足够位 + sticky, 最后统一
  * 按目标格式/RMode/FTZ 舍入并置标志。不依赖宿主 FP 舍入模式。
- * 未建模: FRECPE/FRSQRTE 有限值估计表 (特殊值/标志已建模, 有限值用
- * RN 的 1/x、1/sqrt 近似), AH/FIZ/AHP, 陷阱使能位 (EL0 读 0 写忽略)。
+ * FRECPE/FRSQRTE 估计表已建模 (a64_fp_unop, phase57 溢出
+ * 按 RMode 取 Inf/最大有限数)。
+ * 未建模: AH/FIZ/AHP, 陷阱使能位 (EL0 读 0 写忽略)。
  */
 #define A64_FPCR_DN   (1u << 25)
 #define A64_FPCR_FZ   (1u << 24)
@@ -1551,15 +1924,18 @@ static uint64_t a64_fp_binop(a64_cpu *c, unsigned esz, int op,
         }
     }
     if (op == A64_FOP_RECPS || op == A64_FOP_RSQRTS) {
-        /* FPRecipStep: 2 - a*b; FPRSqrtStep: (3 - a*b)/2。
-         * NaN 输入符号翻转后传播 (oracle 核对); inf*0 给 2 / 1.5。 */
+        /* FPRecipStepFused: 2 - a*b; FPRSqrtStepFused: (3 - a*b)/2。
+         * 伪代码先 op1=FPNeg(op1) 再 FPProcessNaNs(op1,op2):
+         * NaN 源为第一操作数时符号翻转, 源为第二操作数时不变
+         * (phase58 FPCR 全组合扫 + Arm 伪代码 + QEMU 全符号
+         * 组合核对; 此前恒翻转为真 bug); inf*0 给 2 / 1.5。 */
         a64_fpx prod, r;
         if (a.kind == 3 || b.kind == 3) {
-            uint64_t nb = (a.kind == 3 && a.snan) ? abits
-                        : (b.kind == 3 && b.snan) ? bbits
-                        : (a.kind == 3 ? abits : bbits);
+            int src_a = (a.kind == 3 && a.snan) ||
+                        (!(b.kind == 3 && b.snan) && a.kind == 3);
+            uint64_t nb = src_a ? abits : bbits;
             uint64_t res = a64_fp_process_nan(c, env, nb, esz);
-            if (!env.dn) res ^= (uint64_t)1 << (esz - 1);
+            if (!env.dn && src_a) res ^= (uint64_t)1 << (esz - 1);
             return res;
         }
         if ((a.kind == 2 && b.kind == 0) || (a.kind == 0 && b.kind == 2)) {
@@ -1618,11 +1994,11 @@ static uint64_t a64_fp_binop(a64_cpu *c, unsigned esz, int op,
         a64_fpx r;
         if ((a.kind == 0 && b.kind == 0) || (a.kind == 2 && b.kind == 2))
             return a64_fp_invalid(c, esz);
+        if (a.kind == 2) return a64_fp_inf(esz, sign);  /* inf/0 不置 DZC */
         if (b.kind == 0) {           /* 有限非零 / 0 */
             c->fpsr |= A64_FPSR_DZC;
             return a64_fp_inf(esz, sign);
         }
-        if (a.kind == 2) return a64_fp_inf(esz, sign);
         if (a.kind == 0 || b.kind == 2)
             return (uint64_t)(sign != 0) << (esz - 1);
         /* 商算到约 60 位 + sticky: 先把两尾数归一化到 64 位,
@@ -1657,6 +2033,45 @@ static unsigned __int128 a64_isqrt128(unsigned __int128 x, int *exact) {
     *exact = (x == 0);
     return r;
 }
+/* phase66 估计族共享表: RECPE tab 公式 + RSQRTE 双奇偶表
+ * (FP 与整数 URECPE/URSQRTE 同源, QEMU oracle 全表核对)。 */
+static unsigned a64_recip_est_tab(unsigned idx8) {
+    return (512u * (511u - 2u * idx8) + (513u + 2u * idx8)) /
+           (2u * (513u + 2u * idx8));
+}
+static const uint8_t a64_rsq_tab[2][128] = {
+    {255,253,251,249,247,245,243,242,240,238,236,234,233,231,229,228,
+     226,224,223,221,219,218,216,215,213,212,210,209,207,206,204,203,
+     201,200,198,197,196,194,193,192,190,189,188,186,185,184,183,181,
+     180,179,178,176,175,174,173,172,170,169,168,167,166,165,164,163,
+     162,160,159,158,157,156,155,154,153,152,151,150,149,148,147,146,
+     145,144,143,142,141,140,140,139,138,137,136,135,134,133,132,131,
+     131,130,129,128,127,126,126,125,124,123,122,121,121,120,119,118,
+     118,117,116,115,114,114,113,112,111,111,110,109,109,108,107,106},
+    {105,104,103,101,100,99,97,96,95,93,92,91,90,88,87,86,
+     85,84,82,81,80,79,78,77,76,75,74,72,71,70,69,68,67,66,65,
+     64,63,62,61,60,60,59,58,57,56,55,54,53,52,51,51,50,49,48,47,
+     46,46,45,44,43,42,42,41,40,39,38,38,37,36,35,35,34,33,33,32,
+     31,30,30,29,28,28,27,26,26,25,24,24,23,22,22,21,20,20,19,19,
+     18,17,17,16,16,15,14,14,13,13,12,11,11,10,10,9,
+     9,8,8,7,6,6,5,5,4,4,3,3,2,2,1,1,0}};
+/* phase66 URECPE 精确 (此前教学近似 mask/x): x<2^31 饱和
+ * 0xFFFFFFFF; 否则 sig=x/2^31 in [1,2), idx8=bits30:23,
+ * 结果 (256+tab)<<23 (9 位 significand, 低 23 位恒零)。 */
+static uint32_t a64_urecpe32(uint32_t x) {
+    if (x < 0x80000000u) return 0xFFFFFFFFu;
+    return (256u + a64_recip_est_tab((x >> 23) & 0xFFu)) << 23;
+}
+/* phase66 URSQRTE 精确: x<2^30 饱和 0xFFFFFFFF; x in
+ * [2^30,2^31) sig=x/2^30 e 偶 idx7=bits29:23 查表0;
+ * x>=2^31 sig=x/2^31 e 奇 idx7=bits30:24 查表1;
+ * 结果 (256+tab)<<23。 */
+static uint32_t a64_ursqrte32(uint32_t x) {
+    if (x < 0x40000000u) return 0xFFFFFFFFu;
+    if (x < 0x80000000u)
+        return (256u + a64_rsq_tab[0][(x >> 23) & 0x7Fu]) << 23;
+    return (256u + a64_rsq_tab[1][(x >> 24) & 0x7Fu]) << 23;
+}
 enum { A64_FU_SQRT, A64_FU_RECPE, A64_FU_RSQRTE };
 static uint64_t a64_fp_unop(a64_cpu *c, unsigned esz, int op, uint64_t abits) {
     a64_fpenv env = a64_fp_env(c);
@@ -1685,8 +2100,12 @@ static uint64_t a64_fp_unop(a64_cpu *c, unsigned esz, int op, uint64_t abits) {
      *   (256+tab)/256, 指数 -e-1 (输入 sig*2^e, sig in [1,2))。
      * RSQRTE: idx 高 7 位, 按 e 奇偶查表 (tab=round(256*(2/sqrt(k)-1)),
      *   k=(1+(idx+0.5)/128)*(e 奇 ? 2 : 1))。
-     * 标志: 溢出 Inf 置 OFC+IXC; FTZ 输出冲刷置 UFC; 其余不置
-     * IXC/UFC (oracle 核对)。 */
+     * 标志: 溢出置 OFC+IXC, 结果按 RMode (RN/同向 RP/RM 给
+     * Inf, RZ/反向 RP/RM 给最大有限数, phase57 FPCR 全组合
+     * 扫 QEMU 标量/SVE 双核对; 此前恒 Inf 为真 bug);
+     * FTZ 输出冲刷置 UFC; 其余不置 IXC/UFC (估计值 9 位
+     * significand 在 denormal 网格恒精确, RMode 除溢出外
+     * 不影响结果)。 */
     if (a.kind == 0) {
         c->fpsr |= A64_FPSR_DZC;
         return a64_fp_inf(esz, a.sign);
@@ -1694,22 +2113,7 @@ static uint64_t a64_fp_unop(a64_cpu *c, unsigned esz, int op, uint64_t abits) {
     if (op == A64_FU_RSQRTE && a.sign && a.kind != 0)
         return a64_fp_invalid(c, esz);
     if (a.kind == 2) return (uint64_t)(a.sign != 0) << (esz - 1);
-    { static const uint8_t rsq_tab[2][128] = {
-        {255,253,251,249,247,245,243,242,240,238,236,234,233,231,229,228,
-         226,224,223,221,219,218,216,215,213,212,210,209,207,206,204,203,
-         201,200,198,197,196,194,193,192,190,189,188,186,185,184,183,181,
-         180,179,178,176,175,174,173,172,170,169,168,167,166,165,164,163,
-         162,160,159,158,157,156,155,154,153,152,151,150,149,148,147,146,
-         145,144,143,142,141,140,140,139,138,137,136,135,134,133,132,131,
-         131,130,129,128,127,126,126,125,124,123,122,121,121,120,119,118,
-         118,117,116,115,114,114,113,112,111,111,110,109,109,108,107,106},
-        {105,104,103,101,100,99,97,96,95,93,92,91,90,88,87,86,
-         85,84,82,81,80,79,78,77,76,75,74,72,71,70,69,68,67,66,65,
-         64,63,62,61,60,60,59,58,57,56,55,54,53,52,51,51,50,49,48,47,
-         46,46,45,44,43,42,42,41,40,39,38,38,37,36,35,35,34,33,33,32,
-         31,30,30,29,28,28,27,26,26,25,24,24,23,22,22,21,20,20,19,19,
-         18,17,17,16,16,15,14,14,13,13,12,11,11,10,10,9,
-         9,8,8,7,6,6,5,5,4,4,3,3,2,2,1,1,0}};
+    {
       int bl = a64_u128_bitlen(a.m);
       int e_norm = a.e + bl - 1;
       unsigned idx8 = bl >= 9 ? (unsigned)((a.m >> (bl - 9)) & 0xFFu)
@@ -1718,18 +2122,21 @@ static uint64_t a64_fp_unop(a64_cpu *c, unsigned esz, int op, uint64_t abits) {
       unsigned fb; int bias;
       a64_fp_fmt(esz, &fb, &bias);
       if (op == A64_FU_RECPE) {
-          tab = (512u * (511u - 2u * idx8) + (513u + 2u * idx8)) /
-                (2u * (513u + 2u * idx8));
+          tab = a64_recip_est_tab(idx8);
           rexp = -e_norm - 1;
       } else if (e_norm & 1) {
-          tab = rsq_tab[1][idx8 >> 1];
+          tab = a64_rsq_tab[1][idx8 >> 1];
           rexp = -(e_norm - 1) / 2 - 1;
       } else {
-          tab = rsq_tab[0][idx8 >> 1];
+          tab = a64_rsq_tab[0][idx8 >> 1];
           rexp = -e_norm / 2 - 1;
       }
-      if (rexp > bias) {               /* 估计溢出 */
+      if (rexp > bias) {               /* 估计溢出: 按 RMode 取值 */
           c->fpsr |= A64_FPSR_OFC | A64_FPSR_IXC;
+          if (env.rmode == A64_RZ ||
+              (env.rmode == A64_RP && a.sign) ||
+              (env.rmode == A64_RM && !a.sign))
+              return a64_fp_maxfinite(esz, a.sign);
           return a64_fp_inf(esz, a.sign);
       }
       saved_fpsr = c->fpsr;
@@ -1754,6 +2161,13 @@ static uint64_t a64_fp_fma(a64_cpu *c, unsigned esz, uint64_t abits,
     a64_fpv m = a64_fp_flush_in(c, env, mbits, esz, flush);
     int psign = n.sign ^ m.sign ^ (neg ^ sub);
     a.sign ^= neg;
+    /* phase97/98: qNaN addend 不掩盖 0*inf 无效乘积 (含 FTZ/FZ16
+     * 冲刷出的零): IOC + DefaultNaN, 不传播 addend NaN 的
+     * sign/payload (QEMU scalar fmadd h/s/d 实测); sNaN addend
+     * 例外, 走下方 sNaN 优先传播 (quiet 化保 sign/payload + IOC)。 */
+    if (a.kind == 3 && !a.snan && ((n.kind == 0 && m.kind == 2) ||
+                        (n.kind == 2 && m.kind == 0)))
+        return a64_fp_invalid(c, esz);
     /* NaN 选择: sNaN 优先于 qNaN, 同类按 addend/n/m 顺序;
      * 符号: neg 翻转 addend NaN, 乘数 NaN 符号不翻 (oracle 核对) */
     if (a.kind == 3 && a.snan) {
@@ -2067,8 +2481,11 @@ static uint64_t a64_fp_from_int(a64_cpu *c, unsigned esz, uint64_t val,
         else mag = (uint64_t)sv;
     } else mag = val;
     if (mag == 0) return 0;
+    /* phase64: SCVTF/UCVTF 是算术转换, FZ/FZ16 输出冲刷全宽适用
+     * (scvtf h,#16 + FZ16 -> 0 + UFC, QEMU 标量/向量实证; FCVT
+     * fp->h 转换不冲刷是另一面) */
     return a64_fp_round(c, esz, sign, mag, -fbits, 0, env.rmode,
-                        esz == 16 ? 0 : env.fz);
+                        a64_fp_arith_flush(env, esz));
 }
 /* FP -> 整数: rnd 0=N 1=P 2=M 3=Z 4=A(ties away); 饱和 + IOC, inexact IXC */
 static uint64_t a64_fp_to_int2(a64_cpu *c, unsigned esz, uint64_t bits,
@@ -2098,8 +2515,11 @@ static uint64_t a64_fp_to_int2(a64_cpu *c, unsigned esz, uint64_t bits,
     neg = a.sign;
     /* 精确值 mag_real = a.m * 2^a.e, 按 rnd 舍入到整数 */
     if (a.e >= 0) {
-        if (a.e > 80) { overflow = 1; mag = 0; }
-        else mag = a.m << a.e;
+        /* phase63: 定点 fbits=64 时 a.e 可达 76+, m<<a.e 超 128 位
+         * 回绕成小值漏饱和 (fcvtzs x0,d1,#64 输入 2^64 得 0 无 IOC) */
+        if (a.e > 80 || a.e + a64_u128_bitlen(a.m) > 128) {
+            overflow = 1; mag = ~(unsigned __int128)0;
+        } else mag = a.m << a.e;
     } else {
         int sh = -a.e;
         unsigned __int128 rem, half;
@@ -2341,6 +2761,7 @@ static int a64_ldst_lane_step(a64_cpu *c, a64_mem *M, uint32_t w,
             v = a64_wm_read(c, M, a, ebytes);
             for (e = 0; e < lanes; e++) a64_vput(c->v[tt], e, esize, v);
             if (!Q) c->v[tt][1] = 0;    /* 64 位向量写清零 V 高 64 位 */
+            a64_vzero_hi(c, tt);
             offs += ebytes;
         }
         if (!post) return 0;
@@ -2368,6 +2789,7 @@ static int a64_ldst_lane_step(a64_cpu *c, a64_mem *M, uint32_t w,
         if (L) {
             v = a64_wm_read(c, M, a, ebytes);
             a64_vput(c->v[tt], index, esize, v);
+            a64_vzero_hi(c, tt);
         } else {
             v = a64_vget(c->v[tt], index, esize);
             if (a64_wm_store(c, M, a, v, ebytes, 0)) { why = "LD/ST lane 写内存失败"; goto bad; }
@@ -2424,6 +2846,7 @@ static int a64_ldst_multi_step(a64_cpu *c, a64_mem *M, uint32_t w,
                     if (a64_wm_store(c, M, a, v, ebytes, 0)) { why = "LD/ST 多结构写内存失败"; goto bad; }
                 }
                 if (L && !Q) c->v[tt][1] = 0; /* phase31: 仅 LD 64 位写清零高位, ST 不得改源寄存器 */
+                if (L) a64_vzero_hi(c, tt);
                 offs += ebytes;
                 tt = (tt + 1) & 31;
             }
@@ -2458,7 +2881,13 @@ static uint64_t a64_fmuladd(a64_cpu *c, uint64_t a, uint64_t n, uint64_t m,
 enum { V16_ADD, V16_SUB, V16_MUL, V16_DIV, V16_MAX, V16_MIN, V16_MAXNM, V16_MINNM,
        V16_MLA, V16_MLS, V16_CMEQ, V16_CMGE, V16_CMGT, V16_MULX, V16_RECPS,
        V16_RSQRTS, V16_FABD, V16_ACGE, V16_ACGT,
+       /* phase50: FEAT_FAMINMAX AdvSIMD FAMAX/FAMIN (A=min, U=1,
+        * opc=0x07; 与 SVE 谓词形同门 UK_SVE_SUB_FAMINMAX) */
+       V16_AMAX, V16_AMIN,
        V16_ADDP, V16_MAXP, V16_MINP, V16_MAXNMP, V16_MINNMP };
+/* phase50: 绝对值极值核定义在 SVE 区 (decode phase29), AdvSIMD 共用 */
+static uint64_t a64_sve_famaxmin(a64_cpu *c, unsigned esz, int want_max,
+                                 uint64_t abits, uint64_t bbits);
 struct fp16v_op { const char *n; unsigned A, U, opc; int kind; };
 static const struct fp16v_op a64_fp16v_ops[] = {
     {"fmaxnm",  0,0,0x01,V16_MAXNM}, {"fminnm",  0,1,0x01,V16_MINNM},
@@ -2474,6 +2903,9 @@ static const struct fp16v_op a64_fp16v_ops[] = {
     {"fdiv",    1,0,0x0F,V16_DIV},  {"fabd",    1,1,0x05,V16_FABD},
     /* phase36: FACGE/FACGT 此前全缺 (执行/反汇编/汇编三面) */
     {"facge",   1,0,0x0B,V16_ACGE},  {"facgt",   1,1,0x0B,V16_ACGT},
+    /* phase50: FAMAX/FAMIN .4h/.8h (clang +faminmax 锚点
+     * 0EC21C20/2EC21C20; 此前保留形 UNDEF/.word/汇编拒绝) */
+    {"famax",   0,1,0x07,V16_AMAX},  {"famin",   1,1,0x07,V16_AMIN},
 };
 static int a64_fp16v_step(a64_cpu *c, uint32_t w, char *err, size_t errcap) {
     unsigned Q = (w >> 30) & 1, A = (w >> 29) & 1, U = (w >> 23) & 1;
@@ -2492,6 +2924,11 @@ static int a64_fp16v_step(a64_cpu *c, uint32_t w, char *err, size_t errcap) {
         if (a64_fp16v_ops[k].A == A && a64_fp16v_ops[k].U == U &&
             a64_fp16v_ops[k].opc == opc) { kind = a64_fp16v_ops[k].kind; break; }
     if (kind < 0) goto bad;
+    if ((kind == V16_AMAX || kind == V16_AMIN) &&
+        !(c->sve_sub & UK_SVE_SUB_FAMINMAX)) {
+        why = "UNDEF: FAMAX/FAMIN (FEAT_FAMINMAX 画像未声明)";
+        goto bad;
+    }
     if (scalar && kind != V16_MULX && kind != V16_CMEQ &&
         kind != V16_RECPS && kind != V16_RSQRTS && kind != V16_CMGE &&
         kind != V16_ACGE && kind != V16_FABD && kind != V16_CMGT &&
@@ -2525,6 +2962,9 @@ static int a64_fp16v_step(a64_cpu *c, uint32_t w, char *err, size_t errcap) {
             case V16_FABD:
                 rbits = a64_fp_binop(c, esz, A64_FOP_SUB, b1, b2) & 0x7FFFu;
                 goto put;
+            case V16_AMAX: case V16_AMIN:
+                rbits = a64_sve_famaxmin(c, esz, kind == V16_AMAX, b1, b2);
+                goto put;
             case V16_MLA: case V16_MLS:
                 rbits = a64_fp_fma(c, esz, a64_vget(c->v[Rd], e, esz),
                                    b1, b2, 0, kind == V16_MLS);
@@ -2545,6 +2985,7 @@ static int a64_fp16v_step(a64_cpu *c, uint32_t w, char *err, size_t errcap) {
         a64_vput(d, e, esz, rbits);
     }
     c->v[Rd][0] = d[0]; c->v[Rd][1] = Q ? d[1] : 0;
+    a64_vzero_hi(c, Rd);
     return 0;
 bad:
     fail(err, errcap, c->pc, w, "%s", why);
@@ -2596,6 +3037,7 @@ static int a64_fp16_be_step(a64_cpu *c, uint32_t w, char *err, size_t errcap) {
         a64_vput(d, e, esz, r);
     }
     c->v[Rd][0] = d[0]; c->v[Rd][1] = (!scalar && Q) ? d[1] : 0;
+    a64_vzero_hi(c, Rd);
     return 0;
 bad:
     fail(err, errcap, c->pc, w, "%s", why);
@@ -2641,6 +3083,7 @@ static int a64_fp_be_sd_step(a64_cpu *c, uint32_t w, char *err, size_t errcap) {
         a64_vput(d, e, esz, r);
     }
     c->v[Rd][0] = d[0]; c->v[Rd][1] = (!scalar && Q) ? d[1] : 0;
+    a64_vzero_hi(c, Rd);
     return 0;
 }
 
@@ -2763,6 +3206,7 @@ static int a64_shi_step(a64_cpu *c, uint32_t w, char *err, size_t errcap) {
         a64_vput(d, e, esz, r);
     }
     c->v[Rd][0] = d[0]; c->v[Rd][1] = Q ? d[1] : 0;
+    a64_vzero_hi(c, Rd);
     return 0;
 bad:
     fail(err, errcap, c->pc, w, "%s", why);
@@ -2838,6 +3282,7 @@ static int a64_nar_step(a64_cpu *c, uint32_t w, char *err, size_t errcap) {
     }
     c->v[Rd][Q] = res;
     if (!Q) c->v[Rd][1] = 0;          /* part=0 写低 64 位并清高 64 位 */
+    a64_vzero_hi(c, Rd);
     return 0;
 bad:
     fail(err, errcap, c->pc, w, "%s", why);
@@ -2929,6 +3374,7 @@ static int a64_modi_step(a64_cpu *c, uint32_t w, char *err, size_t errcap) {
         else if (immop == 3) d[i] = c->v[Rd][i] & ~d[i]; /* BIC: Vd AND NOT(imm) */
     }
     c->v[Rd][0] = d[0]; c->v[Rd][1] = d[1];
+    a64_vzero_hi(c, Rd);
     return 0;
 bad:
     fail(err, errcap, c->pc, w, "%s", why);
@@ -2962,6 +3408,8 @@ static int a64_fcvti_step(a64_cpu *c, uint32_t w, char *err, size_t errcap) {
         a64_vput(d, e, esz, r);
     }
     c->v[Rd][0] = d[0]; c->v[Rd][1] = Q ? d[1] : 0;
+    a64_vzero_hi(c, Rd);
+    memset(&c->v[Rd][2], 0, sizeof(c->v[Rd]) - 2 * sizeof(uint64_t));
     return 0;
 bad:
     fail(err, errcap, c->pc, w, "%s", why);
@@ -3015,6 +3463,7 @@ static int a64_fp_reduce_step(a64_cpu *c, uint32_t w, char *err, size_t errcap) 
     if (pairwise) {
         unsigned U = (w >> 29) & 1, sz = (w >> 22) & 1;
         if (opc != 0x0Du && opc != 0x0Cu && opc != 0x0Fu) goto bad;
+        if (opc == 0x0Du && min) goto bad;  /* phase39: FADDP min 位须 0 */
         if (!U && sz) goto bad;
         esz = !U ? 16u : (sz ? 64u : 32u);
         elements = 2;
@@ -3032,6 +3481,7 @@ static int a64_fp_reduce_step(a64_cpu *c, uint32_t w, char *err, size_t errcap) 
     for (e = 0; e < elements; e++) vals[e] = a64_vget(c->v[Rn], e, esz);
     rb = a64_fp_reduce_rec(c, esz, fop, vals, elements);
     c->v[Rd][0] = rb; c->v[Rd][1] = 0;
+    a64_vzero_hi(c, Rd);
     return 0;
 bad:
     fail(err, errcap, c->pc, w, "%s", why);
@@ -3146,6 +3596,7 @@ static int a64_int_reduce_step(a64_cpu *c, uint32_t w, char *err, size_t errcap)
             }
         }
         c->v[Rd][0] = r; c->v[Rd][1] = 0;
+        a64_vzero_hi(c, Rd);
         return 0;
     }
     if (cl == 2) {
@@ -3168,11 +3619,13 @@ static int a64_int_reduce_step(a64_cpu *c, uint32_t w, char *err, size_t errcap)
             a64_vput(d, e, esz, r);
         }
         c->v[Rd][0] = d[0]; c->v[Rd][1] = Q ? d[1] : 0;
+        a64_vzero_hi(c, Rd);
         return 0;
     }
     if (cl == 3) {                    /* ADDP (scalar): V[n].D[0] + V[n].D[1] */
         a = a64_vget(c->v[Rn], 0, 64); b = a64_vget(c->v[Rn], 1, 64);
         c->v[Rd][0] = a + b; c->v[Rd][1] = 0;
+        a64_vzero_hi(c, Rd);
         return 0;
     }
     fail(err, errcap, c->pc, w, "%s", why);
@@ -3228,6 +3681,7 @@ static int a64_widen_step(a64_cpu *c, uint32_t w, char *err, size_t errcap) {
         a64_vput(d, e, 2 * esz, r);
     }
     c->v[Rd][0] = d[0]; c->v[Rd][1] = d[1];
+    a64_vzero_hi(c, Rd);
     return 0;
 bad:
     fail(err, errcap, c->pc, w, "%s", why);
@@ -3302,6 +3756,7 @@ static int a64_perm_step(a64_cpu *c, uint32_t w, char *err, size_t errcap) {
         }
     }
     c->v[Rd][0] = d[0]; c->v[Rd][1] = Q ? d[1] : 0;
+    a64_vzero_hi(c, Rd);
     return 0;
 bad:
     fail(err, errcap, c->pc, w, "%s", why);
@@ -3325,6 +3780,7 @@ static int a64_tbl_step(a64_cpu *c, uint32_t w, char *err, size_t errcap) {
         }
     }
     c->v[Rd][0] = d[0]; c->v[Rd][1] = Q ? d[1] : 0;
+    a64_vzero_hi(c, Rd);
     return 0;
 }
 /* ---- AdvSIMD LUTI2/LUTI4 (FEAT_LUT 向量形, phase41) -------------------
@@ -3373,6 +3829,7 @@ static int a64_luti_step(a64_cpu *c, uint32_t w, char *err, size_t errcap) {
         a64_vput(d, i, esize, val);
     }
     c->v[Rd][0] = d[0]; c->v[Rd][1] = d[1];
+    a64_vzero_hi(c, Rd);
     return 0;
 bad:
     fail(err, errcap, c->pc, w, "UNDEF: LUTI reserved form");
@@ -3411,6 +3868,7 @@ static int a64_ext_step(a64_cpu *c, uint32_t w, char *err, size_t errcap) {
         a64_vput(d, i, 8, byte);
     }
     c->v[Rd][0] = d[0]; c->v[Rd][1] = Q ? d[1] : 0;
+    a64_vzero_hi(c, Rd);
     return 0;
 bad:
     fail(err, errcap, c->pc, w, "%s", why);
@@ -3436,6 +3894,7 @@ static int a64_abd_step(a64_cpu *c, uint32_t w, char *err, size_t errcap) {
         a64_vput(d, e, esz, r);
     }
     c->v[Rd][0] = d[0]; c->v[Rd][1] = Q ? d[1] : 0;
+    a64_vzero_hi(c, Rd);
     return 0;
 bad:
     fail(err, errcap, c->pc, w, "%s", why);
@@ -3456,6 +3915,7 @@ static int a64_fabd_step(a64_cpu *c, uint32_t w, char *err, size_t errcap) {
         a64_vput(d, e, esz, r);
     }
     c->v[Rd][0] = d[0]; c->v[Rd][1] = Q ? d[1] : 0;
+    a64_vzero_hi(c, Rd);
     return 0;
 bad:
     fail(err, errcap, c->pc, w, "%s", why);
@@ -3531,6 +3991,7 @@ static int a64_3v_step(a64_cpu *c, uint32_t w, char *err, size_t errcap) {
         for (k = 0; k < 64u; k++)
             if ((a >> k) & 1u) p ^= b << k;
         c->v[Rd][0] = (uint64_t)p; c->v[Rd][1] = (uint64_t)(p >> 64);
+        a64_vzero_hi(c, Rd);
         return 0;
     }
     if (o->cat & V3_NARROW_BIT) {              /* ADDHN/SUBHN (+2/R): 宽源 -> 窄结果 */
@@ -3548,6 +4009,7 @@ static int a64_3v_step(a64_cpu *c, uint32_t w, char *err, size_t errcap) {
         ds = d[0];
         if (!Q) { c->v[Rd][0] = ds; c->v[Rd][1] = 0; }
         else c->v[Rd][1] = ds;                  /* 2 后缀写高 64 位, 低 64 位保留 */
+        a64_vzero_hi(c, Rd);
         return 0;
     }
     /* long / wide 类: 结果 2*esz × (64/esz) 个元素, 写满 128 位 */
@@ -3605,6 +4067,7 @@ static int a64_3v_step(a64_cpu *c, uint32_t w, char *err, size_t errcap) {
         a64_vput(d, e, 2u * esz, r);
     }
     c->v[Rd][0] = d[0]; c->v[Rd][1] = d[1];
+    a64_vzero_hi(c, Rd);
     return 0;
 bad:
     fail(err, errcap, c->pc, w, "%s", why);
@@ -3940,8 +4403,8 @@ static const a64_misc_t a64_misc_ops[] = {
  *   0 Q U 01110 size 1 <bits20:16> opcode 10 Rn Rd
  *   -> (w & 0x9F200C00)==0x0E200800 且 (g,U,size,opcode,Q) 在查表中命中。
  * 表由 285 项 (260 个 LLVM 原文锚点 + 25 项 CMP0)生成, 汇编/反汇编/解释器共用 (mn, da, sa) 排列串。
- * FP 语义走精确 FP 核 (含估计表与 FPSR.QC); URECPE/URSQRTE 为
- *   初等近似; 不建模 DIT。
+ * FP 语义走精确 FP 核 (含估计表与 FPSR.QC); URECPE/URSQRTE
+ *   phase66 精确估计表; 不建模 DIT。
  */
 static int a64_misc_arr(const char *a, unsigned *esz, unsigned *lanes) {
     unsigned n = 0; char e = 0;
@@ -4015,10 +4478,14 @@ static uint64_t a64_misc_clz(uint64_t x, unsigned esz) {
 }
 static void a64_misc_write(a64_cpu *c, unsigned Rd, const uint64_t d[2],
                            unsigned Q, int narrow) {
+    /* phase65: 写 V 清 Z 高位无例外 (phase64 FCVTL keep_upper 系
+     * QEMU 异常误判, 已纠正) */
+    a64_vzero_hi(c, Rd);
     if (narrow) {
         if (Q) c->v[Rd][1] = d[0];           /* 2 后缀写高半区, 低半区保留 */
         else { c->v[Rd][0] = d[0]; c->v[Rd][1] = 0; }
     } else { c->v[Rd][0] = d[0]; c->v[Rd][1] = Q ? d[1] : 0; }
+    a64_vzero_hi(c, Rd);
 }
 static const a64_misc_t *a64_misc_find_dec(uint32_t w) {
     unsigned g = (w >> 16) & 31, U = (w >> 29) & 1, size = (w >> 22) & 3;
@@ -4030,6 +4497,95 @@ static const a64_misc_t *a64_misc_find_dec(uint32_t w) {
             o->opc == opc && o->Q == Q) return o;
     }
     return NULL;
+}
+/* decode phase39: AdvSIMD 标量 two-reg misc 合法子集共享解码
+ * (执行/反汇编共用; 汇编侧同表)。编码 01 U 11110 size 1 g
+ * opc 10 Rn Rd。此前仅 FCVT/TOFP/RINT/FUN1/CMP0 经向量表
+ * 转 lane0 执行 (RINT/FUN1 标量形实为保留编码过宣称, 上层
+ * lane NaN/QC 污染), SQABS/SQNEG/SUQADD/USQADD/ABS/NEG/
+ * SQXTN/UQXTN/SQXTUN/FRECPX 执行缺失, 全族反汇编/汇编缺面。
+ * 合法形 vs LLVM +all 全子空间 (U x size x g x opc 8192 形)
+ * 对拍: 整数 suqadd/usqadd/sqabs/sqneg b/h/s/d, abs/neg 与
+ * 整数 cmp0 仅 d, sqxtn/uqxtn/sqxtun 窄化; FP h/s/d 的
+ * fcmp0/fcvt{a,n,m,p,z}{s,u}/scvtf/ucvtf/frecpe/frsqrte/
+ * frecpx。pairwise (addp/faddp 等)、crypto (sha1h 等)、
+ * fcvtxn 不在本解码内, 由既有分支处理。
+ * kind: 0 satadd 1 bits(sqabs/sqneg/abs/neg) 2 xtn
+ * 3 icmp0 4 fcmp0 5 fcvt(sub=rnd n0/p1/m2/z3/a4)
+ * 6 tofp 7 frecpe/frsqrte(U) 8 frecpx。esz=目的宽,
+ * sesz=源宽 (xtn 源为 2*esz, 其余同 esz)。 */
+typedef struct { const char *mn; unsigned kind, sub, esz, sesz; }
+    a64_scalar_misc_dec;
+static int a64_scalar_misc_decode(uint32_t w, a64_scalar_misc_dec *d) {
+    unsigned U = (w >> 29) & 1, size = (w >> 22) & 3;
+    unsigned g = (w >> 16) & 31, opc = (w >> 11) & 31;
+    d->sub = 0; d->esz = d->sesz = 8u << size;
+    if ((w & 0xDF200C00u) != 0x5E200800u) return 0;
+    if (g == 0) {
+        if (opc == 7u) { d->mn = U ? "usqadd" : "suqadd";
+                         d->kind = 0; return 1; }
+        if (opc == 15u) { d->mn = U ? "sqneg" : "sqabs";
+                          d->kind = 1; return 1; }
+        if (opc == 23u && size == 3u) {
+            d->mn = U ? "neg" : "abs"; d->kind = 1; return 1; }
+        if (size == 3u && (opc == 17u || opc == 19u || opc == 21u)) {
+            if (U && opc == 21u) return 0;
+            d->mn = opc == 17u ? (U ? "cmge" : "cmgt")
+                  : opc == 19u ? (U ? "cmle" : "cmeq") : "cmlt";
+            d->kind = 3; return 1; }
+        if (size >= 2u && (opc == 25u || opc == 27u || opc == 29u)) {
+            if (U && opc == 29u) return 0;
+            d->mn = opc == 25u ? (U ? "fcmge" : "fcmgt")
+                  : opc == 27u ? (U ? "fcmle" : "fcmeq") : "fcmlt";
+            d->kind = 4; d->esz = d->sesz = size == 2u ? 32u : 64u;
+            return 1; }
+        return 0;
+    }
+    if (g == 24u) {                     /* FP16 fcmp0 */
+        if (size != 3u || (opc != 25u && opc != 27u && opc != 29u) ||
+            (U && opc == 29u)) return 0;
+        d->mn = opc == 25u ? (U ? "fcmge" : "fcmgt")
+              : opc == 27u ? (U ? "fcmle" : "fcmeq") : "fcmlt";
+        d->kind = 4; d->esz = d->sesz = 16; return 1;
+    }
+    if (g == 1u && opc == 9u && size <= 2u) {
+        d->mn = U ? "uqxtn" : "sqxtn"; d->kind = 2;
+        d->sesz = d->esz * 2u; return 1; }
+    if (g == 1u && opc == 5u && U && size <= 2u) {
+        d->mn = "sqxtun"; d->kind = 2;
+        d->sesz = d->esz * 2u; return 1; }
+    if (g == 1u || g == 25u) {          /* FP h/s/d 转换/估计 */
+        unsigned esz;
+        if (g == 25u) {
+            if (size != 1u && size != 3u) return 0;
+            esz = 16;
+        } else esz = (size & 1u) ? 64u : 32u;
+        d->esz = d->sesz = esz;
+        if (size <= 1u) {
+            if (opc == 21u || opc == 23u || opc == 25u) {
+                static const char *const nm[2][3] = {
+                    {"fcvtns","fcvtms","fcvtas"},
+                    {"fcvtnu","fcvtmu","fcvtau"}};
+                unsigned i = opc == 21u ? 0u : opc == 23u ? 1u : 2u;
+                d->mn = nm[U][i]; d->kind = 5;
+                d->sub = opc == 21u ? 0u : opc == 23u ? 2u : 4u;
+                return 1; }
+            if (opc == 27u) { d->mn = U ? "ucvtf" : "scvtf";
+                              d->kind = 6; return 1; }
+            return 0;
+        }
+        if (opc == 21u || opc == 23u) {
+            static const char *const nm[2][2] = {
+                {"fcvtps","fcvtzs"}, {"fcvtpu","fcvtzu"}};
+            d->mn = nm[U][(opc - 21u) / 2u]; d->kind = 5;
+            d->sub = opc == 21u ? 1u : 3u; return 1; }
+        if (opc == 27u) { d->mn = U ? "frsqrte" : "frecpe";
+                          d->kind = 7; return 1; }
+        if (opc == 31u && !U) { d->mn = "frecpx"; d->kind = 8;
+                                return 1; }
+        return 0;
+    }
+    return 0;
 }
 static int a64_misc_step(a64_cpu *c, uint32_t w, char *err, size_t errcap) {
     unsigned Q = (w >> 30) & 1, Rn = (w >> 5) & 31, Rd = w & 31, e;
@@ -4094,10 +4650,16 @@ static int a64_misc_step(a64_cpu *c, uint32_t w, char *err, size_t errcap) {
             case 'm': r = (~x) & a64_misc_mask(ess); break;   /* mvn */
             case 'a': r = (uint64_t)(sx < 0 ? -sx : sx); break;
             case 'n': r = (uint64_t)(-sx) & a64_misc_mask(ess); break;
-            case 's':                                        /* sqabs / sqneg */
-                if (!strncmp(o->mn, "sqabs", 5)) r = a64_sat_qc(c, sx < 0 ? -sx : sx, ess, 0);
-                else r = a64_sat_qc(c, -sx, ess, 0);
-                break;
+            case 's': {                                      /* sqabs / sqneg */
+                /* decode phase40: d 形 INT64_MIN 取负在 int64 溢出
+                 * (phase39 登记), __int128 中间值饱和 + QC。 */
+                __int128 v = !strncmp(o->mn, "sqabs", 5)
+                    ? (sx < 0 ? -(__int128)sx : (__int128)sx)
+                    : -(__int128)sx;
+                r = a64_misc_sat128(v, ess, 0);
+                if ((__int128)a64_sign_ext(r, ess) != v)
+                    c->fpsr |= (1u << 27);
+                break; }
             default: goto bad;
             }
             a64_vput(d, e, esd, r);
@@ -4144,20 +4706,17 @@ static int a64_misc_step(a64_cpu *c, uint32_t w, char *err, size_t errcap) {
     } else if (o->cat == M_FUN1) {
         for (e = 0; e < lns; e++) {
             uint64_t x = a64_vget(c->v[Rn], e, ess), r;
-            double v;
             const char *m = o->mn;
             if (!strcmp(m, "fabs")) r = x & ~((uint64_t)1 << (ess - 1));
             else if (!strcmp(m, "fneg")) r = x ^ ((uint64_t)1 << (ess - 1));
             else if (!strcmp(m, "fsqrt")) r = a64_fp_unop(c, ess, A64_FU_SQRT, x);
             else if (!strcmp(m, "frecpe")) r = a64_fp_unop(c, ess, A64_FU_RECPE, x);
             else if (!strcmp(m, "frsqrte")) r = a64_fp_unop(c, ess, A64_FU_RSQRTE, x);
-            else if (!strcmp(m, "urecpe")) {  /* 无符号倒数估计教学近似 */
-                v = (double)x; r = v == 0 ? a64_misc_mask(ess) :
-                    (uint64_t)(a64_misc_mask(ess) / v) & a64_misc_mask(ess);
-            } else if (!strcmp(m, "ursqrte")) {
-                v = a64_misc_sqrt((double)x); r = v == 0 ? a64_misc_mask(ess) :
-                    (uint64_t)(a64_misc_mask(ess) / v) & a64_misc_mask(ess);
-            } else goto bad;
+            else if (!strcmp(m, "urecpe"))  /* phase66 精确估计表 */
+                r = a64_urecpe32((uint32_t)x);
+            else if (!strcmp(m, "ursqrte"))
+                r = a64_ursqrte32((uint32_t)x);
+            else goto bad;
             a64_vput(d, e, esd, r);
         }
     } else if (o->cat == M_XTN || o->cat == M_SQXTN || o->cat == M_FCVTN) {
@@ -4172,7 +4731,8 @@ static int a64_misc_step(a64_cpu *c, uint32_t w, char *err, size_t errcap) {
             else {
                 /* SQXTN/UQXTN/SQXTUN: 有符号或零扩展饱和 */
                 int uns_src = !strncmp(o->mn, "uq", 2);
-                int uns_dst = strstr(o->mn, "sqxtun") != NULL;
+                int uns_dst = o->mn[0] == 'u' ||
+                              strstr(o->mn, "sqxtun") != NULL;
                 __int128 v = uns_src ? (__int128)x
                                     : (__int128)a64_sign_ext(x, ess);
                 r = a64_misc_sat128(v, esd, uns_dst);
@@ -4206,8 +4766,8 @@ bad:
  * 向量形 (three-same 扩展): 0 Q U 01110 size Rm opc6 Rn Rd
  *   SDOT/UDOT   size=10 opc=100101 U=无符号
  *   SMMLA/UMMLA size=10 opc=101001 U=无符号; USMMLA opc=101011 U=0
- *   FCMLA       U=1 size=01(H)/10(S) opc=11:rot:01
- *   FCADD       U=1 size=01/10 opc=111:rot1:01 (rot 90/270)
+ *   FCMLA       U=1 size=01(H)/10(S)/11(D,.2d 恒 Q=1) opc=11:rot:01
+ *   FCADD       U=1 size=01/10/11 opc=111:rot1:01 (rot 90/270)
  *   FMLAL/FMLSL size=sub:0 opc=11:~part:011, part=bit29=U,
  *               Q 定目的宽度 (0=2S/1=4S), 源取低/高半 (phase36
  *               修正: 此前误认 Q==U 对角线, 4S 低半/2S 高半全缺)
@@ -4453,6 +5013,78 @@ static uint64_t a64_fp8_cvtl_lane(a64_cpu *c, unsigned size, unsigned b) {
     return a64_fp_round_fmt(c, 16, dfb, dbias, v.sign, v.m,
                             v.e - (int)scale, 0, A64_RN, 0);
 }
+/* FP8 窄化单 lane (phase55, Arm FPConvertFP8/FP8Round 伪代码):
+ * src_esz 16=FP16/32=FP32/33=BF16 (位型<<16 按 FP32 解包);
+ * 格式 FPMR.F8D (0=E5M2/1=E4M3, 余不支持给 0xFF+IOC),
+ * 缩放 2^SInt(NSCALE) (32 位源全 8 位, 16 位源低 5 位),
+ * 恒 RNE 且不冲刷 denormal 输入/输出 (FPCR 舍入/FZ 不观察),
+ * NaN 给 DefaultNaN (E5M2 0x7E/E4M3 0x7F, sNaN 置 IOC),
+ * inf/溢出按 FPMR.OSC 给 inf(E4M3 为 NaN 编码)/最大正常数,
+ * 溢出置 OFC+IXC, tiny 不精确置 UFC+IXC。AH 交替下溢口径
+ * 未建模 (同既有 FP 核登记)。 */
+static unsigned a64_fp8_narrow_lane(a64_cpu *c, unsigned src_esz,
+                                    uint64_t bits) {
+    unsigned type = (unsigned)(c->fpmr >> 6) & 7u;
+    unsigned fb = type == 1u ? 3u : 2u;
+    int bias = type == 1u ? 7 : 15;
+    int emin = type == 1u ? -6 : -14;
+    int osc = (int)((c->fpmr >> 15) & 1u);
+    a64_fpv v;
+    int scale, fl2, ulp_e, shift, inexact, tiny, overflow;
+    unsigned __int128 kept;
+    if (type > 1u) { c->fpsr |= A64_FPSR_IOC; return 0xFFu; }
+    v = src_esz == 33u ? a64_fp_classify(bits << 16, 32)
+                       : a64_fp_classify(bits, src_esz);
+    if (v.kind == 3) {
+        if (v.snan) c->fpsr |= A64_FPSR_IOC;
+        return type == 1u ? 0x7Fu : 0x7Eu;
+    }
+    if (v.kind == 2)
+        return ((unsigned)v.sign << 7) |
+               (osc ? (type == 1u ? 0x7Eu : 0x7Bu)
+                    : (type == 1u ? 0x7Fu : 0x7Cu));
+    if (v.kind == 0) return (unsigned)v.sign << 7;
+    scale = src_esz == 32u
+        ? (int)(int8_t)((c->fpmr >> 24) & 0xFFu)
+        : (int)((c->fpmr >> 24) & 0x1Fu) -
+          (((c->fpmr >> 28) & 1u) ? 32 : 0);
+    fl2 = v.e + scale + a64_u128_bitlen(v.m) - 1;
+    tiny = fl2 < emin;
+    ulp_e = (fl2 >= emin ? fl2 : emin) - (int)fb;
+    shift = ulp_e - (v.e + scale);
+    if (shift <= 0) { kept = v.m << (-shift); inexact = 0; }
+    else if (shift >= 129) { kept = 0; inexact = 1; }
+    else {
+        unsigned __int128 rem = shift >= 128 ? v.m
+            : (v.m & ((((unsigned __int128)1) << shift) - 1));
+        unsigned __int128 half = (unsigned __int128)1 << (shift - 1);
+        kept = shift >= 128 ? 0 : (v.m >> shift);
+        inexact = rem != 0;
+        if (rem > half || (rem == half && (kept & 1))) kept++;
+    }
+    if (kept >= ((unsigned __int128)1 << (fb + 1))) {
+        kept >>= 1; fl2++;
+    }
+    overflow = type == 1u
+        ? (fl2 > 8 || (fl2 == 8 &&
+                       kept >= ((unsigned __int128)1 << (fb + 1)) - 1))
+        : fl2 > 15;
+    if (overflow) {
+        c->fpsr |= A64_FPSR_OFC | A64_FPSR_IXC;
+        return ((unsigned)v.sign << 7) |
+               (osc ? (type == 1u ? 0x7Eu : 0x7Bu)
+                    : (type == 1u ? 0x7Fu : 0x7Cu));
+    }
+    if (inexact) {
+        c->fpsr |= A64_FPSR_IXC;
+        if (tiny) c->fpsr |= A64_FPSR_UFC;
+    }
+    if (kept < ((unsigned __int128)1 << fb))
+        return ((unsigned)v.sign << 7) | (unsigned)kept;
+    return ((unsigned)v.sign << 7) |
+           ((unsigned)(fl2 + bias) << fb) |
+           (unsigned)(kept - ((unsigned __int128)1 << fb));
+}
 static int a64_simd_ext17_step(a64_cpu *c, uint32_t w, char *err, size_t errcap) {
     unsigned Q = (w >> 30) & 1, U = (w >> 29) & 1, size = (w >> 22) & 3;
     unsigned Rm = (w >> 16) & 31, Rn = (w >> 5) & 31, Rd = w & 31;
@@ -4474,6 +5106,7 @@ static int a64_simd_ext17_step(a64_cpu *c, uint32_t w, char *err, size_t errcap)
                 c, esz, a64_vget(c->v[Rn], e, esz),
                 opc == 29u ? 31u : 63u, U ? 5 : 3));
         c->v[Rd][0] = d[0]; c->v[Rd][1] = Q ? d[1] : 0;
+        a64_vzero_hi(c, Rd);
         return 1;
     }
     if ((w & 0x9F200C00u) == 0x0E200800u && U && Rm == 1u &&
@@ -4482,6 +5115,7 @@ static int a64_simd_ext17_step(a64_cpu *c, uint32_t w, char *err, size_t errcap)
             a64_vput(d, e, 16, a64_fp8_cvtl_lane(
                 c, size, (unsigned)a64_vget(c->v[Rn], e + (Q ? 8u : 0u), 8)));
         c->v[Rd][0] = d[0]; c->v[Rd][1] = d[1];
+        a64_vzero_hi(c, Rd);
         return 1;
     }
     /* BFCVTN/BFCVTN2 */
@@ -4491,6 +5125,7 @@ static int a64_simd_ext17_step(a64_cpu *c, uint32_t w, char *err, size_t errcap)
             a64_vput(d, e + (Q ? 4u : 0u), 16,
                      a64_bf_cvt(c, (uint32_t)a64_vget(c->v[Rn], e, 32)));
         c->v[Rd][0] = d[0]; c->v[Rd][1] = Q ? d[1] : 0;
+        a64_vzero_hi(c, Rd);
         return 1;
     }
     /* 向量形 three-same 扩展 */
@@ -4498,10 +5133,10 @@ static int a64_simd_ext17_step(a64_cpu *c, uint32_t w, char *err, size_t errcap)
         /* bit21: 本组恒 0 (FMLAL 的 sub 除外); bit21=1 是整数/FP
          * three-same (MLA/FMLA 等) 既有编码, 不得误捕。 */
         unsigned b21 = (w >> 21) & 1;
-        int is_dot = !b21 && size == 2 && opc6 == 0x25;
+        int is_dot = !b21 && size == 2 && (opc6 == 0x25 || opc6 == 0x27); /* +USDOT */
         int is_mmla = !b21 && size == 2 && (opc6 == 0x29 || (opc6 == 0x2B && !U));
-        int is_fcmla = !b21 && U && (size == 1 || size == 2) && (opc6 & 0x39u) == 0x31u;
-        int is_fcadd = !b21 && U && (size == 1 || size == 2) && (opc6 & 0x3Bu) == 0x39u;
+        int is_fcmla = !b21 && U && size != 0 && (opc6 & 0x39u) == 0x31u;
+        int is_fcadd = !b21 && U && size != 0 && (opc6 & 0x3Bu) == 0x39u;
         int is_fmlal = !(size & 1u) &&
                        opc6 == (U ? 0x33u : 0x3Bu); /* sub=bit23, part=U, Q=宽度 */
         int is_bfdot = !b21 && U && size == 1 && opc6 == 0x3F;
@@ -4517,24 +5152,39 @@ static int a64_simd_ext17_step(a64_cpu *c, uint32_t w, char *err, size_t errcap)
         int is_fmmla8 = !b21 && U && Q && opc6 == 0x3B &&
                         (size == 0 || size == 2);
         int is_bfmmla = !b21 && U && Q && opc6 == 0x3B && size == 1;
+        /* phase87 FEAT_F16F32MM: FMMLA FP16->FP32 矩阵
+         * (Q1 U0 opc6=3B size01, clang -march=+f16f32mm
+         * 锚点 fmmla v3.4s,v9.8h,v7.8h=0x4e47ed23);
+         * 此前未执行面, ISAR0.FHM 停 2 少报。Q0 形保留。 */
+        int is_fmmla16 = !b21 && !U && Q && opc6 == 0x3B && size == 1;
+        /* phase91 FEAT_F16MM: FMMLA 非加宽 FP16 矩阵
+         * (Q1 U0 opc6=3B size11, clang -march=+f16mm 锚点
+         * fmmla v0.8h,v1.8h,v2.8h=0x4ec2ec20); 此前未
+         * 执行面, FPFR0.F16MM2/HWCAP3_F16MM bit8 未宣称。
+         * Q0 形保留。SVE 形 (须 SVE2p2) 未建模登记。 */
+        int is_fmmla16nw = !b21 && !U && Q && opc6 == 0x3B && size == 3;
         if (!is_dot && !is_mmla && !is_fcmla && !is_fcadd &&
             !is_fmlal && !is_bfdot && !is_bfmlal && !is_fdot &&
-            !is_fmlal8 && !is_fmlall && !is_fmmla8 && !is_bfmmla)
+            !is_fmlal8 && !is_fmlall && !is_fmmla8 && !is_bfmmla &&
+            !is_fmmla16 && !is_fmmla16nw)
             return 0;
-        if (is_dot) {                       /* SDOT/UDOT 向量 */
+        if (is_dot) {                       /* SDOT/UDOT/USDOT 向量 */
             unsigned lanes = Q ? 4u : 2u, k;
             for (e = 0; e < lanes; e++) {
                 uint32_t acc = (uint32_t)a64_vget(c->v[Rd], e, 32);
                 for (k = 0; k < 4; k++) {
                     uint64_t a = a64_vget(c->v[Rn], e * 4 + k, 8);
                     uint64_t b = a64_vget(c->v[Rm], e * 4 + k, 8);
-                    int64_t pa = U ? (int64_t)a : a64_sign_ext(a, 8);
+                    /* USDOT (opc6=27,U=0): Vn 无符号 Vm 有符号 */
+                    int64_t pa = (U || opc6 == 0x27) ? (int64_t)a
+                                                     : a64_sign_ext(a, 8);
                     int64_t pb = U ? (int64_t)b : a64_sign_ext(b, 8);
                     acc = (uint32_t)(acc + (uint32_t)(pa * pb));
                 }
                 a64_vput(d, e, 32, acc);
             }
             c->v[Rd][0] = d[0]; c->v[Rd][1] = Q ? d[1] : 0;
+            a64_vzero_hi(c, Rd);
             return 1;
         }
         if (is_mmla) {                      /* SMMLA/UMMLA/USMMLA 2x8x2 */
@@ -4554,12 +5204,15 @@ static int a64_simd_ext17_step(a64_cpu *c, uint32_t w, char *err, size_t errcap)
                 a64_vput(d, i * 2 + j, 32, acc);
             }
             c->v[Rd][0] = d[0]; c->v[Rd][1] = d[1];
+            a64_vzero_hi(c, Rd);
             return 1;
         }
         if (is_fcmla || is_fcadd) {
-            unsigned esz = size == 1 ? 16u : 32u;
+            unsigned esz = size == 1 ? 16u : size == 2 ? 32u : 64u;
             unsigned pairs = (64u << Q) / esz / 2u, rot;
-            if (esz == 32 && !Q && is_fcmla) goto undef;
+            /* phase84: .2d 形 size=11 恒 Q=1 (Q=0 为保留形);
+             * FCMLA .2s 同保留。 */
+            if (!Q && (esz == 64 || (esz == 32 && is_fcmla))) goto undef;
             rot = is_fcmla ? ((opc6 >> 1) & 3u) : (((opc6 >> 2) & 1u) ? 3u : 1u);
             for (e = 0; e < pairs; e++) {
                 uint64_t are = a64_vget(c->v[Rn], e * 2, esz);
@@ -4607,6 +5260,7 @@ static int a64_simd_ext17_step(a64_cpu *c, uint32_t w, char *err, size_t errcap)
                 a64_vput(d, e * 2 + 1, esz, rim);
             }
             c->v[Rd][0] = d[0]; c->v[Rd][1] = Q ? d[1] : 0;
+            a64_vzero_hi(c, Rd);
             return 1;
         }
         if (is_fmlal) {                     /* FMLAL/FMLSL[/2] FP16->FP32 */
@@ -4622,6 +5276,7 @@ static int a64_simd_ext17_step(a64_cpu *c, uint32_t w, char *err, size_t errcap)
                     a64_vget(c->v[Rd], e, 32), a, b, 0, sub));
             }
             c->v[Rd][0] = d[0]; c->v[Rd][1] = Q ? d[1] : 0;
+            a64_vzero_hi(c, Rd);
             return 1;
         }
         if (is_bfdot) {                     /* BFDOT 向量 */
@@ -4634,6 +5289,7 @@ static int a64_simd_ext17_step(a64_cpu *c, uint32_t w, char *err, size_t errcap)
                     (uint16_t)a64_vget(c->v[Rm], e * 2, 16),
                     (uint16_t)a64_vget(c->v[Rm], e * 2 + 1, 16)));
             c->v[Rd][0] = d[0]; c->v[Rd][1] = Q ? d[1] : 0;
+            a64_vzero_hi(c, Rd);
             return 1;
         }
         if (is_fdot) {                      /* FDOT 向量 */
@@ -4647,6 +5303,7 @@ static int a64_simd_ext17_step(a64_cpu *c, uint32_t w, char *err, size_t errcap)
                         (uint16_t)a64_vget(c->v[Rm], e * 2, 16),
                         (uint16_t)a64_vget(c->v[Rm], e * 2 + 1, 16)));
                 c->v[Rd][0] = d[0]; c->v[Rd][1] = Q ? d[1] : 0;
+                a64_vzero_hi(c, Rd);
                 return 1;
             }
             { unsigned esz = size == 1 ? 16u : 32u;
@@ -4662,6 +5319,7 @@ static int a64_simd_ext17_step(a64_cpu *c, uint32_t w, char *err, size_t errcap)
                       a64_fpmr_lscale(c, esz)));
               }
               c->v[Rd][0] = d[0]; c->v[Rd][1] = Q ? d[1] : 0;
+              a64_vzero_hi(c, Rd);
               return 1; }
         }
         if (is_fmlal8) {                    /* FMLALB/T 向量恒 8H */
@@ -4674,6 +5332,7 @@ static int a64_simd_ext17_step(a64_cpu *c, uint32_t w, char *err, size_t errcap)
                     a64_fpmr_lscale(c, 16)));
             }
             c->v[Rd][0] = d[0]; c->v[Rd][1] = d[1];
+            a64_vzero_hi(c, Rd);
             return 1;
         }
         if (is_fmlall) {                    /* FMLALLBB..TT 向量恒 4S */
@@ -4687,6 +5346,7 @@ static int a64_simd_ext17_step(a64_cpu *c, uint32_t w, char *err, size_t errcap)
                     a64_fpmr_lscale(c, 32)));
             }
             c->v[Rd][0] = d[0]; c->v[Rd][1] = d[1];
+            a64_vzero_hi(c, Rd);
             return 1;
         }
         if (is_fmmla8) {                    /* FMMLA FP8 2x2 矩阵 */
@@ -4706,6 +5366,7 @@ static int a64_simd_ext17_step(a64_cpu *c, uint32_t w, char *err, size_t errcap)
                     a64_fpmr_lscale(c, esz)));
             }
             c->v[Rd][0] = d[0]; c->v[Rd][1] = d[1];
+            a64_vzero_hi(c, Rd);
             return 1;
         }
         if (is_bfmmla) {                    /* BFMMLA 2x4x2 BF16->FP32 */
@@ -4721,6 +5382,52 @@ static int a64_simd_ext17_step(a64_cpu *c, uint32_t w, char *err, size_t errcap)
                 a64_vput(d, i * 2u + j, 32, acc);
             }
             c->v[Rd][0] = d[0]; c->v[Rd][1] = d[1];
+            a64_vzero_hi(c, Rd);
+            return 1;
+        }
+        if (is_fmmla16) {                   /* FMMLA FP16 2x4x2 ->FP32 */
+            /* Arm 伪代码两步 FPDotAdd (同 BFMMLA 形): 每输出
+             * acc 先加 k=0,1 对乘积融合单次舍入, 再加 k=2,3
+             * 对; Vn 行 i 取 lane 4i..4i+3, Vm 列 j 取 4j..4j+3。
+             * QEMU max 无 F16F32MM oracle (illegal, 同 FDOT),
+             * 语义复用 a64_fdot16_add (FPCR/DN/FZ/NaN 面同 FDOT)。 */
+            unsigned i, j, k;
+            for (i = 0; i < 2; i++) for (j = 0; j < 2; j++) {
+                uint32_t acc = (uint32_t)a64_vget(c->v[Rd], i * 2u + j, 32);
+                for (k = 0; k < 2; k++)
+                    acc = a64_fdot16_add(c, acc,
+                        (uint16_t)a64_vget(c->v[Rn], i * 4u + k * 2u, 16),
+                        (uint16_t)a64_vget(c->v[Rn], i * 4u + k * 2u + 1, 16),
+                        (uint16_t)a64_vget(c->v[Rm], j * 4u + k * 2u, 16),
+                        (uint16_t)a64_vget(c->v[Rm], j * 4u + k * 2u + 1, 16));
+                a64_vput(d, i * 2u + j, 32, acc);
+            }
+            c->v[Rd][0] = d[0]; c->v[Rd][1] = d[1];
+            a64_vzero_hi(c, Rd);
+            return 1;
+        }
+        if (is_fmmla16nw) {                 /* FMMLA FP16 非加宽 2x2x2/段 */
+            /* Arm 伪代码 FPMatMulAdd{64}(acc,op1,op2,16):
+             * 每 64 位段 Vn 2x2 行序 x Vm 2x2 列序, 中间
+             * 乘积先舍入 FP16, 中间和再舍入, 最后累加舍入
+             * (三段舍入, 非融合); 复用 a64_fp_binop 16 位
+             * 面 (FPCR/DN/FZ16/NaN 同 FP16 算术)。 */
+            unsigned seg, i, j;
+            for (seg = 0; seg < 2; seg++)
+            for (i = 0; i < 2; i++) for (j = 0; j < 2; j++) {
+                unsigned dl = seg * 4u + i * 2u + j;
+                uint64_t p = a64_fp_binop(c, 16, A64_FOP_MUL,
+                    a64_vget(c->v[Rn], seg * 4u + i * 2u, 16),
+                    a64_vget(c->v[Rm], seg * 4u + j * 2u, 16));
+                uint64_t q = a64_fp_binop(c, 16, A64_FOP_MUL,
+                    a64_vget(c->v[Rn], seg * 4u + i * 2u + 1u, 16),
+                    a64_vget(c->v[Rm], seg * 4u + j * 2u + 1u, 16));
+                uint64_t s = a64_fp_binop(c, 16, A64_FOP_ADD, p, q);
+                a64_vput(d, dl, 16, a64_fp_binop(c, 16, A64_FOP_ADD,
+                    a64_vget(c->v[Rd], dl, 16), s));
+            }
+            c->v[Rd][0] = d[0]; c->v[Rd][1] = d[1];
+            a64_vzero_hi(c, Rd);
             return 1;
         }
         /* BFMLALB/T 向量: Q=part, 恒 4S, 取偶(B)/奇(T) lane (QEMU 实测) */
@@ -4732,6 +5439,7 @@ static int a64_simd_ext17_step(a64_cpu *c, uint32_t w, char *err, size_t errcap)
                 a64_vget(c->v[Rd], e, 32), a, b, 0, 0));
         }
         c->v[Rd][0] = d[0]; c->v[Rd][1] = d[1];
+        a64_vzero_hi(c, Rd);
         return 1;
     }
     /* 变索引形 */
@@ -4787,6 +5495,7 @@ static int a64_simd_ext17_step(a64_cpu *c, uint32_t w, char *err, size_t errcap)
                 a64_vput(d, e, 32, acc);
             }
             c->v[Rd][0] = d[0]; c->v[Rd][1] = Q ? d[1] : 0;
+            a64_vzero_hi(c, Rd);
             return 1;
         }
         if (is_fcmla) {
@@ -4827,6 +5536,7 @@ static int a64_simd_ext17_step(a64_cpu *c, uint32_t w, char *err, size_t errcap)
                 a64_vput(d, e * 2 + 1, esz, rim);
             }
             c->v[Rd][0] = d[0]; c->v[Rd][1] = Q ? d[1] : 0;
+            a64_vzero_hi(c, Rd);
             return 1;
         }
         if (is_fmlal) {                     /* FMLAL/FMLSL[/2] 变索引 */
@@ -4848,6 +5558,7 @@ static int a64_simd_ext17_step(a64_cpu *c, uint32_t w, char *err, size_t errcap)
                     a64_vget(c->v[Rd], e, 32), a, b, 0, sub));
             }
             c->v[Rd][0] = d[0]; c->v[Rd][1] = Q ? d[1] : 0;
+            a64_vzero_hi(c, Rd);
             return 1;
         }
         if (is_bfdot) {                     /* BFDOT 变索引 */
@@ -4862,6 +5573,7 @@ static int a64_simd_ext17_step(a64_cpu *c, uint32_t w, char *err, size_t errcap)
                     (uint16_t)a64_vget(c->v[mreg], idx * 2, 16),
                     (uint16_t)a64_vget(c->v[mreg], idx * 2 + 1, 16)));
             c->v[Rd][0] = d[0]; c->v[Rd][1] = Q ? d[1] : 0;
+            a64_vzero_hi(c, Rd);
             return 1;
         }
         if (is_fdot8s || is_fdot8h) {       /* FDOT FP8 变索引 */
@@ -4882,6 +5594,7 @@ static int a64_simd_ext17_step(a64_cpu *c, uint32_t w, char *err, size_t errcap)
                     a64_fpmr_lscale(c, esz)));
             }
             c->v[Rd][0] = d[0]; c->v[Rd][1] = Q ? d[1] : 0;
+            a64_vzero_hi(c, Rd);
             return 1;
         }
         if (is_fdot16) {                    /* FDOT FP16 变索引 */
@@ -4896,6 +5609,7 @@ static int a64_simd_ext17_step(a64_cpu *c, uint32_t w, char *err, size_t errcap)
                     (uint16_t)a64_vget(c->v[Rn], e * 2 + 1, 16),
                     b0, b1));
             c->v[Rd][0] = d[0]; c->v[Rd][1] = Q ? d[1] : 0;
+            a64_vzero_hi(c, Rd);
             return 1;
         }
         if (is_fmlal8 || is_fmlall) {       /* FMLALB/T, FMLALL* 变索引 */
@@ -4923,6 +5637,7 @@ static int a64_simd_ext17_step(a64_cpu *c, uint32_t w, char *err, size_t errcap)
                 }
             }
             c->v[Rd][0] = d[0]; c->v[Rd][1] = d[1];
+            a64_vzero_hi(c, Rd);
             return 1;
         }
         /* BFMLALB/T 变索引: Q=part, 恒 4S */
@@ -4937,6 +5652,7 @@ static int a64_simd_ext17_step(a64_cpu *c, uint32_t w, char *err, size_t errcap)
                   a64_vget(c->v[Rd], e, 32), a, b, 0, 0));
           }
           c->v[Rd][0] = d[0]; c->v[Rd][1] = d[1];
+          a64_vzero_hi(c, Rd);
           return 1; }
     }
     return 0;
@@ -5000,8 +5716,14 @@ static int a64_simd_fp_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_
         uint64_t b = a64_vget(c->v[Rm], 0, esz), r = 0;
         int64_t sa = a64_sign_ext(a, esz), sb = a64_sign_ext(b, esz);
         __int128 v = 0;
-        if (op5 == 22u && (size == 0 || size == 3)) {
-            why = "标量 SQDMULH size 保留编码"; goto bad;
+        /* decode phase39 size 合法性 (LLVM 全子空间对拍):
+         * sqadd/sqsub/sqshl/sqrshl 族 b/h/s/d, sqdmulh 族
+         * h/s, cmgt/cmge/sshl/srshl/add/cmtst 族仅 d;
+         * 此前全 size 执行过宣称 (add b1,b2,b3 等)。 */
+        if ((op5 == 22u && (size == 0 || size == 3)) ||
+            ((op5 == 6u || op5 == 7u || op5 == 8u || op5 == 10u ||
+              op5 == 16u || op5 == 17u) && size != 3u)) {
+            why = "标量 three same size 保留编码"; goto bad;
         }
         switch (op5) {
         case 1: v = U ? (__int128)a + b : (__int128)sa + sb;
@@ -5039,6 +5761,7 @@ static int a64_simd_fp_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_
             break; }
         }
         c->v[Rd][0] = r & a64_misc_mask(esz); c->v[Rd][1] = 0;
+        a64_vzero_hi(c, Rd);
         return 0;
       }
     }
@@ -5078,6 +5801,7 @@ static int a64_simd_fp_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_
                 d[li] = r;
             }
             c->v[Rd][0] = d[0]; c->v[Rd][1] = Q ? d[1] : 0;
+            a64_vzero_hi(c, Rd);
             return 0;
         }
         for (li = 0; li < lanes; li++) {
@@ -5169,6 +5893,7 @@ static int a64_simd_fp_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_
             a64_vput(d, li, esz, r & a64_misc_mask(esz));
         }
         c->v[Rd][0] = d[0]; c->v[Rd][1] = Q ? d[1] : 0;
+        a64_vzero_hi(c, Rd);
         return 0;
       }
     }
@@ -5203,6 +5928,7 @@ static int a64_simd_fp_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_
             a64_vput(d, i, esz, r);
         }
         c->v[Rd][0] = d[0]; c->v[Rd][1] = Q ? d[1] : 0;
+        a64_vzero_hi(c, Rd);
         return 0;
       }
     }
@@ -5210,7 +5936,9 @@ static int a64_simd_fp_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_
      * 编码经 clang aarch64 oracle 逐条核对:
      *   opc5=11000 FMAXNM/FMINNM(U=0,b23) FMAXNMP/FMINNMP(U=1)
      *   opc5=11001 FMLA(b23=0)/FMLS(b23=1)   opc5=11010 FADD/FSUB/FADDP
-     *   opc5=11011 FMULX(U=0)/FMUL(U=1)      opc5=11100 FCMEQ/FCMGE/FCMGT
+     *   opc5=11011 FMULX(U=0)/FMUL(U=1) b23=0; b23=1 FAMAX(U=0)/
+     *     FAMIN(U=1) FEAT_FAMINMAX (phase50, clang 锚点 0EA2DC20)
+     *   opc5=11100 FCMEQ/FCMGE/FCMGT
      *   opc5=11110 FMAX/FMIN/FMAXP/FMINP     opc5=11111 FRECPS/FRSQRTS/FDIV
      * FABD (U=1,b23=1,opc5=11010) 已在上方 a64_fabd_step 处理。 */
     if ((w & 0x9F208400u) == 0x0E208400u && ((w >> 11) & 31u) >= 0x18u) {
@@ -5218,9 +5946,9 @@ static int a64_simd_fp_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_
         unsigned opc5 = (w >> 11) & 31u;
         unsigned esz = sz ? 64 : 32, lanes = (64u << Q) / esz;
         uint64_t d[2] = {0, 0};
-        int fop = -1, pair = 0, cmpkind = -1, mla = 0, fac = 0;
+        int fop = -1, pair = 0, cmpkind = -1, mla = 0, fac = 0, fam = 0;
         if (sz && !Q) { why = "FP vector sz:Q=='10' 官方 UNDEFINED"; goto bad; }
-        /* phase36 保留形全表: opc27 b23=1 / opc28 U0 b23=1 /
+        /* phase36 保留形全表: opc28 U0 b23=1 /
          * opc31 U1 b23=1 官方 UNDEFINED (此前误执行);
          * opc25 U1 与 opc29 U0 是 FMLAL 家族 (sz=0 已在 ext17
          * 处理, 到此必 sz=1 保留形, 此前误作 FMLA/FAC 执行)。 */
@@ -5233,7 +5961,13 @@ static int a64_simd_fp_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_
             if (U && b23) { why = "FABD 应走 fabd 分支"; goto bad; }
             fop = b23 ? A64_FOP_SUB : A64_FOP_ADD; pair = U; break;
         case 0x1B:
-            if (b23) { why = "FP vector opc27 b23=1 官方保留编码"; goto bad; }
+            if (b23) {          /* phase50 FAMAX/FAMIN */
+                if (!(c->sve_sub & UK_SVE_SUB_FAMINMAX)) {
+                    why = "UNDEF: FAMAX/FAMIN (FEAT_FAMINMAX 画像未声明)";
+                    goto bad;
+                }
+                fam = 1; break;
+            }
             fop = U ? A64_FOP_MUL : A64_FOP_MULX; break;
         case 0x1C:
             if (!U && b23) { why = "FP vector opc28 U0 b23=1 官方保留编码"; goto bad; }
@@ -5260,7 +5994,9 @@ static int a64_simd_fp_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_
                 a = a64_vget(c->v[Rn], (unsigned)i, esz);
                 b = a64_vget(c->v[Rm], (unsigned)i, esz);
             }
-            if (mla)
+            if (fam)
+                r = a64_sve_famaxmin(c, esz, !U, a, b);
+            else if (mla)
                 r = a64_fp_fma(c, esz, a64_vget(c->v[Rd], (unsigned)i, esz),
                                a, b, 0, (int)b23);
             else if (cmpkind >= 0) {
@@ -5276,6 +6012,7 @@ static int a64_simd_fp_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_
             a64_vput(d, (unsigned)i, esz, r);
         }
         c->v[Rd][0] = d[0]; c->v[Rd][1] = Q ? d[1] : 0;
+        a64_vzero_hi(c, Rd);
         return 0;
     }
     /* --- 标量 FP three same S/D: 官方合法子集仅九形/宽度
@@ -5317,6 +6054,7 @@ static int a64_simd_fp_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_
             if (abd) r &= ~((uint64_t)1 << (esz - 1));
         }
         c->v[Rd][0] = r & a64_misc_mask(esz); c->v[Rd][1] = 0;
+        a64_vzero_hi(c, Rd);
         return 0;
     }
     /* --- FP across lanes 缩减 / 标量 pairwise 缩减 (H/S/D) --- */
@@ -5328,48 +6066,76 @@ static int a64_simd_fp_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_
     if ((w & 0x9F200C00u) == 0x0E200800u && a64_misc_find_dec(w) != NULL &&
         a64_misc_find_dec(w)->cat != M_SHLL)
         return a64_misc_step(c, w, err, errcap);
-    /* 标量 two-reg misc (FCVTZS/SCVTF/FRINT 等 scalar 形态, 发行版
-     * sleep/strtod 实测): 01 U 11110 size 1 g opcode 10 Rn Rd。
-     * 转向量形态执行 lane0, 结果清高位。仅 FP 转换/舍入类。 */
-    if ((w & 0xDF200C00u) == 0x5E200800u) {
-        uint32_t wv = (w & 0x3FFFFFFFu) | 0x4E000000u;
-        const a64_misc_t *o = a64_misc_find_dec(wv);
-        /* 第十九阶段线D: 标量 compare-with-zero (CMGE d0,d0,#0 等,
-         * gcc cc1 实测 0x7EE08800 此前 unsupported)。只算 lane0:
-         * 转向量形态会让上层 lane 的 sNaN 污染 FPSR.IOC。 */
-        if (o && (o->cat == M_ICMP0 || o->cat == M_CMP0)) {
-            unsigned Rd = w & 31, Rn = (w >> 5) & 31, esd, lnd;
-            uint64_t r;
-            if (!a64_misc_arr(o->da, &esd, &lnd)) goto bad;
-            if (o->cat == M_ICMP0) {
-                int64_t sx = a64_sign_ext(a64_vget(c->v[Rn], 0, esd), esd);
-                int t = !strcmp(o->mn, "cmgt") ? sx > 0
-                      : !strcmp(o->mn, "cmge") ? sx >= 0
-                      : !strcmp(o->mn, "cmeq") ? sx == 0
-                      : !strcmp(o->mn, "cmle") ? sx <= 0 : sx < 0;
-                r = t ? a64_misc_mask(esd) : 0;
-            } else {
-                int mode = !strcmp(o->mn, "fcmgt") ? 2
-                         : !strcmp(o->mn, "fcmge") ? 1
-                         : !strcmp(o->mn, "fcmeq") ? 0
-                         : !strcmp(o->mn, "fcmle") ? 3 : 4;
-                r = a64_fp_cmpres(c, esd, mode,
-                                  a64_vget(c->v[Rn], 0, esd), 0)
-                    ? a64_misc_mask(esd) : 0;
-            }
-            c->v[Rd][0] = r; c->v[Rd][1] = 0;
-            return 0;
+    /* 标量 two-reg misc (decode phase39 全合法子集, 解码
+     * a64_scalar_misc_decode): 只算 lane0 清高位, 不转向量
+     * 形态 (上层 lane 的 sNaN/QC 污染 FPSR)。保留形落回
+     * 后链 (pairwise/crypto/fcvtxn 既有分支) 或 unsupported。 */
+    { a64_scalar_misc_dec sd;
+      if (a64_scalar_misc_decode(w, &sd)) {
+        unsigned Rd = w & 31, Rn = (w >> 5) & 31, U = (w >> 29) & 1;
+        uint64_t a = a64_vget(c->v[Rn], 0, sd.sesz), r = 0;
+        int64_t sa = a64_sign_ext(a, sd.sesz);
+        switch (sd.kind) {
+        case 0: {                       /* SUQADD/USQADD: Vd 累加 */
+            uint64_t dv = a64_vget(c->v[Rd], 0, sd.esz);
+            __int128 v = U ? (__int128)dv + sa
+                           : (__int128)a64_sign_ext(dv, sd.esz) + a;
+            r = a64_misc_sat128(v, sd.esz, U);
+            if ((U ? (__int128)r
+                   : (__int128)a64_sign_ext(r, sd.esz)) != v)
+                c->fpsr |= (1u << 27);
+            break; }
+        case 1:                         /* SQABS/SQNEG/ABS/NEG */
+            if (sd.mn[0] == 's') {      /* __int128: d 形 INT64_MIN
+                                         * 取负不溢出, 饱和+QC */
+                __int128 v = sd.mn[2] == 'a'
+                    ? (sa < 0 ? -(__int128)sa : (__int128)sa)
+                    : -(__int128)sa;
+                r = a64_misc_sat128(v, sd.esz, 0);
+                if ((__int128)a64_sign_ext(r, sd.esz) != v)
+                    c->fpsr |= (1u << 27);
+            } else r = (uint64_t)(sd.mn[0] == 'a'
+                                ? (sa < 0 ? -sa : sa) : -sa);
+            break;
+        case 2: {                       /* SQXTN/UQXTN/SQXTUN */
+            int uns_src = sd.mn[0] == 'u';
+            int uns_dst = sd.mn[0] == 'u' || !strcmp(sd.mn, "sqxtun");
+            __int128 v = uns_src ? (__int128)a : (__int128)sa;
+            r = a64_misc_sat128(v, sd.esz, uns_dst);
+            if ((uns_dst ? (__int128)r
+                         : (__int128)a64_sign_ext(r, sd.esz)) != v)
+                c->fpsr |= (1u << 27);
+            break; }
+        case 3: {                       /* 整数 cmp0 (仅 d) */
+            int t = !strcmp(sd.mn, "cmgt") ? sa > 0
+                  : !strcmp(sd.mn, "cmge") ? sa >= 0
+                  : !strcmp(sd.mn, "cmeq") ? sa == 0
+                  : !strcmp(sd.mn, "cmle") ? sa <= 0 : sa < 0;
+            r = t ? a64_misc_mask(sd.esz) : 0; break; }
+        case 4: {                       /* FP cmp0 h/s/d */
+            int mode = !strcmp(sd.mn, "fcmgt") ? 2
+                     : !strcmp(sd.mn, "fcmge") ? 1
+                     : !strcmp(sd.mn, "fcmeq") ? 0
+                     : !strcmp(sd.mn, "fcmle") ? 3 : 4;
+            r = a64_fp_cmpres(c, sd.esz, mode, a, 0)
+                ? a64_misc_mask(sd.esz) : 0; break; }
+        case 5:                         /* FCVT{a,n,m,p,z}{s,u} */
+            r = a64_fp_to_int2(c, sd.esz, a, sd.esz, U,
+                               (int)sd.sub, 0); break;
+        case 6:                         /* SCVTF/UCVTF */
+            r = a64_fp_from_int(c, sd.esz, a, U, sd.esz, 0);
+            break;
+        case 7:                         /* FRECPE/FRSQRTE */
+            r = a64_fp_unop(c, sd.esz,
+                            U ? A64_FU_RSQRTE : A64_FU_RECPE, a);
+            break;
+        default:                        /* FRECPX */
+            r = a64_fp_recipx(c, sd.esz, a); break;
         }
-        if (o && (o->cat == M_FCVT || o->cat == M_TOFP ||
-                  o->cat == M_RINT || o->cat == M_FUN1)) {
-            unsigned Rd = w & 31, esd, lnd;
-            int rc = a64_misc_step(c, wv, err, errcap);
-            if (rc == 0 && a64_misc_arr(o->da, &esd, &lnd)) {
-                if (esd < 64) c->v[Rd][0] &= (1ULL << esd) - 1;
-                c->v[Rd][1] = 0;
-            }
-            return rc;
-        }
+        c->v[Rd][0] = r & a64_misc_mask(sd.esz); c->v[Rd][1] = 0;
+        a64_vzero_hi(c, Rd);
+        return 0;
+      }
     }
     if ((w & 0x9F800400u) == 0x0F000400u) {
         if (((w >> 19) & 15u) == 0)             /* immh=0000 是官方 modified immediate 类 */
@@ -5404,6 +6170,7 @@ static int a64_simd_fp_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_
                             esz, 2 * esz - im);
             c->v[Rd][0] = r & ((1ULL << esz) - 1);
             c->v[Rd][1] = 0;
+            a64_vzero_hi(c, Rd);
             return 0;
         }
         if (opc5 == 0x1Cu || opc5 == 0x1Fu) {   /* 定点转换标量 */
@@ -5417,6 +6184,7 @@ static int a64_simd_fp_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_
                 : a64_fp_to_int2(c, esz, a, esz, (int)U2, 3, fbits);
             c->v[Rd][0] = r & (esz == 64 ? ~0ULL : ((1ULL << esz) - 1));
             c->v[Rd][1] = 0;
+            a64_vzero_hi(c, Rd);
             return 0;
         }
         if (!op || im < esz || im >= 2 * esz) goto bad;
@@ -5459,6 +6227,7 @@ static int a64_simd_fp_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_
         }
         c->v[Rd][0] = r & (esz == 64 ? ~0ULL : ((1ULL << esz) - 1));
         c->v[Rd][1] = 0;
+        a64_vzero_hi(c, Rd);
         return 0;
     }
     /* --- 整数 by element (decode phase26 全族; 此前 opcode 映射错:
@@ -5532,6 +6301,7 @@ static int a64_simd_fp_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_
                 }
                 c->v[Rd][0] = d[0];
                 c->v[Rd][1] = scalar ? 0 : d[1];
+                a64_vzero_hi(c, Rd);
                 return 0;
             }
             lanes = scalar ? 1u : (64u << Q) / esz;
@@ -5561,6 +6331,7 @@ static int a64_simd_fp_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_
                 a64_vput(d, (unsigned)i, esz, r & a64_misc_mask(esz));
             }
             c->v[Rd][0] = d[0]; c->v[Rd][1] = (!scalar && Q) ? d[1] : 0;
+            a64_vzero_hi(c, Rd);
             return 0;
         }
     }
@@ -5581,6 +6352,7 @@ static int a64_simd_fp_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_
                         ((w >> 29) & 1u) ? A64_FU_RSQRTE : A64_FU_RECPE,
                         a64_vget(c->v[Rn], 0, esz));
         c->v[Rd][0] = r; c->v[Rd][1] = 0;
+        a64_vzero_hi(c, Rd);
         return 0;
     }
     /* --- FEAT_FP16 Advanced SIMD three same (4H/8H 向量 + 标量 hN,
@@ -5606,6 +6378,7 @@ static int a64_simd_fp_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_
         idx = imm5 >> sh;
         c->v[Rd][0] = a64_vget(c->v[Rn], idx, esz);
         c->v[Rd][1] = 0;
+        a64_vzero_hi(c, Rd);
         return 0;
     }
     if ((w & 0x9FE08400u) == 0x0E000400u) {
@@ -5622,12 +6395,14 @@ static int a64_simd_fp_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_
             /* imm4 低 (sh-1) 位官方忽略 (phase32 LLVM 全表对拍) */
             sidx = imm4 >> (sh - 1);
             a64_vput(c->v[Rd], idx, esz, a64_vget(c->v[Rn], sidx, esz));
+            a64_vzero_hi(c, Rd);
             return 0;
         }
         if (imm4 == 3) {                     /* INS (from GPR), Q 恒 1 */
             uint64_t val = a64_rg(x, c->sp, Rn);
             if (!Q) { why = "INS (general) Q 须为 1"; goto bad; }
             a64_vput(c->v[Rd], idx, esz, val);
+            a64_vzero_hi(c, Rd);
             return 0;
         }
         if (imm4 == 0 || imm4 == 1) {        /* DUP (element) / DUP (general) */
@@ -5639,6 +6414,7 @@ static int a64_simd_fp_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_
             if (imm4 == 1) val &= (esz == 64 ? ~0ULL : ((1ULL << esz) - 1));
             for (e = 0; e < lanes; e++) a64_vput(d, e, esz, val);
             c->v[Rd][0] = d[0]; c->v[Rd][1] = Q ? d[1] : 0;
+            a64_vzero_hi(c, Rd);
             return 0;
         }
         if (imm4 == 5 || imm4 == 7) {        /* SMOV / UMOV (to GPR) */
@@ -5672,12 +6448,14 @@ static int a64_simd_fp_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_
         /* FNMUL = -(a*b): 舍入/NaN 先按 FMUL, 结果符号翻转 (oracle 核对) */
         if (opc4 == 8) r ^= (uint64_t)1 << (esz - 1);
         c->v[Rd][0] = r; c->v[Rd][1] = 0;   /* 标量写清零 V 其余位 */
+        a64_vzero_hi(c, Rd);
         return 0;
     }
     /* --- 标量 FCVTXN S,D: 01111110 01 1 001101 10000 Rn Rd (round-to-odd) --- */
     if ((w & 0xFFFFFC00u) == 0x7E616800u) {
         c->v[Rd][0] = a64_fp_cvt(c, 64, 32, c->v[Rn][0], A64_RODD);
         c->v[Rd][1] = 0;
+        a64_vzero_hi(c, Rd);
         return 0;
     }
     /* --- 标量 FP 1-source: FMOV/FABS/FNEG/FSQRT/FCVT(精度)/FRINT ---
@@ -5736,6 +6514,7 @@ static int a64_simd_fp_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_
             goto bad;
         }
         c->v[Rd][0] = r; c->v[Rd][1] = 0;
+        a64_vzero_hi(c, Rd);
         return 0;
     }
     /* --- FP <-> 整数转换 / FMOV (general) ---
@@ -5761,6 +6540,7 @@ static int a64_simd_fp_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_
             uint64_t r = a64_fp_from_int(c, esz, a64_rg(x, c->sp, Rn),
                                          opc3 == 3, sf ? 64u : 32u, fbits);
             c->v[Rd][0] = r; c->v[Rd][1] = 0;
+            a64_vzero_hi(c, Rd);
             return 0;
         }
         if ((opc3 == 0 || opc3 == 1) && rmode == 3) {
@@ -5802,6 +6582,7 @@ static int a64_simd_fp_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_
                 uint64_t fv = fltsz == 64 ? iv : (iv & ((1ULL << fltsz) - 1));
                 if (part) c->v[Rd][1] = fv;    /* 只改高 64 位, 低位保持 */
                 else { c->v[Rd][0] = fv; c->v[Rd][1] = 0; }
+                a64_vzero_hi(c, Rd);
             } else {                           /* FP / V.D[1] -> GPR */
                 uint64_t fv = part ? c->v[Rn][1] :
                     (fltsz == 64 ? c->v[Rn][0] : (c->v[Rn][0] & ((1ULL << fltsz) - 1)));
@@ -5816,6 +6597,7 @@ static int a64_simd_fp_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_
             if (rmode) { why = "unsupported SCVTF/UCVTF rmode"; goto bad; }
             r = a64_fp_from_int(c, esz, iv, opc3 == 3, sf ? 64u : 32u, 0);
             c->v[Rd][0] = r; c->v[Rd][1] = 0;
+            a64_vzero_hi(c, Rd);
             return 0;
         }
         if (opc3 == 0 || opc3 == 1) rnd = rmode;        /* N/P/M/Z */
@@ -5840,6 +6622,7 @@ static int a64_simd_fp_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_
           v = a64_vfp_expand_n(imm8, esz);
           c->v[Rd][0] = esz == 64 ? v : (esz == 32 ? (uint32_t)v : (uint16_t)v); }
         c->v[Rd][1] = 0;                        /* 标量写清零 V 高 96/64 位 */
+        a64_vzero_hi(c, Rd);
         return 0;
     }
     /* --- FCMP / FCMPE (含 #0.0) --- */
@@ -5863,6 +6646,7 @@ static int a64_simd_fp_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_
             uint64_t r = a64_cond_true(c->f, cond) ? c->v[Rn][0] : c->v[Rm][0];
             c->v[Rd][0] = esz == 64 ? r : (esz == 32 ? (uint32_t)r : (uint16_t)r);
             c->v[Rd][1] = 0;
+            a64_vzero_hi(c, Rd);
             return 0;
         }
         /* FCCMP / FCCMPE: 条件成立做 FPCompare, 否则用 nzcv 立即数 */
@@ -5897,6 +6681,7 @@ static int a64_simd_fp_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_
         { unsigned esz = a64_ftype_esz(typ);
           c->v[Rd][0] = esz == 64 ? out : (esz == 32 ? (uint32_t)out : (uint16_t)out); }
         c->v[Rd][1] = 0;
+        a64_vzero_hi(c, Rd);
         return 0;
     }
 bad:
@@ -5985,11 +6770,30 @@ static uint8_t a64_gmul(uint8_t a, uint8_t b) {
     }
     return r;
 }
+/* phase65: SM4 S-box (GB/T 32907 标准表); 此前误用 AES S-box */
+static const uint8_t a64_sm4_sbox[256] = {
+    0xd6,0x90,0xe9,0xfe,0xcc,0xe1,0x3d,0xb7,0x16,0xb6,0x14,0xc2,0x28,0xfb,0x2c,0x05,
+    0x2b,0x67,0x9a,0x76,0x2a,0xbe,0x04,0xc3,0xaa,0x44,0x13,0x26,0x49,0x86,0x06,0x99,
+    0x9c,0x42,0x50,0xf4,0x91,0xef,0x98,0x7a,0x33,0x54,0x0b,0x43,0xed,0xcf,0xac,0x62,
+    0xe4,0xb3,0x1c,0xa9,0xc9,0x08,0xe8,0x95,0x80,0xdf,0x94,0xfa,0x75,0x8f,0x3f,0xa6,
+    0x47,0x07,0xa7,0xfc,0xf3,0x73,0x17,0xba,0x83,0x59,0x3c,0x19,0xe6,0x85,0x4f,0xa8,
+    0x68,0x6b,0x81,0xb2,0x71,0x64,0xda,0x8b,0xf8,0xeb,0x0f,0x4b,0x70,0x56,0x9d,0x35,
+    0x1e,0x24,0x0e,0x5e,0x63,0x58,0xd1,0xa2,0x25,0x22,0x7c,0x3b,0x01,0x21,0x78,0x87,
+    0xd4,0x00,0x46,0x57,0x9f,0xd3,0x27,0x52,0x4c,0x36,0x02,0xe7,0xa0,0xc4,0xc8,0x9e,
+    0xea,0xbf,0x8a,0xd2,0x40,0xc7,0x38,0xb5,0xa3,0xf7,0xf2,0xce,0xf9,0x61,0x15,0xa1,
+    0xe0,0xae,0x5d,0xa4,0x9b,0x34,0x1a,0x55,0xad,0x93,0x32,0x30,0xf5,0x8c,0xb1,0xe3,
+    0x1d,0xf6,0xe2,0x2e,0x82,0x66,0xca,0x60,0xc0,0x29,0x23,0xab,0x0d,0x53,0x4e,0x6f,
+    0xd5,0xdb,0x37,0x45,0xde,0xfd,0x8e,0x2f,0x03,0xff,0x6a,0x72,0x6d,0x6c,0x5b,0x51,
+    0x8d,0x1b,0xaf,0x92,0xbb,0xdd,0xbc,0x7f,0x11,0xd9,0x5c,0x41,0x1f,0x10,0x5a,0xd8,
+    0x0a,0xc1,0x31,0x88,0xa5,0xcd,0x7b,0xbd,0x2d,0x74,0xd0,0x12,0xb8,0xe5,0xb4,0xb0,
+    0x89,0x69,0x97,0x4a,0x0c,0x96,0x77,0x7e,0x65,0xb9,0xf1,0x09,0xc5,0x6e,0xc6,0x84,
+    0x18,0xf0,0x7d,0xec,0x3a,0xdc,0x4d,0x20,0x79,0xee,0x5f,0x3e,0xd7,0xcb,0x39,0x48,
+};
 static uint32_t a64_sm4_subword(uint32_t x) {
-    return ((uint32_t)a64_aes_sbox[(x>>24)&255]<<24) |
-           ((uint32_t)a64_aes_sbox[(x>>16)&255]<<16) |
-           ((uint32_t)a64_aes_sbox[(x>>8)&255]<<8) |
-           (uint32_t)a64_aes_sbox[x&255];
+    return ((uint32_t)a64_sm4_sbox[(x>>24)&255]<<24) |
+           ((uint32_t)a64_sm4_sbox[(x>>16)&255]<<16) |
+           ((uint32_t)a64_sm4_sbox[(x>>8)&255]<<8) |
+           (uint32_t)a64_sm4_sbox[x&255];
 }
 static void a64_c_get(const uint64_t v[2], uint8_t b[16]) {
     unsigned k; for (k = 0; k < 16; k++) b[k] = (uint8_t)a64_vget(v, k, 8);
@@ -6169,6 +6973,7 @@ static int a64_crypto_step(a64_cpu *c, uint32_t w, char *err, size_t errcap) {
         fail(err, errcap, c->pc, w, "unsupported crypto semantic %s", mn); return -1;
     }
     a64_c_put(c->v[w & 31], r);
+    a64_vzero_hi(c, w & 31);
     return 0;
 }
 
@@ -6388,8 +7193,9 @@ static int a64_sve_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
                                           elements, 0);
             return 0;
         }
-        if (d.op == 1u) {           /* WHILE pn vlx2/vlx4 */
-            unsigned width = d.vl ? 4u : 2u, count = 0;
+        if (d.op == 1u || d.op == 4u) { /* WHILE pn / 谓词对 */
+            unsigned width = d.op == 4u ? 2u : (d.vl ? 4u : 2u);
+            unsigned count = 0;
             int invert = !d.lt, last = 1;
             uint64_t start = a64_rg(c->x, c->sp, d.rn);
             uint64_t end = a64_rg(c->x, c->sp, d.rm);
@@ -6410,8 +7216,24 @@ static int a64_sve_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
                 last = last && cond;
                 if (last) count++;
             }
-            c->p[d.pn] = a64_pnctr_encode(esize, elements,
-                                          count, invert);
+            if (d.op == 4u) {
+                /* phase57 谓词对: 普通谓词两寄存器分摊全局
+                 * 元素 (非计数编码), 前 count 真 (invert 时
+                 * 尾 count 真), NZCV 同 PredCountTest 全对口径 */
+                unsigned elems = a64_sve_elems(c, esize), r;
+                for (r = 0; r < 2u; r++) {
+                    uint64_t m = 0;
+                    for (e = 0; e < elems; e++) {
+                        unsigned ge = r * elems + e;
+                        int on = invert ? ge >= elements - count
+                                        : ge < count;
+                        if (on) m |= 1ull << (e * esize / 8u);
+                    }
+                    c->p[d.pd + r] = m & a64_sve_plmask(c);
+                }
+            } else
+                c->p[d.pn] = a64_pnctr_encode(esize, elements,
+                                              count, invert);
             a64_pnctr_test(c, elements, count, invert);
             return 0;
         }
@@ -6458,6 +7280,69 @@ static int a64_sve_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
             a64_sr(c->x, d.pd, n, 1);
             return 0;
         }
+    }
+    case A64_SVE_LDPN: {
+        /* phase56 LD1/ST1 pn 多向量连续访存: 谓词计数器覆盖
+         * nreg 向量全局元素, 内存连续 (非交织); inactive
+         * load 清零, store 不写; active 地址先全校验后
+         * 传输 (故障无副作用); store 源先快照防与地址
+         * 寄存器无关的重叠自洽。NT 仅 hint。 */
+        a64_sve_ldpn d;
+        unsigned count, cesize, mbytes, elems, total, ge;
+        int invert;
+        uint64_t addr, src[4][8];
+        if (!a64_sve_ldpn_decode(w, &d))
+            return a64_sve_undef(c, w, err, errcap, "ldpn reserved");
+        esize = 8u << d.sz; mbytes = esize / 8u;
+        elems = a64_eff_vl(c) / esize;
+        total = d.nreg * elems;
+        addr = a64_rg_sp(c->x, c->sp, d.rn) +
+               (d.is_imm
+                ? (uint64_t)((int64_t)a64_sext(d.imm4, 4) *
+                             (int64_t)(d.nreg *
+                                       (a64_eff_vl(c) / 8u)))
+                : (a64_rg(c->x, c->sp, d.rm) << d.sz));
+        cesize = a64_pnctr_decode(c, c->p[d.pn], &count, &invert);
+        for (ge = 0; ge < total; ge++) {
+            uint64_t a;
+            if (!cesize ||
+                !a64_pnctr_active(count, invert,
+                                  (ge * esize) / cesize))
+                continue;
+            a = addr + (uint64_t)ge * mbytes;
+            if (mbytes > M->sz || a > M->sz - mbytes) {
+                fail(err, errcap, c->pc, w,
+                     "SVE LD/ST pn active lane 地址越界");
+                return -1;
+            }
+        }
+        if (d.is_st)
+            for (ge = 0; ge < d.nreg; ge++)
+                memcpy(src[ge], c->v[d.base + ge * d.step],
+                       sizeof(src[ge]));
+        for (ge = 0; ge < total; ge++) {
+            unsigned r = ge / elems, lane = ge % elems;
+            unsigned zt = d.base + r * d.step;
+            int on = cesize &&
+                     a64_pnctr_active(count, invert,
+                                      (ge * esize) / cesize);
+            if (on) {
+                uint64_t a = addr + (uint64_t)ge * mbytes;
+                if (d.is_st) {
+                    if (a64_wm_store(c, M, a,
+                                     a64_zget(src[r], lane, esize),
+                                     mbytes, 0)) {
+                        fail(err, errcap, c->pc, w,
+                             "SVE ST pn 写失败");
+                        return -1;
+                    }
+                } else
+                    a64_zput(c->v[zt], lane, esize,
+                             a64_wm_read(c, M, a, mbytes));
+            } else if (!d.is_st)
+                a64_zput(c->v[zt], lane, esize, 0);
+        }
+        return 0;
     }
     case A64_SVE_WHILE: {
         /* WHILELT/LE/LO/LS (bit10=1): Rn+e 与 Rm 比较;
@@ -6527,51 +7412,234 @@ static int a64_sve_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
         }
         return 0;
     }
+    case A64_SVE_SHIMM: {
+        /* decode phase35 谓词移位立即数 + 反向向量移位 /M:
+         * 破坏性 Zdn, inactive 保留。ASRD 向零截断
+         * 除法), SRSHR/URSHR 舍入右移 ((a+(1<<(sh-1)))>>sh),
+         * SQSHL/UQSHL/SQSHLU 饱和左移。 */
+        a64_sve_shimm_dec sd;
+        if (!a64_sve_shimm_decode(w, &sd)) {
+            /* decode phase37 无谓词移位: Zd.T,Zn.T,Zm.d (wide)
+             * 或 #shift (imm), 非破坏性全元素。源先快照,
+             * Zd 与 Zn/Zm 别名不污染后续元素/移位量。 */
+            a64_sve_ushift_dec ud;
+            uint64_t srcn[8], srcm[8];
+            if (!a64_sve_ushift_decode(w, &ud))
+                return a64_sve_undef(c, w, err, errcap, "shimm opcode");
+            memcpy(srcn, c->v[ud.zn], sizeof(srcn));
+            memcpy(srcm, c->v[ud.zm], sizeof(srcm));
+            elements = a64_sve_elems(c, ud.esize);
+            for (e = 0; e < elements; e++) {
+                uint64_t a = a64_zget(srcn, e, ud.esize), r, mask, sh;
+                int64_t sa;
+                mask = ud.esize >= 64 ? ~0ull
+                                      : ((1ull << ud.esize) - 1);
+                a &= mask; sa = (int64_t)a64_sext(a, ud.esize);
+                sh = ud.vec ? a64_zget(srcm, e * ud.esize / 64u, 64)
+                            : ud.shift;
+                r = ud.op == 0u ? (sh >= ud.esize
+                                       ? (sa < 0 ? mask : 0)
+                                       : (uint64_t)(sa >> sh))
+                  : ud.op == 1u ? (sh >= ud.esize ? 0 : a >> sh)
+                                : (sh >= ud.esize ? 0 : a << sh);
+                a64_zput(c->v[ud.zd], e, ud.esize, r & mask);
+            }
+            return 0;
+        }
+        elements = a64_sve_elems(c, sd.esize);
+        for (e = 0; e < elements; e++) {
+            uint64_t a, r, mask, sh;
+            int64_t sa;
+            if (!a64_sve_active(c->p[sd.pg], e, sd.esize)) continue;
+            /* 反向形: 值取 Zm, 移位量取 Zdn 元素全值
+             * (>=esize 时右移饱和/左移清零, QEMU 钉版) */
+            a = a64_zget(c->v[sd.vec == 1 ? sd.zm : sd.zdn], e, sd.esize);
+            mask = sd.esize >= 64 ? ~0ull : ((1ull << sd.esize) - 1);
+            a &= mask; sa = (int64_t)a64_sext(a, sd.esize);
+            sh = sd.vec == 1 ? a64_zget(c->v[sd.zdn], e, sd.esize) & mask
+                 : sd.vec == 2 ? a64_zget(c->v[sd.zm],
+                                          e * sd.esize / 64u, 64)
+                               : sd.shift;
+            switch (sd.op) {
+            case 0: case 9: case 12:  /* ASR/ASRR/by-d */
+                r = sh >= sd.esize ? (sa < 0 ? mask : 0)
+                                   : (uint64_t)(sa >> sh); break;
+            case 1: case 10: case 13: /* LSR/LSRR/by-d */
+                r = sh >= sd.esize ? 0 : a >> sh; break;
+            case 2: case 11: case 14: /* LSL/LSLR/by-d */
+                r = sh >= sd.esize ? 0 : a << sh; break;
+            case 3: {         /* ASRD: 向零截断除法 (QEMU 钉版:
+                                 -13>>3=-1 非 ASR 的 -2) */
+                int64_t q = sh >= sd.esize ? 0
+                    : sa >= 0 ? sa >> sh
+                              : -(int64_t)((uint64_t)(-sa) >> sh);
+                r = (uint64_t)q; break; }
+            case 4: case 5: case 8: {  /* SQSHL/UQSHL/SQSHLU */
+                __int128 v = sd.op == 5u ? (__int128)a << sh
+                                         : (__int128)sa << sh;
+                __int128 lo = sd.op == 5u ? 0
+                    : sd.op == 8u ? 0
+                    : -((__int128)1 << (sd.esize - 1));
+                __int128 hi = sd.op == 4u
+                    ? (((__int128)1 << (sd.esize - 1)) - 1)
+                    : (((__int128)1 << sd.esize) - 1);
+                r = (uint64_t)(v < lo ? lo : v > hi ? hi : v);
+                break; }
+            default:          /* SRSHR/URSHR 舍入右移 */
+                if (sd.op == 6u) {
+                    __int128 v = (__int128)sa +
+                                 ((__int128)1 << (sh - 1u));
+                    r = (uint64_t)(int64_t)(v >> sh);
+                } else
+                    r = (a + (1ull << (sh - 1u))) >> sh;
+                break;
+            }
+            a64_zput(c->v[sd.zdn], e, sd.esize, r & mask);
+        }
+        return 0;
+    }
     case A64_SVE_SAT: {
-        unsigned op = (w >> 16) & 3;   /* 0 SQADD 1 UQADD 2 SQSUB 3 UQSUB */
+        /* decode phase36 SVE2 谓词饱和/减半/舍入移位全族
+         * (0x44 b1513=4): 破坏性 Zdn /M, inactive 保留。
+         * 移位量有符号元素 (正左负右); R 形值/操作数反转
+         * (移位 R 形值取 Zm、移位量取 Zdn 原值)。 */
+        a64_sve_satpred_dec spd;
+        unsigned opc;
+        if (!a64_sve_satpred_decode(w, &spd))
+            return a64_sve_undef(c, w, err, errcap, "satpred opcode");
+        opc = spd.opc;
         elements = a64_sve_elems(c, esize);
         for (e = 0; e < elements; e++) {
+            uint64_t a, b, mask, r;
+            int64_t sa, sb;
+            __int128 v, lo, hi;
             if (!a64_sve_active(c->p[pg], e, esize)) continue;
-            a64_zput(c->v[zd], e, esize,
-                     a64_sve_sat(op >= 2, op & 1,
-                                 a64_zget(c->v[zd], e, esize),
-                                 a64_zget(c->v[zn], e, esize), esize));
+            mask = esize >= 64 ? ~0ull : ((1ull << esize) - 1);
+            a = a64_zget(c->v[zd], e, esize) & mask;
+            b = a64_zget(c->v[zn], e, esize) & mask;
+            sa = (int64_t)a64_sext(a, esize);
+            sb = (int64_t)a64_sext(b, esize);
+            lo = -((__int128)1 << (esize - 1));
+            hi = ((__int128)1 << (esize - 1)) - 1;
+            if (opc < 16u) {              /* 移位族 */
+                int rev = opc == 6u || opc == 7u || opc >= 12u;
+                int uns = (int)(opc & 1u);
+                int rnd = opc <= 7u || opc == 10u || opc == 11u ||
+                          opc >= 14u;
+                int sat = opc >= 8u;
+                uint64_t val = rev ? b : a;
+                int64_t sval = rev ? sb : sa;
+                int64_t sh = rev ? sa : sb;
+                if (sh >= 0) {
+                    if ((uint64_t)sh >= esize)
+                        v = !sat ? 0 : uns ? (val ? (__int128)mask : 0)
+                            : sval < 0 ? lo : sval > 0 ? hi : 0;
+                    else {
+                        v = uns ? (__int128)val << sh
+                                : (__int128)sval << sh;
+                        if (sat)
+                            v = uns ? (v > (__int128)mask
+                                       ? (__int128)mask : v)
+                                    : v < lo ? lo : v > hi ? hi : v;
+                    }
+                } else {
+                    uint64_t mag = (uint64_t)(-(sh + 1)) + 1u;
+                    if (rnd) {
+                        /* (v + 2^(mag-1)) >> mag, mag 极大时趋 0 */
+                        if (mag > 120u) v = 0;
+                        else {
+                            v = (uns ? (__int128)val : (__int128)sval) +
+                                ((__int128)1 << (mag - 1u));
+                            v >>= mag;
+                        }
+                    } else if (mag >= esize)
+                        v = !uns && sval < 0 ? -1 : 0;
+                    else
+                        v = uns ? (__int128)(val >> mag)
+                                : (__int128)(sval >> mag);
+                }
+                r = (uint64_t)v;
+            } else if (opc < 24u) {       /* 减半族 */
+                int uns = (int)(opc & 1u);
+                int sub = opc == 18u || opc == 19u ||
+                          opc == 22u || opc == 23u;
+                int rnd = opc == 20u || opc == 21u;
+                __int128 x = uns ? (__int128)a : (__int128)sa;
+                __int128 y = uns ? (__int128)b : (__int128)sb;
+                if (opc >= 22u) { __int128 t = x; x = y; y = t; }
+                v = (sub ? x - y : x + y) + (rnd ? 1 : 0);
+                v >>= 1;                  /* 向下取整 (QEMU 钉版) */
+                r = (uint64_t)v;
+            } else {                      /* 饱和加减族 */
+                switch (opc) {
+                case 24: v = (__int128)sa + sb; break;
+                case 25: v = (__int128)a + b; break;
+                case 26: v = (__int128)sa - sb; break;
+                case 27: v = (__int128)a - b; break;
+                case 28: v = (__int128)sa + b; break;   /* SUQADD */
+                case 29: v = (__int128)a + sb; break;   /* USQADD */
+                case 30: v = (__int128)sb - sa; break;  /* SQSUBR */
+                default: v = (__int128)b - a; break;    /* UQSUBR */
+                }
+                if (opc & 1u)             /* 无符号饱和域 */
+                    v = v < 0 ? 0 : v > (__int128)mask
+                                     ? (__int128)mask : v;
+                else
+                    v = v < lo ? lo : v > hi ? hi : v;
+                r = (uint64_t)v;
+            }
+            a64_zput(c->v[zd], e, esize, r & mask);
         }
         return 0;
     }
     case A64_SVE_UNARY: {
-        unsigned opc6 = (w >> 16) & 63;
-        int sqabs = ((w >> 24) & 0xFFu) == 0x44u;
+        /* decode phase33 谓词一元全族: 源 Zn (此前 NEG/CLZ/CNT/
+         * NOT/SQABS 误读 Zdn), /M inactive 保留 Zd、/Z 清零
+         * (/Z 属 SVE2p2, 画像门恒 UNDEF, 语义仍按规写)。 */
+        unsigned opc6 = (w >> 16) & 63, uop;
+        int umrg;
         elements = a64_sve_elems(c, esize);
-        if (!sqabs && opc6 == 32) {                /* MOVPRFX Zd, Zn */
-            if (pg != 7)
+        if (((w >> 24) & 0xFFu) == 0x04u && opc6 == 32) {
+            if (pg != 7 || size != 0)              /* MOVPRFX Zd, Zn */
                 return a64_sve_undef(c, w, err, errcap, "movprfx predicated form");
             memcpy(c->v[zd], c->v[zn], a64_eff_vl(c) / 8);
             return 0;
         }
-        if (!sqabs && !(opc6 == 23 || opc6 == 25 || opc6 == 26 || opc6 == 30))
+        if (!a64_sve_unary_decode(w, &uop, &umrg))
             return a64_sve_undef(c, w, err, errcap, "predicated unary opcode");
         for (e = 0; e < elements; e++) {
             uint64_t a, r, mask = esize >= 64 ? ~0ull : ((1ull << esize) - 1);
-            if (!a64_sve_active(c->p[pg], e, esize)) continue;
-            a = a64_zget(c->v[zd], e, esize);
-            if (sqabs) {
+            if (!a64_sve_active(c->p[pg], e, esize)) {
+                if (!umrg) a64_zput(c->v[zd], e, esize, 0);
+                continue;
+            }
+            a = a64_zget(c->v[zn], e, esize) & mask;
+            if (uop <= 5u) {                       /* SXTB..UXTW */
+                unsigned sub = 8u << (uop / 2u);
+                r = (uop & 1u) ? (a & ((1ull << sub) - 1u))
+                               : a64_sext(a, sub);
+            } else if (uop == 17u) r = a64_urecpe32((uint32_t)a);
+            else if (uop == 18u) r = a64_ursqrte32((uint32_t)a);
+            else if (uop == 6u || uop >= 15u) {  /* ABS/SQABS/SQNEG */
                 int64_t sa = (int64_t)a64_sext(a, esize);
-                int64_t lo = esize >= 64 ? INT64_MIN : -(int64_t)(1ull << (esize - 1));
-                r = sa == lo ? (mask >> 1)                       /* 饱和到最大正数 */
-                             : (uint64_t)(sa < 0 ? -sa : sa);
-            } else if (opc6 == 23) r = -a;                       /* NEG */
-            else if (opc6 == 30) r = ~a;                         /* NOT */
-            else if (opc6 == 26) {                               /* CNT */
-                unsigned n = 0; uint64_t t = a & mask;
+                int64_t lo = esize >= 64 ? INT64_MIN
+                                         : -(int64_t)(1ull << (esize - 1));
+                r = (uop >= 15u && sa == lo) ? (mask >> 1)
+                    : uop == 16u ? (uint64_t)(-sa)
+                    : (uint64_t)(sa < 0 ? -sa : sa);
+            } else if (uop == 7u) r = -a;          /* NEG */
+            else if (uop == 8u) r = a64_misc_cls(a, esize);
+            else if (uop == 9u) r = a64_misc_clz(a, esize);
+            else if (uop == 10u) {                 /* CNT */
+                unsigned n = 0; uint64_t t = a;
                 while (t) { n += (unsigned)(t & 1u); t >>= 1; }
                 r = n;
-            } else {                                             /* CLZ */
-                unsigned n = 0;
-                if ((a & mask) == 0) n = esize;
-                else while (!((a >> (esize - 1 - n)) & 1u)) n++;
-                r = n;
-            }
+            } else if (uop == 11u) r = a ? 0 : 1;  /* CNOT */
+            else if (uop == 12u)                   /* FABS: 清符号位 */
+                r = a & ~(1ull << (esize - 1));
+            else if (uop == 13u)                   /* FNEG: 翻符号位 */
+                r = a ^ (1ull << (esize - 1));
+            else r = ~a;                           /* NOT */
             a64_zput(c->v[zd], e, esize, r & mask);
         }
         return 0;
@@ -6778,22 +7846,25 @@ static int a64_sve_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
         a64_sve_pred_nzcv(c, c->p[pd], esize);
         return 0;
     }
-    case A64_SVE_HISTCNT: {
-        unsigned f;
-        elements = a64_sve_elems(c, 32);
+    case A64_SVE_HISTCNT: {   /* phase108 .s/.d (size 2/3) */
+        unsigned f, hesize = size == 3u ? 64u : 32u;
+        elements = a64_sve_elems(c, hesize);
         for (e = 0; e < elements; e++) {
             unsigned n = 0;
-            if (a64_sve_active(c->p[pg], e, 32))
+            if (a64_sve_active(c->p[pg], e, hesize))
                 for (f = 0; f < elements; f++)
-                    if (a64_zget(c->v[zm], f, 32) == a64_zget(c->v[zn], e, 32)) n++;
-            a64_zput(c->v[zd], e, 32, n);
+                    if (a64_zget(c->v[zm], f, hesize) ==
+                        a64_zget(c->v[zn], e, hesize)) n++;
+            a64_zput(c->v[zd], e, hesize, n);
         }
         return 0;
     }
     case A64_SVE_LUTI: {
-        /* phase42 FEAT_LUT SVE LUTI2/LUTI4: 解码口径见
-         * uk_arm64_int.h a64_sve_luti_decode。索引/双表先快照,
-         * Zd 与 Zm/Zn/Zn+1 重叠安全; 只写当前 VL, 高位保留。 */
+        /* phase42 FEAT_LUT SVE LUTI2/LUTI4 + phase86 LUTI6:
+         * 解码口径见 uk_arm64_int.h a64_sve_luti_decode。索引/
+         * 双表先快照, Zd 与 Zm/Zn/Zn+1 重叠安全; 只写当前 VL,
+         * 高位保留。LUTI6 每表 32 元素 (.b 低 256 位/.h 低
+         * 512 位), VL 门 .b>=256/.h>=512, .b 流式须 FA64。 */
         a64_sve_luti_dec ld;
         uint64_t idxv[8], tab[2][8], res[8];
         unsigned vl = a64_eff_vl(c), elts, ept, i;
@@ -6802,8 +7873,16 @@ static int a64_sve_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
         if (ld.single256 && vl < 256u)
             return a64_sve_undef(c, w, err, errcap,
                                  "LUTI4 .h single-table needs VL>=256");
+        if (ld.isize == 6u && vl < (ld.esize == 8u ? 256u : 512u))
+            return a64_sve_undef(c, w, err, errcap,
+                                 "LUTI6 needs VL>=256 (.b) / 512 (.h)");
+        if (ld.isize == 6u && ld.esize == 8u && c->streaming &&
+            !(c->sme_sub & UK_SME_SUB_FA64))
+            return a64_sve_undef(c, w, err, errcap,
+                                 "LUTI6 .b illegal in streaming w/o FA64");
         elts = vl / ld.esize;
-        ept = (ld.single256 ? 256u : 128u) / ld.esize;
+        ept = ld.isize == 6u ? 32u
+              : (ld.single256 ? 256u : 128u) / ld.esize;
         memcpy(idxv, c->v[zm], sizeof(idxv));
         memcpy(tab[0], c->v[zn], sizeof(tab[0]));
         memcpy(tab[1], c->v[(zn + 1u) & 31u], sizeof(tab[1]));
@@ -6858,6 +7937,36 @@ static int a64_sve_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
         return 0;
     }
     case A64_SVE_AES: case A64_SVE_SM4: {
+        /* phase95 FEAT_SVE_AES2 多向量 AESE/AESD: {Zd..} 2/4
+         * 寄存器, 每寄存器每 128 位 chunk 状态 ^= key
+         * (Zm.q[bit23] 128 位, 先捕获防重叠) 后 ShiftRows+
+         * SubBytes (同单向量语义); phase105 AESEMC/
+         * AESDIMC (bit16, clang 锚点 4523e840/4523ec40)
+         * 同轮再 MixColumns/InvMixColumns, 此前掩码
+         * 误判为 AESE/AESD 漏 mix。 */
+        if ((w & 0xFFF2F800u) == 0x4522E800u) {
+            unsigned nreg = (w & 0x40000u) ? 4u : 2u, r, chunk, k;
+            int inv = !!(w & 0x400u);
+            uint8_t ky[16];
+            for (k = 0; k < 16; k++)
+                ky[k] = (uint8_t)a64_zget(c->v[zn],
+                                          ((w >> 19) & 1u) * 16 + k, 8);
+            for (r = 0; r < nreg; r++)
+                for (chunk = 0; chunk < a64_eff_vl(c) / 128u; chunk++) {
+                    uint8_t st[16];
+                    for (k = 0; k < 16; k++) {
+                        st[k] = (uint8_t)a64_zget(c->v[zd + r],
+                                                  chunk * 16 + k, 8);
+                        st[k] ^= ky[k];
+                    }
+                    a64_c_shiftrows(st, inv);
+                    a64_c_sub(st, inv ? a64_aes_isbox : a64_aes_sbox);
+                    if (w & 0x10000u) a64_c_mix(st, inv);
+                    for (k = 0; k < 16; k++)
+                        a64_zput(c->v[zd + r], chunk * 16 + k, 8, st[k]);
+                }
+            return 0;
+        }
         /* 每 128 位 chunk 独立: AESE/AESD 状态=Zdn, 密钥=Zn(bits9:5);
          * AESMC/AESIMC 对 Zdn chunk 做 MixColumns; SM4E 状态=Zdn, 数据=Zn;
          * SM4EKEY 状态=Zn, 数据=Zm。复用 Neon crypto 的 chunk 助手。 */
@@ -6902,15 +8011,78 @@ static int a64_sve_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
     }
     case A64_SVE_PMULL: {
         unsigned chunk, i;
-        int top_half = (w & 0xFFE0FC00u) == 0x45006C00u;
-        for (chunk = 0; chunk < a64_eff_vl(c) / 128u; chunk++) {
-            uint64_t a = a64_zget(c->v[zn], chunk * 2 + (top_half ? 1 : 0), 64);
-            uint64_t b = a64_zget(c->v[zm], chunk * 2 + (top_half ? 1 : 0), 64);
-            unsigned __int128 r = 0;
-            for (i = 0; i < 64; i++)
-                if ((b >> i) & 1u) r ^= (unsigned __int128)a << i;
-            a64_zput(c->v[zd], chunk * 2, 64, (uint64_t)r);
-            a64_zput(c->v[zd], chunk * 2 + 1, 64, (uint64_t)(r >> 64));
+        int top_half = !!(w & 0x400u);   /* phase107 bit10=T */
+        /* phase97 FEAT_SVE_AES2 多向量 PMULL/PMLAL:
+         * {Zd.q,Zd+1.q},Zn.d,Zm.d; 偶数 d 元素积 -> Zd
+         * 对应 128 位段, 奇数 -> Zd+1 (Arm C3.10.19);
+         * PMLAL (bit10) 与原目标异或累加。源/累加先
+         * 捕获防 Zd 与 Zn/Zm 重叠。 */
+        if ((w & 0xFFE0F800u) == 0x4520F800u) {
+            unsigned nch = a64_eff_vl(c) / 128u, half;
+            uint64_t sa[16], sb[16], acc[2][16];
+            for (chunk = 0; chunk < nch * 2u; chunk++) {
+                sa[chunk] = a64_zget(c->v[zn], chunk, 64);
+                sb[chunk] = a64_zget(c->v[zm], chunk, 64);
+            }
+            for (half = 0; half < 2u; half++)
+                for (chunk = 0; chunk < nch * 2u; chunk++)
+                    acc[half][chunk] =
+                        a64_zget(c->v[zd + half], chunk, 64);
+            for (chunk = 0; chunk < nch; chunk++)
+                for (half = 0; half < 2u; half++) {
+                    uint64_t a = sa[chunk * 2u + half];
+                    uint64_t b = sb[chunk * 2u + half];
+                    unsigned __int128 r = 0;
+                    for (i = 0; i < 64; i++)
+                        if ((b >> i) & 1u)
+                            r ^= (unsigned __int128)a << i;
+                    if (w & 0x400u) {
+                        r ^= (unsigned __int128)acc[half][chunk * 2u] |
+                             ((unsigned __int128)
+                              acc[half][chunk * 2u + 1u] << 64);
+                    }
+                    a64_zput(c->v[zd + half], chunk * 2u, 64,
+                             (uint64_t)r);
+                    a64_zput(c->v[zd + half], chunk * 2u + 1u, 64,
+                             (uint64_t)(r >> 64));
+                }
+            return 0;
+        }
+        {   /* phase107 单向量三形: size 00 .q/.d 01 .h/.b
+             * 11 .d/.s (10 保留分类已拒); 每 128 位 chunk
+             * 取底/顶半源元素多项式乘, 源先捕获防重叠。 */
+            unsigned sz = (w >> 22) & 3u;
+            unsigned ein = sz == 0u ? 64u : sz == 1u ? 8u : 32u;
+            unsigned per = 64u / ein, e2;
+            uint64_t sa[64], sb[64], dst[8];
+            unsigned nch = a64_eff_vl(c) / 128u;
+            memcpy(dst, c->v[zd], sizeof(dst));
+            for (chunk = 0; chunk < nch; chunk++)
+                for (e2 = 0; e2 < per * 2u; e2++) {
+                    sa[chunk * per * 2u + e2] = a64_zget(
+                        c->v[zn], chunk * per * 2u + e2, ein);
+                    sb[chunk * per * 2u + e2] = a64_zget(
+                        c->v[zm], chunk * per * 2u + e2, ein);
+                }
+            for (chunk = 0; chunk < nch; chunk++)
+                for (e2 = 0; e2 < per; e2++) {
+                    uint64_t a = sa[chunk * per * 2u + e2 * 2u +
+                                    (top_half ? 1u : 0u)];
+                    uint64_t b = sb[chunk * per * 2u + e2 * 2u +
+                                    (top_half ? 1u : 0u)];
+                    unsigned __int128 r = 0;
+                    for (i = 0; i < ein; i++)
+                        if ((b >> i) & 1u)
+                            r ^= (unsigned __int128)a << i;
+                    if (ein == 64u) {
+                        a64_zput(dst, chunk * 2u, 64, (uint64_t)r);
+                        a64_zput(dst, chunk * 2u + 1u, 64,
+                                 (uint64_t)(r >> 64));
+                    } else
+                        a64_zput(dst, chunk * per + e2, ein * 2u,
+                                 (uint64_t)r);
+                }
+            memcpy(c->v[zd], dst, sizeof(dst));
         }
         return 0;
     }
@@ -6980,6 +8152,65 @@ static int a64_sve_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
             }
         a64_sr(c->x, w & 31, n, 1);
         return 0;
+    }
+    case A64_SVE_INCP: {
+        /* phase45 INCP/DECP 谓词计数增减: count=Pg active 数;
+         * 向量每元素增减 (SQ/UQ 按 esize 饱和, INCP/DECP 回绕);
+         * 标量窄 SQ 源 Wd 符号扩展 32 位饱和结果符号扩展,
+         * UQ 源/目的 Wd 32 位饱和零扩展, INCP/DECP Xd 回绕;
+         * 标量宽 SQ/UQ Xd 64 位饱和。Rd=31 为 xzr (a64_rg/sr)。 */
+        a64_sve_incp_dec id;
+        unsigned cnt = 0;
+        int dec, sat_s, sat_u;
+        if (!a64_sve_incp_decode(w, &id))
+            return a64_sve_undef(c, w, err, errcap, "incp form");
+        elements = a64_sve_elems(c, esize);
+        for (e = 0; e < elements; e++)
+            if (a64_sve_active(c->p[id.pg], e, esize)) cnt++;
+        dec = (id.opc == 42u || id.opc == 43u || id.opc == 45u);
+        sat_s = (id.opc == 40u || id.opc == 42u);
+        sat_u = (id.opc == 41u || id.opc == 43u);
+        if (id.form == 0u) {
+            uint64_t mask = esize == 64 ? ~0ull : (1ull << esize) - 1;
+            int64_t smax = (int64_t)(mask >> 1), smin = -smax - 1;
+            for (e = 0; e < elements; e++) {
+                uint64_t cur = a64_zget(c->v[id.rd], e, esize), r;
+                if (sat_s) {
+                    int64_t sv = esize == 64 ? (int64_t)cur
+                        : (int64_t)(cur << (64 - esize)) >> (64 - esize);
+                    int64_t v = dec ? sv - (int64_t)cnt
+                                    : sv + (int64_t)cnt;
+                    r = (uint64_t)(v > smax ? smax : v < smin ? smin : v)
+                        & mask;
+                } else if (sat_u) {
+                    r = dec ? (cur < cnt ? 0 : cur - cnt)
+                            : (cur > mask - cnt ? mask : cur + cnt);
+                } else r = (dec ? cur - cnt : cur + cnt) & mask;
+                a64_zput(c->v[id.rd], e, esize, r);
+            }
+            return 0;
+        }
+        { uint64_t cur = a64_rg(c->x, c->sp, id.rd), r;
+          if (id.form == 1u && sat_s) {
+              int64_t sv = (int32_t)cur;
+              int64_t v = dec ? sv - (int64_t)cnt : sv + (int64_t)cnt;
+              r = (uint64_t)(v > INT32_MAX ? INT32_MAX
+                             : v < INT32_MIN ? INT32_MIN : v);
+          } else if (id.form == 1u && sat_u) {
+              uint32_t uv = (uint32_t)cur;
+              r = dec ? (uv < cnt ? 0u : uv - cnt)
+                      : (uv > UINT32_MAX - cnt ? UINT32_MAX : uv + cnt);
+          } else if (sat_s) {
+              r = dec ? ((int64_t)cur < INT64_MIN + (int64_t)cnt
+                             ? (uint64_t)INT64_MIN : cur - cnt)
+                      : ((int64_t)cur > INT64_MAX - (int64_t)cnt
+                             ? (uint64_t)INT64_MAX : cur + cnt);
+          } else if (sat_u) {
+              r = dec ? (cur < cnt ? 0 : cur - cnt)
+                      : (cur > UINT64_MAX - cnt ? UINT64_MAX : cur + cnt);
+          } else r = dec ? cur - cnt : cur + cnt;
+          a64_sr(c->x, id.rd, r, 1);
+          return 0; }
     }
     case A64_SVE_INCDEC: {
         unsigned op = (w >> 10) & 63, pat = (w >> 5) & 31, imm4 = (w >> 16) & 15;
@@ -7095,6 +8326,22 @@ static int a64_sve_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
             memcpy(c->v[zd], d, sizeof(d));
             return 0;
         }
+        if (opc6 == 49 && b1513 == 4) {                     /* EXPAND */
+            uint64_t d[8]; unsigned n = 0;
+            memset(d, 0, sizeof(d));
+            for (e = 0; e < elements; e++)
+                if (a64_sve_active(c->p[pg], e, esize))
+                    a64_zput(d, e, esize, a64_zget(c->v[zn], n++, esize));
+            memcpy(c->v[zd], d, sizeof(d));
+            return 0;
+        }
+        if (opc6 == 32 && b1513 == 4) {                     /* CPY SIMD /M */
+            uint64_t v = a64_zget(c->v[zn], 0, esize);
+            for (e = 0; e < elements; e++)
+                if (a64_sve_active(c->p[pg], e, esize))
+                    a64_zput(c->v[zd], e, esize, v);
+            return 0;
+        }
         if (opc6 == 44 && b1513 == 4) {                     /* SPLICE */
             uint64_t d[8]; unsigned start = elements;
             memset(d, 0, sizeof(d));
@@ -7110,17 +8357,44 @@ static int a64_sve_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
             memcpy(c->v[zd], d, sizeof(d));
             return 0;
         }
-        if ((opc6 == 32 || opc6 == 33) && b1513 == 5) {     /* LASTA/LASTB */
-            int last = -1; uint64_t v = 0;
+        { a64_sve_last_dec ld;      /* phase46 LAST/CLAST 全族 */
+          if (a64_sve_last_decode(w, &ld)) {
+            int last = -1; uint64_t v, mask;
             for (e = 0; e < elements; e++)
                 if (a64_sve_active(c->p[pg], e, esize)) last = (int)e;
-            if (last >= 0) {
-                unsigned idx = opc6 == 33 ? (unsigned)last : (unsigned)last + 1;
-                if (idx < elements) v = a64_zget(c->v[zn], idx, esize);
+            mask = esize >= 64 ? ~0ull : ((1ull << esize) - 1ull);
+            if (last < 0 && ld.cond) {
+                /* 空谓词条件保留: 向量整 Zdn 不动; 标量低
+                 * esize 位保留、其余清零 (QEMU 钉版) */
+                if (ld.form == 1) {
+                    v = a64_zget(c->v[zd], 0, esize);
+                    memset(c->v[zd], 0, sizeof(c->v[zd]));
+                    a64_zput(c->v[zd], 0, esize, v);
+                } else if (ld.form == 2)
+                    a64_sr(c->x, zd,
+                           a64_rg(c->x, c->sp, zd) & mask, size == 3);
+                return 0;
             }
-            a64_sr(c->x, zd, v, size == 3);
+            if (last < 0)           /* LAST 空谓词: A 首/B 末元素 */
+                v = a64_zget(c->v[zn], ld.after ? 0 : elements - 1,
+                             esize);
+            else if (ld.after)      /* A: last+1, 末位回绕元素 0
+                                       (phase46 QEMU 全真探针钉版:
+                                       .h/.s/.d 回 elem0 非零可辨) */
+                v = a64_zget(c->v[zn],
+                             ((unsigned)last + 1u) % elements, esize);
+            else                    /* B: Zm[last] */
+                v = a64_zget(c->v[zn], (unsigned)last, esize);
+            if (ld.form == 0) {     /* 向量形广播全元素 */
+                for (e = 0; e < elements; e++)
+                    a64_zput(c->v[zd], e, esize, v);
+            } else if (ld.form == 1) {
+                memset(c->v[zd], 0, sizeof(c->v[zd]));
+                a64_zput(c->v[zd], 0, esize, v);
+            } else
+                a64_sr(c->x, zd, v & mask, size == 3);
             return 0;
-        }
+          } }
         if (opc6 == 40 && b1513 == 5) {                     /* CPY gpr /M */
             uint64_t v = a64_rg(c->x, c->sp, zn);
             for (e = 0; e < elements; e++)
@@ -7141,12 +8415,18 @@ static int a64_sve_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
             }
             return 0;
         }
-        if (b1513 == 4 && opc6 >= 36 && opc6 <= 38) {       /* REVB/H/W /M */
+        if ((b1513 == 4 || b1513 == 5) &&
+            opc6 >= 36 && opc6 <= 38) {       /* REVB/H/W /M + /Z */
             unsigned sub = 8u << (opc6 - 36);   /* 被反转的子元素位宽 */
+            if (size <= opc6 - 36)              /* phase33: 子宽须<元素宽 */
+                return a64_sve_undef(c, w, err, errcap, "revb/h/w size");
             for (e = 0; e < elements; e++) {
                 uint64_t a, r = 0; unsigned i, nsub = esize / sub;
-                if (!a64_sve_active(c->p[pg], e, esize)) continue;
-                a = a64_zget(c->v[zd], e, esize);
+                if (!a64_sve_active(c->p[pg], e, esize)) {
+                    if (b1513 == 5) a64_zput(c->v[zd], e, esize, 0);
+                    continue;
+                }
+                a = a64_zget(c->v[zn], e, esize);   /* phase33: 源 Zn 非 Zdn */
                 for (i = 0; i < nsub; i++)
                     r |= ((a >> (i * sub)) & ((1ull << sub) - 1))
                          << ((nsub - 1 - i) * sub);
@@ -7181,6 +8461,53 @@ static int a64_sve_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
         int is_bf = size == 0;
         fesz = is_bf ? 16u : (size == 1 ? 16u : (size == 2 ? 32u : 64u));
         elements = a64_sve_elems(c, fesz);
+        if (b1513 == 0 && a64_sve_class(w) == A64_SVE_FBINOP) {
+            /* decode phase32 无谓词 FADD/FSUB/FMUL (pg 字段
+             * (FMLA b1513=0 为 FMLA 本体, 不可误捕);
+             * 即 op 0/1/2) + BFADD/BFSUB/BFMUL (size=00):
+             * Zd = Zn op Zm 全元素 (谓词形为 Zd = Zd op Zn,
+             * 映射不同不可混); BF 同谓词形 F32 核收窄。 */
+            fop = pg == 0 ? A64_FOP_ADD :
+                  pg == 1 ? A64_FOP_SUB : A64_FOP_MUL;
+            for (e = 0; e < elements; e++) {
+                uint64_t av = a64_zget(c->v[zn], e, fesz);
+                uint64_t bv = a64_zget(c->v[zm], e, fesz), r;
+                if (is_bf)
+                    r = a64_bf_cvt(c, (uint32_t)a64_fp_binop(
+                                       c, 32, fop, av << 16, bv << 16));
+                else
+                    r = a64_fp_binop(c, fesz, fop, av, bv);
+                a64_zput(c->v[zd], e, fesz, r);
+            }
+            return 0;
+        }
+        if (a64_sve_class(w) == A64_SVE_FMLA &&
+            ((w >> 24) & 0xFFu) == 0x64u) {
+            /* phase76 indexed: Zd=Zd+/-Zn*Zm[idx] (fmul 无加数),
+             * Zm 受限 (h/s z0-7, d z0-15), idx 分字段。 */
+            unsigned b1510 = (w >> 10) & 63u, idx, zmr;
+            uint64_t mv;
+            if (size < 2) { fesz = 16; idx = ((size & 1u) << 2) |
+                            ((w >> 19) & 3u); zmr = (w >> 16) & 7u; }
+            else if (size == 2) { fesz = 32; idx = (w >> 19) & 3u;
+                            zmr = (w >> 16) & 7u; }
+            else { fesz = 64; idx = (w >> 20) & 1u;
+                            zmr = (w >> 16) & 15u; }
+            elements = a64_sve_elems(c, fesz);
+            for (e = 0; e < elements; e++) {
+                /* index 在每 128 位段内选元素 (QEMU 实测) */
+                mv = a64_zget(c->v[zmr],
+                              (e / (128u / fesz)) * (128u / fesz) + idx,
+                              fesz);
+                uint64_t av = a64_zget(c->v[zd], e, fesz);
+                uint64_t nv = a64_zget(c->v[zn], e, fesz), r;
+                r = b1510 == 8u ? a64_fp_binop(c, fesz, A64_FOP_MUL, nv, mv)
+                                : a64_fp_fma(c, fesz, av, nv, mv, 0,
+                                             b1510 == 1u);
+                a64_zput(c->v[zd], e, fesz, r);
+            }
+            return 0;
+        }
         if (a64_sve_class(w) == A64_SVE_FMLA) {
             if (is_bf && b1513 >= 2)
                 return a64_sve_undef(c, w, err, errcap, "bfnmla form");
@@ -7267,8 +8594,9 @@ static int a64_sve_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
         }
         if (is_bf && fop < 0)
             return a64_sve_undef(c, w, err, errcap, "bf predicated form");
-        if ((opc6 == 14 || opc6 == 15) && size == 3)
-            return a64_sve_undef(c, w, err, errcap, "famax/famin .d form");
+        /* phase51 真 bug 修: 谓词 FAMAX/FAMIN .d 合法 (Arm
+         * size=11, clang sve2+faminmax 锚点 65ce8020), 此前
+         * 误 UNDEF; .h/.s/.d 三宽同核。 */
         for (e = 0; e < elements; e++) {
             uint64_t r, av, bv;
             if (!a64_sve_active(c->p[pg], e, fesz)) continue;
@@ -7277,14 +8605,12 @@ static int a64_sve_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
             if (opc6 == 3)              /* FSUBR: Zn - Zd */
                 r = a64_fp_binop(c, fesz, A64_FOP_SUB, bv, av);
             else if (opc6 == 8) {       /* FABD: |Zd - Zn| */
-                unsigned fb; int bias;
                 r = a64_fp_binop(c, fesz, A64_FOP_SUB, av, bv);
-                a64_fp_fmt(fesz, &fb, &bias);
-                /* 非 NaN 清符号 (含 inf/零); NaN 符号保留待 QEMU 差分 */
-                if (!(((r >> fb) & ((1u << (fesz - fb - 1)) - 1u)) ==
-                          (unsigned)((1 << (fesz - fb - 1)) - 1) &&
-                      (r & (((uint64_t)1 << fb) - 1)) != 0))
-                    r &= ~((uint64_t)1 << (fesz - 1));
+                /* FPAbs 无条件清符号 (含 NaN/inf/零), 与标量/
+                 * AdvSIMD 面同口径; phase59 FPCR 全组合扫 QEMU
+                 * 差分销账此前 NaN 保留符号的登记 (144 例分歧
+                 * 全属负 NaN 结果符号位) */
+                r &= ~((uint64_t)1 << (fesz - 1));
             }
             else if (opc6 == 9)         /* FSCALE: Zd * 2^(整数 Zn) */
                 r = a64_sve_fscale(c, fesz, av, bv);
@@ -7326,6 +8652,10 @@ static int a64_sve_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
                 default:
                     return a64_sve_undef(c, w, err, errcap, "SVE FCMP imm opcode");
                 }
+            } else if (b1513 == 6 && !(w & 16u)) {  /* phase62 FCMUO */
+                cmp = a64_sve_fp_cmp(c, fesz, a64_zget(c->v[zn], e, fesz),
+                                     a64_zget(c->v[zm], e, fesz));
+                on = cmp == 2;
             } else if (b1513 >= 6) {    /* decode phase29 FACGE/FACGT */
                 uint64_t smask = (uint64_t)1 << (fesz - 1);
                 cmp = a64_sve_fp_cmp(c, fesz,
@@ -7342,6 +8672,92 @@ static int a64_sve_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
         }
         c->p[pd] = m & a64_sve_plmask(c);
         a64_sve_pred_nzcv(c, c->p[pd], fesz);
+        return 0;
+    }
+    case A64_SVE_IRED: {
+        /* decode phase34 整数归约: 标量形顺序累积 active 元素
+         * (QEMU 差分), 空谓词恒等元 SMAXV 最负/SMINV 最大正/
+         * UMINV/ANDV 全 1/其余 0, 目的标量写 V[zd] 低元素
+         * 其余清零 (SADDV/UADDV 目的 Dd 64 位, SADDV 元素
+         * 符号扩展累加); QV 四字形同元素号跨 128 位段归约
+         * 结果入 Vd 对应元素号, 高于 128 位清零 (同 FQV,
+         * QEMU 无 SVE2p1 oracle, Arm 规格口径); 谓词
+         * MOVPRFX /Z 清 inactive、/M 保留 Zd。源先快照
+         * (zd==zn 别名安全)。 */
+        a64_sve_ired_dec rd;
+        uint64_t srcn[8], mask, ident, acc;
+        unsigned comb;
+        if (!a64_sve_ired_decode(w, &rd))
+            return a64_sve_undef(c, w, err, errcap, "SVE IRED reserved");
+        memcpy(srcn, c->v[zn], sizeof(srcn));
+        elements = a64_sve_elems(c, esize);
+        if (rd.op == 17u) {                     /* MOVPRFX 谓词形 */
+            for (e = 0; e < elements; e++) {
+                if (a64_sve_active(c->p[pg], e, esize))
+                    a64_zput(c->v[zd], e, esize,
+                             a64_zget(srcn, e, esize));
+                else if (!rd.merging)
+                    a64_zput(c->v[zd], e, esize, 0);
+            }
+            return 0;
+        }
+        mask = esize >= 64u ? ~0ull : ((1ull << esize) - 1u);
+        comb = rd.op == 9u ? 0u : rd.op >= 10u ? rd.op - 8u : rd.op;
+        /* QV op10..16 与标量 op2..8 同义合并, ADDQV comb=0 */
+        ident = comb == 2u ? (1ull << (esize - 1u))
+              : comb == 4u ? (mask >> 1)
+              : (comb == 5u || comb == 8u) ? mask : 0;
+        if (rd.op >= 9u) {                      /* QV 四字归约 */
+            unsigned segs = a64_eff_vl(c) / 128u, per = 128u / esize, sg;
+            uint64_t dst[8];
+            memset(dst, 0, sizeof(dst));
+            for (e = 0; e < per; e++) {
+                acc = ident;
+                for (sg = 0; sg < segs; sg++) {
+                    unsigned idx = sg * per + e;
+                    uint64_t v;
+                    if (!a64_sve_active(c->p[pg], idx, esize)) continue;
+                    v = a64_zget(srcn, idx, esize) & mask;
+                    switch (comb) {
+                    case 2: if ((int64_t)a64_sext(v, esize) >
+                                (int64_t)a64_sext(acc, esize)) acc = v; break;
+                    case 3: if (v > acc) acc = v; break;
+                    case 4: if ((int64_t)a64_sext(v, esize) <
+                                (int64_t)a64_sext(acc, esize)) acc = v; break;
+                    case 5: if (v < acc) acc = v; break;
+                    case 6: acc |= v; break;
+                    case 7: acc ^= v; break;
+                    case 8: acc &= v; break;
+                    default: acc = (acc + v) & mask; break; /* ADDQV */
+                    }
+                }
+                a64_zput(dst, e, esize, acc & mask);
+            }
+            memcpy(c->v[zd], dst, sizeof(dst));
+            return 0;
+        }
+        acc = rd.op <= 1u ? 0 : ident;
+        for (e = 0; e < elements; e++) {
+            uint64_t v;
+            if (!a64_sve_active(c->p[pg], e, esize)) continue;
+            v = a64_zget(srcn, e, esize) & mask;
+            switch (rd.op) {
+            case 0: acc += (uint64_t)a64_sext(v, esize); break;
+            case 1: acc += v; break;
+            case 2: if ((int64_t)a64_sext(v, esize) >
+                        (int64_t)a64_sext(acc, esize)) acc = v; break;
+            case 3: if (v > acc) acc = v; break;
+            case 4: if ((int64_t)a64_sext(v, esize) <
+                        (int64_t)a64_sext(acc, esize)) acc = v; break;
+            case 5: if (v < acc) acc = v; break;
+            case 6: acc |= v; break;
+            case 7: acc ^= v; break;
+            default: acc &= v; break;           /* ANDV */
+            }
+        }
+        memset(c->v[zd], 0, sizeof(c->v[zd]));
+        a64_zput(c->v[zd], 0, rd.op <= 1u ? 64u : esize,
+                 rd.op <= 1u ? acc : acc & mask);
         return 0;
     }
     case A64_SVE_FRED: {
@@ -7378,21 +8794,67 @@ static int a64_sve_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
     }
     case A64_SVE_FTERN: {
         /* decode phase29 无谓词三元 FRECPS/FRSQRTS (Pg 字段 6/7,
-         * opc6=2) 全元素; FTSMUL (Pg 字段 3) 与 FTMAD
-         * (b1513=4, opc6 16..23) trig 系数未建模, 明确 UNDEF
-         * 登记不冒充 (解码/反汇编/汇编已落地)。 */
+         * opc6=2) 全元素; decode phase31 trig 两形执行落地:
+         * FTSMUL (Pg 字段 3) Zn 自乘、符号位换 Zm 元素 bit0
+         * (NaN 结果不换符号, QEMU 实测); FTMAD (b1513=4,
+         * opc6 16..23) Zd = Zd*|Zn| + coeff[imm][sign(Zn)]
+         * 融合乘加, 系数表硬连线 (非 Taylor 精确舍入值,
+         * QEMU acc=0 逐项提取钉版)。 */
+        static const uint64_t ftmad_coeff[3][2][8] = {
+            { { 0x3c00, 0xb155, 0x2030, 0, 0, 0, 0, 0 },
+              { 0x3c00, 0xb800, 0x293a, 0, 0, 0, 0, 0 } },
+            { { 0x3f800000u, 0xbe2aaaabu, 0x3c088886u, 0xb95008b9u,
+                0x36369d6du, 0, 0, 0 },
+              { 0x3f800000u, 0xbf000000u, 0x3d2aaaa6u, 0xbab60705u,
+                0x37cd37ccu, 0, 0, 0 } },
+            { { 0x3ff0000000000000ull, 0xbfc5555555555543ull,
+                0x3f8111111110f30cull, 0xbf2a01a019b92fc6ull,
+                0x3ec71de351f3d22bull, 0xbe5ae5e2b60f7b91ull,
+                0x3de5d8408868552full, 0 },
+              { 0x3ff0000000000000ull, 0xbfe0000000000000ull,
+                0x3fa5555555555536ull, 0xbf56c16c16c13a0bull,
+                0x3efa01a019b1e8d8ull, 0xbe927e4f7282f468ull,
+                0x3e21ee96d2641b13ull, 0xbda8f76380fbb401ull } }
+        };
         unsigned b1513 = (w >> 13) & 7, fesz;
         int fop;
         if (size == 0)
             return a64_sve_undef(c, w, err, errcap, "SVE FTERN size .b");
         fesz = size == 1 ? 16u : (size == 2 ? 32u : 64u);
         elements = a64_sve_elems(c, fesz);
-        if (b1513 == 4)
-            return a64_sve_undef(c, w, err, errcap,
-                                 "ftmad trig coefficient unmodelled");
-        if (pg == 3)
-            return a64_sve_undef(c, w, err, errcap,
-                                 "ftsmul trig select unmodelled");
+        if (b1513 == 4) {                        /* FTMAD */
+            unsigned imm = ((w >> 16) & 63u) - 16u;
+            for (e = 0; e < elements; e++) {
+                uint64_t src = a64_zget(c->v[zn], e, fesz);
+                uint64_t coeff = ftmad_coeff[size - 1]
+                                     [(src >> (fesz - 1)) & 1u][imm];
+                uint64_t absrc = src & (((uint64_t)1 << (fesz - 1)) - 1u);
+                a64_zput(c->v[zd], e, fesz,
+                         a64_fp_fma(c, fesz, coeff,
+                                    a64_zget(c->v[zd], e, fesz),
+                                    absrc, 0, 0));
+            }
+            return 0;
+        }
+        if (pg == 3) {                           /* FTSMUL */
+            for (e = 0; e < elements; e++) {
+                uint64_t a = a64_zget(c->v[zn], e, fesz);
+                uint64_t r = a64_fp_binop(c, fesz, A64_FOP_MUL, a, a);
+                unsigned expall = fesz == 16 ? 0x1Fu :
+                                  fesz == 32 ? 0xFFu : 0x7FFu;
+                unsigned fbits = fesz == 16 ? 10u :
+                                 fesz == 32 ? 23u : 52u;
+                int isnan = ((r >> fbits) & expall) == expall &&
+                            (r & (((uint64_t)1 << fbits) - 1u)) != 0;
+                if (!isnan) {
+                    r &= ~((uint64_t)1 << (fesz - 1));
+                    if (a64_zget(c->v[zm], e, fesz) & 1u)
+                        r |= (uint64_t)1 << (fesz - 1);
+                }
+                a64_zput(c->v[zd], e, fesz, r);
+            }
+            return 0;
+        }
         fop = pg == 6 ? A64_FOP_RECPS : A64_FOP_RSQRTS;
         for (e = 0; e < elements; e++)
             a64_zput(c->v[zd], e, fesz,
@@ -7401,14 +8863,143 @@ static int a64_sve_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
                                   a64_zget(c->v[zm], e, fesz)));
         return 0;
     }
+    case A64_SVE_ADR: {
+        /* decode phase32 SVE ADR 向量地址: Zd = Zn + ext(Zm)
+         * << shift (shift=bits12:10, 0..3); size0 SXTW /
+         * size1 UXTW 为 .d 形 (Zm 每 64 位道低 32 位符号/
+         * 零扩展), size2 .s / size3 .d plain (Zm 同宽
+         * lsl)。无谓词全元素, 逐元素先读后写 (别名安全)。 */
+        unsigned aesize = size == 2 ? 32u : 64u;
+        elements = a64_sve_elems(c, aesize);
+        for (e = 0; e < elements; e++) {
+            uint64_t a = a64_zget(c->v[zn], e, aesize);
+            uint64_t b = a64_zget(c->v[zm], e, aesize), ext;
+            if (size == 0) ext = (uint64_t)(int64_t)(int32_t)b;
+            else if (size == 1) ext = (uint32_t)b;
+            else ext = b;
+            a64_zput(c->v[zd], e, aesize, a + (ext << pg));
+        }
+        return 0;
+    }
+    case A64_SVE_FTRIG: {
+        /* decode phase31 FTSSEL/FEXPA (0x04 整数一元空间):
+         * FTSSEL (bits12:10=4) Zm bit0=1 取 1.0 否则取 Zn,
+         * bit1 翻符号位 (含 NaN, 位级操作不产生异常);
+         * FEXPA (opc6=32, bits12:10=6) 位拼接: 符号 0,
+         * 指数取源位段 (.h bits9:5/.s bits13:6/.d bits16:6),
+         * 尾数查表 round(2^fbits*(2^(k/2^kbits)-1)),
+         * k=源低 kbits 位 (Arm 公式, QEMU 全 k 扫钉版)。 */
+        static const uint64_t fexpa_frac_h[32] = {
+            0x0,0x16,0x2d,0x45,0x5d,0x75,0x8e,0xa8,0xc2,0xdc,0xf8,
+            0x114,0x130,0x14d,0x16b,0x189,0x1a8,0x1c8,0x1e8,0x209,
+            0x22b,0x24e,0x271,0x295,0x2ba,0x2e0,0x306,0x32e,0x356,
+            0x37f,0x3a9,0x3d4 };
+        static const uint64_t fexpa_frac_s[64] = {
+            0x0,0x164d2,0x2cd87,0x43a29,0x5aac3,0x71f62,0x8980f,
+            0xa14d5,0xb95c2,0xd1adf,0xea43a,0x1031dc,0x11c3d3,
+            0x135a2b,0x14f4f0,0x16942d,0x1837f0,0x19e046,0x1b8d3a,
+            0x1d3eda,0x1ef532,0x20b051,0x227043,0x243516,0x25fed7,
+            0x27cd94,0x29a15b,0x2b7a3a,0x2d583f,0x2f3b79,0x3123f6,
+            0x3311c4,0x3504f3,0x36fd92,0x38fbaf,0x3aff5b,0x3d08a4,
+            0x3f179a,0x412c4d,0x4346cd,0x45672a,0x478d75,0x49b9be,
+            0x4bec15,0x4e248c,0x506334,0x52a81e,0x54f35b,0x5744fd,
+            0x599d16,0x5bfbb8,0x5e60f5,0x60ccdf,0x633f89,0x65b907,
+            0x68396a,0x6ac0c7,0x6d4f30,0x6fe4ba,0x728177,0x75257d,
+            0x77d0df,0x7a83b3,0x7d3e0c };
+        static const uint64_t fexpa_frac_d[64] = {
+            0x0ull,0x2c9a3e778061ull,0x59b0d3158574ull,
+            0x874518759bc8ull,0xb5586cf9890full,0xe3ec32d3d1a2ull,
+            0x11301d0125b51ull,0x1429aaea92de0ull,0x172b83c7d517bull,
+            0x1a35beb6fcb75ull,0x1d4873168b9aaull,0x2063b88628cd6ull,
+            0x2387a6e756238ull,0x26b4565e27cddull,0x29e9df51fdee1ull,
+            0x2d285a6e4030bull,0x306fe0a31b715ull,0x33c08b26416ffull,
+            0x371a7373aa9cbull,0x3a7db34e59ff7ull,0x3dea64c123422ull,
+            0x4160a21f72e2aull,0x44e086061892dull,0x486a2b5c13cd0ull,
+            0x4bfdad5362a27ull,0x4f9b2769d2ca7ull,0x5342b569d4f82ull,
+            0x56f4736b527daull,0x5ab07dd485429ull,0x5e76f15ad2148ull,
+            0x6247eb03a5585ull,0x6623882552225ull,0x6a09e667f3bcdull,
+            0x6dfb23c651a2full,0x71f75e8ec5f74ull,0x75feb564267c9ull,
+            0x7a11473eb0187ull,0x7e2f336cf4e62ull,0x82589994cce13ull,
+            0x868d99b4492edull,0x8ace5422aa0dbull,0x8f1ae99157736ull,
+            0x93737b0cdc5e5ull,0x97d829fde4e50ull,0x9c49182a3f090ull,
+            0xa0c667b5de565ull,0xa5503b23e255dull,0xa9e6b5579fdbfull,
+            0xae89f995ad3adull,0xb33a2b84f15fbull,0xb7f76f2fb5e47ull,
+            0xbcc1e904bc1d2ull,0xc199bdd85529cull,0xc67f12e57d14bull,
+            0xcb720dcef9069ull,0xd072d4a07897cull,0xd5818dcfba487ull,
+            0xda9e603db3285ull,0xdfc97337b9b5full,0xe502ee78b3ff6ull,
+            0xea4afa2a490daull,0xefa1bee615a27ull,0xf50765b6e4540ull,
+            0xfa7c1819e90d8ull };
+        unsigned fesz = size == 1 ? 16u : (size == 2 ? 32u : 64u);
+        elements = a64_sve_elems(c, fesz);
+        if (pg == 6) {                           /* FEXPA */
+            for (e = 0; e < elements; e++) {
+                uint64_t a = a64_zget(c->v[zn], e, fesz), r;
+                if (size == 1)
+                    r = (((a >> 5) & 0x1Fu) << 10) |
+                        fexpa_frac_h[a & 31u];
+                else if (size == 2)
+                    r = (((a >> 6) & 0xFFu) << 23) |
+                        fexpa_frac_s[a & 63u];
+                else
+                    r = (((a >> 6) & 0x7FFu) << 52) |
+                        fexpa_frac_d[a & 63u];
+                a64_zput(c->v[zd], e, fesz, r);
+            }
+        } else {                                 /* FTSSEL */
+            uint64_t one = size == 1 ? 0x3c00u :
+                           size == 2 ? 0x3f800000u :
+                                       0x3ff0000000000000ull;
+            for (e = 0; e < elements; e++) {
+                uint64_t sel = a64_zget(c->v[zm], e, fesz);
+                uint64_t r = (sel & 1u) ? one :
+                             a64_zget(c->v[zn], e, fesz);
+                if (sel & 2u) r ^= (uint64_t)1 << (fesz - 1);
+                a64_zput(c->v[zd], e, fesz, r);
+            }
+        }
+        return 0;
+    }
+    case A64_SVE_FEST: {
+        /* phase44 无谓词估计/加宽转换: FRECPE/FRSQRTE 全元素
+         * (估计表核 a64_fp_unop, 同标量/AdvSIMD 口径);
+         * F1/F2/BF1/BF2CVT(+LT) 每 16 位容器取低/高 FP8 字节
+         * 转 .h (lane 核 a64_fp8_cvtl_lane, size=kind-6 低 2 位
+         * 定源/BF 目的); phase56 SCVTF/UCVTF(+LT) 加宽执行
+         * (SVE2p3||SME2p3 门在解码门): 每 dst 容器取低/高
+         * src 位整数转 FP (a64_fp_from_int, FPCR 舍入)。
+         * 无谓词, 全 VL 元素; 源快照重叠安全。 */
+        a64_sve_fest_dec ed;
+        uint64_t srcv[8];
+        if (!a64_sve_fest_decode(w, &ed))
+            return a64_sve_undef(c, w, err, errcap, "SVE FEST form");
+        memcpy(srcv, c->v[zn], sizeof(srcv));
+        elements = a64_sve_elems(c, ed.dst);
+        for (e = 0; e < elements; e++) {
+            uint64_t sv = a64_zget(srcv, e, ed.dst), r;
+            if (ed.kind >= 2u && ed.kind <= 5u) {
+                uint64_t iv = ed.kind >= 4u ? sv >> ed.src : sv;
+                r = a64_fp_from_int(c, ed.dst, iv, ed.kind & 1u,
+                                    ed.src, 0);
+            } else if (ed.kind <= 1u)
+                r = a64_fp_unop(c, ed.dst,
+                                ed.kind ? A64_FU_RSQRTE : A64_FU_RECPE,
+                                sv);
+            else
+                r = a64_fp8_cvtl_lane(c, (ed.kind - 6u) & 3u,
+                    (unsigned)(ed.kind >= 10u ? sv >> 8 : sv) & 0xFFu);
+            a64_zput(c->v[zd], e, ed.dst, r);
+        }
+        return 0;
+    }
     case A64_SVE_FUNARY: {
         /* phase43 谓词 FP 一元/转换: 容器步长=max(dst,src),
          * 谓词按容器判定, active 容器低位写结果其余清零,
-         * inactive 合并保留 (QEMU VL256 实测)。FRINT32/64
-         * 已被 SVE2p2 门挡在解码门, 此处防御性 UNDEF。 */
+         * inactive 合并保留 (QEMU VL256 实测)。phase65:
+         * FRINT32/64 (kind10) 执行落地, 门在解码门
+         * (流式+SME2P2), 语义共用 AdvSIMD lane 核。 */
         a64_sve_funary_dec fd;
         unsigned cont;
-        if (!a64_sve_funary_decode(w, &fd) || fd.kind == 10u)
+        if (!a64_sve_funary_decode(w, &fd))
             return a64_sve_undef(c, w, err, errcap, "SVE FUNARY form");
         cont = fd.dst > fd.src ? fd.dst : fd.src;
         elements = a64_sve_elems(c, cont);
@@ -7416,6 +9007,7 @@ static int a64_sve_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
             uint64_t sv, r;
             if (!a64_sve_active(c->p[pg], e, cont)) continue;
             sv = a64_zget(c->v[zn], e, cont);
+            if (fd.kind == 13u) sv >>= fd.src;  /* FCVTLT 取容器上半 (偏移=src 宽) */
             if (fd.src < 64) sv &= (1ull << fd.src) - 1;
             switch (fd.kind) {
             case 0:  /* frint mode: opc 0..4,6,7 -> rint 0..4,5,6 */
@@ -7426,6 +9018,12 @@ static int a64_sve_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
             case 1: r = a64_fp_recipx(c, fd.dst, sv); break;
             case 2: r = a64_fp_unop(c, fd.dst, A64_FU_SQRT, sv); break;
             case 3: r = a64_fp_cvt(c, fd.src, fd.dst, sv, -1); break;
+            case 12:  /* FCVTNT: 结果入容器上半, 下半保留 */
+                r = (a64_fp_cvt(c, fd.src, fd.dst, sv, -1) << fd.dst) |
+                    (a64_zget(c->v[zd], e, cont) &
+                     ((1ull << fd.dst) - 1));
+                break;
+            case 13: r = a64_fp_cvt(c, fd.src, fd.dst, sv, -1); break;
             case 4: r = a64_bf_cvt(c, (uint32_t)sv); break;
             case 5: r = a64_fp_cvt(c, 64, 32, sv, A64_RODD); break;
             case 6: case 7:
@@ -7438,6 +9036,12 @@ static int a64_sve_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
                 if (fd.kind == 8 && fd.dst < cont &&
                     (r & (1ull << (fd.dst - 1))))
                     r |= ~0ull << fd.dst;  /* 符号扩展到容器 (QEMU) */
+                break;
+            case 10:  /* frint32/64z/x: sub>=4 lim63 否则31,
+                       * sub奇=X 按 FPCR (mode5), 偶=Z 向零 (3) */
+                r = a64_frint_ts_lane(c, fd.dst, sv,
+                                      fd.sub >= 4u ? 63u : 31u,
+                                      (fd.sub & 1u) ? 5 : 3);
                 break;
             default: r = a64_fp_logb(c, fd.dst, sv); break;
             }
@@ -7936,8 +9540,12 @@ static int a64_sve_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
             a = a64_zget(acc, e, esize);
             if ((e & 1u) == 0) { b = a64_zget(src, e + 1, esize); sub = !rot; }
             else { b = a64_zget(src, e - 1, esize); sub = rot; }
+            /* 负号加在 Zm 分量上再相加 (NaN 符号随取负翻转, 与
+             * FSUB 保留 NaN 号不同; phase79 QEMU 差分实证, NEON
+             * FCADD 同口径) */
+            if (sub) b ^= (uint64_t)1 << (esize - 1);
             a64_zput(dst, e, esize,
-                     a64_fp_binop(c, esize, sub ? A64_FOP_SUB : A64_FOP_ADD, a, b));
+                     a64_fp_binop(c, esize, A64_FOP_ADD, a, b));
         }
         memcpy(c->v[zdn], dst, sizeof(dst));
         return 0;
@@ -7968,7 +9576,14 @@ static int a64_sve_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
               uint64_t elt1 = a64_zget(srcn, base + (rot & 1u), esize);
               uint64_t elt2r = a64_zget(srcm, mbase, esize);
               uint64_t elt2i = a64_zget(srcm, mbase + 1, esize);
-              if (rot & 2u) { elt2r ^= signbit; elt2i ^= signbit; }
+              /* 半复乘: Zm 对按 rot 旋转 (90: (-i,r), 270: (i,-r)),
+               * elt1 取 Zn 实/虚部。旧码只在 rot&2 时取负不交换,
+               * rot90/270 结果错 (phase77 QEMU 差分实证)。 */
+              if (rot == 1) { uint64_t t = elt2r;
+                  elt2r = elt2i ^ signbit; elt2i = t; }
+              else if (rot == 3) { uint64_t t = elt2r;
+                  elt2r = elt2i; elt2i = t ^ signbit; }
+              else if (rot == 2) { elt2r ^= signbit; elt2i ^= signbit; }
               if (indexed || a64_sve_active(c->p[pg], base, esize))
                   a64_zput(dst, base, esize,
                       a64_fp_fma(c, esize, a64_zget(acc, base, esize),
@@ -8235,26 +9850,45 @@ static int a64_sve_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
         return 0;
     }
     case A64_SVE_DOT: {
+        /* phase118: dest .h (SVE2p3, dot2 .b) / .s
+         * (dot4 .b) / .d (dot4 .h); indexed .h 的
+         * idx 高位在 sz 低位 (sz0/1), .d Zm 四位
+         * idx 一位。QEMU sve128 实测 .d 向量/indexed
+         * [1]; .h QEMU max 无 SVE2p3 oracle, 语义
+         * 按 dot2 同形登记。回绕截断 dest 宽。 */
         unsigned b1510 = (w >> 10) & 63, zms = zm, idx = 0;
+        unsigned desz, sesz, dotn;
         int indexed = (w >> 21) & 1u, sgn_n, sgn_m;
         uint64_t acc[8], srcn[8], srcm[8], dst[8];
         if (!indexed) { sgn_n = b1510 == 0u; sgn_m = b1510 == 0u || b1510 == 0x1Eu; }
         else { sgn_n = b1510 != 1u && b1510 != 6u; sgn_m = b1510 == 0u || b1510 == 6u; }
-        if (indexed) { zms = (w >> 16) & 7; idx = (w >> 19) & 3; }
+        desz = indexed && size <= 1u ? 16u : 8u << size;
+        sesz = desz == 64u ? 16u : 8u;
+        dotn = desz == 16u ? 2u : 4u; /* .d dot4 .h QEMU 实测 */
+        if (indexed) {
+            if (desz == 64u) { zms = (w >> 16) & 15; idx = (w >> 20) & 1; }
+            else if (desz == 16u) {
+                zms = (w >> 16) & 7;
+                idx = ((size & 1u) << 2) | ((w >> 19) & 3);
+            } else { zms = (w >> 16) & 7; idx = (w >> 19) & 3; }
+        }
         memcpy(acc, c->v[zd], sizeof(acc)); memcpy(srcn, c->v[zn], sizeof(srcn));
         memcpy(srcm, c->v[zms], sizeof(srcm)); memcpy(dst, acc, sizeof(dst));
-        elements = a64_sve_elems(c, 32);
+        elements = a64_sve_elems(c, desz);
         for (e = 0; e < elements; e++) {
-            int64_t sum = (int32_t)a64_zget(acc, e, 32); unsigned k;
-            unsigned mb = indexed ? (e / 4) * 16 + idx * 4 : e * 4;
-            for (k = 0; k < 4; k++) {
-                int64_t av = (int64_t)a64_zget(srcn, e * 4 + k, 8);
-                int64_t bv = (int64_t)a64_zget(srcm, mb + k, 8);
-                if (sgn_n && av >= 128) av -= 256;
-                if (sgn_m && bv >= 128) bv -= 256;
-                sum += av * bv;
+            __int128 sum = (__int128)(int64_t)a64_sext(
+                a64_zget(acc, e, desz), desz);
+            unsigned k, seg = e / (128u / desz);
+            unsigned mb = indexed ? seg * (128u / sesz) + idx * dotn
+                                  : e * dotn;
+            for (k = 0; k < dotn; k++) {
+                int64_t av = (int64_t)a64_zget(srcn, e * dotn + k, sesz);
+                int64_t bv = (int64_t)a64_zget(srcm, mb + k, sesz);
+                if (sgn_n) av = (int64_t)a64_sext((uint64_t)av, sesz);
+                if (sgn_m) bv = (int64_t)a64_sext((uint64_t)bv, sesz);
+                sum += (__int128)av * bv;
             }
-            a64_zput(dst, e, 32, (uint64_t)(uint32_t)sum);
+            a64_zput(dst, e, desz, (uint64_t)sum);
         }
         memcpy(c->v[zd], dst, sizeof(dst));
         return 0;
@@ -8284,6 +9918,63 @@ static int a64_sve_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
     }
     case A64_SVE_FMMLA: {
         uint64_t acc[8], srcn[8], srcm[8], dst[8]; unsigned seg;
+        if (((w >> 10) & 63u) == 0x38u) {
+            /* phase92 FMMLA z.h 非加宽: 每 64 位段 2x2x2,
+             * 乘积/中间和/累加三段 FP16 舍入 (同 phase91
+             * AdvSIMD .8h FPMatMulAdd{64} 语义, 复用
+             * a64_fp_binop 16 位面 FPCR/DN/FZ16/NaN)。 */
+            unsigned i, j;
+            memcpy(acc, c->v[zd], sizeof(acc));
+            memcpy(srcn, c->v[zn], sizeof(srcn));
+            memcpy(srcm, c->v[zm], sizeof(srcm));
+            memcpy(dst, acc, sizeof(dst));
+            for (seg = 0; seg < a64_eff_vl(c) / 64u; seg++)
+            for (i = 0; i < 2; i++) for (j = 0; j < 2; j++) {
+                unsigned base = seg * 4;
+                uint64_t p0 = a64_fp_binop(c, 16, A64_FOP_MUL,
+                    a64_zget(srcn, base + i * 2 + 0, 16),
+                    a64_zget(srcm, base + j * 2 + 0, 16));
+                uint64_t p1 = a64_fp_binop(c, 16, A64_FOP_MUL,
+                    a64_zget(srcn, base + i * 2 + 1, 16),
+                    a64_zget(srcm, base + j * 2 + 1, 16));
+                uint64_t s = a64_fp_binop(c, 16, A64_FOP_ADD, p0, p1);
+                a64_zput(dst, base + i * 2 + j, 16,
+                    a64_fp_binop(c, 16, A64_FOP_ADD,
+                        a64_zget(acc, base + i * 2 + j, 16), s));
+            }
+            memcpy(c->v[zd], dst, sizeof(dst));
+            return 0;
+        }
+        if (size == 0u) {   /* phase88 FMMLA z.s<-z.h 2x4x2 矩阵:
+                               两步 FPDotAdd 同 BFMMLA/AdvSIMD
+                               FMMLA 形, 复用 a64_fdot16_add
+                               (FPCR/DN/FZ/NaN 面同 FDOT);
+                               QEMU max 无 oracle 登记 */
+            memcpy(acc, c->v[zd], sizeof(acc));
+            memcpy(srcn, c->v[zn], sizeof(srcn));
+            memcpy(srcm, c->v[zm], sizeof(srcm));
+            memcpy(dst, acc, sizeof(dst));
+            for (seg = 0; seg < a64_eff_vl(c) / 128u; seg++) {
+                unsigned i, j;
+                for (i = 0; i < 2; i++) for (j = 0; j < 2; j++) {
+                    uint32_t r = (uint32_t)a64_zget(
+                        acc, seg * 4 + i * 2 + j, 32);
+                    r = a64_fdot16_add(c, r,
+                        (uint16_t)a64_zget(srcn, seg * 8 + i * 4 + 0, 16),
+                        (uint16_t)a64_zget(srcn, seg * 8 + i * 4 + 1, 16),
+                        (uint16_t)a64_zget(srcm, seg * 8 + j * 4 + 0, 16),
+                        (uint16_t)a64_zget(srcm, seg * 8 + j * 4 + 1, 16));
+                    r = a64_fdot16_add(c, r,
+                        (uint16_t)a64_zget(srcn, seg * 8 + i * 4 + 2, 16),
+                        (uint16_t)a64_zget(srcn, seg * 8 + i * 4 + 3, 16),
+                        (uint16_t)a64_zget(srcm, seg * 8 + j * 4 + 2, 16),
+                        (uint16_t)a64_zget(srcm, seg * 8 + j * 4 + 3, 16));
+                    a64_zput(dst, seg * 4 + i * 2 + j, 32, r);
+                }
+            }
+            memcpy(c->v[zd], dst, sizeof(dst));
+            return 0;
+        }
         esize = size == 3u ? 64u : 32u;
         if (esize == 64u && a64_eff_vl(c) < 256u)
             return a64_sve_undef(c, w, err, errcap, "fmmla .d needs VL>=256");
@@ -8352,6 +10043,430 @@ static int a64_sve_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
         memcpy(c->v[zd], dst, sizeof(dst));
         return 0;
     }
+    case A64_SVE_BTABA: {
+        /* phase109 EORBT/EORTB/SABA/UABA (QEMU sve128 实测钉版):
+         * EORBT 配对 dst[2e]=zn[2e]^zm[2e+1], dst[2e+1]=0;
+         * EORTB 双向交叉 dst[2e+1]=zn[2e+1]^zm[2e];
+         * SABA/UABA dst += |zn-zm| (有/无符号, 破坏性累加)。 */
+        unsigned b1510 = (w >> 10) & 63u;
+        uint64_t acc[8], srcn[8], srcm[8], dst[8];
+        esize = 8u << size;
+        memcpy(acc, c->v[zd], sizeof(acc)); memcpy(srcn, c->v[zn], sizeof(srcn));
+        memcpy(srcm, c->v[zm], sizeof(srcm)); memcpy(dst, acc, sizeof(dst));
+        elements = a64_sve_elems(c, esize);
+        if (b1510 <= 0x25u) {
+            for (e = 0; e + 1 < elements; e += 2) {
+                a64_zput(dst, e, esize,
+                         a64_zget(srcn, e, esize) ^
+                         a64_zget(srcm, e + 1, esize));
+                a64_zput(dst, e + 1, esize,
+                         b1510 == 0x25u
+                             ? a64_zget(srcn, e + 1, esize) ^
+                               a64_zget(srcm, e, esize)
+                             : 0);
+            }
+        } else {
+            int uns = b1510 == 0x3Fu;
+            for (e = 0; e < elements; e++) {
+                uint64_t a = a64_zget(srcn, e, esize);
+                uint64_t b = a64_zget(srcm, e, esize);
+                uint64_t d;
+                if (uns) d = a >= b ? a - b : b - a;
+                else {
+                    int64_t sa = (int64_t)(a << (64 - esize)) >> (64 - esize);
+                    int64_t sb = (int64_t)(b << (64 - esize)) >> (64 - esize);
+                    d = (uint64_t)(sa >= sb ? sa - sb : sb - sa);
+                }
+                a64_zput(dst, e, esize,
+                         a64_zget(acc, e, esize) + d);
+            }
+        }
+        memcpy(c->v[zd], dst, sizeof(dst));
+        return 0;
+    }
+    case A64_SVE_WIDEN: {
+        /* phase110 SVE2 widening (clang 锚点 saddlb .h=45420020):
+         * 长形两源窄半宽 (b/t 取窄元素 2e/2e+1), 宽形 Zn 全宽 +
+         * Zm 窄半宽; s* 符号扩展, u* 零扩展; SQDMULL=饱和 2*a*b。 */
+        unsigned b1510 = (w >> 10) & 63u;
+        uint64_t srcn[8], srcm[8], dst[8];
+        unsigned nesz, top_half = b1510 & 1u;
+        /* phase112: 32/34 n 底 m 顶, 35 n 顶 m 底,
+         * 48..51 ABA 长形同半宽累加进 Zd。 */
+        unsigned nhalf = b1510 == 35u ? 1u :
+                         b1510 >= 32u ? (b1510 >= 48u ? top_half : 0u)
+                                      : top_half;
+        unsigned mhalf = b1510 == 35u ? 0u :
+                         b1510 >= 32u ? (b1510 >= 48u ? top_half : 1u)
+                                      : top_half;
+        int uns = (b1510 == 2u || b1510 == 3u || b1510 == 6u ||
+                   b1510 == 7u || b1510 == 14u || b1510 == 15u ||
+                   b1510 == 18u || b1510 == 19u || b1510 == 22u ||
+                   b1510 == 23u || (b1510 >= 30u && b1510 <= 31u) ||
+                   b1510 == 50u || b1510 == 51u);
+        esize = 8u << size; nesz = esize / 2;
+        memcpy(srcn, c->v[zn], sizeof(srcn));
+        memcpy(srcm, c->v[zm], sizeof(srcm));
+        if (b1510 >= 48u && b1510 <= 51u)
+            memcpy(dst, c->v[zd], sizeof(dst));
+        else memset(dst, 0, sizeof(dst));
+        elements = a64_sve_elems(c, esize);
+        for (e = 0; e < elements; e++) {
+            uint64_t bm = a64_zget(srcm, 2 * e + mhalf, nesz);
+            int64_t m = uns ? (int64_t)bm
+                        : (int64_t)(bm << (64 - nesz)) >> (64 - nesz);
+            int64_t n, r;
+            if (b1510 >= 16u && b1510 <= 23u) {     /* 宽形 Zn 全宽 */
+                uint64_t bn = a64_zget(srcn, e, esize);
+                n = uns ? (int64_t)bn
+                        : (int64_t)(bn << (64 - esize)) >> (64 - esize);
+            } else {
+                uint64_t bn = a64_zget(srcn, 2 * e + nhalf, nesz);
+                n = uns ? (int64_t)bn
+                        : (int64_t)(bn << (64 - nesz)) >> (64 - nesz);
+            }
+            if (b1510 <= 3u || (b1510 >= 16u && b1510 <= 19u) ||
+                b1510 == 32u) r = n + m;
+            else if (b1510 <= 7u || b1510 <= 23u ||
+                     b1510 == 34u || b1510 == 35u) r = n - m;
+            else if (b1510 <= 15u) r = n >= m ? n - m : m - n;
+            else if (b1510 >= 48u && b1510 <= 51u) {
+                uint64_t acc = a64_zget(dst, e, esize);
+                r = (int64_t)(acc + (uint64_t)(n >= m ? n - m : m - n));
+            }
+            else if (b1510 <= 25u) {                /* SQDMULL 饱和 */
+                __int128 p = (__int128)n * m * 2;
+                int64_t hi = esize == 64 ? INT64_MAX
+                             : (int64_t)((1ull << (esize - 1)) - 1);
+                r = p > hi ? hi : (int64_t)p;
+            } else r = n * m;
+            a64_zput(dst, e, esize, (uint64_t)r);
+        }
+        memcpy(c->v[zd], dst, sizeof(dst));
+        return 0;
+    }
+    case A64_SVE_NARROW: {
+        /* phase113 SVE2 收窄 (QEMU sve128 实测钉版):
+         * B 形写偶元素、奇元素清零; T 形写奇元素、偶元素
+         * 保留旧 Zd (合并); 饱和不置 FPSR.QC (SVE 口径,
+         * 与 AdvSIMD 异)。ADDHN: (n+-m+舍入)>>dest;
+         * 移位: 源宽 2*dest, shift=2*dest-imm7。 */
+        unsigned b1510 = (w >> 10) & 63u;
+        uint64_t srcn[8], srcm[8], dst[8];
+        unsigned desz, sesz, top_half = b1510 & 1u;
+        memcpy(srcn, c->v[zn], sizeof(srcn));
+        memcpy(srcm, c->v[zm], sizeof(srcm));
+        if (top_half) memcpy(dst, c->v[zd], sizeof(dst));
+        else memset(dst, 0, sizeof(dst));
+        if (b1510 >= 24u) {                     /* ADDHN 族 */
+            int sub = b1510 >= 28u, round_ = (b1510 >> 1) & 1u;
+            sesz = esize; desz = esize / 2;
+            elements = a64_sve_elems(c, sesz);
+            for (e = 0; e < elements; e++) {
+                __int128 sum = (__int128)a64_zget(srcn, e, sesz);
+                __int128 m = (__int128)a64_zget(srcm, e, sesz);
+                sum = sub ? sum - m : sum + m;
+                if (round_) sum += (__int128)1 << (desz - 1);
+                a64_zput(dst, 2 * e + top_half, desz,
+                         (uint64_t)(sum >> desz));
+            }
+        } else {                                /* 移位收窄族 */
+            unsigned imm7 = (size << 5) | ((w >> 16) & 31u);
+            unsigned shift, op = b1510 >> 1;
+            /* op: 0 sqshrun 1 sqrshrun 2 shrn 3 rshrn
+             *     4 sqshrn 5 sqrshrn 6 uqshrn 7 uqrshrn */
+            int round_ = op & 1u, src_s = op <= 1u || op == 4u || op == 5u;
+            int dst_s = op == 4u || op == 5u, sat = op != 2u && op != 3u;
+            desz = imm7 >= 32u ? 32u : imm7 >= 16u ? 16u : 8u;
+            sesz = desz * 2; shift = 2u * desz - imm7;
+            elements = a64_sve_elems(c, sesz);
+            for (e = 0; e < elements; e++) {
+                uint64_t a = a64_zget(srcn, e, sesz), r;
+                if (src_s) {
+                    __int128 q = ((__int128)(int64_t)(a << (64 - sesz)) >>
+                                  (64 - sesz));
+                    q = (q + (round_ ? (__int128)1 << (shift - 1) : 0)) >> shift;
+                    if (sat) {
+                        __int128 hi = dst_s ? (((__int128)1 << (desz - 1)) - 1)
+                                            : (((__int128)1 << desz) - 1);
+                        __int128 lo = dst_s ? -((__int128)1 << (desz - 1)) : 0;
+                        if (q > hi) q = hi;
+                        if (q < lo) q = lo;
+                    }
+                    r = (uint64_t)q;
+                } else {
+                    unsigned __int128 q =
+                        ((unsigned __int128)a +
+                         (round_ ? (unsigned __int128)1 << (shift - 1) : 0)) >> shift;
+                    unsigned __int128 hi = ((unsigned __int128)1 << desz) - 1;
+                    r = (uint64_t)(sat && q > hi ? hi : q);
+                }
+                a64_zput(dst, 2 * e + top_half, desz, r);
+            }
+        }
+        memcpy(c->v[zd], dst, sizeof(dst));
+        return 0;
+    }
+    case A64_SVE_IMMSHIFT: {
+        /* phase114 SVE2 立即数移位 (QEMU sve128 实测钉版):
+         * SSHLL/USHLL B/T 取源偶/奇窄元素扩展左移写全 dest;
+         * SSRA/USRA/SRSRA/URSRA 累加进 Zd (舍入形加
+         * 1<<(shift-1) 后移); SRI 右移插入保留 dest 高
+         * shift 位, SLI 左移插入保留 dest 低 shift 位。 */
+        unsigned b1510 = (w >> 10) & 63u;
+        unsigned imm7 = (size << 5) | ((w >> 16) & 31u);
+        uint64_t srcn[8], dst[8];
+        memcpy(srcn, c->v[zn], sizeof(srcn));
+        memcpy(dst, c->v[zd], sizeof(dst));
+        if (b1510 <= 43u) {                     /* SSHLL/USHLL */
+            unsigned sesz = imm7 >= 32u ? 32u : imm7 >= 16u ? 16u : 8u;
+            unsigned desz = sesz * 2, shift = imm7 - sesz;
+            unsigned half = b1510 & 1u; int uns = b1510 >= 42u;
+            elements = a64_sve_elems(c, desz);
+            for (e = 0; e < elements; e++) {
+                uint64_t a = a64_zget(srcn, 2 * e + half, sesz);
+                int64_t v = uns ? (int64_t)a
+                    : (int64_t)(a << (64 - sesz)) >> (64 - sesz);
+                a64_zput(dst, e, desz, (uint64_t)v << shift);
+            }
+        } else {                                /* SSRA..SLI */
+            unsigned esz = imm7 >= 64u ? 64u : imm7 >= 32u ? 32u
+                         : imm7 >= 16u ? 16u : 8u;
+            unsigned shift = b1510 == 61u ? imm7 - esz
+                                          : 2u * esz - imm7;
+            int uns = b1510 == 57u || b1510 == 59u;
+            int round_ = b1510 == 58u || b1510 == 59u;
+            uint64_t mask = esz == 64u ? ~0ull : (1ull << esz) - 1;
+            elements = a64_sve_elems(c, esz);
+            for (e = 0; e < elements; e++) {
+                uint64_t a = a64_zget(srcn, e, esz);
+                uint64_t d = a64_zget(dst, e, esz), r;
+                if (b1510 == 60u)               /* SRI */
+                    r = (shift >= 64u ? 0 : a >> shift) |
+                        (d & (mask << (esz - shift)) & mask);
+                else if (b1510 == 61u)          /* SLI */
+                    r = ((a << shift) & mask) |
+                        (shift ? d & ((1ull << shift) - 1) : 0);
+                else if (uns) {
+                    unsigned __int128 q = (unsigned __int128)a +
+                        (round_ ? (unsigned __int128)1 << (shift - 1) : 0);
+                    r = d + (uint64_t)(q >> shift);
+                } else {
+                    __int128 q = (__int128)(int64_t)
+                        (a << (64 - esz)) >> (64 - esz);
+                    q = (q + (round_ ? (__int128)1 << (shift - 1) : 0))
+                        >> shift;
+                    r = d + (uint64_t)q;
+                }
+                a64_zput(dst, e, esz, r & mask);
+            }
+        }
+        memcpy(c->v[zd], dst, sizeof(dst));
+        return 0;
+    }
+    case A64_SVE_CMUL: {
+        /* phase116 SVE2 无谓词复数乘 (QEMU sve128 实测钉版):
+         * 复数对 (a,b)=Zn 偶/奇, (c,d)=Zm 偶/奇。
+         * CMLA 半复乘: rot0 (+ac,+ad), rot90 (-bd,+bc),
+         * rot180 (-ac,-ad), rot270 (+bd,-bc) 累加回绕。
+         * SQRDCMLAH 同形, 每项为带符号乘积的舍入加倍高半
+         * ((2*prod + 2^(esz-1)) >> esz, 符号在舍入前),
+         * acc+项饱和 (项本身不先饱和, QEMU 实测 -128+128=0;
+         * 不置 FPSR.QC, QEMU 实测)。CDOT 每 dest 元素吃
+         * 两复数对: rot0 ac-bd, rot90 ad+bc, rot180 ac+bd,
+         * rot270 ad-bc 求和累加回绕。 */
+        a64_sve_cmul_dec cmd;
+        uint64_t acc[8], srcn[8], srcm[8], dst[8];
+        if (!a64_sve_cmul_decode(w, &cmd))
+            return a64_sve_undef(c, w, err, errcap, "cmul opcode");
+        memcpy(acc, c->v[zd], sizeof(acc));
+        memcpy(srcn, c->v[zn], sizeof(srcn));
+        memcpy(srcm, c->v[zm], sizeof(srcm));
+        memcpy(dst, acc, sizeof(dst));
+        if (cmd.kind == 0u) {
+            unsigned sesz = esize / 4;  /* CDOT 源为 dest 1/4 宽 */
+            elements = a64_sve_elems(c, esize);
+            for (e = 0; e < elements; e++) {
+                int64_t sum = 0; unsigned k;
+                for (k = 0; k < 2; k++) {
+                    int64_t a = (int64_t)a64_sext(
+                        a64_zget(srcn, 4 * e + 2 * k, sesz), sesz);
+                    int64_t b = (int64_t)a64_sext(
+                        a64_zget(srcn, 4 * e + 2 * k + 1, sesz), sesz);
+                    int64_t cc = (int64_t)a64_sext(
+                        a64_zget(srcm, 4 * e + 2 * k, sesz), sesz);
+                    int64_t d = (int64_t)a64_sext(
+                        a64_zget(srcm, 4 * e + 2 * k + 1, sesz), sesz);
+                    sum += cmd.rot == 0u ? a * cc - b * d
+                         : cmd.rot == 1u ? a * d + b * cc
+                         : cmd.rot == 2u ? a * cc + b * d
+                                         : a * d - b * cc;
+                }
+                a64_zput(dst, e, esize,
+                         a64_zget(acc, e, esize) + (uint64_t)sum);
+            }
+        } else {
+            elements = a64_sve_elems(c, esize);
+            for (e = 0; e + 1 < elements; e += 2) {
+                int64_t a = (int64_t)a64_sext(
+                    a64_zget(srcn, e, esize), esize);
+                int64_t b = (int64_t)a64_sext(
+                    a64_zget(srcn, e + 1, esize), esize);
+                int64_t cc = (int64_t)a64_sext(
+                    a64_zget(srcm, e, esize), esize);
+                int64_t d = (int64_t)a64_sext(
+                    a64_zget(srcm, e + 1, esize), esize);
+                int64_t x = (cmd.rot & 1u) ? b : a;
+                __int128 pe = (__int128)x *
+                    (cmd.rot == 0u ? (__int128)cc
+                     : cmd.rot == 1u ? -(__int128)d
+                     : cmd.rot == 2u ? -(__int128)cc : (__int128)d);
+                __int128 po = (__int128)x *
+                    (cmd.rot == 0u ? (__int128)d
+                     : cmd.rot == 1u ? (__int128)cc
+                     : cmd.rot == 2u ? -(__int128)d
+                                     : -(__int128)cc);
+                unsigned j;
+                for (j = 0; j < 2; j++) {
+                    __int128 prod = j ? po : pe;
+                    uint64_t av = a64_zget(acc, e + j, esize);
+                    if (cmd.kind == 1u) {
+                        a64_zput(dst, e + j, esize,
+                                 av + (uint64_t)prod);
+                    } else {
+                        __int128 v = (2 * prod +
+                            ((__int128)1 << (esize - 1))) >> esize;
+                        __int128 r = (__int128)(int64_t)
+                            a64_sext(av, esize) + v;
+                        __int128 hi = ((__int128)1 << (esize - 1)) - 1;
+                        __int128 lo = -((__int128)1 << (esize - 1));
+                        if (r > hi) r = hi;
+                        if (r < lo) r = lo;
+                        a64_zput(dst, e + j, esize, (uint64_t)r);
+                    }
+                }
+            }
+        }
+        memcpy(c->v[zd], dst, sizeof(dst));
+        return 0;
+    }
+    case A64_SVE_LMUL: {
+        /* phase117 SVE2 长乘累加 + SQRDMLAH/SH (QEMU
+         * sve128 实测钉版): 长形 dest 全宽、源半宽,
+         * bottom 取源偶元素/top 取奇元素; S/UMLAL/SL
+         * 回绕加减乘积; SQDMLAL/SL 双倍乘积先饱和到
+         * dest 有符号范围再加减 acc、终饱和 (实测
+         * -128*-128 双倍 32768 先饱和 32767, acc
+         * -32768 得 -1 非 0); SQRDMLAH/SH 同宽项为
+         * 带符号乘积舍入加倍高半 ((2prod+2^(esz-1))
+         * >>esz), acc+/-项饱和、项不先饱和。饱和
+         * 不置 FPSR.QC (QEMU 实测 fpsr=0)。 */
+        a64_sve_lmul_dec lmd;
+        uint64_t acc[8], srcn[8], srcm[8], dst[8];
+        if (!a64_sve_lmul_decode(w, &lmd))
+            return a64_sve_undef(c, w, err, errcap, "lmul opcode");
+        memcpy(acc, c->v[zd], sizeof(acc));
+        memcpy(srcn, c->v[zn], sizeof(srcn));
+        memcpy(srcm, c->v[zm], sizeof(srcm));
+        memcpy(dst, acc, sizeof(dst));
+        elements = a64_sve_elems(c, esize);
+        for (e = 0; e < elements; e++) {
+            __int128 prod, r;
+            __int128 hi = ((__int128)1 << (esize - 1)) - 1;
+            __int128 lo = -((__int128)1 << (esize - 1));
+            int64_t sa = (int64_t)a64_sext(
+                a64_zget(acc, e, esize), esize);
+            if (lmd.b < 28u) {
+                unsigned sesz = esize / 2;
+                /* phase118 bt (b2/3): Zn 偶/Zm 奇, 同
+                 * SQDMLAL/SL 饱和面 (pair 4/5) */
+                unsigned pair = lmd.b < 16u
+                    ? (lmd.b == 2u ? 4u : 5u)
+                    : (lmd.b - 16u) / 2u;
+                unsigned si = 2u * e + (lmd.b & 1u);
+                uint64_t a = a64_zget(srcn,
+                    lmd.b < 16u ? 2u * e : si, sesz);
+                uint64_t b = a64_zget(srcm,
+                    lmd.b < 16u ? 2u * e + 1u : si, sesz);
+                int sub_ = pair == 2u || pair == 3u || pair == 5u;
+                if (pair == 1u || pair == 3u)
+                    prod = (__int128)a * (__int128)b;
+                else
+                    prod = (__int128)(int64_t)a64_sext(a, sesz) *
+                           (__int128)(int64_t)a64_sext(b, sesz);
+                if (pair >= 4u) {
+                    __int128 term = 2 * prod;
+                    if (term > hi) term = hi;
+                    if (term < lo) term = lo;
+                    r = (__int128)sa + (sub_ ? -term : term);
+                    if (r > hi) r = hi;
+                    if (r < lo) r = lo;
+                } else {
+                    r = (__int128)a64_zget(acc, e, esize) +
+                        (sub_ ? -prod : prod);
+                }
+            } else {
+                __int128 term;
+                prod = (__int128)(int64_t)a64_sext(
+                           a64_zget(srcn, e, esize), esize) *
+                       (__int128)(int64_t)a64_sext(
+                           a64_zget(srcm, e, esize), esize);
+                term = (2 * prod +
+                        ((__int128)1 << (esize - 1))) >> esize;
+                r = (__int128)sa + (lmd.b == 29u ? -term : term);
+                if (r > hi) r = hi;
+                if (r < lo) r = lo;
+            }
+            a64_zput(dst, e, esize, (uint64_t)r);
+        }
+        memcpy(c->v[zd], dst, sizeof(dst));
+        return 0;
+    }
+    case A64_SVE_PAIR: {
+        /* phase115 SVE2 pairwise (QEMU sve128 实测钉版):
+         * ADDP/SMAXP/UMAXP/SMINP/UMINP 偶 dest 取 Zdn 对、
+         * 奇 dest 取 Zm 对, /M inactive 保留; SADALP/UADALP
+         * 源半宽相邻对和累加进 dest 全宽, /M 保留。 */
+        a64_sve_pair_dec prd;
+        uint64_t srcd[8], srcm[8], dst[8];
+        if (!a64_sve_pair_decode(w, &prd))
+            return a64_sve_undef(c, w, err, errcap, "pairwise opcode");
+        memcpy(srcd, c->v[zd], sizeof(srcd));
+        memcpy(srcm, c->v[zn], sizeof(srcm));
+        memcpy(dst, c->v[zd], sizeof(dst));
+        elements = a64_sve_elems(c, esize);
+        for (e = 0; e < elements; e++) {
+            uint64_t mask = esize >= 64 ? ~0ull : (1ull << esize) - 1;
+            uint64_t r;
+            if (!a64_sve_active(c->p[pg], e, esize)) continue;
+            if (prd.lng) {
+                unsigned sesz = esize / 2;
+                uint64_t a = a64_zget(srcm, 2 * e, sesz);
+                uint64_t b = a64_zget(srcm, 2 * e + 1, sesz);
+                int64_t sa = (int64_t)a64_sext(a, sesz);
+                int64_t sb = (int64_t)a64_sext(b, sesz);
+                r = a64_zget(dst, e, esize) +
+                    (prd.f == 4u ? (uint64_t)(sa + sb) : a + b);
+            } else {
+                const uint64_t *src = (e & 1u) ? srcm : srcd;
+                unsigned pi = (e & ~1u);
+                uint64_t a = a64_zget(src, pi, esize) & mask;
+                uint64_t b = a64_zget(src, pi + 1, esize) & mask;
+                int64_t sa = (int64_t)a64_sext(a, esize);
+                int64_t sb = (int64_t)a64_sext(b, esize);
+                switch (prd.f) {
+                case 17: r = a + b; break;
+                case 20: r = (uint64_t)(sa > sb ? sa : sb); break;
+                case 21: r = a > b ? a : b; break;
+                case 22: r = (uint64_t)(sa < sb ? sa : sb); break;
+                default: r = a < b ? a : b; break;
+                }
+            }
+            a64_zput(dst, e, esize, r & mask);
+        }
+        memcpy(c->v[zd], dst, sizeof(dst));
+        return 0;
+    }
     case A64_SVE_DUPM: {
         unsigned imm13 = (w >> 5) & 0x1FFFu; uint64_t pat; unsigned i;
         if (!a64_decode_bitmask((int)(imm13 >> 12), (imm13 >> 6) & 63u,
@@ -8391,10 +10506,11 @@ static int a64_sve_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
 static int a64_sme_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t errcap) {
     uint64_t *x = c->x;
     unsigned svlb = c->sme_svl_cur / 8u;
-    if (!c->sme_svl) {
+    if (!c->sme_svl && a64_sme_class(w) != A64_SME_LUTI6) {
         fail(err, errcap, c->pc, w, "UNDEF: SME not declared in profile");
         return -1;
-    }
+    } /* phase81: LUTI6 vector 形 SVE2p3 非流式亦合法,
+       * 无 SME 画像时入 case 由其门判定 (table 形仍拒) */
     switch (a64_sme_class(w)) {
     case A64_SME_STARTSTOP: {
         unsigned k = (w >> 8) & 0xF, start = k & 1u;
@@ -8438,6 +10554,8 @@ static int a64_sme_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
         unsigned N = (Ws + imm) % nelem, e, row;
         uint64_t val, srcv[8];
         if (!c->za_enabled) { fail(err, errcap, c->pc, w, "SME: PSTATE.ZA=0"); return -1; }
+        /* phase58: D=1 bit9=1 为 MOVAZ (Pg=0 已分类) 或保留 */
+        if (D && (w & 0x200u)) { fail(err, errcap, c->pc, w, "UNDEF: MOVA bit9"); return -1; }
         if (w & 0x10000u) {
             /* phase51 MOV tile slice .q: sz=4 通用公式 (esize=128,
              * nelem=SVLB/16, tiles=16, field=tile, imm=0); H 行
@@ -8509,8 +10627,12 @@ static int a64_sme_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
         return 0;
     }
     case A64_SME_MOPA: {
-        /* op=bits[24:21]: F: 4=FMOPA.s 6=FMOPA.d 12=BFMOPA
-         * 13=FMOPA.h->.s (F16F32 基线, phase44);
+        /* op=bits[24:21]: F: 4=FMOPA.s 5=FMOPA FP8 (phase60:
+         * tile<4 za.s 4-way F8F32, tile 8/9 za.h 2-way F8F16,
+         * 无减法形) 6=FMOPA.d 12=tile<4 BFMOPA.s / tile 8/9
+         * FMOPA.h (F16F16, phase60) 13=tile<4 FMOPA.h->.s
+         * (F16F32 基线, phase44) / tile 8/9 BFMOPA.h
+         * (B16B16, phase60);
          * I: 4=SMOPA.s 5=SUMOPA.s 6=SMOPA.d 7=SUMOPA.d
          *    12=USMOPA.s 13=UMOPA.s 14=USMOPA.d 15=UMOPA.d; bit4=subtract */
         unsigned tile = w & 0xFu, sub = (w >> 4) & 1u;
@@ -8522,7 +10644,37 @@ static int a64_sme_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
         if (!c->za_enabled) { fail(err, errcap, c->pc, w, "SME: PSTATE.ZA=0"); return -1; }
         if (isfp) {
             if (op == 4u) sz = 2;
-            else if (op == 12u || op == 13u) sz = 2;
+            else if (op == 5u) {
+                /* phase60 FP8 FMOPA: SME2 子特性, 流式+ZA+
+                 * SME2+对应 F8 子位四门 (Arm
+                 * CheckStreamingSVEAndZAEnabled) */
+                unsigned need;
+                if (sub) { fail(err, errcap, c->pc, w, "UNDEF: FP8 FMOPS reserved"); return -1; }
+                if (tile < 4u) { sz = 2; need = UK_SME_SUB_F8F32; }
+                else if (tile == 8u || tile == 9u) { sz = 1; need = UK_SME_SUB_F8F16; }
+                else { fail(err, errcap, c->pc, w, "UNDEF: MOPA tile"); return -1; }
+                if (!c->streaming || !(c->sme_sub & UK_SME_SUB_SME2) ||
+                    !(c->sme_sub & need)) {
+                    fail(err, errcap, c->pc, w, "UNDEF: FP8 FMOPA needs streaming SME2+F8");
+                    return -1;
+                }
+            }
+            else if (op == 12u || op == 13u) {
+                if (tile == 8u || tile == 9u) {
+                    /* phase60 非宽化 .h 外积: op12=FMOPA.h
+                     * (F16F16) op13=BFMOPA.h (B16B16) */
+                    unsigned need = op == 12u ? UK_SME_SUB_F16F16
+                                              : UK_SME_SUB_B16B16;
+                    sz = 1;
+                    if (!c->streaming ||
+                        !(c->sme_sub & UK_SME_SUB_SME2) ||
+                        !(c->sme_sub & need)) {
+                        fail(err, errcap, c->pc, w, "UNDEF: MOPA .h needs streaming SME2+sub");
+                        return -1;
+                    }
+                } else if (tile < 4u) sz = 2;
+                else { fail(err, errcap, c->pc, w, "UNDEF: MOPA tile"); return -1; }
+            }
             else if (op == 6u) {
                 sz = 3;
                 if (!(c->sme_sub & UK_SME_SUB_F64F64)) {
@@ -8548,6 +10700,7 @@ static int a64_sme_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
          * MOVA/ADDHA 同口径; 此前 .d 形 tiles=2 使行>=1
          * 写错 ZA 行 (mova slice1 读不到) 为真 bug */
         nelem = svlb / (1u << sz); tiles = 1u << sz;
+        if (sz == 1u) tile &= 1u;   /* phase60 .h tile 字段 8/9 */
         if (tile >= tiles) { fail(err, errcap, c->pc, w, "UNDEF: MOPA tile"); return -1; }
         memcpy(srcn, c->v[zn], sizeof(srcn));
         memcpy(srcm, c->v[zm], sizeof(srcm));
@@ -8558,8 +10711,9 @@ static int a64_sme_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
              * (.b->.s 为 8 位, .h->.d 为 16 位), 行级不预筛
              * (Arm SMOPA 伪代码 ActivePredicateElement
              * mask, 4*row+k, esize/4; QEMU 探针 phase46) */
-            int widening = isfp && (op == 12u || op == 13u);
-            if (!widening && isfp &&
+            int widening = isfp && sz == 2u && (op == 12u || op == 13u);
+            int fp8 = isfp && op == 5u;
+            if (!widening && !fp8 && isfp &&
                 !a64_sve_active(c->p[pg], r, 8u << sz)) continue;
             for (cc = 0; cc < nelem; cc++) {
                 unsigned row = tile + tiles * r; uint64_t cur, val;
@@ -8572,11 +10726,41 @@ static int a64_sme_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
                     pc0 = a64_sve_active(c->p[pm], cc * 2, 16);
                     pc1 = a64_sve_active(c->p[pm], cc * 2 + 1, 16);
                     if (!((pr0 && pc0) || (pr1 && pc1))) continue;
-                } else if (isfp &&
+                } else if (!fp8 && isfp &&
                            !a64_sve_active(c->p[pm], cc, 8u << sz))
                     continue;
+                if (fp8) {
+                    /* phase60 FP8 外积: 谓词按 8 位源元素粒度,
+                     * inactive 作 +0.0; 任一 k 对皆 active 才
+                     * 更新, 否则目标不变 (Arm FMOPA widening
+                     * 2-way/4-way Operation) */
+                    unsigned ratio = sz == 2u ? 4u : 2u, k, any = 0;
+                    unsigned ab[4], bb[4];
+                    for (k = 0; k < ratio; k++) {
+                        int pa = a64_sve_active(c->p[pg], r * ratio + k, 8);
+                        int pb = a64_sve_active(c->p[pm], cc * ratio + k, 8);
+                        if (pa && pb) any = 1;
+                        ab[k] = pa ? (unsigned)a64_zget(srcn, r * ratio + k, 8) : 0u;
+                        bb[k] = pb ? (unsigned)a64_zget(srcm, cc * ratio + k, 8) : 0u;
+                    }
+                    if (!any) continue;
+                    cur = a64_sme_zaget(c->za, svlb, row, cc, sz);
+                    val = a64_fp8_dot_add(c, 8u << sz, cur, ab, bb,
+                                          ratio,
+                                          a64_fpmr_lscale(c, 8u << sz));
+                    a64_sme_zaset(c->za, svlb, row, cc, sz, val);
+                    continue;
+                }
                 cur = a64_sme_zaget(c->za, svlb, row, cc, sz);
-                if (isfp && op == 4u) {              /* FMOPA/FMOPS .s */
+                if (isfp && sz == 1u && op == 12u) { /* FMOPA/FMOPS .h */
+                    val = a64_fp_fma(c, 16, cur,
+                        a64_zget(srcn, r, 16),
+                        a64_zget(srcm, cc, 16), 0, (int)sub);
+                } else if (isfp && sz == 1u) {       /* BFMOPA/BFMOPS .h */
+                    val = a64_fp_fma(c, 32, cur << 16,
+                        a64_zget(srcn, r, 16) << 16,
+                        a64_zget(srcm, cc, 16) << 16, 0, (int)sub) >> 16;
+                } else if (isfp && op == 4u) {       /* FMOPA/FMOPS .s */
                     val = a64_fp_fma(c, 32, (uint32_t)cur,
                         (uint32_t)a64_zget(srcn, r, 32),
                         (uint32_t)a64_zget(srcm, cc, 32), 0, (int)sub);
@@ -8635,6 +10819,207 @@ static int a64_sme_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
                         : cur + (uint64_t)sum;
                 }
                 a64_sme_zaset(c->za, svlb, row, cc, sz, val);
+            }
+        }
+        return 0;
+    }
+
+
+    case A64_SME_TMOP: {
+        /* phase61 结构稀疏外积 (Arm Operation 伪代码):
+         * 控制段 ctrl = Zk 第 i2 段 (段宽随形), 按 col 索引
+         * 选 Zn/Zn+1 元素: 非宽化 1-in-2 (elem=Zn_r[row]),
+         * 宽化 2-in-4 (每 Zn_r 容器取最低两置位, 拼 erow
+         * 两半/整数与 FP8 .s 两组拼四元)。未选元素作 +0,
+         * 目标恒经 dot/FMA 更新 (无 MOPA 谓词不变口径)。
+         * 门: 流式+ZA+SME2+TMOP (+形子位 F8/F16F16/B16B16)。 */
+        a64_sme_tmop d; unsigned zn, zm, zk, idx, dim, tiles, r, cc;
+        unsigned ratio, csize; uint64_t srcn[2][8], srcm[8], srck[8];
+        if (a64_sme_tmop_decode(w, &d)) {
+            fail(err, errcap, c->pc, w, "UNDEF: TMOP form");
+            return -1;
+        }
+        if (!c->za_enabled) { fail(err, errcap, c->pc, w, "SME: PSTATE.ZA=0"); return -1; }
+        if (!c->streaming || !(c->sme_sub & UK_SME_SUB_SME2) ||
+            !(c->sme_sub & UK_SME_SUB_TMOP) ||
+            (d.need && !(c->sme_sub & d.need))) {
+            fail(err, errcap, c->pc, w,
+                 "UNDEF: TMOP needs streaming SME2+TMOP+sub");
+            return -1;
+        }
+        zn = ((w >> 6) & 0xFu) * 2u; zm = (w >> 16) & 0x1Fu;
+        zk = 20u + ((w >> 12) & 1u) * 8u + ((w >> 10) & 3u);
+        idx = (w >> 4) & 3u;
+        dim = svlb / (1u << d.sz); tiles = 1u << d.sz;
+        ratio = (8u << d.sz) / d.ssz;         /* 1/2/4 */
+        csize = dim * (ratio == 1u ? 2u : ratio == 2u ? 4u : 8u);
+        memcpy(srcn[0], c->v[zn], sizeof(srcn[0]));
+        memcpy(srcn[1], c->v[zn + 1u], sizeof(srcn[1]));
+        memcpy(srcm, c->v[zm], sizeof(srcm));
+        memcpy(srck, c->v[zk], sizeof(srck));
+        for (r = 0; r < dim; r++) {
+            for (cc = 0; cc < dim; cc++) {
+                unsigned row = d.da + tiles * r, j;
+                uint64_t cur = a64_sme_zaget(c->za, svlb, row, cc, d.sz);
+                uint64_t val = cur, erow[4] = {0, 0, 0, 0};
+                unsigned ecol[4];
+                /* 控制位: ctrl 段内 bit (csize*idx + per*cc + ...) */
+                if (ratio == 1u) {
+                    unsigned i;
+                    for (i = 0; i < 2u; i++)
+                        if (a64_zget(srck, csize * idx + 2u * cc + i, 1)) {
+                            erow[0] = a64_zget(srcn[i], r, d.ssz);
+                            break;
+                        }
+                } else if (ratio == 2u) {
+                    unsigned i = 0, rr, e;
+                    for (rr = 0; rr < 2u; rr++)
+                        for (e = 0; e < 2u; e++)
+                            if (i < 2u && a64_zget(srck,
+                                    csize * idx + 4u * cc + 2u * rr + e, 1))
+                                erow[i++] = a64_zget(srcn[rr],
+                                                     2u * r + e, d.ssz);
+                } else {
+                    unsigned rr, e;
+                    for (rr = 0; rr < 2u; rr++) {
+                        unsigned i = 0;
+                        for (e = 0; e < 4u; e++)
+                            if (i < 2u && a64_zget(srck,
+                                    csize * idx + 8u * cc + 4u * rr + e, 1))
+                                erow[2u * rr + i++] =
+                                    a64_zget(srcn[rr], 4u * r + e, d.ssz);
+                    }
+                }
+                for (j = 0; j < (ratio ? ratio : 1u); j++)
+                    ecol[j] = (unsigned)a64_zget(srcm,
+                                                  ratio * cc + j, d.ssz);
+                if (d.kind == 0u) {          /* 非宽化 FP .h/.s */
+                    val = a64_fp_fma(c, d.ssz, cur, erow[0], ecol[0],
+                                     0, 0);
+                } else if (d.kind == 3u) {   /* BFTMOPA .h */
+                    val = a64_fp_fma(c, 32, cur << 16, erow[0] << 16,
+                                     (uint64_t)ecol[0] << 16, 0, 0) >> 16;
+                } else if (d.kind == 1u) {   /* FTMOPA FP16->FP32 */
+                    val = a64_fp16_dot_add(c, (uint32_t)cur,
+                        (uint16_t)erow[0], (uint16_t)erow[1],
+                        (uint16_t)ecol[0], (uint16_t)ecol[1], 0);
+                } else if (d.kind == 2u) {   /* BFTMOPA BF16->FP32 */
+                    val = a64_bf_dot_add(c, (uint32_t)cur,
+                        (uint16_t)erow[0], (uint16_t)erow[1],
+                        (uint16_t)ecol[0], (uint16_t)ecol[1]);
+                } else if (d.kind == 4u) {   /* FTMOPA FP8 */
+                    unsigned ab[4], bb[4];
+                    for (j = 0; j < ratio; j++) {
+                        ab[j] = (unsigned)erow[j]; bb[j] = ecol[j];
+                    }
+                    val = a64_fp8_dot_add(c, 8u << d.sz, cur, ab, bb,
+                                          ratio,
+                                          a64_fpmr_lscale(c, 8u << d.sz));
+                } else {                     /* 整数宽化 */
+                    int64_t sum = 0;
+                    for (j = 0; j < ratio; j++) {
+                        int64_t av = (int64_t)erow[j];
+                        int64_t bv = (int64_t)ecol[j];
+                        if (d.sgn_n && av >= (int64_t)(1u << (d.ssz - 1u)))
+                            av -= (int64_t)(1u << d.ssz);
+                        if (d.sgn_m && bv >= (int64_t)(1u << (d.ssz - 1u)))
+                            bv -= (int64_t)(1u << d.ssz);
+                        sum += av * bv;
+                    }
+                    val = (uint64_t)((uint32_t)cur + (uint32_t)sum);
+                }
+                a64_sme_zaset(c->za, svlb, row, cc, d.sz, val);
+            }
+        }
+        return 0;
+    }
+
+    case A64_SME_MOP4: {
+        /* phase62 quarter-tile 外积 (Arm Operation 伪代码):
+         * 四象限 row_hv=r/(dim/2), col_hv=cc/(dim/2);
+         * op1=Z(zn+(nreg-1)*col_hv), op2=Z(zm+(mreg-1)*
+         * row_hv), 元素容器按 row_idx/col_idx 全索引,
+         * dot/FMA 累加 (sub 形减, FP8 无减法形)。
+         * 门: 流式+ZA+SME2+MOP4 (+形子位 F8/F16F16/B16B16/
+         * .d 的 F64F64/I16I64, phase63)。 */
+        a64_sme_mop4 d; unsigned zn, zm, dim, tiles, r, cc;
+        unsigned ratio; uint64_t srcn[2][8], srcm[2][8];
+        if (a64_sme_mop4_decode(w, &d)) {
+            fail(err, errcap, c->pc, w, "UNDEF: MOP4 form");
+            return -1;
+        }
+        if (!c->za_enabled) { fail(err, errcap, c->pc, w, "SME: PSTATE.ZA=0"); return -1; }
+        if (!c->streaming || !(c->sme_sub & UK_SME_SUB_SME2) ||
+            !(c->sme_sub & UK_SME_SUB_MOP4) ||
+            (d.need && !(c->sme_sub & d.need))) {
+            fail(err, errcap, c->pc, w,
+                 "UNDEF: MOP4 needs streaming SME2+MOP4+sub");
+            return -1;
+        }
+        zn = ((w >> 6) & 7u) * 2u;
+        zm = 16u + ((w >> 17) & 7u) * 2u;
+        dim = svlb / (1u << d.sz); tiles = 1u << d.sz;
+        ratio = (8u << d.sz) / d.ssz;         /* 1/2/4 */
+        memcpy(srcn[0], c->v[zn], sizeof(srcn[0]));
+        memcpy(srcn[1], c->v[zn + 1u], sizeof(srcn[1]));
+        memcpy(srcm[0], c->v[zm], sizeof(srcm[0]));
+        memcpy(srcm[1], c->v[zm + 1u], sizeof(srcm[1]));
+        for (r = 0; r < dim; r++) {
+            for (cc = 0; cc < dim; cc++) {
+                unsigned row = d.da + tiles * r, j;
+                const uint64_t *sn = srcn[(d.nreg - 1u) *
+                                          (cc >= dim / 2u)];
+                const uint64_t *sm = srcm[(d.mreg - 1u) *
+                                          (r >= dim / 2u)];
+                uint64_t cur = a64_sme_zaget(c->za, svlb, row, cc, d.sz);
+                uint64_t val = cur, erow[4], ecol[4];
+                for (j = 0; j < ratio; j++) {
+                    erow[j] = a64_zget(sn, ratio * r + j, d.ssz);
+                    ecol[j] = a64_zget(sm, ratio * cc + j, d.ssz);
+                }
+                if (d.kind == 0u) {          /* 非宽化 FP .h/.s */
+                    val = a64_fp_fma(c, d.ssz, cur, erow[0], ecol[0],
+                                     0, (int)d.sub);
+                } else if (d.kind == 3u) {   /* BFMOP4A/S .h */
+                    val = a64_fp_fma(c, 32, cur << 16, erow[0] << 16,
+                                     ecol[0] << 16, 0,
+                                     (int)d.sub) >> 16;
+                } else if (d.kind == 1u) {   /* FMOP4A/S FP16->FP32 */
+                    val = a64_fp16_dot_add(c, (uint32_t)cur,
+                        (uint16_t)erow[0], (uint16_t)erow[1],
+                        (uint16_t)ecol[0], (uint16_t)ecol[1],
+                        (int)d.sub);
+                } else if (d.kind == 2u) {   /* BFMOP4A/S BF16->FP32 */
+                    unsigned b0 = (unsigned)ecol[0], b1 = (unsigned)ecol[1];
+                    if (d.sub) { b0 ^= 0x8000u; b1 ^= 0x8000u; }
+                    val = a64_bf_dot_add(c, (uint32_t)cur,
+                        (uint16_t)erow[0], (uint16_t)erow[1],
+                        (uint16_t)b0, (uint16_t)b1);
+                } else if (d.kind == 4u) {   /* FMOP4A FP8 */
+                    unsigned ab[4], bb[4];
+                    for (j = 0; j < ratio; j++) {
+                        ab[j] = (unsigned)erow[j];
+                        bb[j] = (unsigned)ecol[j];
+                    }
+                    val = a64_fp8_dot_add(c, 8u << d.sz, cur, ab, bb,
+                                          ratio,
+                                          a64_fpmr_lscale(c, 8u << d.sz));
+                } else {                     /* 整数宽化 */
+                    int64_t sum = 0;
+                    for (j = 0; j < ratio; j++) {
+                        int64_t av = (int64_t)erow[j];
+                        int64_t bv = (int64_t)ecol[j];
+                        if (d.sgn_n && av >= (int64_t)(1u << (d.ssz - 1u)))
+                            av -= (int64_t)(1u << d.ssz);
+                        if (d.sgn_m && bv >= (int64_t)(1u << (d.ssz - 1u)))
+                            bv -= (int64_t)(1u << d.ssz);
+                        sum += av * bv;
+                    }
+                    if (d.sub) sum = -sum;
+                    val = d.sz == 3u ? cur + (uint64_t)sum
+                        : (uint64_t)((uint32_t)cur + (uint32_t)sum);
+                }
+                a64_sme_zaset(c->za, svlb, row, cc, d.sz, val);
             }
         }
         return 0;
@@ -8746,30 +11131,47 @@ static int a64_sme_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
         return 0;
     }
     case A64_SME_MVFMAX: {
-        /* phase29 SME2 多向量 FP/BF max/min {Zd..},{Zd..},Zm:
-         * 每组 Zd+i = max/min(Zd+i, Zm) 破坏性同界; 流式+SME2
-         * 双门, sz=00 BF16 另须 B16B16 任一侧声明。Zm 快照
-         * 重叠安全。NM bit5, mn bit0, cnt bit11。 */
-        unsigned sz = (w >> 22) & 3u;
+        /* phase29/54 SME2 多-单 {Zd..},{Zd..},Zm (Zm 广播到
+         * 每组): mid0 整数 smax/smin/umax/umin, mid4 FP/BF
+         * max/min/nm (sz=00 BF16 另须 B16B16 任一侧声明),
+         * mid6 fscale (须 FP8) / bfscale sz=00 (须 BFSCALE),
+         * mid8 srshl/urshl (移位量 Zm 元素低字节有符号),
+         * mid12 add, mid16 sqdmulh (饱和置 FPSR.QC);
+         * 流式+SME2 双门。Zm 快照重叠安全。分类已滤保留形。 */
+        unsigned sz = (w >> 22) & 3u, mid = (w >> 6) & 31u;
         unsigned cnt = ((w >> 11) & 1u) ? 4u : 2u;
         unsigned zm2 = (w >> 16) & 31u, zd2 = (w & 31u) & ~1u;
-        unsigned esize = sz == 0u ? 16u : (8u << sz), i, e, elements;
+        unsigned esize = (mid == 4u || mid == 6u) && sz == 0u
+                       ? 16u : (8u << sz), i, e, elements;
         int fop = (w & 32u) ? ((w & 1u) ? A64_FOP_MINNM : A64_FOP_MAXNM)
                             : ((w & 1u) ? A64_FOP_MIN : A64_FOP_MAX);
         uint64_t srcm[8];
         if (!(c->sme_sub & UK_SME_SUB_SME2) || !c->streaming) {
             fail(err, errcap, c->pc, w,
-                 "UNDEF: SME2 multi-vector fmax needs streaming SME2");
+                 "UNDEF: SME2 multi-single needs streaming SME2");
             return -1;
         }
-        if (sz == 0u && !((c->sve_sub & UK_SVE_SUB_B16B16) ||
-                          (c->sme_sub & UK_SME_SUB_B16B16))) {
+        if (mid == 4u && sz == 0u &&
+            !((c->sve_sub & UK_SVE_SUB_B16B16) ||
+              (c->sme_sub & UK_SME_SUB_B16B16))) {
             fail(err, errcap, c->pc, w,
                  "UNDEF: bfmax multi needs B16B16");
             return -1;
         }
+        if (mid == 6u && sz == 0u &&
+            !(c->sve_sub & UK_SVE_SUB_BFSCALE)) {
+            fail(err, errcap, c->pc, w,
+                 "UNDEF: bfscale multi needs BFSCALE");
+            return -1;
+        }
+        if (mid == 6u && sz != 0u &&
+            !(c->sve_sub & UK_SVE_SUB_FP8)) {
+            fail(err, errcap, c->pc, w,
+                 "UNDEF: fscale multi-single needs FP8");
+            return -1;
+        }
         if (zd2 % cnt != 0u) {
-            fail(err, errcap, c->pc, w, "UNDEF: mvfmax zd align");
+            fail(err, errcap, c->pc, w, "UNDEF: mvsingle zd align");
             return -1;
         }
         memcpy(srcm, c->v[zm2], sizeof(srcm));
@@ -8781,10 +11183,207 @@ static int a64_sme_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
             for (e = 0; e < elements; e++) {
                 uint64_t dv = a64_zget(acc, e, esize);
                 uint64_t mv = a64_zget(srcm, e, esize), r;
-                if (sz == 0u)
-                    r = a64_fp_binop(c, 32, fop, dv << 16, mv << 16) >> 16;
-                else
-                    r = a64_fp_binop(c, esize, fop, dv, mv);
+                if (mid == 0u) {              /* 整数 max/min */
+                    if (w & 1u)
+                        r = (w & 32u) ? (dv < mv ? dv : mv)
+                                      : (dv > mv ? dv : mv);
+                    else {
+                        int64_t sd = (int64_t)a64_sext(dv, esize);
+                        int64_t sm = (int64_t)a64_sext(mv, esize);
+                        r = (w & 32u) ? (sd < sm ? dv : mv)
+                                      : (sd > sm ? dv : mv);
+                    }
+                } else if (mid == 4u) {       /* FP/BF max/min */
+                    r = sz == 0u
+                        ? a64_fp_binop(c, 32, fop, dv << 16, mv << 16) >> 16
+                        : a64_fp_binop(c, esize, fop, dv, mv);
+                } else if (mid == 6u) {       /* fscale/bfscale */
+                    r = sz == 0u
+                        ? a64_sve_fscale(c, 32, dv << 16,
+                                         (uint64_t)(uint32_t)
+                                         (int32_t)(int16_t)mv) >> 16
+                        : a64_sve_fscale(c, esize, dv, mv);
+                } else if (mid == 8u) {       /* srshl/urshl */
+                    int sh = (int)(int8_t)(mv & 0xFFu);
+                    __int128 v = a64_regshift_val(
+                        (w & 1u) ? (__int128)dv
+                                 : (__int128)a64_sign_ext(dv, esize),
+                        sh, 1);
+                    r = (uint64_t)v;
+                } else if (mid == 12u) {      /* add */
+                    r = dv + mv;
+                } else {                      /* sqdmulh */
+                    __int128 v = (__int128)a64_sign_ext(dv, esize) *
+                                 a64_sign_ext(mv, esize) >>
+                                 (esize - 1u);
+                    r = a64_misc_sat128(v, esize, 0);
+                    if ((__int128)a64_sign_ext(r, esize) != v)
+                        c->fpsr |= (1u << 27);
+                }
+                a64_zput(dst, e, esize, r);
+            }
+            memcpy(c->v[zd2 + i], dst, sizeof(dst));
+        }
+        return 0;
+    }
+    case A64_SME_MVFAMAX: {
+        /* phase51 SME2 多向量 FAMAX/FAMIN {Zd..},{Zd..},{Zm..}:
+         * 每组 Zd+i = absmax/absmin(Zd+i, Zm+i) 破坏性;
+         * 流式+SME2+FAMINMAX 三门, sz=00 保留, Zd/Zm 对齐
+         * cnt (2/4)。两源组先快照, 重叠安全。语义共用
+         * decode29 绝对值极值核 (NaN 传播同 FMAX 口径)。 */
+        unsigned sz = (w >> 22) & 3u;
+        unsigned cnt = ((w >> 11) & 1u) ? 4u : 2u;
+        unsigned zm2 = (w >> 16) & 31u, zd2 = (w & 31u) & ~1u;
+        unsigned esize = 8u << sz, i, e, elements;
+        uint64_t srcd[4][8], srcm[4][8];
+        if (!(c->sme_sub & UK_SME_SUB_SME2) || !c->streaming ||
+            !(c->sve_sub & UK_SVE_SUB_FAMINMAX)) {
+            fail(err, errcap, c->pc, w,
+                 "UNDEF: SME2 multi-vector famax needs streaming SME2+FAMINMAX");
+            return -1;
+        }
+        if (sz == 0u || zd2 % cnt != 0u || zm2 % cnt != 0u) {
+            fail(err, errcap, c->pc, w, "UNDEF: mvfamax reserved/align");
+            return -1;
+        }
+        for (i = 0; i < cnt; i++) {
+            memcpy(srcd[i], c->v[zd2 + i], sizeof(srcd[i]));
+            memcpy(srcm[i], c->v[zm2 + i], sizeof(srcm[i]));
+        }
+        elements = a64_eff_vl(c) / esize;
+        for (i = 0; i < cnt; i++) {
+            uint64_t dst[8];
+            memcpy(dst, srcd[i], sizeof(dst));
+            for (e = 0; e < elements; e++)
+                a64_zput(dst, e, esize,
+                         a64_sve_famaxmin(c, esize, !(w & 1u),
+                                          a64_zget(srcd[i], e, esize),
+                                          a64_zget(srcm[i], e, esize)));
+            memcpy(c->v[zd2 + i], dst, sizeof(dst));
+        }
+        return 0;
+    }
+    case A64_SME_MVMINMAX: {
+        /* phase52 SME2 多-多 min/max {Zd..},{Zd..},{Zm..}:
+         * op0/1 整数 smax/smin (mn=U), op8/9 FP fmax/fmaxnm
+         * (mn=min, sz=00 BF16 另须 B16B16 任一侧声明, 同
+         * phase29 多-单口径); 流式+SME2 双门, Zd/Zm 对齐
+         * cnt (2/4)。两源组先快照, 重叠安全。FP 语义共用
+         * a64_fp_binop (NaN/FPSR 同谓词形)。 */
+        unsigned sz = (w >> 22) & 3u, op = (w >> 5) & 63u;
+        unsigned cnt = ((w >> 11) & 1u) ? 4u : 2u;
+        unsigned zm2 = (w >> 16) & 31u, zd2 = (w & 31u) & ~1u;
+        unsigned esize, i, e, elements;
+        uint64_t srcd[4][8], srcm[4][8];
+        if (!(c->sme_sub & UK_SME_SUB_SME2) || !c->streaming) {
+            fail(err, errcap, c->pc, w,
+                 "UNDEF: SME2 multi-vector min/max needs streaming SME2");
+            return -1;
+        }
+        if (op >= 8u && sz == 0u &&
+            !((c->sve_sub & UK_SVE_SUB_B16B16) ||
+              (c->sme_sub & UK_SME_SUB_B16B16))) {
+            fail(err, errcap, c->pc, w,
+                 "UNDEF: bfmax multi-multi needs B16B16");
+            return -1;
+        }
+        if (zd2 % cnt != 0u || zm2 % cnt != 0u) {
+            fail(err, errcap, c->pc, w, "UNDEF: mvminmax align");
+            return -1;
+        }
+        esize = (op >= 8u && sz == 0u) ? 16u : (8u << sz);
+        for (i = 0; i < cnt; i++) {
+            memcpy(srcd[i], c->v[zd2 + i], sizeof(srcd[i]));
+            memcpy(srcm[i], c->v[zm2 + i], sizeof(srcm[i]));
+        }
+        elements = a64_eff_vl(c) / esize;
+        for (i = 0; i < cnt; i++) {
+            uint64_t dst[8];
+            memcpy(dst, srcd[i], sizeof(dst));
+            for (e = 0; e < elements; e++) {
+                uint64_t dv = a64_zget(srcd[i], e, esize);
+                uint64_t mv = a64_zget(srcm[i], e, esize), r;
+                if (op >= 8u) {
+                    int fop = op == 9u
+                        ? ((w & 1u) ? A64_FOP_MINNM : A64_FOP_MAXNM)
+                        : ((w & 1u) ? A64_FOP_MIN : A64_FOP_MAX);
+                    r = sz == 0u
+                        ? a64_fp_binop(c, 32, fop, dv << 16, mv << 16) >> 16
+                        : a64_fp_binop(c, esize, fop, dv, mv);
+                } else if (w & 1u) {          /* unsigned */
+                    r = op == 1u ? (dv < mv ? dv : mv)
+                                 : (dv > mv ? dv : mv);
+                } else {                      /* signed */
+                    int64_t sd = (int64_t)a64_sext(dv, esize);
+                    int64_t sm = (int64_t)a64_sext(mv, esize);
+                    r = op == 1u ? (sd < sm ? dv : mv)
+                                 : (sd > sm ? dv : mv);
+                }
+                a64_zput(dst, e, esize, r);
+            }
+            memcpy(c->v[zd2 + i], dst, sizeof(dst));
+        }
+        return 0;
+    }
+    case A64_SME_MVREST: {
+        /* phase53 SME2 多-多余族 {Zd..},{Zd..},{Zm..}:
+         * op12 fscale (.h/.s/.d, 另须 FEAT_FP8 声明, clang
+         * sme2 单独拒绝报 requires fp8), op17 srshl/urshl
+         * (mn=U, .b/.h/.s/.d, 移位量 Zm 元素低字节有符号,
+         * 舍入右移同 NEON/SVE 核 a64_regshift_val), op32
+         * sqdmulh (.b/.h/.s/.d 全宽, 饱和置 FPSR.QC);
+         * 流式+SME2 双门, Zd/Zm 对齐 cnt (2/4)。两源组
+         * 先快照, 重叠安全。fscale 语义共用
+         * a64_sve_fscale (NaN/inf/FPSR 同谓词形)。 */
+        unsigned sz = (w >> 22) & 3u, op = (w >> 5) & 63u;
+        unsigned cnt = ((w >> 11) & 1u) ? 4u : 2u;
+        unsigned zm2 = (w >> 16) & 31u, zd2 = (w & 31u) & ~1u;
+        unsigned esize = 8u << sz, i, e, elements;
+        uint64_t srcd[4][8], srcm[4][8];
+        if (!(c->sme_sub & UK_SME_SUB_SME2) || !c->streaming) {
+            fail(err, errcap, c->pc, w,
+                 "UNDEF: SME2 multi-vector fscale/srshl/sqdmulh "
+                 "needs streaming SME2");
+            return -1;
+        }
+        if (op == 12u && !(c->sve_sub & UK_SVE_SUB_FP8)) {
+            fail(err, errcap, c->pc, w,
+                 "UNDEF: fscale multi-multi needs FP8");
+            return -1;
+        }
+        if (zd2 % cnt != 0u || zm2 % cnt != 0u) {
+            fail(err, errcap, c->pc, w, "UNDEF: mvrest align");
+            return -1;
+        }
+        for (i = 0; i < cnt; i++) {
+            memcpy(srcd[i], c->v[zd2 + i], sizeof(srcd[i]));
+            memcpy(srcm[i], c->v[zm2 + i], sizeof(srcm[i]));
+        }
+        elements = a64_eff_vl(c) / esize;
+        for (i = 0; i < cnt; i++) {
+            uint64_t dst[8];
+            memcpy(dst, srcd[i], sizeof(dst));
+            for (e = 0; e < elements; e++) {
+                uint64_t dv = a64_zget(srcd[i], e, esize);
+                uint64_t mv = a64_zget(srcm[i], e, esize), r;
+                if (op == 12u) {
+                    r = a64_sve_fscale(c, esize, dv, mv);
+                } else if (op == 17u) {
+                    int sh = (int)(int8_t)(mv & 0xFFu);
+                    __int128 v = a64_regshift_val(
+                        (w & 1u) ? (__int128)dv
+                                 : (__int128)a64_sign_ext(dv, esize),
+                        sh, 1);
+                    r = (uint64_t)v;
+                } else {              /* sqdmulh */
+                    __int128 v = (__int128)a64_sign_ext(dv, esize) *
+                                 a64_sign_ext(mv, esize) >>
+                                 (esize - 1u);
+                    r = a64_misc_sat128(v, esize, 0);
+                    if ((__int128)a64_sign_ext(r, esize) != v)
+                        c->fpsr |= (1u << 27);
+                }
                 a64_zput(dst, e, esize, r);
             }
             memcpy(c->v[zd2 + i], dst, sizeof(dst));
@@ -8843,7 +11442,9 @@ static int a64_sme_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
          * SQRSHRN/FCVTN interleaved 口径修正 phase26 顺序块
          * 误模), 舍入同非 N 形用 FPCR;
          * sqcvt 系饱和 (sqcvtu 有符号源->无符号 dest,
-         * sqcvtun 同理双窄); sunpk/uunpk 符号/零扩展。 */
+         * sqcvtun 同理双窄); sunpk/uunpk 符号/零扩展。
+         * phase55: FP8 窄化/宽化族 + fcvtl 去交织 + 四组
+         * 饱和非 N 顺序块形 (N 形交织不变)。 */
         a64_sme_mvconv d; unsigned total, e, r;
         uint8_t src[4][64], dst[4][64];
         if (!(c->sme_sub & UK_SME_SUB_SME2) || !c->streaming) {
@@ -8853,6 +11454,18 @@ static int a64_sme_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
         }
         if (a64_sme_mvconv_decode(w, &d)) {
             fail(err, errcap, c->pc, w, "UNDEF: multi-vector convert reserved");
+            return -1;
+        }
+        /* phase55 子门: fcvt/fcvtl 宽化须 SME_F16F16 (此前
+         * fcvt 宽化漏门), FP8 转换族须 FP8 声明 */
+        if ((d.op == 4u || d.op == 21u) &&
+            !(c->sme_sub & UK_SME_SUB_F16F16)) {
+            fail(err, errcap, c->pc, w, "UNDEF: fcvt widen needs F16F16");
+            return -1;
+        }
+        if (d.op >= 22u && d.op <= 33u &&
+            !(c->sve_sub & UK_SVE_SUB_FP8)) {
+            fail(err, errcap, c->pc, w, "UNDEF: FP8 convert needs FP8");
             return -1;
         }
         for (r = 0; r < d.nsrc; r++) memcpy(src[r], c->v[d.zn + r], 64);
@@ -8868,7 +11481,16 @@ static int a64_sme_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
             case 1: y = a64_fp_cvt(c, 32, 16, x, -1); break;
             case 2: y = a64_bf_cvt(c, (uint32_t)x); break;
             case 3: y = a64_bf_cvt(c, (uint32_t)x); break;
-            case 4: y = a64_fp_cvt(c, 16, 32, x, -1); break;
+            case 4: case 21: y = a64_fp_cvt(c, 16, 32, x, -1); break;
+            case 22: y = a64_fp8_narrow_lane(c, 16, x); break;
+            case 23: y = a64_fp8_narrow_lane(c, 33, x); break;
+            case 24: case 25: y = a64_fp8_narrow_lane(c, 32, x); break;
+            case 26: case 27: case 28: case 29:
+            case 30: case 31: case 32: case 33:
+                /* f1/f2/bf1/bf2cvt(+l): lane 核 size 低2位定源/BF */
+                y = a64_fp8_cvtl_lane(c, ((d.op - 26u) >> 1) & 3u,
+                                      (unsigned)x & 0xFFu);
+                break;
             case 5: case 6:
                 y = a64_fp_to_int2(c, 32, x, 32, d.op == 6u, 3, 0);
                 break;
@@ -8882,12 +11504,14 @@ static int a64_sme_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
                                     (64u - d.sesz);
                        y = (uint64_t)sv; break; }
             case 14: y = x; break;
-            case 15: case 16: case 17: case 18: case 19: case 20: {
+            case 15: case 16: case 17: case 18: case 19: case 20:
+            case 34: case 35: case 36: {
                 int64_t sv = (int64_t)(x << (64u - d.sesz)) >>
                              (64u - d.sesz);
                 int duns = d.op == 16u || d.op == 17u ||
-                           d.op == 19u || d.op == 20u;
-                if (d.op == 16u || d.op == 20u) {
+                           d.op == 19u || d.op == 20u ||
+                           d.op == 35u || d.op == 36u;
+                if (d.op == 16u || d.op == 20u || d.op == 35u) {
                     uint64_t hi = (1ull << d.desz) - 1u;
                     y = x > hi ? hi : x;
                     if (x > hi) c->fpsr |= (1u << 27);
@@ -8899,8 +11523,13 @@ static int a64_sme_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
             { unsigned pos = e;
               if (d.op == 1u || d.op == 3u)
                   pos = 2u * (e % sper) + e / sper;
-              else if (d.op >= 18u)
+              else if (d.op == 18u || d.op == 19u || d.op == 20u ||
+                       d.op == 25u)
                   pos = 4u * (e % sper) + e / sper;
+              else if (d.op == 21u || d.op == 27u || d.op == 29u ||
+                       d.op == 31u || d.op == 33u)
+                  /* L 形去交织: 偶源->dest0, 奇源->dest1 */
+                  pos = (e & 1u) * dper + e / 2u;
               a64_zput((uint64_t *)dst[pos / dper], pos % dper,
                        d.desz, y); }
         }
@@ -9080,6 +11709,75 @@ static int a64_sme_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
         }
         return 0;
     }
+    case A64_SME_LUTI6: {
+        /* phase56 SME2p3 LUTI6 三形 (Arm Operation): 流式+
+         * SME2P3 门, table 形另须 ZA (ZT0 保存面); vector 形
+         * 须 eff VL>=512 (MaxImplementedSVL<512 亦 UNDEF,
+         * 本模型 SVL 上限 512)。表/索引先快照重叠安全;
+         * 索引 6 位打包小端位流。 */
+        a64_sme_luti6 d; unsigned vl = a64_eff_vl(c), r, e;
+        uint8_t table[128], idx[192], dst[4][64];
+        unsigned nreg, esize, elements;
+        if (a64_sme_luti6_decode(w, &d)) {
+            fail(err, errcap, c->pc, w, "UNDEF: LUTI6 reserved form");
+            return -1;
+        }
+        /* phase81 门: table 形 (ZT0) 恒流式+SME2P3; vector 形
+         * 流式须 SME2P3、非流式须 SVE2p3 画像 (sve_ver>=5)。 */
+        if (!((c->streaming && (c->sme_sub & UK_SME_SUB_SME2P3)) ||
+              (d.kind <= 1u && !c->streaming && c->sve_ver >= 5))) {
+            fail(err, errcap, c->pc, w,
+                 "UNDEF: LUTI6 needs SVE2P3 or streaming SME2P3");
+            return -1;
+        }
+        if (d.kind >= 2u && !c->za_enabled) {
+            fail(err, errcap, c->pc, w, "SME: PSTATE.ZA=0");
+            return -1;
+        }
+        if (d.kind <= 1u && vl < 512u) {
+            fail(err, errcap, c->pc, w, "UNDEF: LUTI6 vector VL<512");
+            return -1;
+        }
+        nreg = d.kind == 4u ? 1u : 4u;
+        esize = d.kind <= 1u ? 16u : 8u;
+        elements = vl / esize;
+        memset(table, 0, sizeof(table));
+        memset(idx, 0, sizeof(idx));
+        if (d.kind <= 1u) {
+            memcpy(table, c->v[d.zn], 64);
+            memcpy(table + 64, c->v[(d.zn + 1u) & 31u], 64);
+            { uint8_t operand[128]; unsigned off;
+              memcpy(operand, c->v[d.zm], 64);
+              memcpy(operand + 64, c->v[(d.zm + 1u) & 31u], 64);
+              off = d.sel ? vl / 16u : 0u;  /* VL/2 位 = vl/16 字节 */
+              memcpy(idx, operand + off, vl / 8u + vl / 16u); }
+        } else {
+            unsigned nidx = d.kind == 4u ? 1u : 3u, i;
+            memcpy(table, c->zt0, 64);
+            for (i = 0; i < nidx; i++)
+                memcpy(idx + i * (vl / 8u), c->v[d.zn + i], vl / 8u);
+        }
+        memset(dst, 0, sizeof(dst));
+        for (r = 0; r < nreg; r++)
+            for (e = 0; e < elements; e++) {
+                unsigned bit = (r * elements + e) * 6u;
+                unsigned index = 0, b;
+                for (b = 0; b < 6u; b++)
+                    index |= ((idx[(bit + b) / 8u] >>
+                               ((bit + b) % 8u)) & 1u) << b;
+                if (esize == 16u) {
+                    uint16_t v; memcpy(&v, table + index * 2u, 2);
+                    a64_zput((uint64_t *)dst[r], e, 16u, v);
+                } else
+                    a64_zput((uint64_t *)dst[r], e, 8u, table[index]);
+            }
+        for (r = 0; r < nreg; r++) {
+            unsigned reg = d.zd + r * ((d.kind == 1u ||
+                                         d.kind == 3u) ? 4u : 1u);
+            memcpy(c->v[reg], dst[r], 64);
+        }
+        return 0;
+    }
     case A64_SME_LDST: {
         unsigned sz = (w >> 22) & 3u, L = !((w >> 21) & 1u);
         unsigned rm = (w >> 16) & 0x1Fu, V = (w >> 15) & 1u;
@@ -9237,8 +11935,12 @@ static int a64_sme_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
          * .h 累加. phase54 fam000 宽化长长 ratio4 与
          * fam010 宽化长 ratio2: 每组 parts 行, vec 对齐
          * parts, 源元素 e*ratio+i (Arm Operation), 累加
-         * +/- 单积. FP8 形 decode 拒绝. 源先快照, 流式+
-         * ZA+SME2 三门. QEMU 无 SME2 无 oracle. */
+         * +/- 单积. phase59 FP8 四形 (fmlall/fmlal.h 宽化
+         * 单积, fdot.h dot2/fdot.s dot4) 按 FP8DotAddFP/
+         * FPMR 口径 (格式 F8S1/F8S2, LSCALE 缩放, 融合
+         * 精确和单次舍入) 落地, 子位 F8F16/F8F32 独立门.
+         * 源先快照, 流式+ZA+SME2 三门. QEMU 无 SME2/FP8
+         * ZA 无 oracle, 真机未验证. */
         a64_sme_za3 d; unsigned r, e, k, i, elements, vstride, vec;
         unsigned parts;
         unsigned desz, ssz, ratio, need = 0;
@@ -9257,6 +11959,9 @@ static int a64_sme_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
         if (d.fam == 0u) {
             desz = d.sz ? 64u : 32u; ssz = desz / 4u;
             if (d.sz) need = UK_SME_SUB_I16I64;
+            else if (d.op == 4u) need = UK_SME_SUB_F8F32;
+        } else if (d.fam == 2u && d.op == 4u) {
+            desz = 16u; ssz = 8u; need = UK_SME_SUB_F8F16;
         } else if (d.fam == 2u) { desz = 32u; ssz = 16u; }
         else if (d.fam == 6u) {
             desz = ssz = d.sz ? 64u : 32u;
@@ -9269,6 +11974,10 @@ static int a64_sme_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
         } else if (d.op == 1u || d.op == 3u) {
             desz = ssz = 16u;
             need = d.sz ? UK_SME_SUB_B16B16 : UK_SME_SUB_F16F16;
+        } else if (d.op == 4u) {        /* phase59 fdot.h FP8 */
+            desz = 16u; ssz = 8u; need = UK_SME_SUB_F8F16;
+        } else if (d.op == 6u) {        /* phase59 fdot.s FP8 */
+            desz = 32u; ssz = 8u; need = UK_SME_SUB_F8F32;
         } else { desz = 32u; ssz = 16u; }
         if (need && !(c->sme_sub & need)) {
             fail(err, errcap, c->pc, w,
@@ -9300,7 +12009,25 @@ static int a64_sme_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
                                        e * ratio + (parts > 1u ? i : 0u),
                                        ssz);
                 uint64_t val;
-                if (d.fam == 6u && d.op >= 2u)
+                if ((d.fam == 0u || d.fam == 2u) && d.op == 4u) {
+                    /* phase59 FP8 宽化单积 (nv/mv 已按
+                     * e*ratio+i 取源) */
+                    unsigned ab[1] = { (unsigned)nv };
+                    unsigned bb[1] = { (unsigned)mv };
+                    val = a64_fp8_dot_add(c, desz, cur, ab, bb, 1,
+                                          a64_fpmr_lscale(c, desz));
+                } else if (d.fam == 4u && d.op >= 4u) {
+                    /* phase59 FP8 dot: .h dot2 / .s dot4 */
+                    unsigned ab[4], bb[4];
+                    for (k = 0; k < ratio; k++) {
+                        ab[k] = (unsigned)a64_zget(
+                            (const uint64_t *)srcn[r], e * ratio + k, 8);
+                        bb[k] = (unsigned)a64_zget(
+                            (const uint64_t *)srcm[r], e * ratio + k, 8);
+                    }
+                    val = a64_fp8_dot_add(c, desz, cur, ab, bb, ratio,
+                                          a64_fpmr_lscale(c, desz));
+                } else if (d.fam == 6u && d.op >= 2u)
                     val = d.op == 2u ? nv + mv : nv - mv;
                 else if (d.fam == 6u)
                     val = a64_fp_fma(c, desz, cur, nv, mv, 0,
@@ -9399,8 +12126,8 @@ static int a64_sme_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
         } else {
             unsigned esize = 8u << d.sz, nelem = svlb / (1u << d.sz);
             unsigned tiles = 1u << d.sz, lg = d.nreg == 4u ? 2u : 1u;
-            unsigned tile = d.field >> (4u - d.sz - lg);
-            unsigned offs = (d.field & ((1u << (4u - d.sz - lg)) - 1u))
+            unsigned tile = d.field >> (3u - d.sz);
+            unsigned offs = (d.field & ((1u << (3u - d.sz)) - 1u))
                             << lg;
             unsigned base, e;
             if (tile >= tiles) {
@@ -9430,13 +12157,107 @@ static int a64_sme_step(a64_cpu *c, a64_mem *M, uint32_t w, char *err, size_t er
             for (r = 0; r < d.nreg; r++) memcpy(c->v[d.zm + r], dst[r], 64);
         return 0;
     }
+    case A64_SME_MOVAZ: {
+        /* phase58 SME2p1 MOVAZ: 无谓词搬移后源清零。
+         * 单片同 MOVA 切片映射 (含 .q), 多组同 ZAMOV
+         * to-Z 映射; 先全读入 dst 再清源, 重叠安全。 */
+        a64_sme_movaz d; unsigned r;
+        uint8_t dst[4][64];
+        if (!(c->sme_sub & UK_SME_SUB_SME2P1) || !c->streaming ||
+            !c->za_enabled) {
+            fail(err, errcap, c->pc, w,
+                 "UNDEF: SME2p1 MOVAZ needs streaming+ZA SME2P1");
+            return -1;
+        }
+        if (a64_sme_movaz_decode(w, &d)) {
+            fail(err, errcap, c->pc, w, "UNDEF: MOVAZ reserved");
+            return -1;
+        }
+        memset(dst, 0, sizeof(dst));
+        if (d.is_vgx) {
+            unsigned vstride = svlb / d.nreg;
+            unsigned vec = ((uint32_t)a64_rg(x, c->sp, d.rv) +
+                            d.field) % vstride;
+            for (r = 0; r < d.nreg; r++) {
+                unsigned row = vec + r * vstride;
+                memcpy(dst[r], c->za + row * svlb, svlb);
+                memset(c->za + row * svlb, 0, svlb);
+            }
+        } else if (d.is_q) {
+            unsigned qnelem = svlb / 16u, qN, qe;
+            uint32_t Ws = (uint32_t)a64_rg(x, c->sp, d.rv);
+            if (!qnelem) { fail(err, errcap, c->pc, w, "UNDEF: MOVAZ .q SVL"); return -1; }
+            qN = Ws % qnelem;
+            for (qe = 0; qe < qnelem; qe++) {
+                unsigned qrow = (d.vert ? qe : qN) * 16u + d.field;
+                unsigned qoff = (d.vert ? qN : qe) * 16u;
+                memcpy(dst[0] + qe * 16u, c->za + qrow * svlb + qoff, 16u);
+                memset(c->za + qrow * svlb + qoff, 0, 16u);
+            }
+        } else {
+            unsigned esize = 8u << d.sz, nelem = svlb / (1u << d.sz);
+            unsigned tiles = 1u << d.sz, tile, offs, base, e;
+            uint32_t Ws = (uint32_t)a64_rg(x, c->sp, d.rv);
+            if (d.nreg == 1u) {
+                tile = d.field >> (4u - d.sz);
+                offs = d.field & ((1u << (4u - d.sz)) - 1u);
+                base = (Ws + offs) % nelem;
+            } else {
+                unsigned lg = d.nreg == 4u ? 2u : 1u;
+                tile = d.field >> (3u - d.sz);
+                offs = (d.field & ((1u << (3u - d.sz)) - 1u)) << lg;
+                base = ((Ws + offs) & ~(d.nreg - 1u)) % nelem;
+            }
+            if (tile >= tiles) {
+                fail(err, errcap, c->pc, w, "UNDEF: MOVAZ tile");
+                return -1;
+            }
+            for (r = 0; r < d.nreg; r++) {
+                unsigned N = (base + r) % nelem;
+                for (e = 0; e < nelem; e++) {
+                    unsigned row = d.vert ? e * tiles + tile
+                                          : N * tiles + tile;
+                    a64_zput((uint64_t *)dst[r], e, esize,
+                             a64_sme_zaget(c->za, svlb, row,
+                                           d.vert ? N : e, d.sz));
+                    a64_sme_zaset(c->za, svlb, row, d.vert ? N : e,
+                                  d.sz, 0);
+                }
+            }
+        }
+        for (r = 0; r < d.nreg; r++) memcpy(c->v[d.zm + r], dst[r], 64);
+        return 0;
+    }
+    case A64_SME_ZERODV: {
+        /* phase58 SME2p1 ZERO double-vector (Arm Operation) */
+        a64_sme_zerodv d; unsigned r, vstride, vec;
+        if (!(c->sme_sub & UK_SME_SUB_SME2P1) || !c->streaming ||
+            !c->za_enabled) {
+            fail(err, errcap, c->pc, w,
+                 "UNDEF: SME2p1 ZERO DV needs streaming+ZA SME2P1");
+            return -1;
+        }
+        if (a64_sme_zerodv_decode(w, &d)) {
+            fail(err, errcap, c->pc, w, "UNDEF: ZERO DV reserved");
+            return -1;
+        }
+        vstride = svlb / d.ngrp;
+        vec = ((uint32_t)a64_rg(x, c->sp, d.rv) + d.off) % vstride;
+        vec -= vec & 1u;
+        for (r = 0; r < d.ngrp; r++) {
+            memset(c->za + vec * svlb, 0, svlb);
+            memset(c->za + (vec + 1u) * svlb, 0, svlb);
+            vec += vstride;
+        }
+        return 0;
+    }
     default: break;
     }
     fail(err, errcap, c->pc, w, "unsupported SME instruction"); return -1;
 }
 
 /* ---- 第五阶段 A: guest 线程 (确定性协程调度, 见 uk_arm64.h) ---- */
-#define A64_MAX_THREADS 64
+#define A64_MAX_THREADS 256 /* distro phase39: 与 UK_NGTHR 对齐 */
 enum { A64_THR_RUNNABLE = 0, A64_THR_BLOCKED = 1, A64_THR_EXITED = 2 };
 typedef struct {
     a64_cpu cpu; int state; uint32_t tid; int is_main;
@@ -9447,7 +12268,46 @@ typedef struct {
     unsigned pending_at_exit; /* 退出排空前滞留 (pending_at_end 口径) */
 } a64_thread;
 
+/* phase73 落点簇判定: 亲和集最低 cpu 定簇 (getcpu 同源模型);
+ * 未设置亲和 (掩码 0) 落 cpu0; cpu 不在任一簇位集 (画像外)
+ * 回 -1 调用方走旧几何不编造。 */
+static int a64_cluster_of(struct a64_wm *wm, uint32_t tid,
+                          unsigned *cpu_out) {
+    uint64_t m; unsigned cpu = 0, i;
+    if (!wm->cluster_geo_n || !wm->affinity_fn) return -1;
+    m = wm->affinity_fn(wm->affinity_ctx, tid);
+    while (cpu < 63 && m && !(m & (1ull << cpu))) cpu++;
+    if (!m) cpu = 0;
+    if (cpu_out) *cpu_out = cpu;
+    for (i = 0; i < wm->cluster_geo_n; i++)
+        if (wm->cluster_cpu_mask[i] & (1ull << cpu)) return (int)i;
+    return -1;
+}
+/* apt-store-perf: 指令分类桶。顺序与 a64_step 原 if 链逐项一致
+ * (SME -> MOPS -> LDRA -> DP-imm -> branch -> DP-reg -> atomic
+ * -> SVE -> crypto -> SIMD/FP -> ld/st 兜底), 谓词均为 insn
+ * 纯函数, 结果缓存进预解码项 (fetch 校验 pc+gen+insn)。
+ * 旧链每指令重走全部分类: ld/st 要付 SME/MOPS/LDRA/DP/branch/
+ * DP-reg/atomic/SVE/crypto/SIMD 全部谓词 + is_ldst 内重复一遍,
+ * 是 gzip/apt store 解释执行的热路径。 */
+enum { B_SME, B_MOPS, B_LDRA, B_DPIMM, B_BRANCH, B_DPREG, B_ATOMIC,
+       B_SVE, B_CRYPTO, B_SIMDFP, B_LDST };
+static int a64_classify(uint32_t insn) {
+    a64_mops_t mm; unsigned kb, wb; int64_t imm;
+    if (a64_sme_class(insn) != A64_SME_NONE) return B_SME;
+    if (a64_mops_decode(insn, &mm)) return B_MOPS;
+    if (a64_ldra_decode(insn, &kb, &imm, &wb)) return B_LDRA;
+    if (is_dp_imm(insn)) return B_DPIMM;
+    if (is_branch(insn)) return B_BRANCH;
+    if (is_dp_reg(insn)) return B_DPREG;
+    if (is_atomic(insn)) return B_ATOMIC;
+    if (a64_sve_class(insn) != A64_SVE_NONE) return B_SVE;
+    if (a64_crypto_find_dec(insn)) return B_CRYPTO;
+    if (is_simd_fp(insn)) return B_SIMDFP;
+    return B_LDST;
+}
 static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_t insn,
+                    int bucket,
                     int *halt, int *exitcode, char *err, size_t errcap) {
     a64_cpu *c = &th->cpu;
     uint64_t next = c->pc + 4, *x = c->x, r;
@@ -9460,20 +12320,43 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
     int pacm = (c->pacm_trivial || !c->pacm_en0 ||
                 !c->pacm_en_hcrx) ? 0 : c->pacm; c->pacm = 0;
     if (M->szp && *M->szp > M->sz) M->sz = *M->szp; /* 动态增长即见 */
+    if (bucket < 0) {
+        unsigned slot = (unsigned)((c->pc >> 2) & (A64_PRE_N - 1u));
+        bucket = a64_classify(insn);
+        if (c->wm && c->wm->pre[slot].valid &&
+            c->wm->pre[slot].pc == c->pc &&
+            c->wm->pre[slot].insn == insn)
+            c->wm->pre[slot].bucket = bucket;
+    }
+    switch (bucket) {
+    case B_MOPS: goto b_mops;
+    case B_LDRA: goto b_ldra;
+    case B_DPIMM: goto b_dpimm;
+    case B_BRANCH: goto b_branch;
+    case B_DPREG: goto b_dpreg;
+    case B_ATOMIC: goto b_atomic;
+    case B_SVE: goto b_sve;
+    case B_CRYPTO: goto b_crypto;
+    case B_SIMDFP: goto b_simdfp;
+    case B_LDST: goto b_ldst;
+    default: break; /* B_SME 落入下方 */
+    }
 
     /* --- FEAT_SME ZA 教学子集 (位图/锚点见 upstream/A64-SME.md) --- */
-    if (a64_sme_class(insn) != A64_SME_NONE) {
+    if (bucket == B_SME || a64_sme_class(insn) != A64_SME_NONE) {
         if (a64_sme_step(c, M, insn, err, errcap)) return -1;
         goto done;
     }
 
     /* --- decode phase24: FEAT_MOPS / LDRAA/LDRAB (须先于访存桶,
      * 同空间 options bit10=0 的 STLUR/LDAPUR 不认领) --- */
+  b_mops:
     { a64_mops_t mm;
       if (a64_mops_decode(insn, &mm)) {
           if (a64_mops_step(c, M, insn, err, errcap)) return -1;
           goto done;
       } }
+  b_ldra:
     { unsigned key_b, wb; int64_t imm;
       if (a64_ldra_decode(insn, &key_b, &imm, &wb)) {
           unsigned Rt = insn & 31u, Rn = (insn >> 5) & 31u; int ok;
@@ -9497,7 +12380,8 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
       } }
 
     /* ---- Data processing -- immediate (op0 = 100x, bits[28:26]=100) ---- */
-    if (is_dp_imm(insn)) {
+  b_dpimm:
+    if (bucket == B_DPIMM || is_dp_imm(insn)) {
         sf = insn >> 31; is64 = sf;
         Rd = insn & 31; Rn = (insn >> 5) & 31;
         /* ADR / ADRP */
@@ -9604,12 +12488,20 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
             uint64_t src = a64_rg(x, c->sp, Rn), bot, res;
             opc = (insn >> 29) & 3; N = (insn >> 22) & 1;
             immr = (insn >> 16) & 63; imms = (insn >> 10) & 63;
-            if (N != sf || (is64 ? imms > 63 || immr > 63 : imms > 31 || immr > 31))
+            if (N != sf || opc == 3 ||
+                (is64 ? imms > 63 || immr > 63 : imms > 31 || immr > 31))
                 { why = "bad bitfield"; goto bad; }
+            /* decode phase50: opc=3 保留形此前落 else 当 BFM
+             * 执行 (反汇编 .word, 执行/反汇编不一致); UBFM
+             * 全宽窗口 (imms-immr+1=64, lsl #0/ubfx #0,#64)
+             * (1ULL<<64) UB 恒 0 (测试员 DA1)。 */
             if (opc == 2) { /* UBFM: LSR/LSL/UBFX/UBFIZ */
                 unsigned width = is64 ? 64 : 32;
                 if (imms >= immr) { /* UBFX: bits [imms..immr] 视作 (imms+1) 窗口 */
-                    res = (src >> immr) & (((uint64_t)1 << (imms - immr + 1)) - 1);
+                    unsigned bw = imms - immr + 1;
+                    res = (src >> immr) &
+                          (bw >= 64 ? UINT64_MAX
+                                    : (((uint64_t)1 << bw) - 1));
                 } else {             /* UBFIZ/LSL: 低位窗口左移 */
                     unsigned sh = width - immr;
                     res = (src & (((uint64_t)1 << (imms + 1)) - 1)) << sh;
@@ -9662,7 +12554,8 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
     }
 
     /* ---- Branches, exception generating, system (op0 = 101x) ---- */
-    if (is_branch(insn)) {
+  b_branch:
+    if (bucket == B_BRANCH || is_branch(insn)) {
         /* phase35 AUTIA/BSPPC / RETAA/BSPPC 立即数形:
          * 验 LR 双 modifier SP + (PC - imm16*4), label
          * 为对应 PACIASPPC 地址。非 hint 形, PAC 关时
@@ -9834,7 +12727,12 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
                     th->has_clear = ctx->set_clear_child_tid != 0;
                 }
                 th->has_pending = 1;
-                rv = ctx->action == UK_THR_SPAWN ? (int32_t)ctx->child_tid
+                /* rootfs-boot phase10: clone 回值按 tid 视图
+                 * (pidns 内 ns_tid, 0=全局 child_tid) */
+                rv = ctx->action == UK_THR_SPAWN
+                     ? (int32_t)(ctx->child_tid_view
+                                 ? ctx->child_tid_view
+                                 : ctx->child_tid)
                      : ctx->result;
                 if (ctx->redir) {   /* 阶段 F 信号帧: 全寄存器重定向 */
                     if (ctx->redir_snap_set)
@@ -9856,7 +12754,10 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
                 rv = cf->svc(cf->opaque, halt, exitcode);
             }
             if (!(cf->svc_thread && th->pending.redir))
-                x[0] = (uint64_t)(int64_t)rv;   /* 符号扩展 -errno */
+                /* CVE phase22: result64 全宽回值优先 */
+                x[0] = (cf->svc_thread && th->pending.result64_valid)
+                     ? th->pending.result64
+                     : (uint64_t)(int64_t)rv;   /* 符号扩展 -errno */
             a64_wm_icache_invalidate(c, M, 0, 1);
             if (c->wm->strict_smc) {
                 memcpy(c->wm->fetch_view, M->m, M->sz);
@@ -9870,6 +12771,21 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
             th->exit_code = *exitcode;   /* 多线程时仅本线程退出 */
             goto done;
         }
+        /* phase47 WFET/WFIT (FEAT_WFxT, clang +wfxt/armv8.7-a
+         * 锚点 D5031000/D5031020|Rt) 与 CFP/DVP/COSP/CPP RCTX
+         * (FEAT_SPECRES/SPECRES2, clang +predres/+predres2 锚点
+         * D50B7380/3A0/3C0/3E0|Rt): 无架构状态 (WFxT 超时等待
+         * 与 WFE/WFI hint 同口径不真阻塞, 预测限制为 hint),
+         * 解释器恒实现 NOP, Rt 不变 (Rt=31 为 xzr)。此前全落
+         * SYS UNDEF。无画像门 (FLAGM 先例), auxv 未宣称
+         * HWCAP2_WFXT 少报登记, 直调计划派生需求。QEMU 8.2.2
+         * -cpu max 六形均 SIGILL 无 oracle, 登记不跟随。 */
+        if ((insn & 0xFFFFFFE0u) == 0xD5031000u ||
+            (insn & 0xFFFFFFE0u) == 0xD5031020u ||
+            (insn & 0xFFFFFFE0u) == 0xD50B7380u ||
+            (insn & 0xFFFFFFE0u) == 0xD50B73A0u ||
+            (insn & 0xFFFFFFE0u) == 0xD50B73C0u ||
+            (insn & 0xFFFFFFE0u) == 0xD50B73E0u) goto done;
         /* MRS/MSR 系统寄存器子集: NZCV/DAIF/FPCR/FPSR 真存取, 只读 ID 寄存器
            给出与画像一致的合成值 (明示), 其余系统指令按 hint 处理。 */
         if ((insn & 0xFFC00000) == 0xD5400000 || (insn & 0xFFC00000) == 0xD5000000) {
@@ -9922,22 +12838,46 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
                         break;
                     case 0xD5380420u: v = a64_sme_id_pfr1(c); break;      /* ID_AA64PFR1_EL1.SME */
                     case 0xD53804A0u: v = a64_sme_id_smfr0(c); break;     /* ID_AA64SMFR0_EL1 */
+                    case 0xD53804E0u: v = 1ull << 15; break;              /* ID_AA64FPFR0_EL1.F16MM2[15]=1 (phase91 FEAT_F16MM AdvSIMD FMMLA .8h 恒执行, HWCAP3_F16MM bit8 同源); FP8 等其余字段 0 少报登记 (执行面在而字段未宣称, 不虚报) */
                     case 0xD53812C0u:                                     /* SMCR_EL1.LEN = SVL/128-1 */
                         if (!c->sme_svl) { known = 0; v = 0; }
                         else v = c->sme_svl_cur / 128u - 1u;
                         break;
-                    case 0xD5390020u: v = c->wm->clidr_el1; break;        /* CLIDR_EL1 画像 (phase20, 与芯片派生同源) */
+                    case 0xD5390020u: { int cl = a64_cluster_of(c->wm, th->tid, NULL);
+                        v = cl >= 0 ? c->wm->cluster_clidr[cl]
+                                    : c->wm->clidr_el1; } break; /* CLIDR_EL1 画像/落点簇 (phase20/73) */
                     case 0xD53A0000u: v = c->csselr_el1; break;           /* CSSELR_EL1 guest 选择 */
-                    case 0xD5390000u:                                     /* CCSIDR_EL1: 按 CSSELR 选层 */
-                        v = c->wm->ccsidr_el1[c->csselr_el1 & 0xfu]; break;
+                    case 0xD538D0A0u: v = c->accdata_el1; break;         /* ACCDATA_EL1[31:0] (phase94, 高位 RES0) */
+                    case 0xD5390000u: case 0xD5390040u: {
+                        /* CCSIDR_EL1 / CCSIDR2_EL1 (phase75): 槽恒
+                         * NOCCIDX 编码 (LineSize[2:0]/Assoc[12:3]/
+                         * NumSets[27:13]); ccidx 开时 CCSIDR 转
+                         * CCIDX 64 位形 (Assoc[23:3]/NumSets[55:32]),
+                         * CCSIDR2 读 NumSets[23:0] 同源; ccidx 关时
+                         * CCSIDR2 未实现 UNDEF (架构口径), CCSIDR
+                         * 旧形逐字不变。0 槽未知两形皆读 0 少报。 */
+                        int cl = a64_cluster_of(c->wm, th->tid, NULL);
+                        uint32_t slot = cl >= 0
+                            ? c->wm->cluster_ccsidr[cl][c->csselr_el1 & 0xfu]
+                            : c->wm->ccsidr_el1[c->csselr_el1 & 0xfu];
+                        if ((insn & 0xFFFFFFE0u) == 0xD5390040u) {
+                            if (!c->wm->ccidx_on) { known = 0; v = 0; }
+                            else v = (slot >> 13) & 0x7FFFu;
+                        } else if (c->wm->ccidx_on && slot) {
+                            v = (slot & 0x7u) |
+                                ((uint64_t)((slot >> 3) & 0x3FFu) << 3) |
+                                ((uint64_t)((slot >> 13) & 0x7FFFu) << 32);
+                        } else v = slot;
+                    } break; /* CCSIDR/CCSIDR2 CSSELR 选层/落点簇 (phase73/75) */
                     case 0xD53B0020u: v = c->wm->ctr_el0; break;          /* CTR_EL0 画像 (58 §1.2, 默认合成值 L3) */
-                    case 0xD5380620u: /* ID_AA64ISAR1_EL1: APA[7:4]=1 (FEAT_PAuth, PAC 画像开时与执行同源) LRCPC[23:20] 与解码档同档 (53 §3) FCMA[27:24]=1 (FEAT_FCMA 已落地且 auxv 已宣称); 其余字段 0 登记少报 */
-                        v = ((uint64_t)c->wm->rcpc_tier << 20) | (1ull << 24) |
+                    case 0xD5380620u: /* ID_AA64ISAR1_EL1: APA[7:4]=1 (FEAT_PAuth, PAC 画像开时与执行同源) LRCPC[23:20] 与解码档同档 (53 §3) FCMA[27:24]=1 (FEAT_FCMA 已落地且 auxv 已宣称) LS64[63:60]=3 (phase89 LD64B/ST64B + phase93 ST64BV + phase94 ST64BV0/ACCDATA 恒执行, FEAT_LS64_ACCDATA); 其余字段 0 登记少报 */
+                        v = (3ull << 60) |
+                            ((uint64_t)c->wm->rcpc_tier << 20) | (1ull << 24) |
                             (c->pac_on ? (c->pacm_trivial
                                 ? (1ull << 8)   /* API[11:8]=1 ImpDef 算法 (phase38 trivial 须 API!=0) */
                                 : (1ull << 4))  /* APA[7:4]=1 */
                                 : 0); break;
-                    case 0xD5380600u: v = ((c->lse2_on ? 3u : 2u) << 20) | (1u << 16) | (1ull << 44) | (1ULL << 60); break; /* ID_AA64ISAR0_EL1.Atomic=2 (LSE) / 3 (LSE2 非对齐原子, phase20 画像同源) CRC32[19:16]=1 DP[47:44]=1 RNDR[63:60]=1; AES/SHA 字段仍 0 与 auxv 未宣称同口径登记 */
+                    case 0xD5380600u: v = ((c->lse2_on ? 3u : 2u) << 20) | (1u << 16) | (1ull << 44) | (3ull << 48) | (1ULL << 60); break; /* ID_AA64ISAR0_EL1.Atomic=2 (LSE) / 3 (LSE2 非对齐原子, phase20 画像同源) CRC32[19:16]=1 DP[47:44]=1 FHM[51:48]=3 (phase86 FMLAL/FMLSL+FDOT FP16 恒执行, phase87 FMMLA FP16 矩阵补齐, HWCAP3_F16F32DOT/F16F32MM 同源) RNDR[63:60]=1; AES/SHA 字段仍 0 与 auxv 未宣称同口径登记 */
                     case 0xD53B2400u: case 0xD53B2420u: {                /* RNDR/RNDRRS (FEAT_RNG) */
                         FILE *uf = fopen("/dev/urandom", "rb");
                         if (uf && fread(&v, 1, 8, uf) == 8) c->f = 0;
@@ -9949,23 +12889,48 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
                      * 确定性读 0 (不再落 hint NOP 留旧 Rt 假值);
                      * 原生通道读真值, 画像差异如实登记不冒充。 */
                     case 0xD5380000u: v = c->wm->midr_el1; break;        /* MIDR_EL1 画像 (phase17; 0=未钉版) */
-                    case 0xD53800A0u: /* MPIDR_EL1 */
-                    case 0xD5380660u: /* ID_AA64ISAR3_EL1.PACM[15:12]:
-                                         2=全实现 / 1=trivial (phase38
-                                         画像, 执行面同源), PAC 关时 0;
+                    case 0xD53800A0u: /* MPIDR_EL1: phase50 修真 bug,
+                                         此前误落 ISAR3 分支回 PACM 值;
+                                         单 PE 模型 Aff0=0, RES1[31]=1 */
+                        { unsigned cpu = 0;
+                          v = 0x80000000ull |
+                              (a64_cluster_of(c->wm, th->tid, &cpu) >= 0
+                                   ? cpu : 0); } break; /* phase73 Aff0=落点 cpu */
+                    case 0xD5380660u: /* ID_AA64ISAR3_EL1 (phase50 钉版):
+                                         CPA[3:0]=1 (FEAT_CPA 指令恒查
+                                         phase49; 非 2=CPA2 使能未建模),
+                                         FAMINMAX[7:4]=1 随画像声明
+                                         (phase51 SME2 多向量形落地,
+                                         SME2 同开不再少报),
+                                         PACM[15:12] 2=全实现/1=trivial
+                                         (phase38, PAC 关时 0),
+                                         LSFE[19:16]=1 (FP 原子恒执行
+                                         decode phase25);
                                          其余字段 0 少报登记 */
-                        v = c->pac_on
-                            ? ((c->pacm_trivial ? 1ull : 2ull) << 12)
-                            : 0; break;
-                    case 0xD5380640u: /* ID_AA64ISAR2_EL1.LUT[59:56]=1
-                                         (phase42, UK_SVE_SUB_LUT 画像
-                                         同源; 其余字段 0 少报登记) */
-                        v = (c->sve_sub & UK_SVE_SUB_LUT)
-                            ? (1ull << 56) : 0; break;
+                        v = 1ull | (1ull << 16) | (1ull << 44) | /* phase100 LSCP[47:44]=1 ldap/ldapp/stlp 恒执行同源 */
+                            ((c->sve_sub & UK_SVE_SUB_FAMINMAX)
+                                ? (1ull << 4) : 0) |
+                            (c->pac_on
+                                ? ((c->pacm_trivial ? 1ull : 2ull) << 12)
+                                : 0); break;
+                    case 0xD5380640u: /* ID_AA64ISAR2_EL1.LUT[59:56]
+                                         (phase42 =1 随 UK_SVE_SUB_LUT;
+                                         phase81 =2 随 SVE2p3 画像/
+                                         SME2P3 声明, LUTI6 强制且
+                                         =2 仅此两档合法; 其余字段
+                                         0 少报登记) */
+                        v = ((c->sve_ver >= 5 ||
+                              (c->sme_sub & UK_SME_SUB_SME2P3))
+                                 ? (2ull << 56)
+                                 : (c->sve_sub & UK_SVE_SUB_LUT)
+                                       ? (1ull << 56) : 0);
+                        break;
                     case 0xD53800C0u: /* REVIDR_EL1 */ case 0xD5380440u: /* DFR0 */
                     case 0xD5380460u: /* AFR0 */
+                    case 0xD5380740u: /* MMFR2: CCIDX[23:20] 与 ccidx 画像同源 (phase75), 其余字段 0 少报 */
+                        v = c->wm->ccidx_on ? (1ull << 20) : 0; break;
                     case 0xD5380700u: /* MMFR0 */ case 0xD5380720u: /* MMFR1 */
-                    case 0xD5380740u: /* MMFR2 */ case 0xD53BD060u: /* TPIDRRO_EL0 */
+                    case 0xD53BD060u: /* TPIDRRO_EL0 */
                         v = 0; break;
                     case 0xD53BE000u: v = c->wm->cntfrq_hz; break;        /* CNTFRQ_EL0 画像 (phase17) */
                     case 0xD53BE040u: { struct timespec ts;               /* CNTVCT_EL0 宿主单调钟 */
@@ -10011,6 +12976,10 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
                 }
                 if ((insn & 0xFFFFFFE0u) == 0xD51A0000u) {                  /* CSSELR_EL1 写: Level[3:1]/InD[0], 其余位忽略 */
                     c->csselr_el1 = (uint32_t)a64_rg(x, c->sp, rt) & 0xfu;
+                    goto done;
+                }
+                if ((insn & 0xFFFFFFE0u) == 0xD518D0A0u) {                  /* ACCDATA_EL1 写 (phase94): 只存 [31:0], 高位 RES0 写忽略 */
+                    c->accdata_el1 = (uint32_t)a64_rg(x, c->sp, rt);
                     goto done;
                 }
                 if ((insn & 0xFFFFFFE0u) == 0xD51B42C0u) {                  /* SSBS 写 bit0 */
@@ -10060,6 +13029,18 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
             a64_wm_strict_sync(c, M);   /* strict: 维护齐备行切取指视图 */
             goto done;
         }
+        /* decode phase41: DSB nXS (FEAT_XS, op2=1, CRm=2/6/10/14
+         * oshnxs/nshnxs/ishnxs/synxs, clang 锚点) 此前落 SYS
+         * UNDEF; 语义同 DSB 排空 (nXS 只放宽跨 XS 域序, 本模型
+         * 无 XS 域, 全排空过近似登记)。QEMU max SIGILL 无
+         * oracle, 解释器恒实现 (WFET 先例)。DFB (CRm=12) 已
+         * 在上方 DSB 掩码内排空。 */
+        if ((insn & 0xFFFFF0FFu) == 0xD503303Fu &&
+            (((insn >> 8) & 15u) % 4u) == 2u) {                 /* DSB nXS */
+            c->wm->st.dsb_drained += a64_wm_drain_all(c, M);
+            a64_wm_strict_sync(c, M);
+            goto done;
+        }
         if ((insn & 0xFFFFF0FFu) == 0xD50330DFu) {              /* ISB */
             unsigned i;
             for (i = 0; i < 256; i++) c->wm->pre[i].valid = 0;
@@ -10069,7 +13050,9 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
         if ((insn & 0xFFFFF0FFu) == 0xD503305Fu) {              /* CLREX */
             c->excl_valid = 0; goto done;
         }
-        if (insn == 0xD50330FFu) {                              /* SSBB */
+        if (insn == 0xD50330FFu) {            /* SB (phase48 纠正: 旧注 SSBB
+                                                 * 编码误认; 投机屏障以全
+                                                 * 排空过近似登记) */
             c->wm->st.dmb_drained += a64_wm_drain_all(c, M); goto done;
         }
         if (insn == 0xD508751Fu || insn == 0xD508711Fu) {        /* IC IALLU(IS) */
@@ -10259,6 +13242,21 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
                                       : a64_pac_auth(c, 1, c->sp, x[30], &ok);      /* AUTIBSP */
                     if (!ok) { why = "PAC authentication failure (FPAC, AUTIBSP)"; goto bad; }
                     goto done;
+                /* decode phase38: PACIAZ/PACIBZ/AUTIAZ/AUTIBZ
+                 * (hint 24/26/28/30) 此前落 default NOP, pac_on
+                 * 时 LR 未签/未验 (假成功)。modifier=0, PACM
+                 * 第二 modifier 只作用 SP 形不作用 Z 形。
+                 * XPACLRI (hint 7) 剥 LR 的 PAC。PAC 关时
+                 * 全族 hint NOP (架构兼容)。 */
+                case 24: x[30] = a64_pac_sign(c, 0, 0, x[30]); goto done; /* PACIAZ */
+                case 26: x[30] = a64_pac_sign(c, 1, 0, x[30]); goto done; /* PACIBZ */
+                case 28: x[30] = a64_pac_auth(c, 0, 0, x[30], &ok);      /* AUTIAZ */
+                    if (!ok) { why = "PAC authentication failure (FPAC, AUTIAZ)"; goto bad; }
+                    goto done;
+                case 30: x[30] = a64_pac_auth(c, 1, 0, x[30], &ok);      /* AUTIBZ */
+                    if (!ok) { why = "PAC authentication failure (FPAC, AUTIBZ)"; goto bad; }
+                    goto done;
+                case 7:  x[30] = a64_pac_strip(x[30]); goto done; /* XPACLRI */
                 case 8:  x[17] = pacm ? a64_pac_sign_x(c, 0, x[16], x[15], 2, x[17])
                                       : a64_pac_sign(c, 0, x[16], x[17]); goto done; /* PACIA1716 */
                 case 10: x[17] = pacm ? a64_pac_sign_x(c, 1, x[16], x[15], 2, x[17])
@@ -10277,15 +13275,32 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
             goto done;
         }
         /* phase20 FLAGM/FLAGM2 (编码 GNU as -march=armv9-a+flagm
-         * 核对): CFINV D500401F 翻 C; AXFLAG D500405F/XAFLAG
-         * D500403F 在 NZCV 与 AXFlag 形间转换 (差异为 C 极性:
-         * ARM C=无借位, AXFlag C=借位, 故两向同为翻 C, 互逆);
-         * RMIF BA000400 形: ROR(Xn,shift)[31:28] 按 mask 选位
-         * 写入 NZCV; SETF8/16 3A00080D 形: 按 Wn 低 8/16 位
-         * 置 N/Z, C/V 保留。无 FLAGM 画像门 (解释器恒实现,
-         * auxv 未宣称 FLAGM 位少报登记, 直调计划派生需求)。 */
-        if (insn == 0xD500401Fu || insn == 0xD500403Fu ||
-            insn == 0xD500405Fu) { c->f ^= F_C; goto done; }
+         * 核对): CFINV D500401F 翻 C; RMIF BA000400 形:
+         * ROR(Xn,shift)[31:28] 按 mask 选位写入 NZCV;
+         * SETF8/16 3A00080D 形: 按 Wn 低 8/16 位置 N/Z,
+         * C/V 保留。无 FLAGM 画像门 (解释器恒实现,
+         * auxv 未宣称 FLAGM 位少报登记, 直调计划派生需求)。
+         * decode phase41 纠正: AXFLAG/XAFLAG 不是翻 C
+         * (phase20 注释误), 为 NZCV<->AXFlag 形转换:
+         * XAFLAG: Z=1 ? NZCV=0:ZoldC:1:!Cold
+         *               : NZCV=!C:0:C:0;
+         * AXFLAG: Z=1 ? (C&&!V ? 0110 : 0100)
+         *         : V ? 0100 : 00:C:0。
+         * QEMU max 全 16 NZCV 值差分核对 (phase41 门禁)。 */
+        if (insn == 0xD500401Fu) { c->f ^= F_C; goto done; }
+        if (insn == 0xD500403Fu) {          /* XAFLAG */
+            int z = !!(c->f & F_Z), cy = !!(c->f & F_C);
+            c->f = z ? (cy ? (F_Z | F_C) : (F_C | F_V))
+                     : (cy ? F_C : F_N);
+            goto done;
+        }
+        if (insn == 0xD500405Fu) {          /* AXFLAG */
+            int z = !!(c->f & F_Z), cy = !!(c->f & F_C),
+                v = !!(c->f & F_V);
+            c->f = z ? ((cy && !v) ? (F_Z | F_C) : F_Z)
+                     : (v ? F_Z : (cy ? F_C : 0));
+            goto done;
+        }
         /* MSR immediate (D5034xxx / D5004xxx): DAIFset/DAIFclr 与
          * DAIF 寄存器口径一致 EL0 忽略 (登记偏离: QEMU user 为
          * SIGILL); SSBS/DIT/TCO 为 EL0 可达 PSTATE 位, 本模型
@@ -10293,7 +13308,9 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
          * 为 EL1 位, EL0 UNDEF。其余 MSR-imm 子形 fail-closed。
          * 此前 D5 全空间 blanket NOP, SYS/AT/TLBI/未知系统指令
          * 被假装执行, 现收紧 (第十九阶段)。 */
-        if ((insn & 0xFFF8F000u) == 0xD5004000u) {
+        /* decode phase41: Rt 恒 31, Rt!=31 此前误当 PSTATE
+         * 形执行 (反汇编同修), 现落下方 SYS UNDEF。 */
+        if ((insn & 0xFFF8F000u) == 0xD5004000u && (insn & 31u) == 31u) {
             unsigned op1 = (insn >> 16) & 7, op2 = (insn >> 5) & 7;
             /* GNU as 编码核对 (CRm=立即数, op2=字段选择):
              * SSBS D503413F / DIT D503415F / TCO D503419F
@@ -10397,7 +13414,8 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
     }
 
     /* ---- Data processing -- register (bits[27:25] = 101) ---- */
-    if (is_dp_reg(insn)) {
+  b_dpreg:
+    if (bucket == B_DPREG || is_dp_reg(insn)) {
         sf = insn >> 31; is64 = sf;
         Rd = insn & 31; Rn = (insn >> 5) & 31; Rm = (insn >> 16) & 31;
         /* Logical (shifted register) */
@@ -10478,6 +13496,18 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
                    (v >> (bits - 1u) ? F_N : 0u) | (v ? 0u : F_Z);
             goto done;
         }
+        /* phase49 FEAT_CPA ADDPT/SUBPT: 1 op 0 11010000 Rm 001 imm3
+         * Rn Rd (Rd/Rn 31=SP, Rm 31=XZR, imm3=LSL 0..7)。与 ADC
+         * 空间重叠 (bits15:13=001), 须先判。结果经 PointerAddCheck
+         * 毒化 (顶字节变化/基址已毒化)。sf=0/S=1 为保留形落 ADC
+         * 坏编码路径 UNDEF, 与 LLVM <unknown> 同形。 */
+        if ((insn & 0xBFE0E000u) == 0x9A002000u) {
+            uint64_t base = a64_rg_sp(x, c->sp, Rn);
+            uint64_t off = a64_rg(x, c->sp, Rm) << ((insn >> 10) & 7u);
+            uint64_t res = ((insn >> 30) & 1u) ? base - off : base + off;
+            a64_sr_sp(x, &c->sp, Rd, a64_ptr_check(res, base));
+            goto done;
+        }
         /* ADC/ADCS/SBC/SBCS: sf op S 11010000 Rm 000000 Rn Rd (Arm ARM) */
         if ((insn & 0x1FE00000) == 0x1A000000) {
             uint64_t v1 = a64_rg(x, c->sp, Rn), v2 = a64_rg(x, c->sp, Rm), res;
@@ -10521,8 +13551,30 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
         /* Data processing (2 source): UDIV/SDIV/LSLV/LSRV/ASRV/CRC... */
         if ((insn & 0x5FE00000u) == 0x1AC00000u) {
             unsigned opcode = (insn >> 10) & 63;
+            unsigned Sbit = (insn >> 29) & 1;
             uint64_t v1 = a64_rg(x, c->sp, Rn), v2 = a64_rg(x, c->sp, Rm), res = 0;
+            /* decode phase40: S 位此前被掩码忽略, S=1 的 UDIV 等
+             * 保留形误执行; S=1 仅 sf=1 opcode=0 SUBPS 合法
+             * (DP2 子空间 sf x S x opcode 256 形 vs LLVM +all)。 */
+            if (Sbit && !(is64 && opcode == 0)) {
+                why = "UNDEF: DP-2-source S=1 reserved (only SUBPS)";
+                goto bad;
+            }
             switch (opcode) {
+                case 0: { /* FEAT_MTE SUBP/SUBPS (sf=1 only): 两指针
+                           * 低 56 位符号扩展后相减 (标签位不参与),
+                           * Rn/Rm=31 为 SP, Rd=31 为 XZR; SUBPS 按
+                           * 64 位减法置 NZCV (QEMU max 差分)。 */
+                    uint64_t a, b;
+                    if (!is64) { why = "UNDEF: SUBP/SUBPS sf=0"; goto bad; }
+                    a = (uint64_t)a64_sext(a64_rg_sp(x, c->sp, Rn) &
+                                           ((1ULL << 56) - 1), 56);
+                    b = (uint64_t)a64_sext(a64_rg_sp(x, c->sp, Rm) &
+                                           ((1ULL << 56) - 1), 56);
+                    if (Sbit) { a64_add_carry(a, ~b, 1u, 1, &res, &f);
+                                c->f = f; }
+                    else res = a - b;
+                    break; }
                 case 2:  res = v2 ? v1 / v2 : 0; break;                       /* UDIV */
                 case 3: { int64_t s1 = (int64_t)a64_sext(v1, is64 ? 64 : 32),
                                   s2 = (int64_t)a64_sext(v2, is64 ? 64 : 32);
@@ -10541,6 +13593,11 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
                           break; }
                 case 16: case 17: case 18: case 19:           /* CRC32B/H/W/X */
                 case 20: case 21: case 22: case 23: {         /* CRC32CB/CH/CW/CX */
+                    /* decode phase40: CRC32X/CX 恒 sf=1, 其余恒
+                     * sf=0, 此前 sf 错配保留形误执行。 */
+                    if (is64 != (((opcode - 16) & 3u) == 3u)) {
+                        why = "UNDEF: CRC32 sf mismatch"; goto bad;
+                    }
                     unsigned sz = opcode >= 20 ? (opcode - 20) : (opcode - 16);
                     unsigned bits = 8u << sz;                 /* 8/16/32/64 */
                     uint32_t poly = opcode >= 20 ? 0x82F63B78u : 0xEDB88320u;
@@ -10556,12 +13613,23 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
                     break; }
                 case 4: case 5: { /* FEAT_MTE IRG/GMI (sf=1 only) */
                     if (!is64) { why = "UNDEF: IRG/GMI sf=0"; goto bad; }
+                    /* decode phase40: Rn=31 为 SP (此前读 0);
+                     * IRG Rd=31 为 SP 写回 (见下方), GMI Rd=31
+                     * 为 XZR; GMI Rm=31 为 XZR 掩码 0。 */
+                    v1 = a64_rg_sp(x, c->sp, Rn);
                     if (opcode == 4) {          /* IRG: 插入标签 */
-                        unsigned tag = Rm == 31
-                            ? (unsigned)(((v1 >> 56) + 1) & 15)
-                            : (unsigned)((v2 >> 56) & 15);
-                        /* Rm=31 架构为随机标签; guest 确定性递增登记,
-                         * 不伪造真随机/真标签内存。 */
+                        /* decode phase40: Xm 为排除掩码 (低 16 位,
+                         * Rm=31 掩码 0), 此前误把 Xm 标签位当新
+                         * 标签。架构随机选未排除标签, 全排除保持
+                         * 原标签; guest 确定性取最小未排除者
+                         * (合法随机结果之一), 不伪造真标签内存。 */
+                        unsigned mask = Rm == 31 ? 0u
+                                                  : (unsigned)(v2 & 0xFFFFu);
+                        unsigned tag = (unsigned)((v1 >> 56) & 15);
+                        if (mask != 0xFFFFu) {
+                            tag = 0;
+                            while (mask & (1u << tag)) tag++;
+                        }
                         res = (v1 & ~(uint64_t)(0xFULL << 56)) |
                               ((uint64_t)tag << 56);
                     } else {                    /* GMI: 排除标签掩码 */
@@ -10588,7 +13656,8 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
                     break; }
                 default: why = "unsupported DP-2-source opcode"; goto bad;
             }
-            a64_sr(x, Rd, res, is64);
+            if (opcode == 4 && Rd == 31) c->sp = res;  /* IRG Xd=SP */
+            else a64_sr(x, Rd, res, is64);
             goto done;
         }
         /* Data processing (3 source): MADD / MSUB / MUL / SMULL... */
@@ -10625,6 +13694,13 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
                   res = hi;
               } else if (op54 == 0) {
                   res = o0 ? acc - v1 * v2 : acc + v1 * v2;   /* MSUB / MADD / MNEG */
+              } else if (op54 == 3) {
+                  /* phase49 FEAT_CPA MADDPT/MSUBPT: Xd = Xa +/- Xn*Xm,
+                   * 基址为 Xa (31=XZR), 结果经 PointerAddCheck 毒化;
+                   * 恒 sf=1, CPTM 乘法溢出检测未建模 (登记)。 */
+                  if (!is64) { why = "UNDEF: MADDPT/MSUBPT sf=0"; goto bad; }
+                  res = o0 ? acc - v1 * v2 : acc + v1 * v2;
+                  res = a64_ptr_check(res, acc);
               } else { why = "unsupported DP-3-source op54"; goto bad; }
             }
             a64_sr(x, Rd, res, is64);
@@ -10635,6 +13711,15 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
         if ((insn & 0x5FFF0000u) == 0x5AC00000u) {
             uint64_t v = a64_rg(x, c->sp, Rn), res = 0; unsigned i;
             opc = (insn >> 10) & 63;
+            /* decode phase44: S=1 全族保留 (掩码未含 bit29,
+             * 此前误执行); opc=3 恒 sf=1 (REV x), sf=0 此前
+             * 按 REV w 误执行而反汇编已 .word。 */
+            if ((insn >> 29) & 1u) {
+                why = "UNDEF: DP-1-source S=1 reserved"; goto bad;
+            }
+            if (opc == 3 && !is64) {
+                why = "UNDEF: DP-1-source opc3 sf=0 reserved"; goto bad;
+            }
             if (opc == 4) { /* CLZ: 返回前导零个数 (官方 CountLeadingZeros) */
                 uint64_t m = a64_signbit(is64);
                 res = 0;
@@ -10682,7 +13767,8 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
      * release 写 (STLR/STLLR/STLXR 成功/LSE-release/CAS-release): STLR 类
      * 入缓冲为 L 条目 (排空序约束, 不即时排空); 原子 release 先排空全部
      * 先行再直写全局 (累积性)。 */
-    if (is_atomic(insn)) {
+  b_atomic:
+    if (bucket == B_ATOMIC || is_atomic(insn)) {
         unsigned sz = (insn >> 30) & 3;
         /* LSFE size=00 为 BF16 (2 字节), 非 1 字节 (decode phase25) */
         unsigned nbytes = ((insn & 0x3F200C00u) == 0x3C200000u && sz == 0)
@@ -10696,6 +13782,85 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
             (insn & 0x3E000000u) == 0x08000000u &&
             !((insn >> 24) & 1) &&   /* phase34: bit24=1 为 CAST, Rs=31 不误判 ordered */
             (insn & 0x00A00000u) == 0x00800000u; /* Rs 忽略 (phase22) */
+        /* phase89 FEAT_LS64 LD64B/ST64B (clang +ls64 锚点
+         * ld64b x0,[x1]=f83fd020 / st64b x0,[x1]=f83f9020;
+         * 此前落 LSE 空间 opc 13/9 报 unsupported): 64B
+         * 单拷贝原子传 Xt..Xt+7 (Rt 偶数且 <=22, 奇数/>22
+         * 保留 UNDEF), 地址须 64B 对齐 (非对齐 SIGBUS
+         * 口径同原子族), 无偏移/写回, Rn=31 为 SP。
+         * 排序保守强模型: LD 前排空 release+同址, ST 前
+         * 全排空后直写全局 (强于架构下限, 单 PE 模型
+         * 登记; 真机差分待验证)。
+         * phase93 FEAT_LS64_V ST64BV (f820b000 空间, clang
+         * st64bv x0,x8,[x1]=f820b028): 同 ST64B 64B 存储,
+         * 状态写 Xs=Rs (Rs=31 忽略)。guest 内存为本模型
+         * 支持位置, 状态取 0 (架构: 支持位置时外设定义值
+         * !=~0; 不支持位置才回 ~0, 本模型无此面登记)。
+         * 数据/地址先捕获后写状态 (Xs 与 Xt..Xt+7/Rn
+         * 重叠时内存得旧值、Xs 得状态)。
+         * phase94 FEAT_LS64_ACCDATA ST64BV0 (f820a000
+         * 空间, clang st64bv0 x0,x8,[x1]=f820a028; phase93
+         * 登记的 f828a000 实为 Rs=8 形, 本轮纠正): 同
+         * ST64BV, 唯数据低 32 位取 ACCDATA_EL1[31:0],
+         * Xt 高 32 位与其余七寄存器不变。ISAR1 合成升
+         * LS64=3, ACCDATA_EL1 MRS/MSR 同源 (高位 RES0)。
+         * phase99 FEAT_LSC64B (Armv9.8 一致性面, 与
+         * FEAT_LS64WB 分清: 后者无新助记符, 仅 ISAR1
+         * LS64=4 的 WB cacheable 原子面, 本模型不宣称
+         * =4): LDA64B F8BFD000 (A=1) / STL64B F87F9000
+         * (R=1) / STL64BV F860B000 / STL64BV0 F860A000,
+         * 编码按 Arm A64 2026-09 表钉版 (本地 clang 无
+         * +lsc64b, 未冒充 clang 锚点)。acquire/release
+         * 排序由既有强模型排空覆盖 (强于下限登记)。
+         * LSC64B 的 ID/hwcap 位未钉版少报, ISAR1 维持
+         * LS64=3 不互推。 */
+        if ((insn & 0xFFFFFC00u) == 0xF83FD000u ||
+            (insn & 0xFFFFFC00u) == 0xF8BFD000u ||
+            (insn & 0xFFFFFC00u) == 0xF83F9000u ||
+            (insn & 0xFFFFFC00u) == 0xF87F9000u ||
+            (insn & 0xFFE0FC00u) == 0xF820B000u ||
+            (insn & 0xFFE0FC00u) == 0xF820A000u ||
+            (insn & 0xFFE0FC00u) == 0xF860B000u ||
+            (insn & 0xFFE0FC00u) == 0xF860A000u) {
+            int is_ld64 = (insn & 0xFFFFFC00u) == 0xF83FD000u ||
+                          (insn & 0xFFFFFC00u) == 0xF8BFD000u;
+            int is_bv = (insn & 0xFFE0FC00u) == 0xF820B000u ||
+                        (insn & 0xFFE0FC00u) == 0xF820A000u ||
+                        (insn & 0xFFE0FC00u) == 0xF860B000u ||
+                        (insn & 0xFFE0FC00u) == 0xF860A000u;
+            int is_bv0 = (insn & 0xFFE0FC00u) == 0xF820A000u ||
+                         (insn & 0xFFE0FC00u) == 0xF860A000u;
+            unsigned i; uint64_t regs[8];
+            if ((Rt & 1u) || Rt > 22u) {
+                why = "UNDEF: LD64B/ST64B/ST64BV/ST64BV0/LDA64B/STL64B/STL64BV/STL64BV0 Rt must be even x0-x22";
+                goto bad;
+            }
+            if (!addr) { c->null_fault = is_ld64 ? 1 : 2; goto done; }
+            if (64u > M->sz || addr > M->sz - 64u) {
+                why = "LS64 address out of range"; goto bad;
+            }
+            if (addr & 63u) {
+                why = "LS64 access unaligned (SIGBUS)"; goto bad;
+            }
+            if (is_ld64) {
+                c->wm->st.ldar_drained += a64_wm_drain_release(c, M);
+                a64_wm_drain_overlapping(c, M, addr, 64);
+                for (i = 0; i < 8; i++)
+                    regs[i] = a64_wm_read(c, M, addr + 8u * i, 8);
+                for (i = 0; i < 8; i++) a64_sr(x, Rt + i, regs[i], 1);
+            } else {
+                for (i = 0; i < 8; i++) regs[i] = a64_rg(x, c->sp, Rt + i);
+                if (is_bv0) /* phase94: 低 32 位 ACCDATA, 高 32 位 Xt */
+                    regs[0] = (regs[0] & 0xFFFFFFFF00000000ull) |
+                              c->accdata_el1;
+                a64_wm_drain_all(c, M);
+                for (i = 0; i < 8; i++)
+                    a64_wm_direct_write(c, M, addr + 8u * i, regs[i], 8);
+                c->excl_valid = 0;
+                if (is_bv) a64_sr(x, Rs, 0, 1); /* phase93/94 状态 0 */
+            }
+            goto done;
+        }
         /* CAS Rt2 须 11111 (phase22 LLVM 定点: 松值 <unknown>);
          * CAST (LSUI) Rt2 为忽略字段 (decode phase23 LLVM 定点:
          * 32 值均解 cast 家族同助记符), 不在此拒绝。 */
@@ -10705,13 +13870,99 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
             !((insn >> 24) & 1)) {
             why = "UNDEF: CAS Rt2 reserved"; goto bad;
         }
+        /* phase100 FEAT_LSCP 对面 (phase99 清单 1): LDAP
+         * d9405800 (acquire) / LDAPP d9407800 (RCpc) / STLP
+         * d9005800 (release), size=11 011001 opc 0 Rt2 opc2
+         * Rn Rt, clang -march=armv9.6-a+lscp 锚点
+         * d9415840/d9417840/d9015840。此前落 RCPC3 空间
+         * bits11:10=10 保留 UNDEF (fail-closed 未误执行)。
+         * 双目的 xzr 无 acquire (Arm decode 口径); 对齐为
+         * 元素 8B 非总宽 16B (pair 例外口径); t==t2 为
+         * ConstrainUnpredictable, 本模型第二写胜出登记。
+         * LDAP A 类排空 release, LDAPP Q 类不排空同
+         * LDAPR, STLP release 入 store buffer 同 STLR。
+         * ISAR3.LSCP[47:44]=1 同源合成; Linux hwcap 位
+         * 未钉版少报, need 不误派 ILRCPC。 */
+        if ((insn & 0xFFE0FC00u) == 0xD9405800u ||
+            (insn & 0xFFE0FC00u) == 0xD9407800u ||
+            (insn & 0xFFE0FC00u) == 0xD9005800u) {
+            unsigned Rt2 = (insn >> 16) & 31;
+            int is_stlp = (insn & 0xFFE0FC00u) == 0xD9005800u;
+            int is_ldapp = (insn & 0xFFE0FC00u) == 0xD9407800u;
+            uint64_t d0, d1;
+            if (16u > M->sz || addr > M->sz - 16u) {
+                why = "LSCP pair address out of range"; goto bad;
+            }
+            if (addr & 7u) {
+                why = "LSCP pair access unaligned (SIGBUS)"; goto bad;
+            }
+            if (is_stlp) {
+                d0 = a64_rg(x, c->sp, Rt);
+                d1 = a64_rg(x, c->sp, Rt2);
+                a64_wm_store(c, M, addr, d0, 8, 1);
+                a64_wm_store(c, M, addr + 8, d1, 8, 1);
+            } else {
+                if (Rt != 31 && Rt2 != 31) {
+                    if (is_ldapp) c->wm->st.ldapr_no_drain++;
+                    else c->wm->st.ldar_drained +=
+                        a64_wm_drain_release(c, M);
+                }
+                d0 = a64_wm_read(c, M, addr, 8);
+                d1 = a64_wm_read(c, M, addr + 8, 8);
+                if (Rt != 31) a64_sr(x, Rt, d0, 1);
+                if (Rt2 != 31) a64_sr(x, Rt2, d1, 1);
+            }
+            goto done;
+        }
+        /* phase101 FEAT_LRCPC3 ordered pair (phase100 清单 1):
+         * LDIAPP d9401800 / STILP d9001800, size=11 011001 opc 0
+         * Rt2 opc2=000110 Rn Rt, clang -march=armv9.6-a+rcpc3
+         * 锚点 d9411840/d9041be3。此前落 RCPC3 空间
+         * bits11:10=10 保留 UNDEF (rcpc3 档亦然, fail-closed)。
+         * 档位须 rcpc3 同 STLUR/LDAPURS 与 ISAR1.LRCPC 档
+         * 同源, 默认 rcpc2 UNDEF。LDIAPP ordered 读不排空同
+         * LDLAR, STILP ordered 写 release 入 store buffer 同
+         * STLLR; 双 xzr 放行; 对齐元素 8B 非 16B 同 pair
+         * 例外; t==t2 不可预测面第二写胜出登记同 phase100。 */
+        if ((insn & 0xFFE0FC00u) == 0xD9401800u ||
+            (insn & 0xFFE0FC00u) == 0xD9001800u) {
+            unsigned Rt2 = (insn >> 16) & 31;
+            int is_stilp = (insn & 0xFFE0FC00u) == 0xD9001800u;
+            uint64_t d0, d1;
+            if (c->wm->rcpc_tier < 3) {
+                why = "LDIAPP/STILP UNDEF (rcpc tier < rcpc3)";
+                goto bad;
+            }
+            if (16u > M->sz || addr > M->sz - 16u) {
+                why = "ordered pair address out of range"; goto bad;
+            }
+            if (addr & 7u) {
+                why = "ordered pair access unaligned (SIGBUS)";
+                goto bad;
+            }
+            if (is_stilp) {
+                d0 = a64_rg(x, c->sp, Rt);
+                d1 = a64_rg(x, c->sp, Rt2);
+                a64_wm_store(c, M, addr, d0, 8, 1);
+                a64_wm_store(c, M, addr + 8, d1, 8, 1);
+            } else {
+                d0 = a64_wm_read(c, M, addr, 8);
+                d1 = a64_wm_read(c, M, addr + 8, 8);
+                if (Rt != 31) a64_sr(x, Rt, d0, 1);
+                if (Rt2 != 31) a64_sr(x, Rt2, d1, 1);
+            }
+            goto done;
+        }
         if (is_ldapur) {
             int64_t imm9 = (int64_t)a64_sext((insn >> 12) & 0x1FF, 9);
             addr = (uint64_t)((int64_t)addr + imm9);
         }
-        /* FEAT_LRCPC3 STLUR/LDAPUR(S): 整数与 SIMD (B/H/S/D/Q),
-         * 非对齐放行 (RCpc 非缩放形), LDAPUR 为 Q 类不排空,
-         * STLUR 为 release 入 store buffer。档位须 rcpc3。 */
+        /* STLUR/LDAPUR(S): 整数形 FEAT_LRCPC2, SIMD 形
+         * (B/H/S/D/Q) FEAT_LRCPC3 (phase102 clang armv8.4-a
+         * 实测: 整数 stlur/ldapursw 可汇编, SIMD 形 requires
+         * rcpc3; 此前整数形误要求 rcpc3 档)。非对齐放行
+         * (RCpc 非缩放形), LDAPUR 为 Q 类不排空,
+         * STLUR 为 release 入 store buffer。 */
         if ((insn & 0x3B200000u) == 0x19000000u &&
             (insn & 0x3FE00C00u) != 0x19400000u) {
             unsigned opc3 = (insn >> 22) & 3, V = (insn >> 26) & 1;
@@ -10720,8 +13971,11 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
             if (((insn >> 10) & 3) != (V ? 2u : 0u)) {
                 why = "UNDEF: RCPC3 bits11:10 reserved"; goto bad;
             }
-            if (c->wm->rcpc_tier < 3) {
-                why = "STLUR/LDAPURS UNDEF (rcpc tier < rcpc3)"; goto bad;
+            if (V && c->wm->rcpc_tier < 3) {
+                why = "STLUR/LDAPUR SIMD UNDEF (rcpc tier < rcpc3)"; goto bad;
+            }
+            if (!V && c->wm->rcpc_tier < 2) {
+                why = "STLUR/LDAPURS UNDEF (rcpc tier < rcpc2)"; goto bad;
             }
             addr = (uint64_t)((int64_t)addr + imm9);
             if (V) {
@@ -11018,24 +14272,28 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
     }
 
     /* --- FEAT_SVE/SVE2 可变 VL 子集 (解码门在 a64_sve_step 内) --- */
-    if (a64_sve_class(insn) != A64_SVE_NONE) {
+  b_sve:
+    if (bucket == B_SVE || a64_sve_class(insn) != A64_SVE_NONE) {
         if (a64_sve_step(c, M, insn, err, errcap)) return -1;
         goto done;
     }
     /* --- AdvSIMD crypto 扩展: 位图查表命中即由 crypto 语义接管 --- */
-    if (a64_crypto_find_dec(insn)) {
+  b_crypto:
+    if (bucket == B_CRYPTO || a64_crypto_find_dec(insn)) {
         if (a64_crypto_step(c, insn, err, errcap)) return -1;
         goto done;
     }
     /* ---- Advanced SIMD / 浮点 ---- */
-    if (is_simd_fp(insn)) {
+  b_simdfp:
+    if (bucket == B_SIMDFP || is_simd_fp(insn)) {
         if (a64_simd_fp_step(c, M, insn, err, errcap)) return -1;
         goto done;
     }
     /* ---- Loads and stores ---- */
-    if (is_ldst(insn)) {
+  b_ldst:
+    if (bucket == B_LDST || is_ldst(insn)) {
         /* PRFM/PRFUM (预取 hint): 架构上不 fault, 无可见效果 */
-        if ((insn & 0xFFC00000u) == 0xF9800000u || (insn & 0xFFC00C00u) == 0xF8800000u ||
+        if ((insn & 0xFFC00000u) == 0xF9800000u || (insn & 0xFFE00C00u) == 0xF8800000u /* decode phase55: bit21须0, 否则偷LSE acquire */ ||
             (insn & 0xFFE00C00u) == 0xF8A00800u) goto done;
         Rd = insn & 31; Rn = (insn >> 5) & 31; Rm = (insn >> 16) & 31;
         opc = (insn >> 22) & 3;
@@ -11253,15 +14511,15 @@ done:
 /* ---------- 解释器主循环 ---------- */
 int uk_arm64_run(const uk_arm64_conf *cf, uint64_t *steps, int *exitcode,
                  char *err, size_t errcap) {
-    a64_thread *threads; a64_cpu *cp; a64_mem M;
-    uint64_t n = 0, maxs = cf->maxsteps ? cf->maxsteps : 1000000;
-    uint32_t insn; int halt = 0, ec = 0, r = 0, step_limited = 0;
     uk_surface_decision("a64_interp", "uk_arm64_run", NULL);
     /* A64 解释器: 真机直通/直调不可用时落解释模拟通道 */
     uk_channel_arbitrate(UK_CD_EXEC,
-                         UK_CH_BIT(UK_CH_HOST_DIRECT) |
-                         UK_CH_BIT(UK_CH_CPU_NATIVE) |
-                         UK_CH_BIT(UK_CH_A64_INTERP), "arm64_run", NULL);
+    UK_CH_BIT(UK_CH_HOST_DIRECT) |
+    UK_CH_BIT(UK_CH_CPU_NATIVE) |
+    UK_CH_BIT(UK_CH_A64_INTERP), "arm64_run", NULL);
+    a64_thread *threads; a64_cpu *cp; a64_mem M;
+    uint64_t n = 0, maxs = cf->maxsteps ? cf->maxsteps : 1000000;
+    uint32_t insn; int halt = 0, ec = 0, r = 0, step_limited = 0;
     /* P0: 步数上限可配 (UK_MAXSTEPS, 宿主 env; 复杂 bash 程序
      * 解释步数可超默认 100M/200M, 旧行为撞限静默 exit0 截断
      * 输出, 与真机缺口同类响亮失败口径: 撞限 err+exit124)。
@@ -11371,6 +14629,20 @@ int uk_arm64_run(const uk_arm64_conf *cf, uint64_t *steps, int *exitcode,
         wm->clidr_el1 = cf->clidr_el1;
         for (ci = 0; ci < 16; ci++) wm->ccsidr_el1[ci] = cf->ccsidr_el1[ci];
     }
+    /* phase73: 簇几何表复制 (子线程 wm 克隆随结构体拷贝同源) */
+    wm->cluster_geo_n = cf->cluster_geo_n > 4 ? 4 : cf->cluster_geo_n;
+    memcpy(wm->cluster_cpu_mask, cf->cluster_cpu_mask,
+           sizeof(wm->cluster_cpu_mask));
+    memcpy(wm->cluster_clidr, cf->cluster_clidr,
+           sizeof(wm->cluster_clidr));
+    memcpy(wm->cluster_ccsidr, cf->cluster_ccsidr,
+           sizeof(wm->cluster_ccsidr));
+    wm->affinity_fn = cf->affinity_fn;
+    wm->affinity_ctx = cf->affinity_ctx;
+    /* phase75 FEAT_CCIDX: conf 优先, UK_CCIDX env 次之, 默认关 */
+    wm->ccidx_on = cf->ccidx > 0;
+    if (!cf->ccidx) { const char *e = getenv("UK_CCIDX");
+        if (e && *e) wm->ccidx_on = !strcmp(e, "1") || !strcmp(e, "on"); }
     if (cf->ctr_el0) wm->ctr_el0 = cf->ctr_el0;       /* phase17 画像注入 */
     if (cf->dczid_el0) wm->dczid_el0 = cf->dczid_el0;
     if (cf->cntfrq_hz) wm->cntfrq_hz = cf->cntfrq_hz;
@@ -11420,6 +14692,7 @@ int uk_arm64_run(const uk_arm64_conf *cf, uint64_t *steps, int *exitcode,
       wm->nblocks = (cap + A64_WM_LINE - 1) / A64_WM_LINE;
       wm->npages = (cap + A64_WM_PAGE - 1) / A64_WM_PAGE; }
     wm->block_ver = (uint32_t *)calloc(wm->nblocks ? wm->nblocks : 1, 4);
+    wm->sb_page_cnt = (uint32_t *)calloc(wm->npages ? wm->npages : 1, 4);
     wm->code_gen = (uint32_t *)calloc(wm->npages ? wm->npages : 1, 4);
     wm->d_dirty = (uint64_t *)calloc(wm->npages ? wm->npages : 1, 8);
     wm->i_stale = (uint64_t *)calloc(wm->npages ? wm->npages : 1, 8);
@@ -11435,7 +14708,7 @@ int uk_arm64_run(const uk_arm64_conf *cf, uint64_t *steps, int *exitcode,
     if (!wm->block_ver || !wm->code_gen || !wm->d_dirty || !wm->i_stale ||
         (wm->strict_smc && !wm->fetch_view)) {
         if (errcap) snprintf(err, errcap, "a64: oom (weakmem state)");
-        free(wm->block_ver); free(wm->code_gen); free(wm->d_dirty);
+        free(wm->block_ver); free(wm->sb_page_cnt); free(wm->code_gen); free(wm->d_dirty);
         free(wm->i_stale); free(wm->fetch_view); free(wm); free(threads);
         return -1;
     }
@@ -11560,7 +14833,8 @@ int uk_arm64_run(const uk_arm64_conf *cf, uint64_t *steps, int *exitcode,
                      "pc out of range (memsz=%u tid=%u)", M.sz, th->tid);
                 r = -1; group_exit = 1; break;
             }
-            insn = a64_wm_fetch(c, &M, c->pc);
+            { int bucket;
+            insn = a64_wm_fetch(c, &M, c->pc, &bucket);
             if (cf->trace) {
                 char b[160];
                 if (nthr > 1)
@@ -11573,10 +14847,13 @@ int uk_arm64_run(const uk_arm64_conf *cf, uint64_t *steps, int *exitcode,
                             uk_arm64_disasm(insn, c->pc, b, sizeof(b)));
             }
             th->now_ns = (n + vsteps) * 1000ull;
-            r = a64_step(cf, th, &M, insn, &halt, &ec, err, errcap);
+            r = a64_step(cf, th, &M, insn, bucket, &halt, &ec, err, errcap); }
             if (r) { group_exit = 1; break; }
             n++; ran++;
-            a64_wm_schedule(c, &M);
+            /* phase78: 单指令后钩子 (lift 收紧); 失败路径不调,
+             * 故障 lift 态由运行入口 apply/故障分类收尾。 */
+            if (cf->step_hook) cf->step_hook(cf->step_hook_ctx);
+            if (c->wm->sb_n) a64_wm_schedule(c, &M); /* apt-store-perf: 空缓冲免调用 */
             if (th->has_pending) {
                 uk_arm64_thread_ctx *ctx = &th->pending; unsigned wi;
                 th->has_pending = 0;
@@ -11626,7 +14903,7 @@ int uk_arm64_run(const uk_arm64_conf *cf, uint64_t *steps, int *exitcode,
                         retired.predecode_misses += st->predecode_misses;
                         retired.dc_ic_ops += st->dc_ic_ops;
                         retired.isb_ops += st->isb_ops;
-                        free(ch->cpu.wm); ch->cpu.wm = NULL;
+                        free(ch->cpu.wm->sb_page_cnt); free(ch->cpu.wm); ch->cpu.wm = NULL;
                     }
                     if (ch) {
                         struct a64_wm *cwm =
@@ -11636,6 +14913,10 @@ int uk_arm64_run(const uk_arm64_conf *cf, uint64_t *steps, int *exitcode,
                             r = -1; group_exit = 1; break;
                         }
                         *cwm = *wm;   /* 画像+共享全局面指针, sb/pre 清零 */
+                        /* sb 页计数本线程私有, 不共享父表 (分配失败
+                         * 置 NULL 保守全扫, 语义不变) */
+                        cwm->sb_page_cnt = (uint32_t *)calloc(
+                            wm->npages ? wm->npages : 1, 4);
                         memset(cwm->sb, 0, sizeof(cwm->sb)); cwm->sb_n = 0;
                         memset(cwm->pre, 0, sizeof(cwm->pre));
                         memset(&cwm->st, 0, sizeof(cwm->st)); cwm->seq = 0;
@@ -11659,15 +14940,20 @@ int uk_arm64_run(const uk_arm64_conf *cf, uint64_t *steps, int *exitcode,
                             ch->has_clear = 1;
                         }
                         /* PARENT_SETTID/CHILD_SETTID: 内核直写全局内存,
-                         * 父线程恢复前/子线程运行前可见 */
+                         * 父线程恢复前/子线程运行前可见; rootfs-boot
+                         * phase10 写 tid 视图值 (pidns 内 ns_tid) */
                         if (ctx->parent_tid_addr &&
                             ctx->parent_tid_addr + 4 <= M.sz)
                             a64_wm_direct_write(c, &M, ctx->parent_tid_addr,
-                                                ctx->child_tid, 4);
+                                                ctx->child_tid_view
+                                                ? ctx->child_tid_view
+                                                : ctx->child_tid, 4);
                         if (ctx->child_tid_addr &&
                             ctx->child_tid_addr + 4 <= M.sz)
                             a64_wm_direct_write(c, &M, ctx->child_tid_addr,
-                                                ctx->child_tid, 4);
+                                                ctx->child_tid_view
+                                                ? ctx->child_tid_view
+                                                : ctx->child_tid, 4);
                         tst.threads_created++;
                         {
                             int alive = 0, j2;
@@ -11827,9 +15113,9 @@ int uk_arm64_run(const uk_arm64_conf *cf, uint64_t *steps, int *exitcode,
     }
     {
     int i;
-    for (i = 1; i < nthr; i++) free(threads[i].cpu.wm);
+    for (i = 1; i < nthr; i++) { if (threads[i].cpu.wm) free(threads[i].cpu.wm->sb_page_cnt); free(threads[i].cpu.wm); }
     }
-    free(wm->block_ver); free(wm->code_gen); free(wm->d_dirty);
+    free(wm->block_ver); free(wm->sb_page_cnt); free(wm->code_gen); free(wm->d_dirty);
     free(wm->i_stale); free(wm->fetch_view); free(wm);
     /* phase30: 错误路径 (UNDEF/故障) 同样回填寄存器输出, 宿主
      * 才能观测保留形无副作用与故障状态; 此前 r!=0 直接返回,
@@ -11844,11 +15130,13 @@ int uk_arm64_run(const uk_arm64_conf *cf, uint64_t *steps, int *exitcode,
     if (cf->z_out) memcpy(cf->z_out, cp->v, sizeof(cp->v));
     if (cf->za_out) memcpy(cf->za_out, cp->za, sizeof(cp->za));
     if (cf->hwcap_out) {
-        uint64_t sme2 = 0;
+        uint64_t sme = 0, sme2 = 0;
         uk_arm64_sve_hwcap(cp->sve_ver ? cp->sve_ver : -1, cp->sve_vl_max,
                            cp->sve_sub, &cf->hwcap_out[0], &cf->hwcap_out[1]);
-        uk_arm64_sme_hwcap(cp->sme_svl ? (int32_t)cp->sme_svl : -1,
-                           cp->sme_sub, &sme2);
+        /* phase64: AT_HWCAP 的 SME_STMOP/SMOP4 位同源并入 [0] */
+        uk_arm64_sme_hwcap_pair(cp->sme_svl ? (int32_t)cp->sme_svl : -1,
+                                cp->sme_sub, &sme, &sme2);
+        cf->hwcap_out[0] |= sme;
         cf->hwcap_out[1] |= sme2;
     }
     if (r) { *steps = n; free(threads); return r; }
@@ -11925,7 +15213,7 @@ case A64_SVE_PNCTR: {
         if (d.op == 0u) {
             snprintf(buf, cap, "%-8s pn%u.%c", "ptrue", d.pn,
                      T[size]);
-        } else if (d.op == 1u) {
+        } else if (d.op == 1u || d.op == 4u) {
             const char *mn = d.lt ? (d.U ? (d.eq ? "whilels"
                                                  : "whilelo")
                                          : (d.eq ? "whilele"
@@ -11939,8 +15227,14 @@ case A64_SVE_PNCTR: {
             else snprintf(n1, sizeof(n1), "x%u", d.rn);
             if (d.rm == 31) snprintf(n2, sizeof(n2), "xzr");
             else snprintf(n2, sizeof(n2), "x%u", d.rm);
-            snprintf(buf, cap, "%-8s pn%u.%c, %s, %s, vlx%u", mn,
-                     d.pn, T[size], n1, n2, d.vl ? 4u : 2u);
+            if (d.op == 4u)
+                snprintf(buf, cap,
+                         "%-8s {p%u.%c, p%u.%c}, %s, %s", mn,
+                         d.pd, T[size], d.pd + 1u, T[size], n1, n2);
+            else
+                snprintf(buf, cap, "%-8s pn%u.%c, %s, %s, vlx%u",
+                         mn, d.pn, T[size], n1, n2,
+                         d.vl ? 4u : 2u);
         } else if (d.op == 2u) {
             if (d.pair)
                 snprintf(buf, cap,
@@ -11957,6 +15251,57 @@ case A64_SVE_PNCTR: {
             snprintf(buf, cap, "%-8s %s, pn%u.%c, vlx%u", "cntp",
                      rd, d.pn, T[size], d.vl ? 4u : 2u);
         }
+        return 1;
+    }
+    case A64_SVE_LDPN: {
+        /* phase56 LD1/ST1 pn 多向量 */
+        static const char *mn4[2][4] = {
+            {"ld1b", "ld1h", "ld1w", "ld1d"},
+            {"st1b", "st1h", "st1w", "st1d"}};
+        static const char *mn4nt[2][4] = {
+            {"ldnt1b", "ldnt1h", "ldnt1w", "ldnt1d"},
+            {"stnt1b", "stnt1h", "stnt1w", "stnt1d"}};
+        a64_sve_ldpn d;
+        char regs[96], addr[64], rn[16];
+        unsigned r;
+        int off;
+        if (!a64_sve_ldpn_decode(w, &d)) return 0;
+        if (d.step == 1u && d.nreg == 4u)
+            snprintf(regs, sizeof(regs), "{z%u.%c-z%u.%c}",
+                     d.base, T[d.sz], d.base + 3u, T[d.sz]);
+        else {
+            regs[0] = 0;
+            for (r = 0; r < d.nreg; r++) {
+                char one[24];
+                snprintf(one, sizeof(one), "%sz%u.%c",
+                         r ? ", " : "{", d.base + r * d.step,
+                         T[d.sz]);
+                strncat(regs, one, sizeof(regs) - strlen(regs) - 1);
+            }
+            strncat(regs, "}", sizeof(regs) - strlen(regs) - 1);
+        }
+        if (d.rn == 31) snprintf(rn, sizeof(rn), "sp");
+        else snprintf(rn, sizeof(rn), "x%u", d.rn);
+        off = (int)a64_sext(d.imm4, 4) * (int)d.nreg;
+        if (d.is_imm) {
+            if (off)
+                snprintf(addr, sizeof(addr), "[%s, #%d, mul vl]",
+                         rn, off);
+            else
+                snprintf(addr, sizeof(addr), "[%s]", rn);
+        } else {
+            char rm[16];
+            if (d.rm == 31) snprintf(rm, sizeof(rm), "xzr");
+            else snprintf(rm, sizeof(rm), "x%u", d.rm);
+            if (d.sz)
+                snprintf(addr, sizeof(addr), "[%s, %s, lsl #%u]",
+                         rn, rm, d.sz);
+            else
+                snprintf(addr, sizeof(addr), "[%s, %s]", rn, rm);
+        }
+        snprintf(buf, cap, "%-8s %s, pn%u%s, %s",
+                 d.nt ? mn4nt[d.is_st][d.sz] : mn4[d.is_st][d.sz],
+                 regs, d.pn, d.is_st ? "" : "/z", addr);
         return 1;
     }
     case A64_SVE_WHILE: {
@@ -11991,25 +15336,107 @@ case A64_SVE_PNCTR: {
                  mn, zd, T[size], pg, zd, T[size], zn, T[size]);
         return 1;
     }
+    case A64_SVE_SHIMM: {
+        /* decode phase35 谓词移位立即数/反向向量移位 +
+         * phase37 无谓词移位 (wide/imm) */
+        a64_sve_shimm_dec sd;
+        unsigned sz;
+        if (!a64_sve_shimm_decode(w, &sd)) {
+            a64_sve_ushift_dec ud;
+            if (!a64_sve_ushift_decode(w, &ud)) return 0;
+            sz = ud.esize == 8u ? 0u : ud.esize == 16u ? 1u :
+                 ud.esize == 32u ? 2u : 3u;
+            if (ud.vec)
+                snprintf(buf, cap, "%-8s z%u.%c, z%u.%c, z%u.d",
+                         ud.mn, ud.zd, T[sz], ud.zn, T[sz], ud.zm);
+            else
+                snprintf(buf, cap, "%-8s z%u.%c, z%u.%c, #%u",
+                         ud.mn, ud.zd, T[sz], ud.zn, T[sz], ud.shift);
+            return 1;
+        }
+        sz = sd.esize == 8u ? 0u : sd.esize == 16u ? 1u :
+             sd.esize == 32u ? 2u : 3u;
+        if (sd.vec)
+            snprintf(buf, cap, "%-8s z%u.%c, p%u/m, z%u.%c, z%u.%c",
+                     sd.mn, sd.zdn, T[sz], sd.pg, sd.zdn, T[sz],
+                     sd.zm, sd.vec == 2 ? 'd' : T[sz]);
+        else
+            snprintf(buf, cap, "%-8s z%u.%c, p%u/m, z%u.%c, #%u",
+                     sd.mn, sd.zdn, T[sz], sd.pg, sd.zdn, T[sz],
+                     sd.shift);
+        return 1;
+    }
     case A64_SVE_SAT: {
-        static const char *const nm[] = {"sqadd","uqadd","sqsub","uqsub"};
+        /* decode phase36 谓词饱和/减半/舍入移位全族 */
+        a64_sve_satpred_dec spd;
+        if (!a64_sve_satpred_decode(w, &spd)) return 0;
         snprintf(buf, cap, "%-8s z%u.%c, p%u/m, z%u.%c, z%u.%c",
-                 nm[(w >> 16) & 3], zd, T[size], pg, zd, T[size], zn, T[size]);
+                 spd.mn, zd, T[size], pg, zd, T[size], zn, T[size]);
+        return 1;
+    }
+    case A64_SVE_ADR: {
+        /* decode phase32 SVE ADR: pg 字段即 shift */
+        char sh[16] = "";
+        if (pg) snprintf(sh, sizeof(sh), " #%u", pg);
+        if (size <= 1)
+            snprintf(buf, cap, "%-8s z%u.d, [z%u.d, z%u.d, %s%s]",
+                     "adr", zd, zn, zm, size ? "uxtw" : "sxtw", sh);
+        else if (pg)
+            snprintf(buf, cap, "%-8s z%u.%c, [z%u.%c, z%u.%c, lsl%s]",
+                     "adr", zd, T[size], zn, T[size], zm, T[size], sh);
+        else
+            snprintf(buf, cap, "%-8s z%u.%c, [z%u.%c, z%u.%c]",
+                     "adr", zd, T[size], zn, T[size], zm, T[size]);
+        return 1;
+    }
+    case A64_SVE_FTRIG: {
+        /* decode phase31 FTSSEL/FEXPA */
+        if (pg == 6)
+            snprintf(buf, cap, "%-8s z%u.%c, z%u.%c",
+                     "fexpa", zd, T[size], zn, T[size]);
+        else
+            snprintf(buf, cap, "%-8s z%u.%c, z%u.%c, z%u.%c",
+                     "ftssel", zd, T[size], zn, T[size], zm, T[size]);
+        return 1;
+    }
+    case A64_SVE_IRED: {
+        /* decode phase34 整数归约/QV/谓词 MOVPRFX */
+        a64_sve_ired_dec rd;
+        static const char *const arr[4] = {"16b","8h","4s","2d"};
+        if (!a64_sve_ired_decode(w, &rd)) return 0;
+        if (rd.op == 17u)
+            snprintf(buf, cap, "%-8s z%u.%c, p%u/%c, z%u.%c",
+                     rd.mn, zd, T[size], pg, rd.merging ? 'm' : 'z',
+                     zn, T[size]);
+        else if (rd.op >= 9u)
+            snprintf(buf, cap, "%-8s v%u.%s, p%u, z%u.%c",
+                     rd.mn, zd, arr[size], pg, zn, T[size]);
+        else if (rd.op <= 1u)
+            snprintf(buf, cap, "%-8s d%u, p%u, z%u.%c",
+                     rd.mn, zd, pg, zn, T[size]);
+        else
+            snprintf(buf, cap, "%-8s %c%u, p%u, z%u.%c",
+                     rd.mn, T[size], zd, pg, zn, T[size]);
         return 1;
     }
     case A64_SVE_UNARY: {
-        unsigned opc6 = (w >> 16) & 63;
-        const char *mn;
-        if (((w >> 24) & 0xFFu) == 0x44u) mn = "sqabs";
-        else if (opc6 == 32) {
+        /* decode phase33 谓词一元全族, 源 Zn, /M|/Z 如实印 */
+        static const char *const nm[] = {
+            "sxtb","uxtb","sxth","uxth","sxtw","uxtw","abs","neg",
+            "cls","clz","cnt","cnot","fabs","fneg","not","sqabs","sqneg",
+            "urecpe","ursqrte"
+        };
+        unsigned opc6 = (w >> 16) & 63, uop;
+        int umrg;
+        if (((w >> 24) & 0xFFu) == 0x04u && opc6 == 32) {
+            if (pg != 7 || size != 0) return 0;
             snprintf(buf, cap, "%-8s z%u, z%u", "movprfx", zd, zn);
             return 1;
         }
-        else mn = opc6 == 23 ? "neg" : opc6 == 25 ? "clz" :
-                  opc6 == 26 ? "cnt" : opc6 == 30 ? "not" : NULL;
-        if (!mn) return 0;
-        snprintf(buf, cap, "%-8s z%u.%c, p%u/m, z%u.%c",
-                 mn, zd, T[size], pg, zd, T[size]);
+        if (!a64_sve_unary_decode(w, &uop, &umrg)) return 0;
+        snprintf(buf, cap, "%-8s z%u.%c, p%u/%c, z%u.%c",
+                 nm[uop], zd, T[size], pg, umrg ? 'm' : 'z',
+                 zn, T[size]);
         return 1;
     }
     case A64_SVE_UNPRED: {
@@ -12127,8 +15554,8 @@ case A64_SVE_PNCTR: {
                  zn, T[size], zm, T[size]);
         return 1;
     case A64_SVE_HISTCNT:
-        snprintf(buf, cap, "%-8s z%u.s, p%u/z, z%u.s, z%u.s",
-                 "histcnt", zd, pg, zn, zm);
+        snprintf(buf, cap, "%-8s z%u.%c, p%u/z, z%u.%c, z%u.%c",
+                 "histcnt", zd, T[size], pg, zn, T[size], zm, T[size]);
         return 1;
     case A64_SVE_HISTSEG:
         snprintf(buf, cap, "%-8s z%u.b, z%u.b, z%u.b", "histseg", zd, zn, zm);
@@ -12136,9 +15563,13 @@ case A64_SVE_PNCTR: {
     case A64_SVE_LUTI: {
         a64_sve_luti_dec ld;
         if (!a64_sve_luti_decode(w, &ld)) return 0;
-        if (ld.ntblr == 2u)
+        if (ld.isize == 6u && ld.esize == 8u)   /* phase86 LUTI6 .b */
+            snprintf(buf, cap, "%-8s z%u.b, { z%u.b, z%u.b }, z%u",
+                     "luti6", zd, zn, (zn + 1u) & 31u, zm);
+        else if (ld.ntblr == 2u)
             snprintf(buf, cap, "%-8s z%u.h, { z%u.h, z%u.h }, z%u[%u]",
-                     "luti4", zd, zn, (zn + 1u) & 31u, zm, ld.part);
+                     ld.isize == 6u ? "luti6" : "luti4",
+                     zd, zn, (zn + 1u) & 31u, zm, ld.part);
         else
             snprintf(buf, cap, "%-8s z%u.%c, { z%u.%c }, z%u[%u]",
                      ld.isize == 2u ? "luti2" : "luti4", zd,
@@ -12153,6 +15584,21 @@ case A64_SVE_PNCTR: {
         return 1;
     }
     case A64_SVE_AES: {
+        if ((w & 0xFFF2F800u) == 0x4522E800u) { /* phase95 多向量 */
+            if (w & 0x40000u)
+                snprintf(buf, cap,
+                         "%-8s { z%u.b - z%u.b }, { z%u.b - z%u.b }, z%u.q[%u]",
+                         (w & 0x10000u) ? ((w & 0x400u) ? "aesdimc" : "aesemc")
+                                   : ((w & 0x400u) ? "aesd" : "aese"),
+                         zd, zd + 3, zd, zd + 3, zn, (w >> 19) & 1u);
+            else
+                snprintf(buf, cap,
+                         "%-8s { z%u.b, z%u.b }, { z%u.b, z%u.b }, z%u.q[%u]",
+                         (w & 0x10000u) ? ((w & 0x400u) ? "aesdimc" : "aesemc")
+                                   : ((w & 0x400u) ? "aesd" : "aese"),
+                         zd, zd + 1, zd, zd + 1, zn, (w >> 19) & 1u);
+            return 1;
+        }
         const char *mn = (w & 0xFFFFFC00u) == 0x4522E000u ? "aese" :
                          (w & 0xFFFFFC00u) == 0x4522E400u ? "aesd" :
                          (w & 0xFFFFFC00u) == 0x4520E000u ? "aesmc" : "aesimc";
@@ -12163,9 +15609,17 @@ case A64_SVE_PNCTR: {
         return 1;
     }
     case A64_SVE_PMULL:
-        snprintf(buf, cap, "%-8s z%u.q, z%u.d, z%u.d",
-                 (w & 0xFFE0FC00u) == 0x45006C00u ? "pmullt" : "pmullb",
-                 zd, zn, zm);
+        if ((w & 0xFFE0F800u) == 0x4520F800u) /* phase97 多向量 */
+            snprintf(buf, cap, "%-8s { z%u.q, z%u.q }, z%u.d, z%u.d",
+                     (w & 0x400u) ? "pmlal" : "pmull",
+                     zd, zd + 1u, zn, zm);
+        else if (size == 0u)
+            snprintf(buf, cap, "%-8s z%u.q, z%u.d, z%u.d",
+                     (w & 0x400u) ? "pmullt" : "pmullb", zd, zn, zm);
+        else /* phase107 .h/.b (size1) .d/.s (size3) */
+            snprintf(buf, cap, "%-8s z%u.%c, z%u.%c, z%u.%c",
+                     (w & 0x400u) ? "pmullt" : "pmullb",
+                     zd, T[size], zn, T[size - 1u], zm, T[size - 1u]);
         return 1;
     case A64_SVE_RAX1:
         snprintf(buf, cap, "%-8s z%u.d, z%u.d, z%u.d", "rax1", zd, zn, zm);
@@ -12369,6 +15823,33 @@ case A64_SVE_PNCTR: {
                  zd, pg, zn, T[size]);
         return 1;
     }
+    case A64_SVE_INCP: {   /* phase45 谓词计数增减 */
+        a64_sve_incp_dec id;
+        char rd[8];
+        if (!a64_sve_incp_decode(w, &id)) return 0;
+        if (id.form == 0u)
+            snprintf(buf, cap, "%-8s z%u.%c, p%u.%c", id.mn, id.rd,
+                     T[size], id.pg, T[size]);
+        else if (id.form == 1u && (id.opc == 41u || id.opc == 43u)) {
+            if (id.rd == 31u) snprintf(rd, sizeof(rd), "wzr");
+            else snprintf(rd, sizeof(rd), "w%u", id.rd);
+            snprintf(buf, cap, "%-8s %s, p%u.%c", id.mn, rd, id.pg,
+                     T[size]);
+        } else {
+            if (id.rd == 31u) snprintf(rd, sizeof(rd), "xzr");
+            else snprintf(rd, sizeof(rd), "x%u", id.rd);
+            if (id.form == 1u && (id.opc == 40u || id.opc == 42u)) {
+                char wd[8];
+                if (id.rd == 31u) snprintf(wd, sizeof(wd), "wzr");
+                else snprintf(wd, sizeof(wd), "w%u", id.rd);
+                snprintf(buf, cap, "%-8s %s, p%u.%c, %s", id.mn, rd,
+                         id.pg, T[size], wd);
+            } else
+                snprintf(buf, cap, "%-8s %s, p%u.%c", id.mn, rd, id.pg,
+                         T[size]);
+        }
+        return 1;
+    }
     case A64_SVE_INDEX: {
         unsigned form = (w >> 10) & 7;
         const char *r = size == 3 ? "x" : "w";
@@ -12422,16 +15903,44 @@ case A64_SVE_PNCTR: {
                      "compact", zd, T[size], pg, zn, T[size]);
             return 1;
         }
+        if (opc6 == 49 && b1513 == 4) {
+            snprintf(buf, cap, "%-8s z%u.%c, p%u, z%u.%c",
+                     "expand", zd, T[size], pg, zn, T[size]);
+            return 1;
+        }
+        if (opc6 == 32 && b1513 == 4) {
+            snprintf(buf, cap, "%-8s z%u.%c, p%u/m, %c%u",
+                     "cpy", zd, T[size], pg, T[size], zn);
+            return 1;
+        }
         if (opc6 == 44 && b1513 == 4) {
             snprintf(buf, cap, "%-8s z%u.%c, p%u, z%u.%c, z%u.%c",
                      "splice", zd, T[size], pg, zd, T[size], zn, T[size]);
             return 1;
         }
-        if ((opc6 == 32 || opc6 == 33) && b1513 == 5) {
-            snprintf(buf, cap, "%-8s %s%u, p%u, z%u.%c",
-                     opc6 == 32 ? "lasta" : "lastb", r, zd, pg, zn, T[size]);
+        { a64_sve_last_dec ld;      /* phase46 LAST/CLAST 全族 */
+          if (a64_sve_last_decode(w, &ld)) {
+            char rd[8];
+            if (ld.form == 2) {
+                if (zd == 31)
+                    snprintf(rd, sizeof(rd), "%czr", size == 3 ? 'x' : 'w');
+                else
+                    snprintf(rd, sizeof(rd), "%s%u", r, zd);
+            } else
+                snprintf(rd, sizeof(rd), "%c%u",
+                         ld.form == 0 ? 'z' : T[size], zd);
+            if (!ld.cond)
+                snprintf(buf, cap, "%-8s %s, p%u, z%u.%c",
+                         ld.mn, rd, pg, zn, T[size]);
+            else if (ld.form == 0)
+                snprintf(buf, cap, "%-8s %s.%c, p%u, %s.%c, z%u.%c",
+                         ld.mn, rd, T[size], pg, rd, T[size], zn,
+                         T[size]);
+            else
+                snprintf(buf, cap, "%-8s %s, p%u, %s, z%u.%c",
+                         ld.mn, rd, pg, rd, zn, T[size]);
             return 1;
-        }
+          } }
         if (opc6 == 40 && b1513 == 5) {
             snprintf(buf, cap, "%-8s z%u.%c, p%u/m, %s%u",
                      "cpy", zd, T[size], pg, r, zn);
@@ -12445,10 +15954,13 @@ case A64_SVE_PNCTR: {
                      (long long)imm);
             return 1;
         }
-        if (b1513 == 4 && opc6 >= 36 && opc6 <= 38) {
+        if ((b1513 == 4 || b1513 == 5) &&
+            opc6 >= 36 && opc6 <= 38) {
             static const char *const nm[] = {"revb","revh","revw"};
-            snprintf(buf, cap, "%-8s z%u.%c, p%u/m, z%u.%c",
-                     nm[opc6 - 36], zd, T[size], pg, zd, T[size]);
+            if (size <= opc6 - 36) return 0;   /* phase33 保留形 */
+            snprintf(buf, cap, "%-8s z%u.%c, p%u/%c, z%u.%c",
+                     nm[opc6 - 36], zd, T[size], pg,
+                     b1513 == 4 ? 'm' : 'z', zn, T[size]);
             return 1;
         }
         if (opc6 == 56 && b1513 == 1 && b1210 == 6) {
@@ -12637,6 +16149,15 @@ case A64_SVE_PNCTR: {
             return 1;
         }
     }
+    case A64_SVE_FEST: {   /* phase44 无谓词估计/加宽转换 */
+        a64_sve_fest_dec ed;
+        if (!a64_sve_fest_decode(w, &ed)) return 0;
+        snprintf(buf, cap, "%-8s z%u.%c, z%u.%c", ed.mn, zd,
+                 ed.dst == 16 ? 'h' : ed.dst == 32 ? 's' : 'd', zn,
+                 ed.src == 8 ? 'b' : ed.src == 16 ? 'h'
+                             : ed.src == 32 ? 's' : 'd');
+        return 1;
+    }
     case A64_SVE_FUNARY: {   /* phase43 谓词 FP 一元/转换 */
         a64_sve_funary_dec fd;
         if (!a64_sve_funary_decode(w, &fd)) return 0;
@@ -12651,6 +16172,21 @@ case A64_SVE_PNCTR: {
         static const char *const nm[] = {
             "fadd","fsub","fmul","fsubr","fmaxnm","fminnm","fmax","fmin",
             "fabd","fscale","fmulx",NULL,"fdivr","fdiv","famax","famin"};
+        if (a64_sve_class(w) == A64_SVE_FMLA &&
+            ((w >> 24) & 0xFFu) == 0x64u) {
+            unsigned b1510 = (w >> 10) & 63u, idx, zmr;
+            char tc;
+            if (size < 2) { tc = 'h'; idx = ((size & 1u) << 2) |
+                            ((w >> 19) & 3u); zmr = (w >> 16) & 7u; }
+            else if (size == 2) { tc = 's'; idx = (w >> 19) & 3u;
+                            zmr = (w >> 16) & 7u; }
+            else { tc = 'd'; idx = (w >> 20) & 1u;
+                            zmr = (w >> 16) & 15u; }
+            snprintf(buf, cap, "%-8s z%u.%c, z%u.%c, z%u.%c[%u]",
+                     b1510 == 8u ? "fmul" : b1510 == 1u ? "fmls" : "fmla",
+                     zd, tc, zn, tc, zmr, tc, idx);
+            return 1;
+        }
         if (a64_sve_class(w) == A64_SVE_FMLA) {
             static const char *const fm[] = {
                 "fmla","fmls","fnmla","fnmls",
@@ -12659,6 +16195,18 @@ case A64_SVE_PNCTR: {
             snprintf(buf, cap, "%-8s z%u.%c, p%u/m, z%u.%c, z%u.%c",
                      size == 0 ? (b1513 ? "bfmls" : "bfmla") : fm[b1513],
                      zd, size == 0 ? 'h' : T[size], pg, zn,
+                     size == 0 ? 'h' : T[size], zm,
+                     size == 0 ? 'h' : T[size]);
+            return 1;
+        }
+        if (b1513 == 0 && a64_sve_class(w) == A64_SVE_FBINOP) {
+            /* decode phase32 无谓词形: pg 字段即 op, Zd,Zn,Zm */
+            static const char *const un[] = {"fadd","fsub","fmul"};
+            static const char *const ub[] = {"bfadd","bfsub","bfmul"};
+            if (pg > 2) return 0;
+            snprintf(buf, cap, "%-8s z%u.%c, z%u.%c, z%u.%c",
+                     size == 0 ? ub[pg] : un[pg], zd,
+                     size == 0 ? 'h' : T[size], zn,
                      size == 0 ? 'h' : T[size], zm,
                      size == 0 ? 'h' : T[size]);
             return 1;
@@ -12684,7 +16232,8 @@ case A64_SVE_PNCTR: {
                 snprintf(buf, cap, "%-8s p%u.%c, p%u/z, z%u.%c, #0.0",
                          mn, zd & 15u, T[size], pg, zn, T[size]);
             } else {
-                mn = b1513 == 6 ? "facge" : b1513 == 7 ? "facgt"
+                mn = b1513 == 6 ? ((w & 16u) ? "facge" : "fcmuo")
+                     : b1513 == 7 ? "facgt"
                      : b1513 == 3 ? ((w & 16u) ? "fcmne" : "fcmeq")
                                   : ((w & 16u) ? "fcmgt" : "fcmge");
                 snprintf(buf, cap, "%-8s p%u.%c, p%u/z, z%u.%c, z%u.%c",
@@ -12729,7 +16278,7 @@ case A64_SVE_PNCTR: {
             return 1;
         }
         if (opc6 >= 16 || !nm[opc6]) return 0;
-        if ((opc6 == 14 || opc6 == 15) && size == 3) return 0;
+        /* phase51: 谓词 famax/famin .d 合法, 不再 .word */
         snprintf(buf, cap, "%-8s z%u.%c, p%u/m, z%u.%c, z%u.%c", nm[opc6],
                  zd, T[size], pg, zd, T[size], zn, T[size]);
         return 1;
@@ -12828,26 +16377,45 @@ case A64_SVE_PNCTR: {
                  nm[(w >> 16) & 3u], zd, arr[size], pg, zn, T[size]);
         return 1; }
     case A64_SVE_DOT: {
+        /* phase118: .h (向量 sz1/indexed sz0/1, idx
+         * 高位在 sz 低位) / .s / .d (Zm 四位 idx 一位) */
         unsigned b1510 = (w >> 10) & 63u; const char *mn;
+        unsigned dsz = ((w >> 21) & 1u) && size <= 1u ? 1u : size;
+        unsigned ssz = dsz == 3u ? 1u : 0u;
         if ((w >> 21) & 1u) {
+            unsigned zms, idx;
             mn = b1510 == 0u ? "sdot" : b1510 == 1u ? "udot" :
                  b1510 == 6u ? "usdot" : "sudot";
-            snprintf(buf, cap, "%-8s z%u.s, z%u.b, z%u.b[%u]",
-                     mn, zd, zn, (w >> 16) & 7u, (w >> 19) & 3u);
+            if (dsz == 3u) { zms = (w >> 16) & 15u; idx = (w >> 20) & 1u; }
+            else if (dsz == 1u) {
+                zms = (w >> 16) & 7u;
+                idx = ((size & 1u) << 2) | ((w >> 19) & 3u);
+            } else { zms = (w >> 16) & 7u; idx = (w >> 19) & 3u; }
+            snprintf(buf, cap, "%-8s z%u.%c, z%u.%c, z%u.%c[%u]",
+                     mn, zd, T[dsz], zn, T[ssz], zms, T[ssz], idx);
         } else {
             mn = b1510 == 0u ? "sdot" : b1510 == 1u ? "udot" : "usdot";
-            snprintf(buf, cap, "%-8s z%u.s, z%u.b, z%u.b", mn, zd, zn, zm);
+            snprintf(buf, cap, "%-8s z%u.%c, z%u.%c, z%u.%c",
+                     mn, zd, T[dsz], zn, T[ssz], zm, T[ssz]);
         }
         return 1;
     }
     case A64_SVE_MMLA_INT:
+        if (size == 1u) return 0;   /* phase111 保留形不印 ummla */
         snprintf(buf, cap, "%-8s z%u.s, z%u.b, z%u.b",
                  size == 0u ? "smmla" : size == 2u ? "usmmla" : "ummla",
                  zd, zn, zm);
         return 1;
     case A64_SVE_FMMLA:
-        snprintf(buf, cap, "%-8s z%u.%c, z%u.%c, z%u.%c",
-                 "fmmla", zd, T[size], zn, T[size], zm, T[size]);
+        if (((w >> 10) & 63u) == 0x38u)   /* phase92 z.h 非加宽 */
+            snprintf(buf, cap, "%-8s z%u.h, z%u.h, z%u.h",
+                     "fmmla", zd, zn, zm);
+        else if (size == 0u)   /* phase88 z.s<-z.h */
+            snprintf(buf, cap, "%-8s z%u.s, z%u.h, z%u.h",
+                     "fmmla", zd, zn, zm);
+        else
+            snprintf(buf, cap, "%-8s z%u.%c, z%u.%c, z%u.%c",
+                     "fmmla", zd, T[size], zn, T[size], zm, T[size]);
         return 1;
     case A64_SVE_TERN: {
         static const char *const nm[] = {"eor3","bsl","bcax","bsl1n",
@@ -12865,6 +16433,107 @@ case A64_SVE_PNCTR: {
                  zd, (size & 1u) ? 'd' : 's', zn, (size & 1u) ? 'd' : 's',
                  zm, (size & 1u) ? 'd' : 's');
         return 1;
+    case A64_SVE_WIDEN: {
+        static const char *const nm[52] = {
+            "saddlb","saddlt","uaddlb","uaddlt","ssublb","ssublt",
+            "usublb","usublt",0,0,0,0,"sabdlb","sabdlt","uabdlb",
+            "uabdlt","saddwb","saddwt","uaddwb","uaddwt","ssubwb",
+            "ssubwt","usubwb","usubwt","sqdmullb","sqdmullt",0,0,
+            "smullb","smullt","umullb","umullt","saddlbt",0,
+            "ssublbt","ssubltb",0,0,0,0,0,0,0,0,0,0,0,0,
+            "sabalb","sabalt","uabalb","uabalt"};
+        unsigned b1510 = (w >> 10) & 63u;
+        int wide = b1510 >= 16u && b1510 <= 23u;
+        snprintf(buf, cap, "%-8s z%u.%c, z%u.%c, z%u.%c", nm[b1510],
+                 zd, T[size], zn, wide ? T[size] : T[size - 1],
+                 zm, T[size - 1]);
+        return 1; }
+    case A64_SVE_BTABA: {
+        unsigned b1510 = (w >> 10) & 63u;
+        snprintf(buf, cap, "%-8s z%u.%c, z%u.%c, z%u.%c",
+                 b1510 == 0x24u ? "eorbt" : b1510 == 0x25u ? "eortb" :
+                 b1510 == 0x3Eu ? "saba" : "uaba",
+                 zd, T[size], zn, T[size], zm, T[size]);
+        return 1; }
+    case A64_SVE_NARROW: {
+        static const char *const nm[32] = {
+            "sqshrunb","sqshrunt","sqrshrunb","sqrshrunt",
+            "shrnb","shrnt","rshrnb","rshrnt",
+            "sqshrnb","sqshrnt","sqrshrnb","sqrshrnt",
+            "uqshrnb","uqshrnt","uqrshrnb","uqrshrnt",
+            0,0,0,0,0,0,0,0,
+            "addhnb","addhnt","raddhnb","raddhnt",
+            "subhnb","subhnt","rsubhnb","rsubhnt"};
+        unsigned b1510 = (w >> 10) & 63u;
+        if (b1510 >= 24u) {
+            snprintf(buf, cap, "%-8s z%u.%c, z%u.%c, z%u.%c",
+                     nm[b1510], zd, T[size - 1], zn, T[size],
+                     zm, T[size]);
+        } else {
+            unsigned imm7 = (size << 5) | ((w >> 16) & 31u);
+            unsigned desz = imm7 >= 32u ? 32u : imm7 >= 16u ? 16u : 8u;
+            unsigned dsz = desz == 8u ? 0u : desz == 16u ? 1u : 2u;
+            snprintf(buf, cap, "%-8s z%u.%c, z%u.%c, #%u",
+                     nm[b1510], zd, T[dsz], zn, T[dsz + 1],
+                     2u * desz - imm7);
+        }
+        return 1; }
+    case A64_SVE_IMMSHIFT: {
+        static const char *const nm[6] = {
+            "ssra","usra","srsra","ursra","sri","sli"};
+        unsigned b1510 = (w >> 10) & 63u;
+        unsigned imm7 = (size << 5) | ((w >> 16) & 31u);
+        if (b1510 <= 43u) {
+            unsigned sesz = imm7 >= 32u ? 32u : imm7 >= 16u ? 16u : 8u;
+            unsigned ssz = sesz == 8u ? 0u : sesz == 16u ? 1u : 2u;
+            snprintf(buf, cap, "%-8s z%u.%c, z%u.%c, #%u",
+                     b1510 == 40u ? "sshllb" : b1510 == 41u ? "sshllt" :
+                     b1510 == 42u ? "ushllb" : "ushllt",
+                     zd, T[ssz + 1], zn, T[ssz], imm7 - sesz);
+        } else {
+            unsigned esz = imm7 >= 64u ? 64u : imm7 >= 32u ? 32u
+                         : imm7 >= 16u ? 16u : 8u;
+            unsigned dsz = esz == 8u ? 0u : esz == 16u ? 1u
+                         : esz == 32u ? 2u : 3u;
+            snprintf(buf, cap, "%-8s z%u.%c, z%u.%c, #%u",
+                     nm[b1510 - 56u], zd, T[dsz], zn, T[dsz],
+                     b1510 == 61u ? imm7 - esz : 2u * esz - imm7);
+        }
+        return 1; }
+    case A64_SVE_CMUL: {
+        a64_sve_cmul_dec cmd;
+        if (!a64_sve_cmul_decode(w, &cmd)) return 0;
+        if (cmd.kind == 0u)
+            snprintf(buf, cap, "%-8s z%u.%c, z%u.%c, z%u.%c, #%u",
+                     cmd.mn, zd, T[size], zn, T[size - 2],
+                     zm, T[size - 2], cmd.rot * 90u);
+        else
+            snprintf(buf, cap, "%-8s z%u.%c, z%u.%c, z%u.%c, #%u",
+                     cmd.mn, zd, T[size], zn, T[size],
+                     zm, T[size], cmd.rot * 90u);
+        return 1; }
+    case A64_SVE_LMUL: {
+        a64_sve_lmul_dec lmd;
+        if (!a64_sve_lmul_decode(w, &lmd)) return 0;
+        if (lmd.b < 28u)
+            snprintf(buf, cap, "%-8s z%u.%c, z%u.%c, z%u.%c",
+                     lmd.mn, zd, T[size], zn, T[size - 1],
+                     zm, T[size - 1]);
+        else
+            snprintf(buf, cap, "%-8s z%u.%c, z%u.%c, z%u.%c",
+                     lmd.mn, zd, T[size], zn, T[size],
+                     zm, T[size]);
+        return 1; }
+    case A64_SVE_PAIR: {
+        a64_sve_pair_dec prd;
+        if (!a64_sve_pair_decode(w, &prd)) return 0;
+        if (prd.lng)
+            snprintf(buf, cap, "%-8s z%u.%c, p%u/m, z%u.%c",
+                     prd.mn, zd, T[size], pg, zn, T[size - 1]);
+        else
+            snprintf(buf, cap, "%-8s z%u.%c, p%u/m, z%u.%c, z%u.%c",
+                     prd.mn, zd, T[size], pg, zd, T[size], zn, T[size]);
+        return 1; }
     case A64_SVE_DUPM: {
         unsigned imm13 = (w >> 5) & 0x1FFFu; uint64_t pat;
         if (!a64_decode_bitmask((int)(imm13 >> 12), (imm13 >> 6) & 63u,
@@ -12934,6 +16603,7 @@ static int a64_sme_disasm(uint32_t w, char *buf, size_t cap) {
         unsigned tile = field >> (4u - sz);
         unsigned imm = field & ((1u << (4u - sz)) - 1u);
         char ts[32];
+        if (D && (w & 0x200u)) return 0;  /* phase58 MOVAZ/保留 */
         if (w & 0x10000u) {   /* phase51 .q: field=tile, imm=0 */
             snprintf(ts, sizeof(ts), "za%u%c.q[w%u, #0]", field,
                      V ? 'v' : 'h', 12u + Rs);
@@ -12957,6 +16627,42 @@ static int a64_sme_disasm(uint32_t w, char *buf, size_t cap) {
                  V ? "addva" : "addha", tile, T[sz], pg, pm, zn, T[sz]);
         return 1;
     }
+    case A64_SME_TMOP: {
+        a64_sme_tmop d; unsigned zn, zm, zk;
+        if (a64_sme_tmop_decode(w, &d)) return 0;
+        zn = ((w >> 6) & 0xFu) * 2u; zm = (w >> 16) & 0x1Fu;
+        zk = 20u + ((w >> 12) & 1u) * 8u + ((w >> 10) & 3u);
+        snprintf(buf, cap, "%-8s za%u.%c, {z%u.%c, z%u.%c}, z%u.%c, z%u[%u]",
+                 d.mn, d.da, T[d.sz], zn, T[d.ssz == 8u ? 0u :
+                 d.ssz == 16u ? 1u : 2u], zn + 1u,
+                 T[d.ssz == 8u ? 0u : d.ssz == 16u ? 1u : 2u], zm,
+                 T[d.ssz == 8u ? 0u : d.ssz == 16u ? 1u : 2u], zk,
+                 (w >> 4) & 3u);
+        return 1;
+    }
+    case A64_SME_MOP4: {
+        a64_sme_mop4 d; unsigned zn, zm; char t;
+        if (a64_sme_mop4_decode(w, &d)) return 0;
+        zn = ((w >> 6) & 7u) * 2u;
+        zm = 16u + ((w >> 17) & 7u) * 2u;
+        t = d.ssz == 8u ? 'b' : d.ssz == 16u ? 'h' :
+            d.ssz == 64u ? 'd' : 's';
+        if (d.nreg == 2u && d.mreg == 2u)
+            snprintf(buf, cap,
+                     "%-8s za%u.%c, {z%u.%c, z%u.%c}, {z%u.%c, z%u.%c}",
+                     d.mn, d.da, T[d.sz], zn, t, zn + 1u, t,
+                     zm, t, zm + 1u, t);
+        else if (d.nreg == 2u)
+            snprintf(buf, cap, "%-8s za%u.%c, {z%u.%c, z%u.%c}, z%u.%c",
+                     d.mn, d.da, T[d.sz], zn, t, zn + 1u, t, zm, t);
+        else if (d.mreg == 2u)
+            snprintf(buf, cap, "%-8s za%u.%c, z%u.%c, {z%u.%c, z%u.%c}",
+                     d.mn, d.da, T[d.sz], zn, t, zm, t, zm + 1u, t);
+        else
+            snprintf(buf, cap, "%-8s za%u.%c, z%u.%c, z%u.%c",
+                     d.mn, d.da, T[d.sz], zn, t, zm, t);
+        return 1;
+    }
     case A64_SME_MOPA: {
         unsigned tile = w & 0xFu, sub = (w >> 4) & 1u;
         unsigned zn = (w >> 5) & 0x1Fu, pg = (w >> 10) & 7u;
@@ -12964,15 +16670,19 @@ static int a64_sme_disasm(uint32_t w, char *buf, size_t cap) {
         unsigned op = (w >> 21) & 0xFu; int isfp = ((w >> 29) & 1u) == 0;
         const char *mn; char q, t;
         if (isfp && op == 4u) { mn = sub ? "fmops" : "fmopa"; q = 's'; t = 's'; }
+        else if (isfp && op == 5u && !sub) { mn = "fmopa"; q = 'b'; t = tile >= 8u ? 'h' : 's'; }
         else if (isfp && op == 6u) { mn = sub ? "fmops" : "fmopa"; q = 'd'; t = 'd'; }
+        else if (isfp && op == 12u && tile >= 8u) { mn = sub ? "fmops" : "fmopa"; q = 'h'; t = 'h'; }
         else if (isfp && op == 12u) { mn = sub ? "bfmops" : "bfmopa"; q = 'h'; t = 's'; }
+        else if (isfp && op == 13u && tile >= 8u) { mn = sub ? "bfmops" : "bfmopa"; q = 'h'; t = 'h'; }
         else if (isfp && op == 13u) { mn = sub ? "fmops" : "fmopa"; q = 'h'; t = 's'; }
         else if (!isfp && (op == 4u || op == 6u)) { mn = sub ? "smops" : "smopa"; q = op == 4u ? 'b' : 'h'; t = op == 4u ? 's' : 'd'; }
         else if (!isfp && (op == 5u || op == 7u)) { mn = sub ? "sumops" : "sumopa"; q = op == 5u ? 'b' : 'h'; t = op == 5u ? 's' : 'd'; }
         else if (!isfp && (op == 12u || op == 14u)) { mn = sub ? "usmops" : "usmopa"; q = op == 12u ? 'b' : 'h'; t = op == 12u ? 's' : 'd'; }
         else if (!isfp && (op == 13u || op == 15u)) { mn = sub ? "umops" : "umopa"; q = op == 13u ? 'b' : 'h'; t = op == 13u ? 's' : 'd'; }
         else return 0;
-        if (tile >= (t == 's' ? 4u : 2u)) return 0;
+        if (t == 'h') { if (tile != 8u && tile != 9u) return 0; tile &= 1u; }
+        else if (tile >= (t == 's' ? 4u : 2u)) return 0;
         snprintf(buf, cap, "%-8s za%u.%c, p%u/m, p%u/m, z%u.%c, z%u.%c",
                  mn, tile, t, pg, pm, zn, q, zm, q);
         return 1;
@@ -12992,19 +16702,91 @@ static int a64_sme_disasm(uint32_t w, char *buf, size_t cap) {
         return 1;
     }
     case A64_SME_MVFMAX: {
-        unsigned sz = (w >> 22) & 3u;
+        /* phase54 多-单全族反汇编 (分类已滤保留形) */
+        unsigned sz = (w >> 22) & 3u, mid = (w >> 6) & 31u;
         unsigned cnt = ((w >> 11) & 1u) ? 4u : 2u;
         unsigned zm2 = (w >> 16) & 31u, zd2 = (w & 31u) & ~1u;
-        const char *mn = sz == 0u
-            ? ((w & 32u) ? ((w & 1u) ? "bfminnm" : "bfmaxnm")
-                         : ((w & 1u) ? "bfmin" : "bfmax"))
-            : ((w & 32u) ? ((w & 1u) ? "fminnm" : "fmaxnm")
-                         : ((w & 1u) ? "fmin" : "fmax"));
-        char t = sz == 0u ? 'h' : T[sz];
+        const char *mn; char t;
         if (zd2 % cnt != 0u) return 0;
+        if (mid == 0u) {
+            mn = (w & 32u) ? ((w & 1u) ? "umin" : "smin")
+                           : ((w & 1u) ? "umax" : "smax");
+            t = T[sz];
+        } else if (mid == 4u) {
+            mn = sz == 0u
+                ? ((w & 32u) ? ((w & 1u) ? "bfminnm" : "bfmaxnm")
+                             : ((w & 1u) ? "bfmin" : "bfmax"))
+                : ((w & 32u) ? ((w & 1u) ? "fminnm" : "fmaxnm")
+                             : ((w & 1u) ? "fmin" : "fmax"));
+            t = sz == 0u ? 'h' : T[sz];
+        } else if (mid == 6u) {
+            mn = sz == 0u ? "bfscale" : "fscale";
+            t = sz == 0u ? 'h' : T[sz];
+        } else if (mid == 8u) {
+            mn = (w & 1u) ? "urshl" : "srshl"; t = T[sz];
+        } else if (mid == 12u) {
+            mn = "add"; t = T[sz];
+        } else {
+            mn = "sqdmulh"; t = T[sz];
+        }
         snprintf(buf, cap, "%-8s {z%u.%c-z%u.%c}, {z%u.%c-z%u.%c}, z%u.%c",
                  mn, zd2, t, zd2 + cnt - 1u, t, zd2, t, zd2 + cnt - 1u, t,
                  zm2, t);
+        return 1;
+    }
+    case A64_SME_MVFAMAX: {
+        unsigned sz = (w >> 22) & 3u;
+        unsigned cnt = ((w >> 11) & 1u) ? 4u : 2u;
+        unsigned zm2 = (w >> 16) & 31u, zd2 = (w & 31u) & ~1u;
+        if (sz == 0u || zd2 % cnt != 0u || zm2 % cnt != 0u) return 0;
+        snprintf(buf, cap,
+                 "%-8s {z%u.%c-z%u.%c}, {z%u.%c-z%u.%c}, {z%u.%c-z%u.%c}",
+                 (w & 1u) ? "famin" : "famax",
+                 zd2, T[sz], zd2 + cnt - 1u, T[sz],
+                 zd2, T[sz], zd2 + cnt - 1u, T[sz],
+                 zm2, T[sz], zm2 + cnt - 1u, T[sz]);
+        return 1;
+    }
+    case A64_SME_MVMINMAX: {
+        unsigned sz = (w >> 22) & 3u, op = (w >> 5) & 63u;
+        unsigned cnt = ((w >> 11) & 1u) ? 4u : 2u;
+        unsigned zm2 = (w >> 16) & 31u, zd2 = (w & 31u) & ~1u;
+        const char *mn; char t;
+        if (zd2 % cnt != 0u || zm2 % cnt != 0u) return 0;
+        if (op <= 1u) {
+            mn = op == 1u ? ((w & 1u) ? "umin" : "smin")
+                          : ((w & 1u) ? "umax" : "smax");
+            t = T[sz];
+        } else if (sz == 0u) {
+            mn = op == 9u ? ((w & 1u) ? "bfminnm" : "bfmaxnm")
+                          : ((w & 1u) ? "bfmin" : "bfmax");
+            t = 'h';
+        } else {
+            mn = op == 9u ? ((w & 1u) ? "fminnm" : "fmaxnm")
+                          : ((w & 1u) ? "fmin" : "fmax");
+            t = T[sz];
+        }
+        snprintf(buf, cap,
+                 "%-8s {z%u.%c-z%u.%c}, {z%u.%c-z%u.%c}, {z%u.%c-z%u.%c}",
+                 mn, zd2, t, zd2 + cnt - 1u, t,
+                 zd2, t, zd2 + cnt - 1u, t,
+                 zm2, t, zm2 + cnt - 1u, t);
+        return 1;
+    }
+    case A64_SME_MVREST: {
+        /* phase53 多-多余族反汇编 (分类已滤保留形) */
+        unsigned sz = (w >> 22) & 3u, op = (w >> 5) & 63u;
+        unsigned cnt = ((w >> 11) & 1u) ? 4u : 2u;
+        unsigned zm2 = (w >> 16) & 31u, zd2 = (w & 31u) & ~1u;
+        const char *mn = op == 12u ? "fscale"
+                       : op == 17u ? ((w & 1u) ? "urshl" : "srshl")
+                                   : "sqdmulh";
+        if (zd2 % cnt != 0u || zm2 % cnt != 0u) return 0;
+        snprintf(buf, cap,
+                 "%-8s {z%u.%c-z%u.%c}, {z%u.%c-z%u.%c}, {z%u.%c-z%u.%c}",
+                 mn, zd2, T[sz], zd2 + cnt - 1u, T[sz],
+                 zd2, T[sz], zd2 + cnt - 1u, T[sz],
+                 zm2, T[sz], zm2 + cnt - 1u, T[sz]);
         return 1;
     }
     case A64_SME_ZIPUZP: {
@@ -13019,11 +16801,13 @@ static int a64_sme_disasm(uint32_t w, char *buf, size_t cap) {
     }
     case A64_SME_MVCONV: {
         a64_sme_mvconv d; const char *mn; char dt, st;
-        static const char *const MN[21] = {
+        static const char *const MN[37] = {
             "fcvt","fcvtn","bfcvt","bfcvtn","fcvt","fcvtzs","fcvtzu",
             "scvtf","ucvtf","frintn","frintp","frintm","frinta",
             "sunpk","uunpk","sqcvt","uqcvt","sqcvtu","sqcvtn",
-            "sqcvtun","uqcvtn" };
+            "sqcvtun","uqcvtn","fcvtl","fcvt","bfcvt","fcvt","fcvtn",
+            "f1cvt","f1cvtl","f2cvt","f2cvtl","bf1cvt","bf1cvtl",
+            "bf2cvt","bf2cvtl","sqcvt","uqcvt","sqcvtu" };
         if (a64_sme_mvconv_decode(w, &d)) return 0;
         mn = MN[d.op];
         dt = d.desz == 8u ? 'b' : d.desz == 16u ? 'h'
@@ -13089,6 +16873,34 @@ static int a64_sme_disasm(uint32_t w, char *buf, size_t cap) {
             snprintf(buf, cap, "%-8s {z%u.%c-z%u.%c}, zt0, z%u[%u]",
                      isize == 2u ? "luti2" : "luti4", zd, T[sz],
                      zd + nreg - 1u, T[sz], zn, imm);
+        return 1;
+    }
+    case A64_SME_LUTI6: {
+        a64_sme_luti6 d;
+        if (a64_sme_luti6_decode(w, &d)) return 0;
+        if (d.kind == 0u)
+            snprintf(buf, cap,
+                     "%-8s {z%u.h-z%u.h}, {z%u.h, z%u.h}, {z%u, z%u}[%u]",
+                     "luti6", d.zd, d.zd + 3u, d.zn, (d.zn + 1u) & 31u,
+                     d.zm, (d.zm + 1u) & 31u, d.sel);
+        else if (d.kind == 1u)
+            snprintf(buf, cap,
+                     "%-8s {z%u.h, z%u.h, z%u.h, z%u.h}, "
+                     "{z%u.h, z%u.h}, {z%u, z%u}[%u]",
+                     "luti6", d.zd, d.zd + 4u, d.zd + 8u, d.zd + 12u,
+                     d.zn, (d.zn + 1u) & 31u, d.zm, (d.zm + 1u) & 31u,
+                     d.sel);
+        else if (d.kind == 2u)
+            snprintf(buf, cap, "%-8s {z%u.b-z%u.b}, zt0, {z%u-z%u}",
+                     "luti6", d.zd, d.zd + 3u, d.zn, d.zn + 2u);
+        else if (d.kind == 3u)
+            snprintf(buf, cap,
+                     "%-8s {z%u.b, z%u.b, z%u.b, z%u.b}, zt0, {z%u-z%u}",
+                     "luti6", d.zd, d.zd + 4u, d.zd + 8u, d.zd + 12u,
+                     d.zn, d.zn + 2u);
+        else
+            snprintf(buf, cap, "%-8s z%u.b, zt0, z%u",
+                     "luti6", d.zd, d.zn);
         return 1;
     }
     case A64_SME_LDST: {
@@ -13167,11 +16979,13 @@ case A64_SME_SELPN: {
                 "fmlal","fmlsl","bfmlal","bfmlsl" };
             unsigned lo = d.fam == 0u ? (d.off & 1u) * 4u
                                       : d.off * 2u;
-            mn = d.fam == 0u ? (d.op == 0u && (d.off & 4u)
+            mn = d.op == 4u ? (d.fam == 0u ? "fmlall" : "fmlal")
+                 : d.fam == 0u ? (d.op == 0u && (d.off & 4u)
                                 ? "usmlall" : LL[d.op])
                  : d.sz ? L2[d.op] : LF[d.op];
-            dt = d.fam == 0u && d.sz ? 'd' : 's';
-            st = d.fam == 0u && !d.sz ? 'b' : 'h';
+            dt = d.fam == 2u && d.op == 4u ? 'h'
+                 : d.fam == 0u && d.sz ? 'd' : 's';
+            st = d.op == 4u || (d.fam == 0u && !d.sz) ? 'b' : 'h';
             snprintf(buf, cap,
                      "%-8s za.%c[w%u, %u:%u, vgx%u], "
                      "{z%u.%c-z%u.%c}, {z%u.%c-z%u.%c}",
@@ -13195,6 +17009,9 @@ case A64_SME_SELPN: {
             mn = d.sz ? (d.op == 1u ? "bfmla" : "bfmls")
                       : (d.op == 1u ? "fmla" : "fmls");
             dt = st = 'h';
+        } else if (d.op >= 4u) {        /* phase59 FP8 dot */
+            mn = "fdot";
+            dt = d.op == 4u ? 'h' : 's'; st = 'b';
         } else {
             mn = d.op == 0u ? "fdot" : "bfdot";
             dt = 's'; st = 'h';
@@ -13218,8 +17035,8 @@ case A64_SME_SELPN: {
                      d.zm, d.zm + d.nreg - 1u);
         } else {
             unsigned lg = d.nreg == 4u ? 2u : 1u;
-            unsigned tile = d.field >> (4u - d.sz - lg);
-            unsigned offs = (d.field & ((1u << (4u - d.sz - lg)) - 1u))
+            unsigned tile = d.field >> (3u - d.sz);
+            unsigned offs = (d.field & ((1u << (3u - d.sz)) - 1u))
                             << lg;
             if (tile >= (1u << d.sz)) return 0;
             snprintf(za, sizeof(za), "za%u%c.%c[w%u, %u:%u]",
@@ -13230,6 +17047,49 @@ case A64_SME_SELPN: {
         }
         if (d.to_z) snprintf(buf, cap, "%-8s %s, %s", "mov", zg, za);
         else snprintf(buf, cap, "%-8s %s, %s", "mov", za, zg);
+        return 1;
+    }
+    case A64_SME_MOVAZ: {
+        a64_sme_movaz d; char za[48], zg[48];
+        if (a64_sme_movaz_decode(w, &d)) return 0;
+        if (d.is_vgx) {
+            snprintf(za, sizeof(za), "za.d[w%u, %u, vgx%u]",
+                     d.rv, d.field, d.nreg);
+            snprintf(zg, sizeof(zg), "{z%u.d-z%u.d}",
+                     d.zm, d.zm + d.nreg - 1u);
+        } else if (d.is_q) {
+            snprintf(buf, cap, "%-8s z%u.q, za%u%c.q[w%u, 0]",
+                     "movaz", d.zm, d.field, d.vert ? 'v' : 'h', d.rv);
+            return 1;
+        } else if (d.nreg == 1u) {
+            unsigned tile = d.field >> (4u - d.sz);
+            unsigned imm = d.field & ((1u << (4u - d.sz)) - 1u);
+            snprintf(buf, cap, "%-8s z%u.%c, za%u%c.%c[w%u, %u]",
+                     "movaz", d.zm, T[d.sz], tile,
+                     d.vert ? 'v' : 'h', T[d.sz], d.rv, imm);
+            return 1;
+        } else {
+            unsigned lg = d.nreg == 4u ? 2u : 1u;
+            unsigned tile = d.field >> (3u - d.sz);
+            unsigned offs = (d.field & ((1u << (3u - d.sz)) - 1u)) << lg;
+            snprintf(za, sizeof(za), "za%u%c.%c[w%u, %u:%u]",
+                     tile, d.vert ? 'v' : 'h', T[d.sz], d.rv,
+                     offs, offs + d.nreg - 1u);
+            snprintf(zg, sizeof(zg), "{z%u.%c-z%u.%c}",
+                     d.zm, T[d.sz], d.zm + d.nreg - 1u, T[d.sz]);
+        }
+        snprintf(buf, cap, "%-8s %s, %s", "movaz", zg, za);
+        return 1;
+    }
+    case A64_SME_ZERODV: {
+        a64_sme_zerodv d;
+        if (a64_sme_zerodv_decode(w, &d)) return 0;
+        if (d.ngrp == 1u)
+            snprintf(buf, cap, "%-8s za.d[w%u, %u:%u]",
+                     "zero", d.rv, d.off, d.off + 1u);
+        else
+            snprintf(buf, cap, "%-8s za.d[w%u, %u:%u, vgx%u]",
+                     "zero", d.rv, d.off, d.off + 1u, d.ngrp);
         return 1;
     }
     default: return 0;
@@ -13256,43 +17116,71 @@ static int a64_intops_disasm(uint32_t w, char *buf, size_t cap) {
              * 过宣称, 第十九阶段解码差分审计)。 */
             if (opc != 0u || ((w >> 21) & 1u) ||
                 (!sf && imms >= 32u)) return 0;
-            snprintf(buf, cap, "%-8s %s%u, %s%u, %s%u, #%u",
-                     "extr", f, Rd, f, Rn, f, Rm, imms);
+            /* decode phase47: Rn==Rm 优选别名 ror (LLVM);
+             * 31 印 xzr/wzr。 */
+            { char rd[8], rn[8], rm[8];
+              snprintf(rd, sizeof(rd), "%s", Rd == 31u ? (sf ? "xzr" : "wzr") : "");
+              if (Rd != 31u) snprintf(rd, sizeof(rd), "%s%u", f, Rd);
+              snprintf(rn, sizeof(rn), "%s", Rn == 31u ? (sf ? "xzr" : "wzr") : "");
+              if (Rn != 31u) snprintf(rn, sizeof(rn), "%s%u", f, Rn);
+              if (Rn == Rm)
+                  snprintf(buf, cap, "%-8s %s, %s, #%u", "ror", rd, rn, imms);
+              else {
+                  snprintf(rm, sizeof(rm), "%s", Rm == 31u ? (sf ? "xzr" : "wzr") : "");
+                  if (Rm != 31u) snprintf(rm, sizeof(rm), "%s%u", f, Rm);
+                  /* decode phase50: LLVM extr 立即数印十六进制
+                   * (#0x8), ror 别名印十进制。 */
+                  snprintf(buf, cap, "%-8s %s, %s, %s, #0x%x",
+                           "extr", rd, rn, rm, imms);
+              } }
             return 1;
         }
         pre = opc == 2u ? "ubfm" : (opc == 0u ? "sbfm" : (opc == 1u ? "bfm" : NULL));
         if (!pre) return 0;
         if ((sf ? 63 : 31) < immr || (sf ? 63 : 31) < imms) return 0;
         {   /* 优选别名 (LLVM/GNU 一致, decode phase20 降 diff):
-             * sbfx/ubfx/bfxil、sbfiz/ubfiz/bfi(bfc)、sxtb/h/w、uxtb/h、
-             * asr/lsr/lsl 立即数形。汇编器仍接受规范名。 */
+             * sbfx/ubfx/bfxil、sbfiz/ubfiz/bfi、sxtb/h/w、uxtb/h、
+             * asr/lsr/lsl 立即数形。汇编器仍接受规范名。
+             * decode phase50: 31 此前印 x31/w31 (应 xzr/wzr);
+             * LLVM 从不印 bfc (bfi/bfxil xzr 形); sxt* sf=1
+             * 源印 wN; uxtb/uxth sf=1 LLVM 印 ubfx 非 uxt。 */
             unsigned width = sf ? 64u : 32u;
+            char rd[8], rn[8];
+            snprintf(rd, sizeof(rd), "%s",
+                     Rd == 31u ? (sf ? "xzr" : "wzr") : "");
+            if (Rd != 31u) snprintf(rd, sizeof(rd), "%s%u", f, Rd);
+            snprintf(rn, sizeof(rn), "%s",
+                     Rn == 31u ? (sf ? "xzr" : "wzr") : "");
+            if (Rn != 31u) snprintf(rn, sizeof(rn), "%s%u", f, Rn);
             if (imms < immr) {
                 unsigned lsb = (width - immr) % width, wid = imms + 1;
-                if (opc == 1u && Rn == 31u)
-                    snprintf(buf, cap, "%-8s %s%u, #%u, #%u",
-                             "bfc", f, Rd, lsb, wid);
-                else if (opc == 2u && imms == width - 1u - lsb && lsb)
-                    snprintf(buf, cap, "%-8s %s%u, %s%u, #%u",
-                             "lsl", f, Rd, f, Rn, lsb);
+                if (opc == 2u && imms == width - 1u - lsb && lsb)
+                    snprintf(buf, cap, "%-8s %s, %s, #%u",
+                             "lsl", rd, rn, lsb);
                 else
-                    snprintf(buf, cap, "%-8s %s%u, %s%u, #%u, #%u",
+                    snprintf(buf, cap, "%-8s %s, %s, #%u, #%u",
                              opc == 0u ? "sbfiz" : opc == 2u ? "ubfiz" : "bfi",
-                             f, Rd, f, Rn, lsb, wid);
+                             rd, rn, lsb, wid);
             } else if (immr == 0u && (imms == 7u || imms == 15u ||
-                       (opc == 0u && sf && imms == 31u)) && opc != 1u) {
-                snprintf(buf, cap, "%-8s %s%u, %s%u",
+                       (opc == 0u && sf && imms == 31u)) && opc != 1u &&
+                       (opc == 0u || !sf)) {
+                if (sf)
+                    snprintf(rn, sizeof(rn), "%s",
+                             Rn == 31u ? "wzr" : "");
+                if (sf && Rn != 31u)
+                    snprintf(rn, sizeof(rn), "w%u", Rn);
+                snprintf(buf, cap, "%-8s %s, %s",
                          opc == 0u ? (imms == 7u ? "sxtb" :
                                       imms == 15u ? "sxth" : "sxtw")
                                    : (imms == 7u ? "uxtb" : "uxth"),
-                         f, Rd, f, Rn);
+                         rd, rn);
             } else if (imms == width - 1u && opc != 1u) {
-                snprintf(buf, cap, "%-8s %s%u, %s%u, #%u",
-                         opc == 0u ? "asr" : "lsr", f, Rd, f, Rn, immr);
+                snprintf(buf, cap, "%-8s %s, %s, #%u",
+                         opc == 0u ? "asr" : "lsr", rd, rn, immr);
             } else {
-                snprintf(buf, cap, "%-8s %s%u, %s%u, #%u, #%u",
+                snprintf(buf, cap, "%-8s %s, %s, #%u, #%u",
                          opc == 0u ? "sbfx" : opc == 2u ? "ubfx" : "bfxil",
-                         f, Rd, f, Rn, immr, imms - immr + 1);
+                         rd, rn, immr, imms - immr + 1);
             }
         }
         return 1;
@@ -13303,58 +17191,136 @@ static int a64_intops_disasm(uint32_t w, char *buf, size_t cap) {
         Rm = (w >> 16) & 31u; Ra = (w >> 10) & 31u; Rn = (w >> 5) & 31u; Rd = w & 31u;
         if ((w >> 29) & 3u) return 0;
         if (op54 == 0u) {
-            snprintf(buf, cap, "%-8s %c%u, %c%u, %c%u, %c%u", o0 ? "msub" : "madd",
-                     sf ? 'x' : 'w', Rd, sf ? 'x' : 'w', Rn, sf ? 'x' : 'w', Rm,
-                     sf ? 'x' : 'w', Ra);
+            /* decode phase43: Ra=31 优选别名 mul/mneg (此前印
+             * madd/msub 四寄存器, 与 LLVM/GNU 不一致) */
+            if (Ra == 31u)
+                snprintf(buf, cap, "%-8s %c%u, %c%u, %c%u", o0 ? "mneg" : "mul",
+                         sf ? 'x' : 'w', Rd, sf ? 'x' : 'w', Rn, sf ? 'x' : 'w', Rm);
+            else
+                snprintf(buf, cap, "%-8s %c%u, %c%u, %c%u, %c%u", o0 ? "msub" : "madd",
+                         sf ? 'x' : 'w', Rd, sf ? 'x' : 'w', Rn, sf ? 'x' : 'w', Rm,
+                         sf ? 'x' : 'w', Ra);
         } else if (op54 == 1u || op54 == 5u) {
             if (!sf) return 0;   /* 长乘恒 sf=1 */
-            const char *nm = op54 == 1u ? (Ra == 31u ? "smull" : (o0 ? "smsubl" : "smaddl"))
-                                        : (Ra == 31u ? "umull" : (o0 ? "umsubl" : "umaddl"));
+            /* decode phase43: Ra=31,o0=1 别名 smnegl/umnegl
+             * (此前印 smsubl/umsubl 三寄存器形, 名实不符) */
+            const char *nm = op54 == 1u ? (Ra == 31u ? (o0 ? "smnegl" : "smull") : (o0 ? "smsubl" : "smaddl"))
+                                        : (Ra == 31u ? (o0 ? "umnegl" : "umull") : (o0 ? "umsubl" : "umaddl"));
             if (Ra == 31u) snprintf(buf, cap, "%-8s x%u, w%u, w%u", nm, Rd, Rn, Rm);
             else snprintf(buf, cap, "%-8s x%u, w%u, w%u, x%u", nm, Rd, Rn, Rm, Ra);
         } else if (op54 == 2u || op54 == 6u) {
             if (!sf || Ra != 31u || o0) return 0;  /* SMULH/UMULH 保留字段 */
             snprintf(buf, cap, "%-8s x%u, x%u, x%u", op54 == 2u ? "smulh" : "umulh",
                      Rd, Rn, Rm);
+        } else if (op54 == 3u) {   /* phase49 FEAT_CPA MADDPT/MSUBPT */
+            char rd[8], rn[8], rm[8], ra[8];
+            if (!sf) return 0;
+            snprintf(rd, sizeof(rd), "%s", Rd == 31u ? "xzr" : "");
+            if (Rd != 31u) snprintf(rd, sizeof(rd), "x%u", Rd);
+            snprintf(rn, sizeof(rn), "%s", Rn == 31u ? "xzr" : "");
+            if (Rn != 31u) snprintf(rn, sizeof(rn), "x%u", Rn);
+            snprintf(rm, sizeof(rm), "%s", Rm == 31u ? "xzr" : "");
+            if (Rm != 31u) snprintf(rm, sizeof(rm), "x%u", Rm);
+            snprintf(ra, sizeof(ra), "%s", Ra == 31u ? "xzr" : "");
+            if (Ra != 31u) snprintf(ra, sizeof(ra), "x%u", Ra);
+            snprintf(buf, cap, "%-8s %s, %s, %s, %s",
+                     o0 ? "msubpt" : "maddpt", rd, rn, rm, ra);
         } else return 0;
         return 1;
     }
     /* DP (2 source) */
     if ((w & 0x5FE00000u) == 0x1AC00000u) {
-        static const char *const nm[24] = {
+        static const char *const nm[28] = {
             NULL,NULL,"udiv","sdiv",NULL,NULL,NULL,NULL,
             /* 优选别名 (LLVM/Capstone): LSLV/LSRV/ASRV/RORV 印作 lsl/lsr/asr/ror */
             "lsl","lsr","asr","ror",NULL,NULL,NULL,NULL,
             "crc32b","crc32h","crc32w","crc32x",
-            "crc32cb","crc32ch","crc32cw","crc32cx"};
+            "crc32cb","crc32ch","crc32cw","crc32cx",
+            /* decode phase40: FEAT_CSSC 此前表外落 .word */
+            "smax","umax","smin","umin"};
+        char rd[8], rn[8], rm[8];
         opcode = (w >> 10) & 63u;
         Rm = (w >> 16) & 31u; Rn = (w >> 5) & 31u; Rd = w & 31u;
-        if ((opcode == 4u || opcode == 5u) && sf) {  /* FEAT_MTE IRG/GMI */
-            if (opcode == 4u && Rm == 31u)
-                snprintf(buf, cap, "%-8s x%u, x%u", "irg", Rd, Rn);
-            else
-                snprintf(buf, cap, "%-8s x%u, x%u, x%u",
-                         opcode == 4u ? "irg" : "gmi", Rd, Rn, Rm);
+        /* decode phase40: S=1 仅 SUBPS; 此前 S 位被忽略,
+         * S=1 保留形过宣称同名指令。 */
+        if (((w >> 29) & 1u) && !(sf && opcode == 0u)) return 0;
+        if (opcode == 0u && sf) {  /* FEAT_MTE SUBP/SUBPS */
+            snprintf(rd, sizeof(rd), "%s", Rd == 31u ? "xzr" : "");
+            if (Rd != 31u) snprintf(rd, sizeof(rd), "x%u", Rd);
+            snprintf(rn, sizeof(rn), "%s", Rn == 31u ? "sp" : "");
+            if (Rn != 31u) snprintf(rn, sizeof(rn), "x%u", Rn);
+            snprintf(rm, sizeof(rm), "%s", Rm == 31u ? "sp" : "");
+            if (Rm != 31u) snprintf(rm, sizeof(rm), "x%u", Rm);
+            snprintf(buf, cap, "%-8s %s, %s, %s",
+                     ((w >> 29) & 1u) ? "subps" : "subp", rd, rn, rm);
             return 1;
         }
-        if (opcode >= 24 || !nm[opcode]) return 0;
-        if (opcode >= 16) {   /* CRC32: wD,wN,<w/x>M */
+        if ((opcode == 4u || opcode == 5u) && sf) {  /* FEAT_MTE IRG/GMI */
+            /* decode phase40: IRG Rd/Rn=31 为 SP, GMI Rd/Rm=31
+             * 为 XZR, Rn=31 为 SP (此前全印 x31)。 */
+            if (opcode == 4u) {
+                snprintf(rd, sizeof(rd), "%s", Rd == 31u ? "sp" : "");
+                if (Rd != 31u) snprintf(rd, sizeof(rd), "x%u", Rd);
+            } else {
+                snprintf(rd, sizeof(rd), "%s", Rd == 31u ? "xzr" : "");
+                if (Rd != 31u) snprintf(rd, sizeof(rd), "x%u", Rd);
+            }
+            snprintf(rn, sizeof(rn), "%s", Rn == 31u ? "sp" : "");
+            if (Rn != 31u) snprintf(rn, sizeof(rn), "x%u", Rn);
+            if (opcode == 4u && Rm == 31u)
+                snprintf(buf, cap, "%-8s %s, %s", "irg", rd, rn);
+            else {
+                snprintf(rm, sizeof(rm), "%s",
+                         (opcode == 5u && Rm == 31u) ? "xzr" : "");
+                if (!(opcode == 5u && Rm == 31u))
+                    snprintf(rm, sizeof(rm), "x%u", Rm);
+                snprintf(buf, cap, "%-8s %s, %s, %s",
+                         opcode == 4u ? "irg" : "gmi", rd, rn, rm);
+            }
+            return 1;
+        }
+        if (opcode >= 28 || !nm[opcode]) return 0;
+        /* decode phase47: 31 印 xzr/wzr (此前 x31/w31, 与 LLVM
+         * 不一致且汇编往返语义错位)。 */
+        if (opcode >= 16 && opcode < 24) {   /* CRC32: wD,wN,<w/x>M */
             char r = ((opcode - 16) & 3) == 3 ? 'x' : 'w';
-            snprintf(buf, cap, "%-8s w%u, w%u, %c%u", nm[opcode], Rd, Rn, r, Rm);
-        } else snprintf(buf, cap, "%-8s %c%u, %c%u, %c%u", nm[opcode],
-                        sf ? 'x' : 'w', Rd, sf ? 'x' : 'w', Rn, sf ? 'x' : 'w', Rm);
+            /* decode phase40: CRC32X/CX 恒 sf=1 其余恒 sf=0 */
+            if (sf != (r == 'x')) return 0;
+            snprintf(rd, sizeof(rd), "%s", Rd == 31u ? "wzr" : "");
+            if (Rd != 31u) snprintf(rd, sizeof(rd), "w%u", Rd);
+            snprintf(rn, sizeof(rn), "%s", Rn == 31u ? "wzr" : "");
+            if (Rn != 31u) snprintf(rn, sizeof(rn), "w%u", Rn);
+            snprintf(rm, sizeof(rm), "%s", Rm == 31u ? (r == 'x' ? "xzr" : "wzr") : "");
+            if (Rm != 31u) snprintf(rm, sizeof(rm), "%c%u", r, Rm);
+            snprintf(buf, cap, "%-8s %s, %s, %s", nm[opcode], rd, rn, rm);
+        } else {
+            char f = sf ? 'x' : 'w';
+            snprintf(rd, sizeof(rd), "%s", Rd == 31u ? (sf ? "xzr" : "wzr") : "");
+            if (Rd != 31u) snprintf(rd, sizeof(rd), "%c%u", f, Rd);
+            snprintf(rn, sizeof(rn), "%s", Rn == 31u ? (sf ? "xzr" : "wzr") : "");
+            if (Rn != 31u) snprintf(rn, sizeof(rn), "%c%u", f, Rn);
+            snprintf(rm, sizeof(rm), "%s", Rm == 31u ? (sf ? "xzr" : "wzr") : "");
+            if (Rm != 31u) snprintf(rm, sizeof(rm), "%c%u", f, Rm);
+            snprintf(buf, cap, "%-8s %s, %s, %s", nm[opcode], rd, rn, rm);
+        }
         return 1;
     }
-    /* DP (1 source): bits20:16 恒 0 */
-    if ((w & 0x5FFF0000u) == 0x5AC00000u) {
+    /* DP (1 source): bits20:16 恒 0, S=0 (decode phase44:
+     * 掩码补 bit29, S=1 保留形此前过宣称同名指令) */
+    if ((w & 0x7FFF0000u) == 0x5AC00000u) {
         static const char *const nm[6] = {"rbit","rev16","rev","rev","clz","cls"};
         opcode = (w >> 10) & 63u; Rn = (w >> 5) & 31u; Rd = w & 31u;
         if (opcode > 5) return 0;
         pre = nm[opcode];
         if (opcode == 2 && sf) pre = "rev32";      /* opc=010, sf=1 -> REV32 */
         else if (opcode == 3) { if (!sf) return 0; pre = "rev"; }
-        snprintf(buf, cap, "%-8s %c%u, %c%u", pre, sf ? 'x' : 'w', Rd,
-                 sf ? 'x' : 'w', Rn);
+        /* decode phase48: 31 印 xzr/wzr (此前 x31/w31) */
+        { char rd[8], rn[8];
+        snprintf(rd, sizeof(rd), "%s", Rd == 31u ? (sf ? "xzr" : "wzr") : "");
+        if (Rd != 31u) snprintf(rd, sizeof(rd), "%c%u", sf ? 'x' : 'w', Rd);
+        snprintf(rn, sizeof(rn), "%s", Rn == 31u ? (sf ? "xzr" : "wzr") : "");
+        if (Rn != 31u) snprintf(rn, sizeof(rn), "%c%u", sf ? 'x' : 'w', Rn);
+        snprintf(buf, cap, "%-8s %s, %s", pre, rd, rn); }
         return 1;
     }
     return 0;
@@ -13444,16 +17410,22 @@ static int a64_ext17_disasm(uint32_t w, char *buf, size_t cap) {
                      (w >> 10) & 0xFFu);
         return 1;
     }
-    if ((w & 0x5FE00000u) == 0x1AC00000u && opc6 >= 24 && opc6 <= 27) {
+    /* decode phase40: 掩码含 S 位 (bit29), S=1 保留形不印
+     * smax 等 (此前 ext17 分支先于 DP2 分支过宣称)。 */
+    if ((w & 0x7FE00000u) == 0x1AC00000u && opc6 >= 24 && opc6 <= 27) {
         static const char *nm[4] = {"smax","umax","smin","umin"};
         snprintf(buf, cap, "%-8s %c%u, %c%u, %c%u", nm[opc6 - 24],
                  sf ? 'x' : 'w', Rd, sf ? 'x' : 'w', Rn, sf ? 'x' : 'w', Rm);
         return 1;
     }
-    if ((w & 0x5FFF0000u) == 0x5AC00000u && opc6 >= 6 && opc6 <= 8) {
+    if ((w & 0x7FFF0000u) == 0x5AC00000u && opc6 >= 6 && opc6 <= 8) {
         static const char *nm[3] = {"ctz","cnt","abs"};
-        snprintf(buf, cap, "%-8s %c%u, %c%u", nm[opc6 - 6],
-                 sf ? 'x' : 'w', Rd, sf ? 'x' : 'w', Rn);
+        char rd[8], rn[8];   /* decode phase48: 31 印 xzr/wzr */
+        snprintf(rd, sizeof(rd), "%s", Rd == 31u ? (sf ? "xzr" : "wzr") : "");
+        if (Rd != 31u) snprintf(rd, sizeof(rd), "%c%u", sf ? 'x' : 'w', Rd);
+        snprintf(rn, sizeof(rn), "%s", Rn == 31u ? (sf ? "xzr" : "wzr") : "");
+        if (Rn != 31u) snprintf(rn, sizeof(rn), "%c%u", sf ? 'x' : 'w', Rn);
+        snprintf(buf, cap, "%-8s %s, %s", nm[opc6 - 6], rd, rn);
         return 1;
     }
     if ((w & 0x9F000400u) == 0x0E000400u) {
@@ -13464,15 +17436,18 @@ static int a64_ext17_disasm(uint32_t w, char *buf, size_t cap) {
                      Rn, Q ? "16b" : "8b", Rm, Q ? "16b" : "8b");
             return 1;
         }
-        if (!b21 && size == 2 && (opc6 == 0x29 || (opc6 == 0x2B && !U))) {
+        /* phase111 AdvSIMD MMLA 恒 Q=1 (llvm-mc 拒 Q0 0e82a420;
+         * 执行已 UNDEF, 反汇编此前过宣称 v.4s) */
+        if (!b21 && Q && size == 2 && (opc6 == 0x29 || (opc6 == 0x2B && !U))) {
             snprintf(buf, cap, "%-8s v%u.4s, v%u.16b, v%u.16b",
                      opc6 == 0x2B ? "usmmla" : U ? "ummla" : "smmla",
                      Rd, Rn, Rm);
             return 1;
         }
-        if (!b21 && U && (size == 1 || size == 2) &&
+        if (!b21 && U && size != 0 && Q + (size != 3) &&
             ((opc6 & 0x39u) == 0x31u || (opc6 & 0x3Bu) == 0x39u)) {
-            const char *arr = size == 1 ? (Q ? "8h" : "4h") : (Q ? "4s" : "2s");
+            const char *arr = size == 1 ? (Q ? "8h" : "4h")
+                            : size == 2 ? (Q ? "4s" : "2s") : "2d";
             int is_cmla = (opc6 & 0x39u) == 0x31u;
             snprintf(buf, cap, "%-8s v%u.%s, v%u.%s, v%u.%s, #%u",
                      is_cmla ? "fcmla" : "fcadd", Rd, arr, Rn, arr, Rm, arr,
@@ -13521,6 +17496,18 @@ static int a64_ext17_disasm(uint32_t w, char *buf, size_t cap) {
                                         "fmlalltb","fmlalltt"};
             snprintf(buf, cap, "%-8s v%u.4s, v%u.16b, v%u.16b",
                      nm[(Q << 1) | size], Rd, Rn, Rm);
+            return 1;
+        }
+        if (!b21 && !U && Q && opc6 == 0x3B && size == 3) {
+            /* phase91 FEAT_F16MM FMMLA 非加宽 FP16 */
+            snprintf(buf, cap, "%-8s v%u.8h, v%u.8h, v%u.8h",
+                     "fmmla", Rd, Rn, Rm);
+            return 1;
+        }
+        if (!b21 && !U && Q && opc6 == 0x3B && size == 1) {
+            /* phase87 FEAT_F16F32MM FMMLA FP16->FP32 */
+            snprintf(buf, cap, "%-8s v%u.4s, v%u.8h, v%u.8h",
+                     "fmmla", Rd, Rn, Rm);
             return 1;
         }
         if (!b21 && U && Q && opc6 == 0x3B && size != 3) {
@@ -13723,6 +17710,8 @@ static int a64_disasm_reserved(uint32_t w) {
         return ((w >> 22) & 3u) == 3u || (!sf && ((w >> 10) & 63u) >= 32u);
     if ((w & 0x1FE00000u) == 0x1A400000u)          /* CCMP/CCMN */
         return !((w >> 29) & 1u) || ((w >> 10) & 1u) || ((w >> 4) & 1u);
+    if ((w & 0xBFE0E000u) == 0x9A002000u)          /* phase49 ADDPT/SUBPT */
+        return 0;
     if ((w & 0x1FE00000u) == 0x1A000000u)          /* ADC/SBC: bits15:10=0 */
         return ((w >> 10) & 63u) != 0u;
     if ((w >> 16) == 0xD61Fu || (w >> 16) == 0xD63Fu ||
@@ -13737,6 +17726,19 @@ static int a64_disasm_reserved(uint32_t w) {
         return (w & 31u) != 0u;
     }
     return 0;
+}
+
+/* decode phase52: prfop 命名 (0-24, 25-31 印 #0xN, LLVM 口径) */
+static const char *a64_prfop_name(unsigned op, char *buf, size_t cap) {
+    static const char *nm[] = {
+        "pldl1keep","pldl1strm","pldl2keep","pldl2strm","pldl3keep",
+        "pldl3strm","pldslckeep","pldslcstrm","plil1keep","plil1strm",
+        "plil2keep","plil2strm","plil3keep","plil3strm","plislckeep",
+        "plislcstrm","pstl1keep","pstl1strm","pstl2keep","pstl2strm",
+        "pstl3keep","pstl3strm","pstslckeep","pstslcstrm","ir" };
+    if (op < 25) return nm[op];
+    snprintf(buf, cap, "#0x%x", op);
+    return buf;
 }
 
 const char *uk_arm64_disasm(uint32_t insn, uint64_t pc, char *buf, size_t cap) {
@@ -13805,12 +17807,48 @@ const char *uk_arm64_disasm(uint32_t insn, uint64_t pc, char *buf, size_t cap) {
         {0xD503201F,"nop"},{0xD503203F,"yield"},{0xD503205F,"wfe"},
         {0xD503207F,"wfi"},{0xD503209F,"sev"},{0xD50320BF,"sevl"},
         {0xD503221F,"esb"},{0xD503229F,"csdb"},
-        {0xD50330FF,"ssbb"},{0xD50334FF,"pssbb"},{0xD5033FDF,"isb"} };
+        /* decode phase38: hint 空间补形 (此前印 hint #n):
+         * DGH/XPACLRI/PACIAZ 家族/STSHH/SHUH/STCPH
+         * (FEAT_HBC, clang +hbc 锚点)。 */
+        {0xD50320DF,"dgh"},{0xD50320FF,"xpaclri"},
+        {0xD503231F,"paciaz"},{0xD503235F,"pacibz"},
+        {0xD503239F,"autiaz"},{0xD50323DF,"autibz"},
+        {0xD503261F,"stshh    keep"},{0xD503263F,"stshh    strm"},
+        {0xD503265F,"shuh"},{0xD503267F,"shuh     ph"},
+        {0xD503269F,"stcph"},
+        /* phase48: ssbb/pssbb 真编码 DSB 形纠正 (旧 D50330FF
+         * 实为 sb); 补 dgh/xpaclri/psb/tsb/gcsb/clrbhb/chkfeat。 */
+        {0xD50320DF,"dgh"},{0xD50320FF,"xpaclri"},
+        {0xD503223F,"psb      csync"},{0xD503225F,"tsb      csync"},
+        {0xD503227F,"gcsb     dsync"},{0xD50322DF,"clrbhb"},
+        {0xD503251F,"chkfeat  x16"},
+        {0xD503309F,"ssbb"},{0xD503349F,"pssbb"},{0xD50330FF,"sb"},
+        {0xD5033FDF,"isb"} };
       unsigned hi;
       for (hi = 0; hi < sizeof(hints)/sizeof(hints[0]); hi++)
           if (insn == hints[hi].w) { snprintf(buf, cap, "%s", hints[hi].mn); return buf; }
+      /* decode phase41: CLREX CRm 立即数 (裸 clrex=CRm15,
+       * 此前全印裸形丢立即数) */
       if ((insn & 0xFFFFF0FF) == 0xD503305F) {
-          snprintf(buf, cap, "clrex"); return buf; }
+          unsigned crm = (insn >> 8) & 15;
+          if (crm == 15) snprintf(buf, cap, "clrex");
+          else snprintf(buf, cap, "clrex    #0x%x", crm);
+          return buf; }
+      /* phase47 WFET/WFIT + CFP/DVP/COSP/CPP RCTX */
+      { static const struct { uint32_t w; const char *mn; int rctx; }
+            wf[] = { {0xD5031000,"wfet",0},{0xD5031020,"wfit",0},
+                     {0xD50B7380,"cfp",1},{0xD50B73A0,"dvp",1},
+                     {0xD50B73C0,"cosp",1},{0xD50B73E0,"cpp",1} };
+        unsigned wi;
+        for (wi = 0; wi < sizeof(wf)/sizeof(wf[0]); wi++)
+            if ((insn & 0xFFFFFFE0u) == wf[wi].w) {
+                if (Rd == 31)
+                    snprintf(buf, cap, "%-8s %sxzr", wf[wi].mn,
+                             wf[wi].rctx ? "rctx, " : "");
+                else
+                    snprintf(buf, cap, "%-8s %sx%u", wf[wi].mn,
+                             wf[wi].rctx ? "rctx, " : "", Rd);
+                return buf; } }
       /* 第十九阶段: PAC/BTI hint 形 (此前印 hint #n) */
       { static const struct { uint32_t w; const char *mn; } pac_hints[] = {
           {0xD503211F,"pacia1716"},{0xD503219F,"autia1716"},
@@ -13849,33 +17887,52 @@ const char *uk_arm64_disasm(uint32_t insn, uint64_t pc, char *buf, size_t cap) {
                 if (insn == lr[li].w) {
                     snprintf(buf, cap, "%s", lr[li].mn); return buf;
                 } }
+          /* decode phase60: 31 印 xzr/sp (此前 x31):
+           * Rd/Xn=31 为 xzr, modifier Rn=31 为 sp。 */
+          { char rd[8], rn[8];
+            if (Rd == 31) snprintf(rd, sizeof(rd), "xzr");
+            else snprintf(rd, sizeof(rd), "x%u", Rd);
+            if (Rn == 31) snprintf(rn, sizeof(rn), "sp");
+            else snprintf(rn, sizeof(rn), "x%u", Rn);
           if ((insn & 0xFFFFF81Fu) == 0xDAC1901Eu) {
-              snprintf(buf, cap, "%-8s x%u",
-                       kb ? "autibsppcr" : "autiasppcr", Rn);
+              snprintf(buf, cap, "%-8s %s",
+                       kb ? "autibsppcr" : "autiasppcr",
+                       Rn == 31 ? "xzr" : rn);
               return buf;
           }
           if (disc <= 1) {
-              snprintf(buf, cap, "%-8s x%u, x%u",
+              snprintf(buf, cap, "%-8s %s, %s",
                        disc ? (dkey ? (kb ? "autdb" : "autda")
                                     : (kb ? "autib" : "autia"))
                             : (dkey ? (kb ? "pacdb" : "pacda")
-                                    : (kb ? "pacib" : "pacia")), Rd, Rn);
+                                    : (kb ? "pacib" : "pacia")), rd, rn);
               return buf;
           }
           if (disc >= 2 && disc <= 4 && Rn == 31) {
-              snprintf(buf, cap, "%-8s x%u",
+              snprintf(buf, cap, "%-8s %s",
                        disc == 4 ? (kb ? "xpacd" : "xpaci")
                        : disc == 3 ? (dkey ? (kb ? "autdzb" : "autdza")
                                            : (kb ? "autizb" : "autiza"))
                                    : (dkey ? (kb ? "pacdzb" : "pacdza")
                                            : (kb ? "pacizb" : "paciza")),
-                       Rd);
+                       rd);
               return buf;
           }
           snprintf(buf, cap, ".word    0x%08x", insn); return buf;
-      }
-      if ((insn & 0xFFFFFC00u) == 0x9AC23000u) {
-          snprintf(buf, cap, "%-8s x%u, x%u, x%u", "pacga", Rd, Rn, Rm);
+          } }
+      /* decode phase38: 掩码此前 0xFFFFFC00==0x9AC23000 把
+       * Rm=2 烘焙进比较, 仅 Rm=2 的 PACGA 能反汇编, 其余
+       * 落 .word (执行/汇编均正常)。正确掩码清 Rm/Rn/Rd。 */
+      if ((insn & 0xFFE0FC00u) == 0x9AC03000u) {
+          /* decode phase60: Rd/Rn=31 xzr, Rm=31 sp (此前 x31) */
+          char rd[8], rn[8], rm[8];
+          if (Rd == 31) snprintf(rd, sizeof(rd), "xzr");
+          else snprintf(rd, sizeof(rd), "x%u", Rd);
+          if (Rn == 31) snprintf(rn, sizeof(rn), "xzr");
+          else snprintf(rn, sizeof(rn), "x%u", Rn);
+          if (Rm == 31) snprintf(rm, sizeof(rm), "sp");
+          else snprintf(rm, sizeof(rm), "x%u", Rm);
+          snprintf(buf, cap, "%-8s %s, %s, %s", "pacga", rd, rn, rm);
           return buf;
       }
       /* 认证分支 / RETAA / ERET / DRPS */
@@ -13885,31 +17942,52 @@ const char *uk_arm64_disasm(uint32_t insn, uint64_t pc, char *buf, size_t cap) {
       if (insn == 0xD6BF03E0u) { snprintf(buf, cap, "drps"); return buf; }
       if ((insn & 0xFFFFF800u) == 0xD71F0800u ||
           (insn & 0xFFFFF800u) == 0xD73F0800u) {
-          snprintf(buf, cap, "%-8s x%u, x%u",
+          /* decode phase60: Xn=31 xzr, modifier=31 sp */
+          { char xn[8], xm[8];
+            if (Rn == 31) snprintf(xn, sizeof(xn), "xzr");
+            else snprintf(xn, sizeof(xn), "x%u", Rn);
+            if (Rd == 31) snprintf(xm, sizeof(xm), "sp");
+            else snprintf(xm, sizeof(xm), "x%u", Rd);
+            snprintf(buf, cap, "%-8s %s, %s",
                    ((insn >> 21) & 1) ? (((insn >> 10) & 1) ? "blrab" : "blraa")
                                       : (((insn >> 10) & 1) ? "brab" : "braa"),
-                   Rn, Rd);
+                   xn, xm); }
           return buf;
       }
       if ((insn & 0xFFFFFC1Fu) == 0xD61F081Fu ||
           (insn & 0xFFFFFC1Fu) == 0xD63F081Fu ||
           (insn & 0xFFFFFC1Fu) == 0xD61F0C1Fu ||
           (insn & 0xFFFFFC1Fu) == 0xD63F0C1Fu) {
-          snprintf(buf, cap, "%-8s x%u",
+          { char xn[8];
+            if (Rn == 31) snprintf(xn, sizeof(xn), "xzr");
+            else snprintf(xn, sizeof(xn), "x%u", Rn);
+            snprintf(buf, cap, "%-8s %s",
                    ((insn >> 21) & 1) ? (((insn >> 10) & 1) ? "blrabz" : "blraaz")
                                       : (((insn >> 10) & 1) ? "brabz" : "braaz"),
-                   Rn);
+                   xn); }
           return buf;
       }
       if ((insn & 0xFFE0001F) == 0xD4000002) {
-          snprintf(buf, cap, "hvc      #0x%x", (insn >> 5) & 0xFFFF); return buf; }
+          snprintf(buf, cap, "hvc      #%s%x",
+                   ((insn >> 5) & 0xFFFF) ? "0x" : "",
+                   (insn >> 5) & 0xFFFF); return buf; }
       if ((insn & 0xFFE0001F) == 0xD4000003) {
-          snprintf(buf, cap, "smc      #0x%x", (insn >> 5) & 0xFFFF); return buf; }
-      /* MSR immediate 已知字段 */
-      if ((insn & 0xFFF8F000u) == 0xD5004000u) {
+          snprintf(buf, cap, "smc      #%s%x",
+                   ((insn >> 5) & 0xFFFF) ? "0x" : "",
+                   (insn >> 5) & 0xFFFF); return buf; }
+      /* MSR immediate 已知字段 (Rt 恒 31; Rt!=31 落下方通用
+       * SYS 形, 此前误印 PSTATE 名)。decode phase41 补
+       * FLAGM CFINV/XAFLAG/AXFLAG (op1=0, CRm=0, op2=0/1/2,
+       * 此前 .word; CRm!=0 为保留形不跟随 LLVM 松解码)。 */
+      if ((insn & 0xFFF8F000u) == 0xD5004000u && Rd == 31) {
           unsigned op1 = (insn >> 16) & 7, op2 = (insn >> 5) & 7,
                    imm4 = (insn >> 8) & 15;  /* CRm 即立即数 */
           const char *nm = NULL;
+          if (op1 == 0 && imm4 == 0 && op2 <= 2) {
+              snprintf(buf, cap, "%s",
+                       op2 == 0 ? "cfinv" : op2 == 1 ? "xaflag" : "axflag");
+              return buf;
+          }
           if (op1 == 3 && op2 == 1) nm = "ssbs";
           else if (op1 == 3 && op2 == 2) nm = "dit";
           else if (op1 == 3 && op2 == 4) nm = "tco";
@@ -13924,35 +18002,300 @@ const char *uk_arm64_disasm(uint32_t insn, uint64_t pc, char *buf, size_t cap) {
       }
       if ((insn & 0xFFFFF01F) == 0xD503201F) {
           snprintf(buf, cap, "hint     #%u", (insn >> 5) & 127); return buf; }
+      /* decode phase41: barrier 全 CRm 面 (此前无名 CRm 印
+       * "dsb ?"/"dmb ?", ISB #n/DSB nXS/DFB 落 .word)。
+       * SSBB/PSSBB/SB 精确形已在 hint 表先行。 */
+      if ((insn & 0xFFFFF0FF) == 0xD503303F &&
+          (((insn >> 8) & 15) % 4) == 2) {          /* DSB nXS */
+          static const char *nxs[4] = {"oshnxs","nshnxs","ishnxs","synxs"};
+          snprintf(buf, cap, "%-8s %s", "dsb",
+                   nxs[((insn >> 8) & 15) / 4]);
+          return buf; }
+      if ((insn & 0xFFFFF0FF) == 0xD50330DF) {      /* ISB #imm */
+          unsigned crm = (insn >> 8) & 15;
+          if (crm == 15) snprintf(buf, cap, "isb");
+          else snprintf(buf, cap, "isb      #%u", crm);
+          return buf; }
       if ((insn & 0xFFFFF0FF) == 0xD50330BF || (insn & 0xFFFFF0FF) == 0xD503309F) {
           static const char *opts[16] = {0,"oshld","oshst","osh",0,"nshld",
               "nshst","nsh",0,"ishld","ishst","ish",0,"ld","st","sy"};
-          const char *o = opts[(insn >> 8) & 15];
-          snprintf(buf, cap, "%-8s %s", (insn & 0xFF) == 0xBF ? "dmb" : "dsb",
-                   o ? o : "?"); return buf; }
+          unsigned crm = (insn >> 8) & 15;
+          const char *o = opts[crm];
+          int is_dmb = (insn & 0xFF) == 0xBF;
+          if (!is_dmb && crm == 12) snprintf(buf, cap, "dfb");
+          else if (o) snprintf(buf, cap, "%-8s %s",
+                               is_dmb ? "dmb" : "dsb", o);
+          else snprintf(buf, cap, "%-8s #%u",
+                        is_dmb ? "dmb" : "dsb", crm);
+          return buf; }
+      /* decode phase51: 异常 imm=0 LLVM 印 #0 (非 #0x0),
+       * svc/hvc/smc/brk/hlt 同口径。 */
       if ((insn & 0xFFE0001F) == 0xD4000001) {
-          snprintf(buf, cap, "svc      #0x%x", (insn >> 5) & 0xFFFF); return buf; }
+          snprintf(buf, cap, "svc      #%s%x",
+                   ((insn >> 5) & 0xFFFF) ? "0x" : "",
+                   (insn >> 5) & 0xFFFF); return buf; }
       if ((insn & 0xFFE0001F) == 0xD4200000) {
-          snprintf(buf, cap, "brk      #0x%x", (insn >> 5) & 0xFFFF); return buf; }
+          snprintf(buf, cap, "brk      #%s%x",
+                   ((insn >> 5) & 0xFFFF) ? "0x" : "",
+                   (insn >> 5) & 0xFFFF); return buf; }
       if ((insn & 0xFFE0001F) == 0xD4400000) {
-          snprintf(buf, cap, "hlt      #0x%x", (insn >> 5) & 0xFFFF); return buf; }
+          snprintf(buf, cap, "hlt      #%s%x",
+                   ((insn >> 5) & 0xFFFF) ? "0x" : "",
+                   (insn >> 5) & 0xFFFF); return buf; }
+      /* decode phase52: prfm/prfum 此前印 #prfop 数字、Rn=31
+       * 印 x31 (应 sp)、偏移恒印 #0 十进制; 寄存器偏移形
+       * 与 rprfm (Rt>=24 重释 imm6) 此前落 .word。 */
       if ((insn & 0xFFC00000) == 0xF9800000) {
-          snprintf(buf, cap, "prfm     #%u, [x%u, #%u]", Rd, Rn,
-                   ((insn >> 10) & 0xFFF) << 3); return buf; }
-      if ((insn & 0xFFC00C00) == 0xF8800000 &&
+          char pb[16], rb[8]; unsigned o = ((insn >> 10) & 0xFFF) << 3;
+          if (Rn == 31) snprintf(rb, sizeof(rb), "sp");
+          else snprintf(rb, sizeof(rb), "x%u", Rn);
+          if (o) snprintf(buf, cap, "prfm     %s, [%s, #0x%x]",
+                          a64_prfop_name(Rd, pb, sizeof(pb)), rb, o);
+          else snprintf(buf, cap, "prfm     %s, [%s]",
+                        a64_prfop_name(Rd, pb, sizeof(pb)), rb);
+          return buf; }
+      if ((insn & 0xFFE00C00u) == 0xF8A00800u) {
+          char pb[16], rb[8], mb[8];
+          unsigned opt = (insn >> 13) & 7, Sbit = (insn >> 12) & 1;
+          if (opt != 2 && opt != 3 && opt != 6 && opt != 7) {
+              snprintf(buf, cap, ".word    0x%08x", insn); return buf; }
+          if (Rn == 31) snprintf(rb, sizeof(rb), "sp");
+          else snprintf(rb, sizeof(rb), "x%u", Rn);
+          if (Rd >= 24) {   /* rprfm imm6, xm, [xn] */
+              unsigned v = ((opt >> 2) << 5) | ((opt & 1) << 4) |
+                           (Sbit << 3) | (Rd & 7);
+              const char *nm = v == 0 ? "pldkeep" : v == 1 ? "pstkeep" :
+                               v == 4 ? "pldstrm" : v == 5 ? "pststrm" : NULL;
+              if (!nm) { snprintf(pb, sizeof(pb), "#0x%x", v); nm = pb; }
+              if (Rm == 31) snprintf(mb, sizeof(mb), "xzr");
+              else snprintf(mb, sizeof(mb), "x%u", Rm);
+              snprintf(buf, cap, "rprfm    %s, %s, [%s]", nm, mb, rb);
+              return buf; }
+          if (opt == 2 || opt == 6) {
+              if (Rm == 31) snprintf(mb, sizeof(mb), "wzr");
+              else snprintf(mb, sizeof(mb), "w%u", Rm);
+              snprintf(buf, cap, "prfm     %s, [%s, %s, %s%s]",
+                       a64_prfop_name(Rd, pb, sizeof(pb)), rb, mb,
+                       opt == 2 ? "uxtw" : "sxtw", Sbit ? " #3" : "");
+          } else {
+              if (Rm == 31) snprintf(mb, sizeof(mb), "xzr");
+              else snprintf(mb, sizeof(mb), "x%u", Rm);
+              if (opt == 3 && !Sbit)
+                  snprintf(buf, cap, "prfm     %s, [%s, %s]",
+                           a64_prfop_name(Rd, pb, sizeof(pb)), rb, mb);
+              else
+                  snprintf(buf, cap, "prfm     %s, [%s, %s, %s%s]",
+                           a64_prfop_name(Rd, pb, sizeof(pb)), rb, mb,
+                           opt == 3 ? "lsl" : "sxtx", Sbit ? " #3" : "");
+          }
+          return buf; }
+      if ((insn & 0xFFE00C00) == 0xF8800000 /* decode phase55 同上 */ &&
           (insn & 0x3FFFFC00u) != 0x38BFC000u) {   /* LDAPR 逃逸编码优先 */
-          snprintf(buf, cap, "prfum    #%u, [x%u, #%d]", Rd, Rn,
-                   (int)a64_sext((insn >> 12) & 0x1FF, 9)); return buf; }
-      { static const struct { uint32_t w; const char *mn; } dcops[] = {
-          {0xD50B7420,"dc zva"},{0xD50B7B20,"dc cvau"},{0xD50B7A20,"dc cvac"},
-          {0xD50B7E20,"dc civac"},{0xD50B7C20,"dc cvap"},{0xD50B7D20,"dc cvadp"},
-          {0xD50B7520,"ic ivau"} };
+          char pb[16], rb[8];
+          int64_t o = a64_sext((insn >> 12) & 0x1FF, 9);
+          if (Rn == 31) snprintf(rb, sizeof(rb), "sp");
+          else snprintf(rb, sizeof(rb), "x%u", Rn);
+          if (o) snprintf(buf, cap, "prfum    %s, [%s, #%s0x%llx]",
+                          a64_prfop_name(Rd, pb, sizeof(pb)), rb,
+                          o < 0 ? "-" : "",
+                          (unsigned long long)(o < 0 ? -o : o));
+          else snprintf(buf, cap, "prfum    %s, [%s]",
+                        a64_prfop_name(Rd, pb, sizeof(pb)), rb);
+          return buf; }
+      /* decode phase41: AT/TLBI/DC/IC 命名 SYS 别名全表
+       * (clang 锚点; 此前仅 DC/IC 七形, AT/TLBI 全落
+       * .word)。reg=0 形 Rt 恒 31, Rt!=31 落通用 SYS。 */
+      { static const struct { uint32_t w; const char *mn; int reg; }
+            sysops[] = {
+          {0xD5087800,"at s1e1r",1},{0xD5087820,"at s1e1w",1},
+          {0xD5087840,"at s1e0r",1},{0xD5087860,"at s1e0w",1},
+          {0xD5087900,"at s1e1rp",1},{0xD5087920,"at s1e1wp",1},
+          {0xD50C7880,"at s12e1r",1},{0xD50C78A0,"at s12e1w",1},
+          {0xD50C78C0,"at s12e0r",1},{0xD50C78E0,"at s12e0w",1},
+          {0xD50C7800,"at s1e2r",1},{0xD50C7820,"at s1e2w",1},
+          {0xD50E7800,"at s1e3r",1},{0xD50E7820,"at s1e3w",1},
+          {0xD5088300,"tlbi vmalle1is",0},{0xD5088700,"tlbi vmalle1",0},
+          {0xD50C8300,"tlbi alle2is",0},{0xD50C8700,"tlbi alle2",0},
+          {0xD50E8300,"tlbi alle3is",0},{0xD50E8700,"tlbi alle3",0},
+          {0xD50C8380,"tlbi alle1is",0},{0xD50C8780,"tlbi alle1",0},
+          {0xD50C83C0,"tlbi vmalls12e1is",0},
+          {0xD50C87C0,"tlbi vmalls12e1",0},
+          {0xD5088320,"tlbi vae1is",1},{0xD5088720,"tlbi vae1",1},
+          {0xD50C8320,"tlbi vae2is",1},{0xD50C8720,"tlbi vae2",1},
+          {0xD50E8320,"tlbi vae3is",1},{0xD50E8720,"tlbi vae3",1},
+          {0xD5088220,"tlbi rvae1is",1},{0xD5088620,"tlbi rvae1",1},
+          {0xD50882A0,"tlbi rvale1is",1},{0xD50886A0,"tlbi rvale1",1},
+          {0xD5088340,"tlbi aside1is",1},{0xD5088740,"tlbi aside1",1},
+          {0xD5088360,"tlbi vaae1is",1},{0xD5088760,"tlbi vaae1",1},
+          {0xD50C8020,"tlbi ipas2e1is",1},{0xD50C8420,"tlbi ipas2e1",1},
+          {0xD50C80A0,"tlbi ipas2le1is",1},
+          {0xD50C84A0,"tlbi ipas2le1",1},
+          {0xD50C8040,"tlbi ripas2e1is",1},
+          {0xD50C8440,"tlbi ripas2e1",1},
+          {0xD50883A0,"tlbi vale1is",1},{0xD50887A0,"tlbi vale1",1},
+          {0xD50C83A0,"tlbi vale2is",1},{0xD50C87A0,"tlbi vale2",1},
+          {0xD50E83A0,"tlbi vale3is",1},{0xD50E87A0,"tlbi vale3",1},
+          {0xD5087620,"dc ivac",1},{0xD5087640,"dc isw",1},
+          {0xD5087A40,"dc csw",1},{0xD5087E40,"dc cisw",1},
+          {0xD50B7420,"dc zva",1},{0xD50B7460,"dc gva",1},
+          {0xD50B7480,"dc gzva",1},{0xD50B7B20,"dc cvau",1},
+          {0xD50B7A20,"dc cvac",1},{0xD50B7E20,"dc civac",1},
+          {0xD50B7C20,"dc cvap",1},{0xD50B7D20,"dc cvadp",1},
+          {0xD50B7520,"ic ivau",1},
+          {0xD5087500,"ic iallu",0},{0xD5087100,"ic ialluis",0},
+          /* decode phase42: 新式命名 SYS 形 226 (TLBI os/nxs/
+           * PLBI/GIC/GICR/DC ig-cg/AT s1e*a/APAS/GCS/TRCIT) */
+          {0xD5087660,"dc igvac",1},{0xD5087680,"dc igsw",1},
+          {0xD50876A0,"dc igdvac",1},{0xD50876C0,"dc igdsw",1},
+          {0xD5087940,"at s1e1a",1},{0xD5087A80,"dc cgsw",1},
+          {0xD5087AC0,"dc cgdsw",1},{0xD5087E80,"dc cigsw",1},
+          {0xD5087EC0,"dc cigdsw",1},{0xD5087F20,"dc civaps",1},
+          {0xD5087FA0,"dc cigdvaps",1},{0xD5088100,"tlbi vmalle1os",0},
+          {0xD5088120,"tlbi vae1os",1},{0xD5088140,"tlbi aside1os",1},
+          {0xD5088160,"tlbi vaae1os",1},{0xD50881A0,"tlbi vale1os",1},
+          {0xD50881E0,"tlbi vaale1os",1},{0xD5088260,"tlbi rvaae1is",1},
+          {0xD50882E0,"tlbi rvaale1is",1},{0xD50883E0,"tlbi vaale1is",1},
+          {0xD5088520,"tlbi rvae1os",1},{0xD5088560,"tlbi rvaae1os",1},
+          {0xD50885A0,"tlbi rvale1os",1},{0xD50885E0,"tlbi rvaale1os",1},
+          {0xD5088660,"tlbi rvaae1",1},{0xD50886E0,"tlbi rvaale1",1},
+          {0xD50887E0,"tlbi vaale1",1},{0xD5089100,"tlbi vmalle1osnxs",0},
+          {0xD5089120,"tlbi vae1osnxs",1},{0xD5089140,"tlbi aside1osnxs",1},
+          {0xD5089160,"tlbi vaae1osnxs",1},{0xD50891A0,"tlbi vale1osnxs",1},
+          {0xD50891E0,"tlbi vaale1osnxs",1},{0xD5089220,"tlbi rvae1isnxs",1},
+          {0xD5089260,"tlbi rvaae1isnxs",1},{0xD50892A0,"tlbi rvale1isnxs",1},
+          {0xD50892E0,"tlbi rvaale1isnxs",1},{0xD5089300,"tlbi vmalle1isnxs",0},
+          {0xD5089320,"tlbi vae1isnxs",1},{0xD5089340,"tlbi aside1isnxs",1},
+          {0xD5089360,"tlbi vaae1isnxs",1},{0xD50893A0,"tlbi vale1isnxs",1},
+          {0xD50893E0,"tlbi vaale1isnxs",1},{0xD5089520,"tlbi rvae1osnxs",1},
+          {0xD5089560,"tlbi rvaae1osnxs",1},{0xD50895A0,"tlbi rvale1osnxs",1},
+          {0xD50895E0,"tlbi rvaale1osnxs",1},{0xD5089620,"tlbi rvae1nxs",1},
+          {0xD5089660,"tlbi rvaae1nxs",1},{0xD50896A0,"tlbi rvale1nxs",1},
+          {0xD50896E0,"tlbi rvaale1nxs",1},{0xD5089720,"tlbi vae1nxs",1},
+          {0xD5089740,"tlbi aside1nxs",1},{0xD5089760,"tlbi vaae1nxs",1},
+          {0xD50897A0,"tlbi vale1nxs",1},{0xD50897E0,"tlbi vaale1nxs",1},
+          {0xD508A100,"plbi vmalle1os",0},{0xD508A120,"plbi perme1os",1},
+          {0xD508A140,"plbi aside1os",1},{0xD508A160,"plbi permae1os",1},
+          {0xD508A300,"plbi vmalle1is",0},{0xD508A320,"plbi perme1is",1},
+          {0xD508A340,"plbi aside1is",1},{0xD508A360,"plbi permae1is",1},
+          {0xD508A720,"plbi perme1",1},{0xD508A740,"plbi aside1",1},
+          {0xD508A760,"plbi permae1",1},{0xD508A900,"plbi vmalle1osnxs",0},
+          {0xD508A920,"plbi perme1osnxs",1},{0xD508A940,"plbi aside1osnxs",1},
+          {0xD508A960,"plbi permae1osnxs",1},{0xD508AB00,"plbi vmalle1isnxs",0},
+          {0xD508AB20,"plbi perme1isnxs",1},{0xD508AB40,"plbi aside1isnxs",1},
+          {0xD508AB60,"plbi permae1isnxs",1},{0xD508AF20,"plbi perme1nxs",1},
+          {0xD508AF40,"plbi aside1nxs",1},{0xD508AF60,"plbi permae1nxs",1},
+          {0xD508C100,"gic cddis",1},{0xD508C120,"gic cden",1},
+          {0xD508C140,"gic cdpri",1},{0xD508C160,"gic cdaff",1},
+          {0xD508C180,"gic cdpend",1},{0xD508C1A0,"gic cdrcfg",1},
+          {0xD508C200,"gic cddi",1},{0xD508C220,"gic cdhm",1},
+          {0xD50B72E0,"trcit",1},{0xD50B74A0,"dc zgbva",1},
+          {0xD50B74E0,"dc gbva",1},{0xD50B7700,"gcspushm",1},
+          {0xD50B7740,"gcsss1",1},{0xD50B7A60,"dc cgvac",1},
+          {0xD50B7AA0,"dc cgdvac",1},{0xD50B7B00,"dc cvaoc",1},
+          {0xD50B7BE0,"dc cgdvaoc",1},{0xD50B7C60,"dc cgvap",1},
+          {0xD50B7CA0,"dc cgdvap",1},{0xD50B7D60,"dc cgvadp",1},
+          {0xD50B7DA0,"dc cgdvadp",1},{0xD50B7E60,"dc cigvac",1},
+          {0xD50B7EA0,"dc cigdvac",1},{0xD50B7F00,"dc civaoc",1},
+          {0xD50B7FE0,"dc cigdvaoc",1},{0xD50C7940,"at s1e2a",1},
+          {0xD50C7E00,"dc cipae",1},{0xD50C7EE0,"dc cigdpae",1},
+          {0xD50C80C0,"tlbi ripas2le1is",1},{0xD50C8100,"tlbi alle2os",0},
+          {0xD50C8120,"tlbi vae2os",1},{0xD50C8180,"tlbi alle1os",0},
+          {0xD50C81A0,"tlbi vale2os",1},{0xD50C81C0,"tlbi vmalls12e1os",0},
+          {0xD50C8220,"tlbi rvae2is",1},{0xD50C8240,"tlbi vmallws2e1is",0},
+          {0xD50C82A0,"tlbi rvale2is",1},{0xD50C8400,"tlbi ipas2e1os",1},
+          {0xD50C8460,"tlbi ripas2e1os",1},{0xD50C8480,"tlbi ipas2le1os",1},
+          {0xD50C84C0,"tlbi ripas2le1",1},{0xD50C84E0,"tlbi ripas2le1os",1},
+          {0xD50C8520,"tlbi rvae2os",1},{0xD50C8540,"tlbi vmallws2e1os",0},
+          {0xD50C85A0,"tlbi rvale2os",1},{0xD50C8620,"tlbi rvae2",1},
+          {0xD50C86A0,"tlbi rvale2",1},{0xD50C9020,"tlbi ipas2e1isnxs",1},
+          {0xD50C9040,"tlbi ripas2e1isnxs",1},{0xD50C90A0,"tlbi ipas2le1isnxs",1},
+          {0xD50C90C0,"tlbi ripas2le1isnxs",1},{0xD50C9100,"tlbi alle2osnxs",0},
+          {0xD50C9120,"tlbi vae2osnxs",1},{0xD50C9180,"tlbi alle1osnxs",0},
+          {0xD50C91A0,"tlbi vale2osnxs",1},{0xD50C91C0,"tlbi vmalls12e1osnxs",0},
+          {0xD50C9220,"tlbi rvae2isnxs",1},{0xD50C9240,"tlbi vmallws2e1isnxs",0},
+          {0xD50C92A0,"tlbi rvale2isnxs",1},{0xD50C9300,"tlbi alle2isnxs",0},
+          {0xD50C9320,"tlbi vae2isnxs",1},{0xD50C9380,"tlbi alle1isnxs",0},
+          {0xD50C93A0,"tlbi vale2isnxs",1},{0xD50C93C0,"tlbi vmalls12e1isnxs",0},
+          {0xD50C9400,"tlbi ipas2e1osnxs",1},{0xD50C9420,"tlbi ipas2e1nxs",1},
+          {0xD50C9440,"tlbi ripas2e1nxs",1},{0xD50C9460,"tlbi ripas2e1osnxs",1},
+          {0xD50C9480,"tlbi ipas2le1osnxs",1},{0xD50C94A0,"tlbi ipas2le1nxs",1},
+          {0xD50C94C0,"tlbi ripas2le1nxs",1},{0xD50C94E0,"tlbi ripas2le1osnxs",1},
+          {0xD50C9520,"tlbi rvae2osnxs",1},{0xD50C9540,"tlbi vmallws2e1osnxs",0},
+          {0xD50C95A0,"tlbi rvale2osnxs",1},{0xD50C9620,"tlbi rvae2nxs",1},
+          {0xD50C96A0,"tlbi rvale2nxs",1},{0xD50C9720,"tlbi vae2nxs",1},
+          {0xD50C97A0,"tlbi vale2nxs",1},{0xD50CA100,"plbi alle2os",0},
+          {0xD50CA120,"plbi perme2os",1},{0xD50CA180,"plbi alle1os",0},
+          {0xD50CA300,"plbi alle2is",0},{0xD50CA320,"plbi perme2is",1},
+          {0xD50CA380,"plbi alle1is",0},{0xD50CA720,"plbi perme2",1},
+          {0xD50CA900,"plbi alle2osnxs",0},{0xD50CA920,"plbi perme2osnxs",1},
+          {0xD50CA980,"plbi alle1osnxs",0},{0xD50CAB00,"plbi alle2isnxs",0},
+          {0xD50CAB20,"plbi perme2isnxs",1},{0xD50CAB80,"plbi alle1isnxs",0},
+          {0xD50CAF20,"plbi perme2nxs",1},{0xD50CC100,"gic vddis",1},
+          {0xD50CC120,"gic vden",1},{0xD50CC140,"gic vdpri",1},
+          {0xD50CC160,"gic vdaff",1},{0xD50CC180,"gic vdpend",1},
+          {0xD50CC1A0,"gic vdrcfg",1},{0xD50CC200,"gic vddi",1},
+          {0xD50CC220,"gic vdhm",1},{0xD50E7000,"apas",1},
+          {0xD50E7940,"at s1e3a",1},{0xD50E7E20,"dc cipapa",1},
+          {0xD50E7EA0,"dc cigdpapa",1},{0xD50E8100,"tlbi alle3os",0},
+          {0xD50E8120,"tlbi vae3os",1},{0xD50E81A0,"tlbi vale3os",1},
+          {0xD50E8220,"tlbi rvae3is",1},{0xD50E82A0,"tlbi rvale3is",1},
+          {0xD50E8460,"tlbi rpaos",1},{0xD50E84E0,"tlbi rpalos",1},
+          {0xD50E8520,"tlbi rvae3os",1},{0xD50E85A0,"tlbi rvale3os",1},
+          {0xD50E8620,"tlbi rvae3",1},{0xD50E86A0,"tlbi rvale3",1},
+          {0xD50E9100,"tlbi alle3osnxs",0},{0xD50E9120,"tlbi vae3osnxs",1},
+          {0xD50E91A0,"tlbi vale3osnxs",1},{0xD50E9220,"tlbi rvae3isnxs",1},
+          {0xD50E92A0,"tlbi rvale3isnxs",1},{0xD50E9300,"tlbi alle3isnxs",0},
+          {0xD50E9320,"tlbi vae3isnxs",1},{0xD50E93A0,"tlbi vale3isnxs",1},
+          {0xD50E9520,"tlbi rvae3osnxs",1},{0xD50E95A0,"tlbi rvale3osnxs",1},
+          {0xD50E9620,"tlbi rvae3nxs",1},{0xD50E96A0,"tlbi rvale3nxs",1},
+          {0xD50E9720,"tlbi vae3nxs",1},{0xD50E97A0,"tlbi vale3nxs",1},
+          {0xD50EA120,"plbi perme3os",1},{0xD50EA320,"plbi perme3is",1},
+          {0xD50EA720,"plbi perme3",1},{0xD50EA920,"plbi perme3osnxs",1},
+          {0xD50EAB20,"plbi perme3isnxs",1},{0xD50EAF20,"plbi perme3nxs",1},
+          {0xD50EC100,"gic lddis",1},{0xD50EC120,"gic lden",1},
+          {0xD50EC140,"gic ldpri",1},{0xD50EC160,"gic ldaff",1},
+          {0xD50EC180,"gic ldpend",1},{0xD50EC1A0,"gic ldrcfg",1},
+          {0xD50EC200,"gic lddi",1},{0xD50EC220,"gic ldhm",1},
+          {0xD528C300,"gicr cdia",1},{0xD528C320,"gicr cdnmia",1},
+          {0xD52B7720,"gcspopm",1},{0xD52B7760,"gcsss2",1},
+          };
         unsigned di;
-        for (di = 0; di < sizeof(dcops)/sizeof(dcops[0]); di++)
-            if ((insn & ~31u) == dcops[di].w) {
-                snprintf(buf, cap, "%-8s x%u", dcops[di].mn, Rd); return buf; }
-        if (insn == 0xD508751F) { snprintf(buf, cap, "ic iallu"); return buf; }
-        if (insn == 0xD508711F) { snprintf(buf, cap, "ic ialluis"); return buf; } }
+        for (di = 0; di < sizeof(sysops)/sizeof(sysops[0]); di++)
+            if ((insn & ~31u) == sysops[di].w &&
+                (sysops[di].reg || Rd == 31)) {
+                if (sysops[di].reg && !strncmp(sysops[di].mn, "gicr ", 5))
+                    snprintf(buf, cap, "gicr x%u, %s", Rd,
+                             sysops[di].mn + 5);
+                else if (sysops[di].reg && !strchr(sysops[di].mn, ' '))
+                    snprintf(buf, cap, "%s x%u", sysops[di].mn, Rd);
+                else if (sysops[di].reg)
+                    snprintf(buf, cap, "%s, x%u", sysops[di].mn, Rd);
+                else
+                    snprintf(buf, cap, "%s", sysops[di].mn);
+                return buf; } }
+      /* decode phase41: 通用 SYS/SYSL (bit20=0 的系统指令
+       * 空间余形; hint/barrier/msr-imm/SMSTART/命名别名已
+       * 先行)。此前全落 .word。Rt=31 的 SYS 省略寄存器
+       * (LLVM 口径), SYSL Rt=31 印 xzr。 */
+      if ((insn >> 22) == 0x354u && !((insn >> 20) & 1u) &&
+          ((insn >> 19) & 1u)) {
+          unsigned op1 = (insn >> 16) & 7, crn = (insn >> 12) & 15,
+                   crm = (insn >> 8) & 15, op2 = (insn >> 5) & 7;
+          if ((insn >> 21) & 1u) {
+              if (Rd == 31)
+                  snprintf(buf, cap, "%-8s xzr, #0x%x, c%u, c%u, #0x%x",
+                           "sysl", op1, crn, crm, op2);
+              else
+                  snprintf(buf, cap, "%-8s x%u, #0x%x, c%u, c%u, #0x%x",
+                           "sysl", Rd, op1, crn, crm, op2);
+          } else if (Rd == 31)
+              snprintf(buf, cap, "%-8s #0x%x, c%u, c%u, #0x%x",
+                       "sys", op1, crn, crm, op2);
+          else
+              snprintf(buf, cap, "%-8s #0x%x, c%u, c%u, #0x%x, x%u",
+                       "sys", op1, crn, crm, op2, Rd);
+          return buf;
+      }
     }
     if ((insn & 0x7C000000) == 0x14000000) {
         int64_t o = (int64_t)(a64_sext(insn & 0x03FFFFFF, 26) << 2);
@@ -14000,16 +18343,26 @@ const char *uk_arm64_disasm(uint32_t insn, uint64_t pc, char *buf, size_t cap) {
         return buf;
     }
     if ((insn & 0x7E000000) == 0x34000000) {   /* CBZ/CBNZ */
+        /* decode phase51: Rt=31 此前印 x31/w31, 现 xzr/wzr。 */
         int64_t o = (int64_t)(a64_sext((insn >> 5) & 0x7FFFF, 19) << 2);
-        snprintf(buf, cap, "%-8s %c%u, 0x%llx", (insn >> 24) & 1 ? "cbnz" : "cbz",
-                 (insn >> 31) & 1 ? 'x' : 'w', Rd,
-                 (unsigned long long)(pc + o)); return buf;
+        char rt[8];
+        if (Rd == 31) snprintf(rt, sizeof(rt), "%szr",
+                               (insn >> 31) & 1 ? "x" : "w");
+        else snprintf(rt, sizeof(rt), "%c%u",
+                      (insn >> 31) & 1 ? 'x' : 'w', Rd);
+        snprintf(buf, cap, "%-8s %s, 0x%llx", (insn >> 24) & 1 ? "cbnz" : "cbz",
+                 rt, (unsigned long long)(pc + o)); return buf;
     }
     if ((insn & 0x7E000000) == 0x36000000) {   /* TBZ/TBNZ */
+        /* phase51: Rt=31 印 xzr/wzr; bit 立即数 LLVM 印十六进制。 */
         int64_t o = (int64_t)(a64_sext((insn >> 5) & 0x3FFF, 14) << 2);
-        snprintf(buf, cap, "%-8s %c%u, #%u, 0x%llx",
-                 (insn >> 24) & 1 ? "tbnz" : "tbz",
-                 (insn >> 31) & 1 ? 'x' : 'w', Rd,
+        char rt[8];
+        if (Rd == 31) snprintf(rt, sizeof(rt), "%szr",
+                               (insn >> 31) & 1 ? "x" : "w");
+        else snprintf(rt, sizeof(rt), "%c%u",
+                      (insn >> 31) & 1 ? 'x' : 'w', Rd);
+        snprintf(buf, cap, "%-8s %s, #0x%x, 0x%llx",
+                 (insn >> 24) & 1 ? "tbnz" : "tbz", rt,
                  (((insn >> 31) & 1) << 5) | ((insn >> 19) & 31),
                  (unsigned long long)(pc + o)); return buf;
     }
@@ -14061,15 +18414,37 @@ const char *uk_arm64_disasm(uint32_t insn, uint64_t pc, char *buf, size_t cap) {
             return buf;
         }
         if (!sf) wm &= 0xFFFFFFFFu;
-        if (opc == 3 && Rd == 31)
-            snprintf(buf, cap, "%-8s %c%u, #0x%llx", "tst", f, Rn,
-                     (unsigned long long)wm);
-        else if (opc == 1 && Rn == 31)
-            snprintf(buf, cap, "%-8s %c%u, #0x%llx", "mov", f, Rd,
-                     (unsigned long long)wm);
-        else
-            snprintf(buf, cap, "%-8s %c%u, %c%u, #0x%llx", l[opc],
-                     f, Rd, f, Rn, (unsigned long long)wm);
+        { char rd_s[8], rn_s[8];   /* decode phase49: 31 印 xzr/wzr */
+          snprintf(rd_s, sizeof(rd_s), "%s", Rd == 31 ? (f == 'x' ? "xzr" : "wzr") : "");
+          if (Rd != 31) snprintf(rd_s, sizeof(rd_s), "%c%u", f, Rd);
+          snprintf(rn_s, sizeof(rn_s), "%s", Rn == 31 ? (f == 'x' ? "xzr" : "wzr") : "");
+          if (Rn != 31) snprintf(rn_s, sizeof(rn_s), "%c%u", f, Rn);
+          if (opc == 3 && Rd == 31)
+              snprintf(buf, cap, "%-8s %s, #0x%llx", "tst", rn_s,
+                       (unsigned long long)wm);
+          else if (opc == 1 && Rn == 31) {
+              /* decode phase49: MOV 位掩码别名仅当 imm 非单块
+               * MOVZ/MOVN 可编码时优选 (同 LLVM), 否则 orr;
+               * 值带符号打印。 */
+              uint64_t mask = sf ? ~0ull : 0xFFFFFFFFull;
+              unsigned h, nz = 0, inz = 0;
+              for (h = 0; h < (sf ? 4u : 2u); h++) {
+                  if ((wm >> (16 * h)) & 0xFFFF) nz++;
+                  if (((~wm & mask) >> (16 * h)) & 0xFFFF) inz++;
+              }
+              if (nz <= 1 || inz <= 1)
+                  snprintf(buf, cap, "%-8s %s, %s, #0x%llx", "orr",
+                           rd_s, rn_s, (unsigned long long)wm);
+              else if (wm >> (sf ? 63 : 31))
+                  snprintf(buf, cap, "%-8s %s, #-0x%llx", "mov", rd_s,
+                           (unsigned long long)(mask - wm + 1));
+              else
+                  snprintf(buf, cap, "%-8s %s, #0x%llx", "mov", rd_s,
+                           (unsigned long long)wm);
+          }
+          else
+              snprintf(buf, cap, "%-8s %s, %s, #0x%llx", l[opc],
+                       rd_s, rn_s, (unsigned long long)wm); }
         return buf;
     }
     if ((insn & 0x1F800000) == 0x12800000) {
@@ -14077,17 +18452,20 @@ const char *uk_arm64_disasm(uint32_t insn, uint64_t pc, char *buf, size_t cap) {
          * opc=1 保留形已由 a64_disasm_reserved 预检 .word。 */
         unsigned opc = (insn >> 29) & 3, hw = ((insn >> 21) & 3) * 16;
         uint64_t v = (uint64_t)((insn >> 5) & 0xFFFF) << hw;
+        char f = (insn >> 31) & 1 ? 'x' : 'w', rd_s[8];
+        snprintf(rd_s, sizeof(rd_s), "%s", Rd == 31 ? (f == 'x' ? "xzr" : "wzr") : "");
+        if (Rd != 31) snprintf(rd_s, sizeof(rd_s), "%c%u", f, Rd);
         if (opc == 3)
-            snprintf(buf, cap, "%-8s %c%u, #0x%x, lsl #%u", "movk",
-                     (insn >> 31) & 1 ? 'x' : 'w', Rd,
+            snprintf(buf, cap, "%-8s %s, #0x%x, lsl #%u", "movk", rd_s,
                      (insn >> 5) & 0xFFFF, hw);
-        else {
-            if (opc == 0) v = ~v;
-            if (!((insn >> 31) & 1)) v &= 0xFFFFFFFFu;
-            snprintf(buf, cap, "%-8s %c%u, #0x%llx", "mov",
-                     (insn >> 31) & 1 ? 'x' : 'w', Rd,
+        else if (opc == 0) {   /* MOVN 别名印负值, 同 LLVM */
+            uint64_t mask = f == 'x' ? ~0ull : 0xFFFFFFFFull;
+            v = ~v & mask;
+            snprintf(buf, cap, "%-8s %s, #-0x%llx", "mov", rd_s,
+                     (unsigned long long)(mask - v + 1));
+        } else
+            snprintf(buf, cap, "%-8s %s, #0x%llx", "mov", rd_s,
                      (unsigned long long)v);
-        }
         return buf;
     }
     /* --- AdvSIMD crypto (FEAT_AES/SHA1/SHA2/SHA3/SHA512/SM3/SM4) --- */
@@ -14096,12 +18474,19 @@ const char *uk_arm64_disasm(uint32_t insn, uint64_t pc, char *buf, size_t cap) {
     if ((insn & 0x1F000000) == 0x11000000) {   /* ADD/SUB (immediate) */
         static const char *l[4] = {"add", "adds", "sub", "subs"};
         unsigned opc = (insn >> 29) & 3;
-        unsigned imm = ((insn >> 10) & 0xFFF) << (((insn >> 22) & 3) * 12);
+        unsigned imm12 = (insn >> 10) & 0xFFF, sh12 = (insn >> 22) & 3;
+        unsigned imm = imm12 << (sh12 * 12);
+        char isfx[16] = "";   /* decode phase49: lsl #12 形同 LLVM */
+        if (sh12) snprintf(isfx, sizeof(isfx), ", lsl #12");
         char f = (insn >> 31) & 1 ? 'x' : 'w';
-        if ((opc == 1 || opc == 3) && Rd == 31)
-            snprintf(buf, cap, "%-8s %c%u, #0x%x", opc == 1 ? "cmn" : "cmp",
-                     f, Rn, imm);
-        else if (opc == 0 && imm == 0 && (Rd == 31 || Rn == 31)) {
+        if ((opc == 1 || opc == 3) && Rd == 31) {
+            char rn_s[8];   /* decode phase49: Rn=31 是 sp/wsp */
+            snprintf(rn_s, sizeof(rn_s), "%s", Rn == 31 ? (f == 'x' ? "sp" : "wsp") : "");
+            if (Rn != 31) snprintf(rn_s, sizeof(rn_s), "%c%u", f, Rn);
+            snprintf(buf, cap, "%-8s %s, #0x%x%s", opc == 1 ? "cmn" : "cmp",
+                     rn_s, imm12, isfx);
+        }
+        else if (opc == 0 && imm == 0 && !sh12 && (Rd == 31 || Rn == 31)) {
             char rd_s[8], rn_s[8];
             if (Rd == 31) snprintf(rd_s, sizeof(rd_s), "%s", f == 'x' ? "sp" : "wsp");
             else snprintf(rd_s, sizeof(rd_s), "%c%u", f, Rd);
@@ -14109,8 +18494,15 @@ const char *uk_arm64_disasm(uint32_t insn, uint64_t pc, char *buf, size_t cap) {
             else snprintf(rn_s, sizeof(rn_s), "%c%u", f, Rn);
             snprintf(buf, cap, "%-8s %s, %s", "mov", rd_s, rn_s);
         }
-        else
-            snprintf(buf, cap, "%-8s %c%u, %c%u, #0x%x", l[opc], f, Rd, f, Rn, imm);
+        else {
+            char rd_s[8], rn_s[8];   /* Rd/Rn=31 是 sp/wsp (S 形 Rd 已走 cmp) */
+            snprintf(rd_s, sizeof(rd_s), "%s", Rd == 31 ? (f == 'x' ? "sp" : "wsp") : "");
+            if (Rd != 31) snprintf(rd_s, sizeof(rd_s), "%c%u", f, Rd);
+            snprintf(rn_s, sizeof(rn_s), "%s", Rn == 31 ? (f == 'x' ? "sp" : "wsp") : "");
+            if (Rn != 31) snprintf(rn_s, sizeof(rn_s), "%c%u", f, Rn);
+            snprintf(buf, cap, "%-8s %s, %s, #0x%x%s", l[opc], rd_s, rn_s,
+                     imm12, isfx);
+        }
         return buf;
     }
     if ((insn & 0x1F000000) == 0x0A000000) {   /* Logical (shifted register)
@@ -14123,15 +18515,28 @@ const char *uk_arm64_disasm(uint32_t insn, uint64_t pc, char *buf, size_t cap) {
         unsigned shift = (insn >> 22) & 3, imm6 = (insn >> 10) & 63;
         char f = (insn >> 31) & 1 ? 'x' : 'w', sfx[24] = "";
         if (imm6) snprintf(sfx, sizeof(sfx), ", %s #%u", sh[shift], imm6);
-        if (opc == 3 && !N && Rd == 31)
-            snprintf(buf, cap, "%-8s %c%u, %c%u%s", "tst", f, Rn, f, Rm, sfx);
-        else if (opc == 1 && N && Rn == 31)
-            snprintf(buf, cap, "%-8s %c%u, %c%u%s", "mvn", f, Rd, f, Rm, sfx);
-        else if (opc == 1 && !N && Rn == 31 && !imm6)
-            snprintf(buf, cap, "%-8s %c%u, %c%u", "mov", f, Rd, f, Rm);
-        else
-            snprintf(buf, cap, "%-8s %c%u, %c%u, %c%u%s", l[N][opc],
-                     f, Rd, f, Rn, f, Rm, sfx);
+        { char rd_s[8], rn_s[8], rm_s[8];   /* decode phase49: 31 印 xzr/wzr */
+          snprintf(rd_s, sizeof(rd_s), "%s", Rd == 31 ? (f == 'x' ? "xzr" : "wzr") : "");
+          if (Rd != 31) snprintf(rd_s, sizeof(rd_s), "%c%u", f, Rd);
+          snprintf(rn_s, sizeof(rn_s), "%s", Rn == 31 ? (f == 'x' ? "xzr" : "wzr") : "");
+          if (Rn != 31) snprintf(rn_s, sizeof(rn_s), "%c%u", f, Rn);
+          snprintf(rm_s, sizeof(rm_s), "%s", Rm == 31 ? (f == 'x' ? "xzr" : "wzr") : "");
+          if (Rm != 31) snprintf(rm_s, sizeof(rm_s), "%c%u", f, Rm);
+          if (opc == 3 && !N && Rd == 31)
+            snprintf(buf, cap, "%-8s %s, %s%s", "tst", rn_s, rm_s, sfx);
+        else if (opc == 1 && N && Rn == 31) {
+            char rd[8], rm[8];   /* decode phase48: 31 印 xzr/wzr */
+            snprintf(rd, sizeof(rd), "%s", Rd == 31 ? (f == 'x' ? "xzr" : "wzr") : "");
+            if (Rd != 31) snprintf(rd, sizeof(rd), "%c%u", f, Rd);
+            snprintf(rm, sizeof(rm), "%s", Rm == 31 ? (f == 'x' ? "xzr" : "wzr") : "");
+            if (Rm != 31) snprintf(rm, sizeof(rm), "%c%u", f, Rm);
+            snprintf(buf, cap, "%-8s %s, %s%s", "mvn", rd, rm, sfx);
+        }
+          else if (opc == 1 && !N && Rn == 31 && !shift && !imm6)
+            snprintf(buf, cap, "%-8s %s, %s", "mov", rd_s, rm_s);
+          else
+            snprintf(buf, cap, "%-8s %s, %s, %s%s", l[N][opc],
+                     rd_s, rn_s, rm_s, sfx); }
         return buf;
     }
     if ((insn & 0x1F200000) == 0x0B000000) {   /* ADD/SUB (shifted register) */
@@ -14142,15 +18547,28 @@ const char *uk_arm64_disasm(uint32_t insn, uint64_t pc, char *buf, size_t cap) {
         char f = (insn >> 31) & 1 ? 'x' : 'w', sfx[24] = "";
         if (shift == 3) { snprintf(buf, cap, ".word    0x%08x", insn); return buf; }
         if (imm6) snprintf(sfx, sizeof(sfx), ", %s #%u", sh[shift], imm6);
-        if ((opc == 1 || opc == 3) && Rd == 31)
-            snprintf(buf, cap, "%-8s %c%u, %c%u%s", opc == 1 ? "cmn" : "cmp",
-                     f, Rn, f, Rm, sfx);
-        else if ((opc == 2 || opc == 3) && Rn == 31)
-            snprintf(buf, cap, "%-8s %c%u, %c%u%s", opc == 2 ? "neg" : "negs",
-                     f, Rd, f, Rm, sfx);
-        else
-            snprintf(buf, cap, "%-8s %c%u, %c%u, %c%u%s", l[opc],
-                     f, Rd, f, Rn, f, Rm, sfx);
+        { char rd_s[8], rn_s[8], rm_s[8];   /* decode phase49: 31 印 xzr/wzr */
+          snprintf(rd_s, sizeof(rd_s), "%s", Rd == 31 ? (f == 'x' ? "xzr" : "wzr") : "");
+          if (Rd != 31) snprintf(rd_s, sizeof(rd_s), "%c%u", f, Rd);
+          snprintf(rn_s, sizeof(rn_s), "%s", Rn == 31 ? (f == 'x' ? "xzr" : "wzr") : "");
+          if (Rn != 31) snprintf(rn_s, sizeof(rn_s), "%c%u", f, Rn);
+          snprintf(rm_s, sizeof(rm_s), "%s", Rm == 31 ? (f == 'x' ? "xzr" : "wzr") : "");
+          if (Rm != 31) snprintf(rm_s, sizeof(rm_s), "%c%u", f, Rm);
+          if ((opc == 1 || opc == 3) && Rd == 31)
+            snprintf(buf, cap, "%-8s %s, %s%s", opc == 1 ? "cmn" : "cmp",
+                     rn_s, rm_s, sfx);
+        else if ((opc == 2 || opc == 3) && Rn == 31) {
+            char rd[8], rm[8];   /* decode phase48: 31 印 xzr/wzr */
+            snprintf(rd, sizeof(rd), "%s", Rd == 31 ? (f == 'x' ? "xzr" : "wzr") : "");
+            if (Rd != 31) snprintf(rd, sizeof(rd), "%c%u", f, Rd);
+            snprintf(rm, sizeof(rm), "%s", Rm == 31 ? (f == 'x' ? "xzr" : "wzr") : "");
+            if (Rm != 31) snprintf(rm, sizeof(rm), "%c%u", f, Rm);
+            snprintf(buf, cap, "%-8s %s, %s%s",
+                     opc == 2 ? "neg" : "negs", rd, rm, sfx);
+        }
+          else
+            snprintf(buf, cap, "%-8s %s, %s, %s%s", l[opc],
+                     rd_s, rn_s, rm_s, sfx); }
         return buf;
     }
     if ((insn & 0x1FE00000) == 0x0B200000) {   /* ADD/SUB (extended register) */
@@ -14162,12 +18580,25 @@ const char *uk_arm64_disasm(uint32_t insn, uint64_t pc, char *buf, size_t cap) {
         char f = (insn >> 31) & 1 ? 'x' : 'w';
         char mf = (option == 3 || option == 7) && f == 'x' ? 'x' : 'w';
         if (imm3 > 4) { snprintf(buf, cap, ".word    0x%08x", insn); return buf; }
-        if ((opc == 1 || opc == 3) && Rd == 31)
-            snprintf(buf, cap, "%-8s %c%u, %c%u, %s #%u",
-                     opc == 1 ? "cmn" : "cmp", f, Rn, mf, Rm, ext[option], imm3);
-        else
-            snprintf(buf, cap, "%-8s %c%u, %c%u, %c%u, %s #%u", l[opc],
-                     f, Rd, f, Rn, mf, Rm, ext[option], imm3);
+        { char rd_s[8], rn_s[8], rm_s[8], sfx[24] = "";
+          /* decode phase49: Rd/Rn=31 是 sp/wsp (S 形 Rd 走 cmp),
+           * Rm=31 是 xzr/wzr; uxtx #0 是寄存器形不印后缀,
+           * 其余扩展 imm3=0 省略 #0, 同 LLVM。 */
+          snprintf(rd_s, sizeof(rd_s), "%s", Rd == 31 ? (f == 'x' ? "sp" : "wsp") : "");
+          if (Rd != 31) snprintf(rd_s, sizeof(rd_s), "%c%u", f, Rd);
+          snprintf(rn_s, sizeof(rn_s), "%s", Rn == 31 ? (f == 'x' ? "sp" : "wsp") : "");
+          if (Rn != 31) snprintf(rn_s, sizeof(rn_s), "%c%u", f, Rn);
+          snprintf(rm_s, sizeof(rm_s), "%s", Rm == 31 ? (mf == 'x' ? "xzr" : "wzr") : "");
+          if (Rm != 31) snprintf(rm_s, sizeof(rm_s), "%c%u", mf, Rm);
+          if (!(!imm3 && ((f == 'x' && option == 3) || (f == 'w' && option == 2))))
+              snprintf(sfx, sizeof(sfx), imm3 ? ", %s #%u" : ", %s",
+                       ext[option], imm3);
+          if ((opc == 1 || opc == 3) && Rd == 31)
+              snprintf(buf, cap, "%-8s %s, %s%s",
+                       opc == 1 ? "cmn" : "cmp", rn_s, rm_s, sfx);
+          else
+              snprintf(buf, cap, "%-8s %s, %s, %s%s", l[opc],
+                       rd_s, rn_s, rm_s, sfx); }
         return buf;
     }
     /* ---- Advanced SIMD / 浮点 (trace 与 --arm64-dis 简写) ---- */
@@ -14310,6 +18741,52 @@ const char *uk_arm64_disasm(uint32_t insn, uint64_t pc, char *buf, size_t cap) {
         return buf;
     }
 
+    /* ---- decode phase39: AdvSIMD 标量整数 three same 反汇编
+     * (执行既有, size 合法性同执行面: 饱和族 b/h/s/d,
+     * sqdmulh 族 h/s, 其余仅 d; FP 标量 three-same op5>=24
+     * 走下方既有分支) ---- */
+    if ((insn & 0xDF200400u) == 0x5E200400u && adv3_op5 < 24u) {
+        unsigned sz = (insn >> 22) & 3, u = (insn >> 29) & 1;
+        static const char *const nm[24][2] = {
+            {NULL,NULL},{"sqadd","uqadd"},{NULL,NULL},{NULL,NULL},
+            {NULL,NULL},{"sqsub","uqsub"},{"cmgt","cmhi"},
+            {"cmge","cmhs"},{"sshl","ushl"},{"sqshl","uqshl"},
+            {"srshl","urshl"},{"sqrshl","uqrshl"},{NULL,NULL},
+            {NULL,NULL},{NULL,NULL},{NULL,NULL},
+            {"add","sub"},{"cmtst","cmeq"},{NULL,NULL},{NULL,NULL},
+            {NULL,NULL},{NULL,NULL},{"sqdmulh","sqrdmulh"},
+            {NULL,NULL}};
+        const char *m = nm[adv3_op5][u];
+        int bad = !m || (adv3_op5 == 22u && (sz == 0u || sz == 3u)) ||
+                  ((adv3_op5 == 6u || adv3_op5 == 7u ||
+                    adv3_op5 == 8u || adv3_op5 == 10u ||
+                    adv3_op5 == 16u || adv3_op5 == 17u) && sz != 3u);
+        if (bad) snprintf(buf, cap, ".word    0x%08x", insn);
+        else snprintf(buf, cap, "%-8s %c%u, %c%u, %c%u", m,
+                      "bhsd"[sz], Rd, "bhsd"[sz], Rn, "bhsd"[sz], Rm);
+        return buf;
+    }
+    /* ---- decode phase39: AdvSIMD 标量 two-reg misc 反汇编
+     * (合法子集 a64_scalar_misc_decode; pairwise/crypto/
+     * fcvtxn 落回既有分支) ---- */
+    { a64_scalar_misc_dec sd;
+      if (a64_scalar_misc_decode(insn, &sd)) {
+        char dl = sd.esz == 8u ? 'b' : sd.esz == 16u ? 'h'
+                : sd.esz == 32u ? 's' : 'd';
+        char sl = sd.sesz == 8u ? 'b' : sd.sesz == 16u ? 'h'
+                : sd.sesz == 32u ? 's' : 'd';
+        if (sd.kind == 3u)
+            snprintf(buf, cap, "%-8s %c%u, %c%u, #0",
+                     sd.mn, dl, Rd, sl, Rn);
+        else if (sd.kind == 4u)
+            snprintf(buf, cap, "%-8s %c%u, %c%u, #0.0",
+                     sd.mn, dl, Rd, sl, Rn);
+        else
+            snprintf(buf, cap, "%-8s %c%u, %c%u",
+                     sd.mn, dl, Rd, sl, Rn);
+        return buf;
+      } }
+
     /* ---- AdvSIMD two-register misc (trace 与 --arm64-dis) ----
      * 放在 shift-left-long 之后: shll/shll2 共用 (w & 0x9F200C00)==0x0E200800
      * 但由上面的 widen 分支优先输出带 #shift 的形式。 */
@@ -14396,7 +18873,8 @@ const char *uk_arm64_disasm(uint32_t insn, uint64_t pc, char *buf, size_t cap) {
         case 0x19: nm = U ? NULL : (b23 ? "fmls" : "fmla"); break;
         case 0x1A: nm = U ? (b23 ? NULL : "faddp")
                            : (b23 ? "fsub" : "fadd"); break;
-        case 0x1B: nm = b23 ? NULL : (U ? "fmul" : "fmulx"); break;
+        case 0x1B: nm = b23 ? (U ? "famin" : "famax")   /* phase50 */
+                            : (U ? "fmul" : "fmulx"); break;
         case 0x1C: nm = U ? (b23 ? "fcmgt" : "fcmge")
                            : (b23 ? NULL : "fcmeq"); break;
         case 0x1D: nm = U ? (b23 ? "facgt" : "facge") : NULL; break;
@@ -14454,7 +18932,7 @@ const char *uk_arm64_disasm(uint32_t insn, uint64_t pc, char *buf, size_t cap) {
     if ((insn & 0xDF3F0C00u) == 0x5E300800u) {
         unsigned U = (insn >> 29) & 1, sz = (insn >> 22) & 1;
         unsigned min = (insn >> 23) & 1, opc = (insn >> 12) & 15;
-        const char *nm = opc == 0x0D ? "faddp" :
+        const char *nm = opc == 0x0D ? (min ? NULL : "faddp") :
                          (opc == 0x0C ? (min ? "fminnmp" : "fmaxnmp") :
                           (opc == 0x0F ? (min ? "fminp" : "fmaxp") : NULL));
         if (!nm || (!U && sz)) snprintf(buf, cap, ".word    0x%08x", insn);
@@ -14959,42 +19437,140 @@ const char *uk_arm64_disasm(uint32_t insn, uint64_t pc, char *buf, size_t cap) {
     }
     /* LSE atomic / exclusive / CAS: 尺寸后缀只 b/h (w/x 无后缀),
      * 旧代码把尺寸印成独立 token (swp b) 或 ldarx/ldaprx, 与
-     * oracle 粒度不一致 (语料真分歧 swpb/casb/ldxrb/stxrb/ldar)。 */
+     * oracle 粒度不一致 (语料真分歧 swpb/casb/ldxrb/stxrb/ldar)。
+     * decode phase55: Rs/Rt/Ws=31 此前印 x31/w31, 基址 Rn=31
+     * 印 [x31] (应 xzr/wzr/[sp]); LSE st 别名此前多印 xzr
+     * 操作数且 acquire 形误印 stadda (st 别名要求 A=0,
+     * acquire+Rt=xzr 应 ldadda 两操作数); ldapur/stlur 偏移
+     * 此前十进制恒印 #0 (应十六进制零省略)。 */
+    /* phase89 FEAT_LS64 LD64B/ST64B (须先于 LSE 空间判定,
+     * opc 13/9 旧印 .word): Rt 偶数 x0-x22, Rn=31 为 sp。
+     * phase93 ST64BV/phase94 ST64BV0 同面 (Xs=Rs, 31 印
+     * xzr); 保留 Rt 印 .word。phase99 LSC64B 四形
+     * LDA64B/STL64B/STL64BV/STL64BV0 同面。 */
+    if ((insn & 0xFFFFFC00u) == 0xF83FD000u ||
+        (insn & 0xFFFFFC00u) == 0xF8BFD000u ||
+        (insn & 0xFFFFFC00u) == 0xF83F9000u ||
+        (insn & 0xFFFFFC00u) == 0xF87F9000u ||
+        (insn & 0xFFE0FC00u) == 0xF820B000u ||
+        (insn & 0xFFE0FC00u) == 0xF820A000u ||
+        (insn & 0xFFE0FC00u) == 0xF860B000u ||
+        (insn & 0xFFE0FC00u) == 0xF860A000u) {
+        char rnb[8];
+        if ((Rd & 1u) || Rd > 22u) {
+            snprintf(buf, cap, ".word    0x%08x", insn); return buf;
+        }
+        if (Rn == 31) snprintf(rnb, sizeof(rnb), "sp");
+        else snprintf(rnb, sizeof(rnb), "x%u", Rn);
+        if ((insn & 0xFFE0FC00u) == 0xF820B000u ||
+            (insn & 0xFFE0FC00u) == 0xF820A000u ||
+            (insn & 0xFFE0FC00u) == 0xF860B000u ||
+            (insn & 0xFFE0FC00u) == 0xF860A000u) {
+            unsigned Rs = (insn >> 16) & 31;
+            const char *nm =
+                (insn & 0xFFE0FC00u) == 0xF820A000u ? "st64bv0" :
+                (insn & 0xFFE0FC00u) == 0xF860A000u ? "stl64bv0" :
+                (insn & 0xFFE0FC00u) == 0xF860B000u ? "stl64bv" :
+                                                      "st64bv";
+            if (Rs == 31)
+                snprintf(buf, cap, "%-8s xzr, x%u, [%s]", nm,
+                         Rd, rnb);
+            else
+                snprintf(buf, cap, "%-8s x%u, x%u, [%s]", nm,
+                         Rs, Rd, rnb);
+        } else
+            snprintf(buf, cap, "%-8s x%u, [%s]",
+                     (insn & 0xFFFFFC00u) == 0xF83FD000u ? "ld64b" :
+                     (insn & 0xFFFFFC00u) == 0xF8BFD000u ? "lda64b" :
+                     (insn & 0xFFFFFC00u) == 0xF87F9000u ? "stl64b" :
+                                                           "st64b",
+                     Rd, rnb);
+        return buf;
+    }
     if ((insn & 0x3F200C00u) == 0x38200000u &&
         (insn & 0x3FFFFC00u) != 0x38BFC000u) {   /* LDAPR 逃逸编码优先 */
         static const char *o[] = {"add","clr","eor","set","smax","smin","umax","umin","swp","?","?","?","?","?","?","?"};
         static const char *sfx[] = {"b","h","",""};
         unsigned sz = (insn >> 30) & 3, opc = (insn >> 12) & 15;
         unsigned Acq = (insn >> 23) & 1, Rel = (insn >> 22) & 1;
-        const char *pfx = (opc == 8) ? "" : ((Rt_ == 31) ? "st" : "ld");
-        char nm[24], f = sz == 3 ? 'x' : 'w';
+        unsigned rs = (insn >> 16) & 31;
+        int st_alias = opc != 8 && Rt_ == 31 && !Acq;
+        const char *pfx = (opc == 8) ? "" : (st_alias ? "st" : "ld");
+        char nm[24], f = sz == 3 ? 'x' : 'w', rsb[8], rtb[8], rnb[8];
         if (opc > 8) { snprintf(buf, cap, ".word    0x%08x", insn); return buf; }
+        if (rs == 31) snprintf(rsb, sizeof(rsb), "%czr", f);
+        else snprintf(rsb, sizeof(rsb), "%c%u", f, rs);
+        if (Rd == 31) snprintf(rtb, sizeof(rtb), "%czr", f);
+        else snprintf(rtb, sizeof(rtb), "%c%u", f, Rd);
+        if (Rn == 31) snprintf(rnb, sizeof(rnb), "sp");
+        else snprintf(rnb, sizeof(rnb), "x%u", Rn);
         snprintf(nm, sizeof(nm), "%s%s%s%s%s", pfx, o[opc],
                  Acq ? "a" : "", Rel ? "l" : "", sfx[sz]);
-        snprintf(buf, cap, "%-9s %c%u, %c%u, [x%u]", nm, f,
-                 (insn >> 16) & 31, f, Rd, Rn); return buf;
+        if (st_alias)
+            snprintf(buf, cap, "%-9s %s, [%s]", nm, rsb, rnb);
+        else
+            snprintf(buf, cap, "%-9s %s, %s, [%s]", nm, rsb, rtb, rnb);
+        return buf;
     }
     if ((insn & 0x3FFFFC00u) == 0x38BFC000u) {
         static const char *sfx[] = {"b","h","",""};
-        char nm[16];
+        char nm[16], f = ((insn >> 30) & 3) == 3 ? 'x' : 'w';
+        char rtb[8], rnb[8];
         snprintf(nm, sizeof(nm), "ldapr%s", sfx[(insn >> 30) & 3]);
-        snprintf(buf, cap, "%-8s %c%u, [x%u]", nm,
-                 ((insn >> 30) & 3) == 3 ? 'x' : 'w', Rd, Rn);
+        if (Rd == 31) snprintf(rtb, sizeof(rtb), "%czr", f);
+        else snprintf(rtb, sizeof(rtb), "%c%u", f, Rd);
+        if (Rn == 31) snprintf(rnb, sizeof(rnb), "sp");
+        else snprintf(rnb, sizeof(rnb), "x%u", Rn);
+        snprintf(buf, cap, "%-8s %s, [%s]", nm, rtb, rnb);
         return buf;
     }
     if ((insn & 0x3FE00C00u) == 0x19400000u) {
         static const char *sfx[] = {"b","h","",""};
-        char nm[16];
+        char nm[16], f = ((insn >> 30) & 3) == 3 ? 'x' : 'w';
+        char rtb[8], rnb[8];
+        int64_t imm9 = (int64_t)a64_sext((insn >> 12) & 0x1FF, 9);
         snprintf(nm, sizeof(nm), "ldapur%s", sfx[(insn >> 30) & 3]);
-        snprintf(buf, cap, "%-8s %c%u, [x%u, #%d]", nm,
-                 ((insn >> 30) & 3) == 3 ? 'x' : 'w', Rd, Rn,
-                 (int)a64_sext((insn >> 12) & 0x1FF, 9));
+        if (Rd == 31) snprintf(rtb, sizeof(rtb), "%czr", f);
+        else snprintf(rtb, sizeof(rtb), "%c%u", f, Rd);
+        if (Rn == 31) snprintf(rnb, sizeof(rnb), "sp");
+        else snprintf(rnb, sizeof(rnb), "x%u", Rn);
+        if (imm9)
+            snprintf(buf, cap, "%-8s %s, [%s, #%s0x%llx]", nm, rtb, rnb,
+                     imm9 < 0 ? "-" : "",
+                     (unsigned long long)(imm9 < 0 ? -imm9 : imm9));
+        else snprintf(buf, cap, "%-8s %s, [%s]", nm, rtb, rnb);
+        return buf;
+    }
+    /* phase100 FEAT_LSCP 对面 (须先于 LRCPC3 空间判定,
+     * 旧印 .word): ldap/ldapp/stlp Xt,Xt2,[Xn/sp], xzr
+     * 目的同 clang 印法。phase101 FEAT_LRCPC3 ordered
+     * pair ldiapp/stilp 同形。 */
+    if ((insn & 0xFFE0FC00u) == 0xD9405800u ||
+        (insn & 0xFFE0FC00u) == 0xD9407800u ||
+        (insn & 0xFFE0FC00u) == 0xD9005800u ||
+        (insn & 0xFFE0FC00u) == 0xD9401800u ||
+        (insn & 0xFFE0FC00u) == 0xD9001800u) {
+        unsigned Rt2 = (insn >> 16) & 31;
+        char rtb[8], rt2b[8], rnb[8];
+        if (Rd == 31) snprintf(rtb, sizeof(rtb), "xzr");
+        else snprintf(rtb, sizeof(rtb), "x%u", Rd);
+        if (Rt2 == 31) snprintf(rt2b, sizeof(rt2b), "xzr");
+        else snprintf(rt2b, sizeof(rt2b), "x%u", Rt2);
+        if (Rn == 31) snprintf(rnb, sizeof(rnb), "sp");
+        else snprintf(rnb, sizeof(rnb), "x%u", Rn);
+        snprintf(buf, cap, "%-8s %s, %s, [%s]",
+                 (insn & 0xFFE0FC00u) == 0xD9405800u ? "ldap" :
+                 (insn & 0xFFE0FC00u) == 0xD9407800u ? "ldapp" :
+                 (insn & 0xFFE0FC00u) == 0xD9005800u ? "stlp" :
+                 (insn & 0xFFE0FC00u) == 0xD9401800u ? "ldiapp" :
+                                                       "stilp",
+                 rtb, rt2b, rnb);
         return buf;
     }
     if ((insn & 0x3B200000u) == 0x19000000u) {   /* FEAT_LRCPC3 */
         unsigned sz = (insn >> 30) & 3, V = (insn >> 26) & 1;
         unsigned opc3 = (insn >> 22) & 3;
-        char nm[16], f;
+        char nm[16], f, rtb[8], rnb[8];
         if (((insn >> 10) & 3) != (V ? 2u : 0u)) {
             snprintf(buf, cap, ".word    0x%08x", insn); return buf;
         }
@@ -15017,8 +19593,15 @@ const char *uk_arm64_disasm(uint32_t insn, uint64_t pc, char *buf, size_t cap) {
             f = opc3 == 3 ? 'w' : 'x';
             snprintf(nm, sizeof(nm), "ldapur%s", sfx[sz]);
         }
-        snprintf(buf, cap, "%-8s %c%u, [x%u, #%lld]", nm, f, Rd, Rn,
-                 (long long)imm9);
+        if (!V && Rd == 31) snprintf(rtb, sizeof(rtb), "%czr", f);
+        else snprintf(rtb, sizeof(rtb), "%c%u", f, Rd);
+        if (Rn == 31) snprintf(rnb, sizeof(rnb), "sp");
+        else snprintf(rnb, sizeof(rnb), "x%u", Rn);
+        if (imm9)
+            snprintf(buf, cap, "%-8s %s, [%s, #%s0x%llx]", nm, rtb, rnb,
+                     imm9 < 0 ? "-" : "",
+                     (unsigned long long)(imm9 < 0 ? -imm9 : imm9));
+        else snprintf(buf, cap, "%-8s %s, [%s]", nm, rtb, rnb);
         return buf;
     }
     /* 第十八阶段 pair: CASP/CASPT (bit31=0,Rt2=11111) / LDXP/STXP (bit31=1) */
@@ -15028,29 +19611,44 @@ const char *uk_arm64_disasm(uint32_t insn, uint64_t pc, char *buf, size_t cap) {
          ((insn >> 10) & 31) == 31)) {
         unsigned rt2 = (insn >> 10) & 31, rs = (insn >> 16) & 31;
         int is_casp = !(insn & 0x80000000u); /* Rt2: CASP 须31 / pair 真编码 */
+        char f, nm[24], rnb[8];
         if (is_casp && rt2 != 31) {
             snprintf(buf, cap, ".word    0x%08x", insn); return buf;
         }
-        char f = (insn & 0x40000000u) ? 'x' : 'w', nm[24];
+        f = (insn & 0x40000000u) ? 'x' : 'w';
+        if (Rn == 31) snprintf(rnb, sizeof(rnb), "sp");
+        else snprintf(rnb, sizeof(rnb), "x%u", Rn);
         if (is_casp) {
             unsigned Acq = (insn >> 22) & 1, Rel = (insn >> 15) & 1;
             int lsui = (insn >> 24) & 1;
+            char rs2b[8], rt2b[8];
             if ((rs & 1) || (Rd & 1) || rs > 30 || Rd > 30) {
                 snprintf(buf, cap, ".word    0x%08x", insn); return buf;
             }
+            if (rs + 1 == 31) snprintf(rs2b, sizeof(rs2b), "%czr", f);
+            else snprintf(rs2b, sizeof(rs2b), "%c%u", f, rs + 1);
+            if (Rd + 1 == 31) snprintf(rt2b, sizeof(rt2b), "%czr", f);
+            else snprintf(rt2b, sizeof(rt2b), "%c%u", f, Rd + 1);
             snprintf(nm, sizeof(nm), "casp%s%s",
                      Rel ? (Acq ? "al" : "l") : (Acq ? "a" : ""),
                      lsui ? "t" : "");
-            snprintf(buf, cap, "%-8s %c%u, %c%u, %c%u, %c%u, [x%u]", nm,
-                     f, rs, f, rs + 1, f, Rd, f, Rd + 1, Rn);
+            snprintf(buf, cap, "%-8s %c%u, %s, %c%u, %s, [%s]", nm,
+                     f, rs, rs2b, f, Rd, rt2b, rnb);
         } else {
             unsigned L = (insn >> 22) & 1, o0 = (insn >> 15) & 1;
+            char rsb[8], rtb[8], rt2b[8];
+            if (rs == 31) snprintf(rsb, sizeof(rsb), "wzr");
+            else snprintf(rsb, sizeof(rsb), "w%u", rs);
+            if (Rd == 31) snprintf(rtb, sizeof(rtb), "%czr", f);
+            else snprintf(rtb, sizeof(rtb), "%c%u", f, Rd);
+            if (rt2 == 31) snprintf(rt2b, sizeof(rt2b), "%czr", f);
+            else snprintf(rt2b, sizeof(rt2b), "%c%u", f, rt2);
             if (L) {
-                snprintf(buf, cap, "%-8s %c%u, %c%u, [x%u]",
-                         o0 ? "ldaxp" : "ldxp", f, Rd, f, rt2, Rn);
+                snprintf(buf, cap, "%-8s %s, %s, [%s]",
+                         o0 ? "ldaxp" : "ldxp", rtb, rt2b, rnb);
             } else {
-                snprintf(buf, cap, "%-8s w%u, %c%u, %c%u, [x%u]",
-                         o0 ? "stlxp" : "stxp", rs, f, Rd, f, rt2, Rn);
+                snprintf(buf, cap, "%-8s %s, %s, %s, [%s]",
+                         o0 ? "stlxp" : "stxp", rsb, rtb, rt2b, rnb);
             }
         }
         return buf;
@@ -15058,7 +19656,8 @@ const char *uk_arm64_disasm(uint32_t insn, uint64_t pc, char *buf, size_t cap) {
     if ((insn & 0x3E000000u) == 0x08000000u) { /* 独占/ordered Rt2 忽略 */
         static const char *sfx[] = {"b","h","",""};
         unsigned sz = (insn >> 30) & 3, lsui = (insn >> 24) & 1;
-        char f = sz == 3 ? 'x' : 'w', nm[24];
+        unsigned rs = (insn >> 16) & 31;
+        char f = sz == 3 ? 'x' : 'w', nm[24], rsb[8], rtb[8], rnb[8];
         /* phase34: LSUI 独占 w/x 均命名, b/h 与 CAST 非 x 为 .word */
         if (lsui && (((insn & 0x00A00000u) == 0 && sz < 2) ||
                      ((insn & 0x00A00000u) == 0x00800000u && sz != 3) ||
@@ -15066,12 +19665,18 @@ const char *uk_arm64_disasm(uint32_t insn, uint64_t pc, char *buf, size_t cap) {
                       (insn & 0x00A00000u) != 0x00800000u))) {
             snprintf(buf, cap, ".word    0x%08x", insn); return buf;
         }
+        if (rs == 31) snprintf(rsb, sizeof(rsb), "%czr", f);
+        else snprintf(rsb, sizeof(rsb), "%c%u", f, rs);
+        if (Rd == 31) snprintf(rtb, sizeof(rtb), "%czr", f);
+        else snprintf(rtb, sizeof(rtb), "%c%u", f, Rd);
+        if (Rn == 31) snprintf(rnb, sizeof(rnb), "sp");
+        else snprintf(rnb, sizeof(rnb), "x%u", Rn);
         if (!lsui && (insn & 0x00A00000u) == 0x00800000u) {
             unsigned L = (insn >> 22) & 1, o0 = (insn >> 15) & 1;
             snprintf(nm, sizeof(nm), "%s%s",
                      L ? (o0 ? "ldar" : "ldlar") : (o0 ? "stlr" : "stllr"),
                      sfx[sz]);
-            snprintf(buf, cap, "%-8s %c%u, [x%u]", nm, f, Rd, Rn);
+            snprintf(buf, cap, "%-8s %s, [%s]", nm, rtb, rnb);
         } else if ((insn & 0x00A00000u) == 0x00A00000u && !lsui &&
                    ((insn >> 10) & 31) != 31) {   /* CAS Rt2 须 11111; CAST 忽略 */
             snprintf(buf, cap, ".word    0x%08x", insn); return buf;
@@ -15081,21 +19686,22 @@ const char *uk_arm64_disasm(uint32_t insn, uint64_t pc, char *buf, size_t cap) {
             snprintf(nm, sizeof(nm), "cas%s%s%s",
                      Rel ? (Acq ? "al" : "l") : (Acq ? "a" : ""),
                      lsui ? "t" : "", lsui ? "" : sfx[sz]);
-            snprintf(buf, cap, "%-8s %c%u, %c%u, [x%u]", nm, f,
-                     (insn >> 16) & 31, f, Rd, Rn);
+            snprintf(buf, cap, "%-8s %s, %s, [%s]", nm, rsb, rtb, rnb);
         } else if ((insn >> 22) & 1) {
             snprintf(nm, sizeof(nm), "%s%s",
                      lsui ? ((insn >> 15) & 1 ? "ldatxr" : "ldtxr")
                           : ((insn >> 15) & 1 ? "ldaxr" : "ldxr"),
                      lsui ? "" : sfx[sz]);
-            snprintf(buf, cap, "%-8s %c%u, [x%u]", nm, f, Rd, Rn);
+            snprintf(buf, cap, "%-8s %s, [%s]", nm, rtb, rnb);
         } else {
+            char wsb[8];
+            if (rs == 31) snprintf(wsb, sizeof(wsb), "wzr");
+            else snprintf(wsb, sizeof(wsb), "w%u", rs);
             snprintf(nm, sizeof(nm), "%s%s",
                      lsui ? ((insn >> 15) & 1 ? "stltxr" : "sttxr")
                           : ((insn >> 15) & 1 ? "stlxr" : "stxr"),
                      lsui ? "" : sfx[sz]);
-            snprintf(buf, cap, "%-8s w%u, %c%u, [x%u]", nm,
-                     (insn >> 16) & 31, f, Rd, Rn);
+            snprintf(buf, cap, "%-8s %s, %s, [%s]", nm, wsb, rtb, rnb);
         }
         return buf;
     }
@@ -15104,15 +19710,24 @@ const char *uk_arm64_disasm(uint32_t insn, uint64_t pc, char *buf, size_t cap) {
         int64_t off = (int64_t)(a64_sext((insn >> 5) & 0x7FFFF, 19) << 2);
         if (lc == 3) {
             if (V) snprintf(buf, cap, ".word    0x%08x", insn);
-            else snprintf(buf, cap, "%-8s #%u, 0x%llx", "prfm", Rd,
-                          (unsigned long long)((int64_t)pc + off));
+            else { char pb[16];
+                   snprintf(buf, cap, "%-8s %s, 0x%llx", "prfm",
+                            a64_prfop_name(Rd, pb, sizeof(pb)),
+                            (unsigned long long)((int64_t)pc + off)); }
             return buf;
         }
         if (V) snprintf(buf, cap, "%-8s %c%u, 0x%llx", "ldr", "sdq"[lc], Rd,
                         (unsigned long long)((int64_t)pc + off));
-        else snprintf(buf, cap, "%-8s %c%u, 0x%llx",
-                      lc == 2 ? "ldrsw" : "ldr", lc == 1 ? 'x' : 'w', Rd,
-                      (unsigned long long)((int64_t)pc + off));
+        else { /* decode phase52: Rt=31 此前印 x31/w31, ldrsw
+                * 误印 w 寄存器 (lc==2 应 x/xzr) */
+               char tb[8];
+               if (Rd == 31) snprintf(tb, sizeof(tb), "%szr",
+                                      lc == 0 ? "w" : "x");
+               else snprintf(tb, sizeof(tb), "%c%u",
+                             lc == 0 ? 'w' : 'x', Rd);
+               snprintf(buf, cap, "%-8s %s, 0x%llx",
+                        lc == 2 ? "ldrsw" : "ldr", tb,
+                        (unsigned long long)((int64_t)pc + off)); }
         return buf;
     }
     if ((insn & 0x3A000000) == 0x38000000) {
@@ -15130,21 +19745,26 @@ const char *uk_arm64_disasm(uint32_t insn, uint64_t pc, char *buf, size_t cap) {
             snprintf(rt, sizeof(rt), "%c%u", (opc & 2) ? 'q' : "bhsd"[sz], Rd);
             snprintf(m, sizeof(m), "%s", (opc & 1) ? "ldr" : "str");
         } else if (opc == 0 || opc == 1) {
-            snprintf(rt, sizeof(rt), "%c%u", sz == 3 ? 'x' : 'w', Rd);
+            /* decode phase53: Rt=31 此前印 x31/w31 */
+            if (Rd == 31) snprintf(rt, sizeof(rt), "%szr", sz == 3 ? "x" : "w");
+            else snprintf(rt, sizeof(rt), "%c%u", sz == 3 ? 'x' : 'w', Rd);
             snprintf(m, sizeof(m), "%s%s", opc ? "ldr" : "str",
                      sz == 0 ? "b" : sz == 1 ? "h" : "");
         } else {
             if ((opc == 2 && sz == 3) || (opc == 3 && sz >= 2)) {
                 snprintf(buf, cap, ".word    0x%08x", insn); return buf;
             }
-            snprintf(rt, sizeof(rt), "%c%u", opc == 2 ? 'x' : 'w', Rd);
+            if (Rd == 31) snprintf(rt, sizeof(rt), "%szr", opc == 2 ? "x" : "w");
+            else snprintf(rt, sizeof(rt), "%c%u", opc == 2 ? 'x' : 'w', Rd);
             snprintf(m, sizeof(m), "ldrs%c", sz == 0 ? 'b' : sz == 1 ? 'h' : 'w');
         }
         if (Rn == 31) snprintf(base, sizeof(base), "sp");
         else snprintf(base, sizeof(base), "x%u", Rn);
-        if (form == 1) {   /* unsigned offset */
-            snprintf(buf, cap, "%-8s %s, [%s, #%u]", m, rt, base,
-                     ((insn >> 10) & 0xFFF) << scale); return buf;
+        if (form == 1) {   /* unsigned offset: 零偏移省略/十六进制同 LLVM */
+            unsigned o = ((insn >> 10) & 0xFFF) << scale;
+            if (o) snprintf(buf, cap, "%-8s %s, [%s, #0x%x]", m, rt, base, o);
+            else snprintf(buf, cap, "%-8s %s, [%s]", m, rt, base);
+            return buf;
         }
         { int64_t imm9 = (int64_t)a64_sext((insn >> 12) & 0x1FF, 9);
           unsigned sub = (insn >> 10) & 3;
@@ -15157,22 +19777,34 @@ const char *uk_arm64_disasm(uint32_t insn, uint64_t pc, char *buf, size_t cap) {
               { char t[8]; snprintf(t, sizeof(t), "%str%s",
                         m[0] == 'l' ? "ld" : "st", m + 3);
                 snprintf(m, sizeof(m), "%s", t); }
-              snprintf(buf, cap, "%-8s %s, [%s, #%lld]", m, rt, base,
-                       (long long)imm9); return buf;
+              if (imm9) snprintf(buf, cap, "%-8s %s, [%s, #%s0x%llx]", m, rt,
+                                 base, imm9 < 0 ? "-" : "",
+                                 (unsigned long long)(imm9 < 0 ? -imm9 : imm9));
+              else snprintf(buf, cap, "%-8s %s, [%s]", m, rt, base);
+              return buf;
           }
           if (sub == 2) {   /* register offset */
               unsigned option = (insn >> 13) & 7, Sbit = (insn >> 12) & 1;
               static const char *ext[8] = {"uxtb","uxth","uxtw","lsl",
                                            "sxtb","sxth","sxtw","sxtx"};
+              char rm[8];
               if (option != 2 && option != 3 && option != 6 && option != 7) {
                   snprintf(buf, cap, ".word    0x%08x", insn); return buf;
               }
+              /* decode phase53: Rm=31 印 xzr/wzr; 无移位 extend
+               * 不印 #0 (此前 uxtw #0, LLVM 只印 uxtw)。 */
+              if (Rm == 31) snprintf(rm, sizeof(rm), "%szr",
+                                     (option == 2 || option == 6) ? "w" : "x");
+              else snprintf(rm, sizeof(rm), "%c%u",
+                            (option == 2 || option == 6) ? 'w' : 'x', Rm);
               if (option == 3 && !Sbit)
-                  snprintf(buf, cap, "%-8s %s, [%s, x%u]", m, rt, base, Rm);
+                  snprintf(buf, cap, "%-8s %s, [%s, %s]", m, rt, base, rm);
+              else if (!Sbit)
+                  snprintf(buf, cap, "%-8s %s, [%s, %s, %s]", m, rt, base,
+                           rm, ext[option]);
               else
-                  snprintf(buf, cap, "%-8s %s, [%s, %c%u, %s #%u]", m, rt, base,
-                           (option == 2 || option == 6) ? 'w' : 'x', Rm,
-                           ext[option], Sbit ? scale : 0);
+                  snprintf(buf, cap, "%-8s %s, [%s, %s, %s #%u]", m, rt, base,
+                           rm, ext[option], scale);
               return buf;
           }
           if (sub == 0) {
@@ -15187,9 +19819,17 @@ const char *uk_arm64_disasm(uint32_t insn, uint64_t pc, char *buf, size_t cap) {
               else if (!strcmp(m, "ldrsh")) snprintf(m, sizeof(m), "ldursh");
               else if (!strcmp(m, "ldrsw")) snprintf(m, sizeof(m), "ldursw");
           }
-          if (sub == 1) { snprintf(buf, cap, "%-8s %s, [%s], #%lld", m, rt, base, (long long)imm9); return buf; }
-          if (sub == 3) { snprintf(buf, cap, "%-8s %s, [%s, #%lld]!", m, rt, base, (long long)imm9); return buf; }
-          snprintf(buf, cap, "%-8s %s, [%s, #%lld]", m, rt, base, (long long)imm9); return buf;
+          if (sub == 1) { snprintf(buf, cap, "%-8s %s, [%s], #%s0x%llx", m, rt, base,
+                                   imm9 < 0 ? "-" : "",
+                                   (unsigned long long)(imm9 < 0 ? -imm9 : imm9)); return buf; }
+          if (sub == 3) { snprintf(buf, cap, "%-8s %s, [%s, #%s0x%llx]!", m, rt, base,
+                                   imm9 < 0 ? "-" : "",
+                                   (unsigned long long)(imm9 < 0 ? -imm9 : imm9)); return buf; }
+          if (imm9) snprintf(buf, cap, "%-8s %s, [%s, #%s0x%llx]", m, rt, base,
+                             imm9 < 0 ? "-" : "",
+                             (unsigned long long)(imm9 < 0 ? -imm9 : imm9));
+          else snprintf(buf, cap, "%-8s %s, [%s]", m, rt, base);
+          return buf;
         }
     }
     if ((insn & 0xFF200000u) == 0xD9200000u) {   /* FEAT_MTE STG 家族 */
@@ -15225,8 +19865,10 @@ const char *uk_arm64_disasm(uint32_t insn, uint64_t pc, char *buf, size_t cap) {
         unsigned mode = (insn >> 23) & 3, L = (insn >> 22) & 1;
         unsigned V = (insn >> 26) & 1;   /* FP/SIMD pair: opc=01 是 ldp d, 非 ldpsw */
         int is_stgp = !V && popc == 1 && !L;
+        /* decode phase54: V popc=3 (标签 q pair) 缩放 16,
+         * 此前 4<<3=32 与 LLVM/执行面不一致。 */
         int64_t imm7 = (int64_t)a64_sext((insn >> 15) & 0x7F, 7) *
-                       (is_stgp ? 16 : V ? (4 << popc)
+                       (is_stgp ? 16 : V ? (popc == 3 ? 16 : (4 << popc))
                                          : (popc >= 2 ? 8 : 4));
         const char *mn = (popc == 3)
                              ? (mode == 0 ? (L ? "ldtnp" : "sttnp")
@@ -15236,55 +19878,122 @@ const char *uk_arm64_disasm(uint32_t insn, uint64_t pc, char *buf, size_t cap) {
                          : (!V && popc == 1 && L) ? "ldpsw"
                                                   : (L ? "ldp" : "stp");
         char f = V ? "sdqq"[popc] : (popc == 0 ? 'w' : 'x');
-        char base[8];
+        char base[8], r1[8], r2[8], off[24];
         if ((!V && popc == 1 && L && mode == 0) || (is_stgp && mode == 0)) {
             snprintf(buf, cap, ".word    0x%08x", insn); return buf;
         }
         if (Rn == 31) snprintf(base, sizeof(base), "sp");
         else snprintf(base, sizeof(base), "x%u", Rn);
+        /* decode phase54: Rt/Rt2=31 印 xzr/wzr (此前 x31/w31),
+         * 偏移十六进制, signed 零偏移省略 (post/pre #0x0
+         * 保留), 同 LLVM。 */
+        if (!V && Rd == 31) snprintf(r1, sizeof(r1), "%czr", f);
+        else snprintf(r1, sizeof(r1), "%c%u", f, Rd);
+        if (!V && rt2 == 31) snprintf(r2, sizeof(r2), "%czr", f);
+        else snprintf(r2, sizeof(r2), "%c%u", f, rt2);
+        if (imm7 < 0) snprintf(off, sizeof(off), "#-0x%llx",
+                               (unsigned long long)-imm7);
+        else snprintf(off, sizeof(off), "#0x%llx",
+                      (unsigned long long)imm7);
         if (mode == 1)
-            snprintf(buf, cap, "%-8s %c%u, %c%u, [%s], #%lld", mn,
-                     f, Rd, f, rt2, base, (long long)imm7);
+            snprintf(buf, cap, "%-8s %s, %s, [%s], %s", mn,
+                     r1, r2, base, off);
         else if (mode == 3)
-            snprintf(buf, cap, "%-8s %c%u, %c%u, [%s, #%lld]!", mn,
-                     f, Rd, f, rt2, base, (long long)imm7);
+            snprintf(buf, cap, "%-8s %s, %s, [%s, %s]!", mn,
+                     r1, r2, base, off);
+        else if (imm7 == 0)
+            snprintf(buf, cap, "%-8s %s, %s, [%s]", mn, r1, r2, base);
         else
-            snprintf(buf, cap, "%-8s %c%u, %c%u, [%s, #%lld]", mn,
-                     f, Rd, f, rt2, base, (long long)imm7);
+            snprintf(buf, cap, "%-8s %s, %s, [%s, %s]", mn,
+                     r1, r2, base, off);
         return buf;
     }
-    if ((insn & 0xFFE0001F) == 0xD4000001) { snprintf(buf, cap, "svc      #0x%x", (insn >> 5) & 0xFFFF); return buf; }
+    if ((insn & 0xFFE0001F) == 0xD4000001) { snprintf(buf, cap, "svc      #%s%x",
+                   ((insn >> 5) & 0xFFFF) ? "0x" : "",
+                   (insn >> 5) & 0xFFFF); return buf; }
     if ((insn & 0xFFFFFC1F) == 0xD61F0000 ||
         (insn & 0xFFFFFC1F) == 0xD63F0000 ||
         (insn & 0xFFFFFC1F) == 0xD65F0000) {
         /* BR/BLR/RET 精确编码 (旧宽松掩码把整个 0xD6 空间印成
          * br/blr/ret 过宣称; BRAA/ERET 等落 .word 登记缺口)。 */
         unsigned k = (insn >> 21) & 3;
-        snprintf(buf, cap, "%-8s x%u", k == 0 ? "br" : (k == 1 ? "blr" : "ret"), Rn); return buf;
+        /* decode phase51: Rn=31 印 xzr (此前 x31); ret x30
+         * LLVM 印裸 ret。 */
+        if (k == 2 && Rn == 30) { snprintf(buf, cap, "ret"); return buf; }
+        if (Rn == 31)
+            snprintf(buf, cap, "%-8s xzr",
+                     k == 0 ? "br" : (k == 1 ? "blr" : "ret"));
+        else
+            snprintf(buf, cap, "%-8s x%u",
+                     k == 0 ? "br" : (k == 1 ? "blr" : "ret"), Rn);
+        return buf;
     }
     if ((insn & 0x1F000000) == 0x10000000) {
         int64_t imm = (int64_t)a64_sext((((uint64_t)(insn >> 5) & 0x7FFFF) << 2) |
                                         ((insn >> 29) & 3), 21);
         uint64_t tgt = (insn & 0x80000000) ? (pc & ~(uint64_t)0xFFF) + ((uint64_t)imm << 12)
                                            : (uint64_t)((int64_t)pc + imm);
-        snprintf(buf, cap, "%-8s x%u, 0x%llx", (insn & 0x80000000) ? "adrp" : "adr", Rd,
-                 (unsigned long long)tgt); return buf;
+        /* decode phase51: Rd=31 此前印 x31, 现 xzr。 */
+        if (Rd == 31)
+            snprintf(buf, cap, "%-8s xzr, 0x%llx",
+                     (insn & 0x80000000) ? "adrp" : "adr",
+                     (unsigned long long)tgt);
+        else
+            snprintf(buf, cap, "%-8s x%u, 0x%llx",
+                     (insn & 0x80000000) ? "adrp" : "adr", Rd,
+                     (unsigned long long)tgt);
+        return buf;
+    }
+    if ((insn & 0xBFE0E000u) == 0x9A002000u) {   /* phase49 ADDPT/SUBPT */
+        char rd[8], rn[8], rm[8]; unsigned imm3 = (insn >> 10) & 7u;
+        snprintf(rd, sizeof(rd), "%s", Rd == 31u ? "sp" : "");
+        if (Rd != 31u) snprintf(rd, sizeof(rd), "x%u", Rd);
+        snprintf(rn, sizeof(rn), "%s", Rn == 31u ? "sp" : "");
+        if (Rn != 31u) snprintf(rn, sizeof(rn), "x%u", Rn);
+        snprintf(rm, sizeof(rm), "%s", Rm == 31u ? "xzr" : "");
+        if (Rm != 31u) snprintf(rm, sizeof(rm), "x%u", Rm);
+        if (imm3)
+            snprintf(buf, cap, "%-8s %s, %s, %s, lsl #%u",
+                     (insn >> 30) & 1u ? "subpt" : "addpt", rd, rn, rm, imm3);
+        else
+            snprintf(buf, cap, "%-8s %s, %s, %s",
+                     (insn >> 30) & 1u ? "subpt" : "addpt", rd, rn, rm);
+        return buf;
     }
     if ((insn & 0x1FE00000u) == 0x1A000000u) {
         static const char *nm[4] = {"adc","adcs","sbc","sbcs"};
-        snprintf(buf, cap, "%-8s %c%u, %c%u, %c%u", nm[(insn >> 29) & 3],
-                 (insn >> 31) ? 'x' : 'w', Rd, (insn >> 31) ? 'x' : 'w', Rn,
-                 (insn >> 31) ? 'x' : 'w', Rm);
+        char rd[8], rn[8], rm[8], f = (insn >> 31) ? 'x' : 'w';
+        /* decode phase47: 31 印 xzr/wzr; sbc/sbcs Rn=31 优选
+         * 别名 ngc/ngcs (LLVM, 此前印 sbc x0, x31, x2)。 */
+        snprintf(rd, sizeof(rd), "%s", Rd == 31u ? (f == 'x' ? "xzr" : "wzr") : "");
+        if (Rd != 31u) snprintf(rd, sizeof(rd), "%c%u", f, Rd);
+        snprintf(rm, sizeof(rm), "%s", Rm == 31u ? (f == 'x' ? "xzr" : "wzr") : "");
+        if (Rm != 31u) snprintf(rm, sizeof(rm), "%c%u", f, Rm);
+        if (((insn >> 30) & 1u) && Rn == 31u) {
+            snprintf(buf, cap, "%-8s %s, %s",
+                     (insn >> 29) & 1u ? "ngcs" : "ngc", rd, rm);
+        } else {
+            snprintf(rn, sizeof(rn), "%s", Rn == 31u ? (f == 'x' ? "xzr" : "wzr") : "");
+            if (Rn != 31u) snprintf(rn, sizeof(rn), "%c%u", f, Rn);
+            snprintf(buf, cap, "%-8s %s, %s, %s", nm[(insn >> 29) & 3], rd, rn, rm);
+        }
         return buf;
     }
     if ((insn & 0x1FE00000u) == 0x1A400000u) {
-        snprintf(buf, cap, "%-8s %c%u, %s%u, #%u, %s", (insn >> 30) & 1 ? "ccmp" : "ccmn",
-                 (insn >> 31) ? 'x' : 'w', Rn, ((insn >> 11) & 1) ? "#" : ((insn >> 31) ? "x" : "w"),
-                 ((insn >> 11) & 1) ? ((insn >> 16) & 31) : Rm, insn & 15,
-                 a64_cond_name((insn >> 12) & 15));
+        /* decode phase46: Rn/Rm=31 印 xzr/wzr (此前 x31/w31,
+         * 与 LLVM 不一致且汇编往返语义错位)。保留形 (S=0/
+         * bit10/bit4) 由上层保留判定印 .word。 */
+        char rn[8], rm[8];
+        if (Rn == 31u) snprintf(rn, sizeof(rn), "%szr", (insn >> 31) ? "x" : "w");
+        else snprintf(rn, sizeof(rn), "%c%u", (insn >> 31) ? 'x' : 'w', Rn);
+        if ((insn >> 11) & 1) snprintf(rm, sizeof(rm), "#%u", (insn >> 16) & 31);
+        else if (Rm == 31u) snprintf(rm, sizeof(rm), "%szr", (insn >> 31) ? "x" : "w");
+        else snprintf(rm, sizeof(rm), "%c%u", (insn >> 31) ? 'x' : 'w', Rm);
+        snprintf(buf, cap, "%-8s %s, %s, #%u, %s", (insn >> 30) & 1 ? "ccmp" : "ccmn",
+                 rn, rm, insn & 15, a64_cond_name((insn >> 12) & 15));
         return buf;
     }
-    if ((insn & 0xFFC00000u) == 0xF9800000u || (insn & 0xFFC00C00u) == 0xF8800000u) {
+    if ((insn & 0xFFC00000u) == 0xF9800000u || (insn & 0xFFE00C00u) == 0xF8800000u /* decode phase55: bit21须0, 否则偷LSE acquire */) {
         snprintf(buf, cap, "prfm     #%u, [x%u]", Rd, Rn); return buf;
     }
     if ((insn & 0xFFFFF01Fu) == 0xD503201Fu) { snprintf(buf, cap, "hint     #%u", (insn >> 5) & 127); return buf; }
@@ -15305,10 +20014,15 @@ const char *uk_arm64_disasm(uint32_t insn, uint64_t pc, char *buf, size_t cap) {
             {0xD53BE040u,"cntvct_el0"},
             {0xD5380400u,"id_aa64pfr0_el1"},{0xD5380420u,"id_aa64pfr1_el1"},
             {0xD5380480u,"id_aa64zfr0_el1"},{0xD53804A0u,"id_aa64smfr0_el1"},
+            {0xD53804E0u,"id_aa64fpfr0_el1"},
             {0xD5380600u,"id_aa64isar0_el1"},{0xD5380620u,"id_aa64isar1_el1"},
             {0xD5381200u,"zcr_el1"},{0xD5181200u,"zcr_el1"},
             {0xD53812C0u,"smcr_el1"},{0xD51812C0u,"smcr_el1"},
             {0xD5380000u,"midr_el1"},{0xD53800A0u,"mpidr_el1"},
+            {0xD5390020u,"clidr_el1"},{0xD5390000u,"ccsidr_el1"},
+            {0xD5390040u,"ccsidr2_el1"},
+            {0xD53A0000u,"csselr_el1"},{0xD51A0000u,"csselr_el1"},
+            {0xD538D0A0u,"accdata_el1"},{0xD518D0A0u,"accdata_el1"},
             {0xD53800C0u,"revidr_el1"},
         };
         unsigned i; const char *nm = NULL;

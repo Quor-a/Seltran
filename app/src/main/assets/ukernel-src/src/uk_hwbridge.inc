@@ -43,6 +43,8 @@ int uk_hw_probe_cpu(uk_hw_cpu_caps *out) {
     out->id_dfr0 = UK_MRS("id_aa64dfr0_el1");
     out->id_afr0 = UK_MRS("id_aa64afr0_el1");
     out->id_isar2 = UK_MRS("s3_0_c0_c6_2"); /* ID_AA64ISAR2_EL1 */
+    out->id_isar3 = UK_MRS("s3_0_c0_c6_3"); /* ID_AA64ISAR3_EL1 (phase85) */
+    out->id_fpfr0 = UK_MRS("s3_0_c0_c4_7"); /* ID_AA64FPFR0_EL1 (phase91) */
     out->id_mmfr1 = UK_MRS("id_aa64mmfr1_el1");
     out->id_mmfr2 = UK_MRS("s3_0_c0_c7_2"); /* ID_AA64MMFR2_EL1 */
     out->midr = UK_MRS("midr_el1");
@@ -93,7 +95,14 @@ void uk_hw_caps_interpreter(uint64_t sve_hwcap, uint64_t sve_hwcap2,
     out->hwcap = UK_HWCAP_FP | UK_HWCAP_ASIMD | UK_HWCAP_CRC32 |
                  UK_HWCAP_ATOMICS | sve_hwcap;
     out->hwcap2 = sve_hwcap2;
-    out->id_isar0 = (2ull << 20) | (1ull << 16) | (1ull << 60); /* Atomic=2 (LSE) CRC32[19:16]=1 RNDR[63:60]=1 (phase19: CRC 字段与 auxv CRC32 位同源, 此前字段读 0 与宣称矛盾) */
+    out->id_fpfr0 = 1ull << 15; /* phase91: F16MM2[15]=1 与解释器
+        FPFR0 合成同源 (AdvSIMD FMMLA .8h 恒执行); FP8 等
+        其余字段少报不填 */
+    out->id_isar3 = 1ull | (1ull << 16) | (1ull << 44); /* phase100: LSCP[47:44]=1 ldap/ldapp/stlp 恒执行与解释器 ISAR3 合成同源; phase85: CPA[3:0]=1 +
+        LSFE[19:16]=1 与解释器 ISAR3 合成无条件面同源;
+        FAMINMAX/PACM 随画像面, caps 层未知少报不填 */
+    out->id_isar0 = (2ull << 20) | (1ull << 16) | (3ull << 48) | (1ull << 60); /* Atomic=2 (LSE) CRC32[19:16]=1 FHM[51:48]=3 (phase86 DOT + phase87 FMMLA FP16 矩阵, 与解释器 ISAR0 合成/HWCAP3_F16F32DOT+F16F32MM 基线同源) RNDR[63:60]=1 (phase19: CRC 字段与 auxv CRC32 位同源, 此前字段读 0 与宣称矛盾) */
+    out->id_isar1 = (3ull << 60) | (1ull << 24); /* phase94: LS64[63:60]=3 (LD64B/ST64B/ST64BV/ST64BV0 恒执行 FEAT_LS64_ACCDATA, 与解释器 ISAR1 合成/HWCAP3_LS64 基线同源) + FCMA[27:24]=1 无条件面; LRCPC/APA 随画像面, caps 层未知少报不填 */
     out->ctr_el0 = 0x8444c004ull;     /* 解释器 CTR 画像 (L3 合成) */
     out->dczid_el0 = 0x04;            /* DCZID BS=4: DC ZVA 64B 块, DZP=0 */
     out->cntfrq_el0 = 19200000ull;    /* 解释器 CNTFRQ 合成值 */
@@ -105,13 +114,36 @@ void uk_hw_caps_interpreter(uint64_t sve_hwcap, uint64_t sve_hwcap2,
          * (SVE_B16B16 位或 SME_B16B16 位, Arm 要求与
          * SMFR0.B16B16 同级)。此前画像只填 SVEver=1,
          * SVE2P1/B16B16 宣称与 ID 面不一致。 */
-        if (sve_hwcap2 & UK_HWCAP2_SVE2P1)
+        if (sve_hwcap & UK_HWCAP_SVE2P2)
+            out->id_zfr0 |= 3ull;     /* ZFR0.SVEver=3 (SVE2p2, phase82; SVE2p3 由 interpreter3 升 4) */
+        else if (sve_hwcap2 & UK_HWCAP2_SVE2P1)
             out->id_zfr0 |= 2ull;     /* ZFR0.SVEver=2 (SVE2.1) */
         else if (sve_hwcap2 & UK_HWCAP2_SVE2)
             out->id_zfr0 |= 1ull;     /* ZFR0.SVEver=1 (SVE2) */
-        if (sve_hwcap2 & (UK_HWCAP2_SVE_B16B16 |
+        if (sve_hwcap & UK_HWCAP_SVE_BFSCALE)
+            out->id_zfr0 |= 2ull << 24; /* phase83: B16B16=2 BFSCALE 级 */
+        else if (sve_hwcap2 & (UK_HWCAP2_SVE_B16B16 |
                           UK_HWCAP2_SME_B16B16))
             out->id_zfr0 |= 1ull << 24; /* ZFR0.B16B16[27:24]=1 */
+        /* phase90: ZFR0 矩阵/BF16 字段与 HWCAP2 位同源填充
+         * (与解释器 MRS 合成 a64_sve_id_zfr0 一致; 此前
+         * caps 面字段恒 0, 位宣称与 ID 面不一致)。
+         * phase98: F16MM[51:48]=1 随 SVE_F16MM bit37
+         * 同源填充 (此前 caps 面少报不填)。 */
+        if (sve_hwcap & UK_HWCAP_SVE_AES2)
+            out->id_zfr0 |= 3ull << 4; /* phase95: AES[7:4]=3 SVE_AES2 */
+        if (sve_hwcap & UK_HWCAP_SVE_ELTPERM)
+            out->id_zfr0 |= 1ull << 12; /* phase96: EltPerm[15:12]=1 SVE2p2 必备 */
+        if (sve_hwcap & UK_HWCAP_SVE_F16MM)
+            out->id_zfr0 |= 1ull << 48; /* phase98: F16MM[51:48]=1 SVE_F16MM */
+        if (sve_hwcap2 & UK_HWCAP2_SVE_BF16)
+            out->id_zfr0 |= 1ull << 20; /* ZFR0.BF16[23:20]=1 */
+        if (sve_hwcap2 & UK_HWCAP2_SVE_I8MM)
+            out->id_zfr0 |= 1ull << 44; /* ZFR0.I8MM[47:44]=1 */
+        if (sve_hwcap2 & UK_HWCAP2_SVE_F32MM)
+            out->id_zfr0 |= 1ull << 52; /* ZFR0.F32MM[55:52]=1 */
+        if (sve_hwcap2 & UK_HWCAP2_SVE_F64MM)
+            out->id_zfr0 |= 1ull << 56; /* ZFR0.F64MM[59:56]=1 */
     }
     if (sve_hwcap2 & UK_HWCAP2_SME) {
         out->id_pfr1 |= 1ull << 24;   /* PFR1.SME[27:24]=1 */
@@ -126,7 +158,11 @@ void uk_hw_caps_interpreter(uint64_t sve_hwcap, uint64_t sve_hwcap2,
          * I16I64[55:52]=0xF, F64F64[51:48]=1,
          * I8I32[39:36]=0xF, B16F32[34], F32F32[32];
          * 按传入 hwcap2 位填充, 无位不填不虚报。 */
-        if (sve_hwcap2 & UK_HWCAP2_SME2)
+        if (sve_hwcap & UK_HWCAP_SME2P2)
+            out->id_smfr0 |= 3ull << 56; /* SMFR0.SMEver=3 (phase65, 位在 AT_HWCAP 入参面) */
+        else if (sve_hwcap2 & UK_HWCAP2_SME2P1)
+            out->id_smfr0 |= 2ull << 56; /* SMFR0.SMEver=2 (phase58) */
+        else if (sve_hwcap2 & UK_HWCAP2_SME2)
             out->id_smfr0 |= 1ull << 56; /* SMFR0.SMEver=1 */
         if (sve_hwcap2 & UK_HWCAP2_SME_I16I64)
             out->id_smfr0 |= 0xfull << 52; /* SMFR0.I16I64 */
@@ -147,15 +183,72 @@ void uk_hw_caps_interpreter(uint64_t sve_hwcap, uint64_t sve_hwcap2,
             out->id_smfr0 |= 1ull << 42; /* SMFR0.F16F16 */
         if (sve_hwcap2 & UK_HWCAP2_SME_FA64)
             out->id_smfr0 |= 1ull << 63; /* SMFR0.FA64 (phase43) */
+        if (sve_hwcap2 & UK_HWCAP2_SME_F8F16)
+            out->id_smfr0 |= 1ull << 41; /* SMFR0.F8F16 (phase60) */
+        if (sve_hwcap2 & UK_HWCAP2_SME_F8F32)
+            out->id_smfr0 |= 1ull << 40; /* SMFR0.F8F32 (phase60) */
+        /* phase64: STMOP/SMOP4 位在 AT_HWCAP (入参 sve_hwcap
+         * 面, 调用方经 uk_arm64_sme_hwcap_pair 派生传入),
+         * SMFR0.STMOP[16]/SMOP4[0] 同源填充。 */
+        if (sve_hwcap & UK_HWCAP_SME_STMOP)
+            out->id_smfr0 |= 1ull << 16; /* SMFR0.STMOP */
+        if (sve_hwcap & UK_HWCAP_SME_SMOP4)
+            out->id_smfr0 |= 1ull;       /* SMFR0.SMOP4 */
+        /* phase76: SBITPERM/AES/SFEXPA 位同在 AT_HWCAP,
+         * SMFR0[25]/[24]/[23] 同源填充。 */
+        if (sve_hwcap & UK_HWCAP_SME_SBITPERM)
+            out->id_smfr0 |= 1ull << 25;
+        if (sve_hwcap & UK_HWCAP_SME_AES)
+            out->id_smfr0 |= 1ull << 24;
+        if (sve_hwcap & UK_HWCAP_SME_SFEXPA)
+            out->id_smfr0 |= 1ull << 23;
     }
 }
 
-uint32_t uk_hw_caps_id_consistent(const uk_hw_cpu_caps *caps,
-                                  uint32_t *bad) {
-    uint32_t r = 0;
+void uk_hw_caps_interpreter3(uint64_t sve_hwcap, uint64_t sve_hwcap2,
+                             uint64_t hwcap3, uk_hw_cpu_caps *out) {
+    uk_hw_caps_interpreter(sve_hwcap, sve_hwcap2, out);
+    if (!out) return;
+    out->hwcap3 = hwcap3;
+    /* phase79: HWCAP3_SME2P3 与 SMFR0.SMEver=4 同源
+     * (覆盖 phase65 的 SMEver=3 填充)。 */
+    if ((hwcap3 & UK_HWCAP3_SME2P3) &&
+        (sve_hwcap2 & UK_HWCAP2_SME)) {
+        out->id_smfr0 &= ~(0xfull << 56);
+        out->id_smfr0 |= 4ull << 56;
+    }
+    /* phase80: HWCAP3_SME_LUT6 与 SMFR0.LUT6[61] 同源。 */
+    if ((hwcap3 & UK_HWCAP3_SME_LUT6) &&
+        (sve_hwcap2 & UK_HWCAP2_SME))
+        out->id_smfr0 |= 1ull << 61;
+    /* phase81: HWCAP3_SVE2P3/SVE_LUT6 与 ZFR0.SVEver=4/
+     * ISAR2.LUT[59:56]=2 同源 (覆盖 SVEver=2 填充);
+     * SME_LUT6 同置 ISAR2.LUT=2 (LUTI6 强制, =2 仅
+     * SVE2p3/SME2p3 合法)。 */
+    if ((hwcap3 & UK_HWCAP3_SVE2P3) &&
+        (sve_hwcap & UK_HWCAP_SVE)) {
+        out->id_zfr0 &= ~0xfull;
+        out->id_zfr0 |= 4ull;
+    }
+    if (hwcap3 & (UK_HWCAP3_SVE_LUT6 | UK_HWCAP3_SME_LUT6)) {
+        out->id_isar2 &= ~(0xfull << 56);
+        out->id_isar2 |= 2ull << 56;
+    }
+    /* phase84: HWCAP3_SVE_B16MM 与 ZFR0.B16B16=3 同源
+     * (覆盖 BFSCALE 级 =2 填充)。 */
+    if ((hwcap3 & UK_HWCAP3_SVE_B16MM) &&
+        (sve_hwcap & UK_HWCAP_SVE)) {
+        out->id_zfr0 &= ~(0xfull << 24);
+        out->id_zfr0 |= 3ull << 24;
+    }
+}
+
+uint64_t uk_hw_caps_id_consistent64(const uk_hw_cpu_caps *caps,
+                                    uint64_t *bad) {
+    uint64_t r = 0;
     if (!caps) {
-        if (bad) *bad = 0xffffffffu;
-        return 0xffffffffu;
+        if (bad) *bad = ~0ull;
+        return ~0ull;
     }
     if ((caps->hwcap & (UK_HWCAP_FP | UK_HWCAP_ASIMD)) !=
         (UK_HWCAP_FP | UK_HWCAP_ASIMD))
@@ -176,6 +269,160 @@ uint32_t uk_hw_caps_id_consistent(const uk_hw_cpu_caps *caps,
         (!(caps->hwcap2 & UK_HWCAP2_SME) ||
          !(((caps->id_smfr0 >> 56) & 0xfull) >= 1)))
         r |= UK_CAPS_BAD_SME2_ID;
+    if ((caps->hwcap2 & UK_HWCAP2_SME2P1) &&
+        ((caps->hwcap2 & (UK_HWCAP2_SME | UK_HWCAP2_SME2)) !=
+             (UK_HWCAP2_SME | UK_HWCAP2_SME2) ||
+         !(((caps->id_smfr0 >> 56) & 0xfull) >= 2)))
+        r |= UK_CAPS_BAD_SME2P1_ID;
+    /* phase65 SME2P2 单向核对: AT_HWCAP bit42 在则
+     * SME+SME2+SME2P1 位同在且 SMEver>=3; 反向少报合法。 */
+    if ((caps->hwcap & UK_HWCAP_SME2P2) &&
+        ((caps->hwcap2 & (UK_HWCAP2_SME | UK_HWCAP2_SME2 |
+                          UK_HWCAP2_SME2P1)) !=
+             (UK_HWCAP2_SME | UK_HWCAP2_SME2 | UK_HWCAP2_SME2P1) ||
+         !(((caps->id_smfr0 >> 56) & 0xfull) >= 3)))
+        r |= UK_CAPS_BAD_SME2P2_ID;
+    /* phase79 HWCAP3_SME2P3 单向核对: bit7 在则
+     * SME+SME2+SME2P1 (HWCAP2) + SME2P2 (HWCAP) 位同在
+     * 且 SMEver>=4; 反向少报合法。 */
+    if ((caps->hwcap3 & UK_HWCAP3_SME2P3) &&
+        ((caps->hwcap2 & (UK_HWCAP2_SME | UK_HWCAP2_SME2 |
+                          UK_HWCAP2_SME2P1)) !=
+             (UK_HWCAP2_SME | UK_HWCAP2_SME2 | UK_HWCAP2_SME2P1) ||
+         !(caps->hwcap & UK_HWCAP_SME2P2) ||
+         !(((caps->id_smfr0 >> 56) & 0xfull) >= 4)))
+        r |= UK_CAPS_BAD_SME2P3_ID;
+    /* phase80 HWCAP3_SME_LUT6 单向核对: bit6 在则
+     * SME+SME2+SME2P1+SME2P2+SME2P3 位同在且
+     * SMFR0.LUT6[61]=1/SMEver>=4 (LUT6 仅 SME2p3 可为 1);
+     * 反向少报合法。 */
+    if ((caps->hwcap3 & UK_HWCAP3_SME_LUT6) &&
+        ((caps->hwcap2 & (UK_HWCAP2_SME | UK_HWCAP2_SME2 |
+                          UK_HWCAP2_SME2P1)) !=
+             (UK_HWCAP2_SME | UK_HWCAP2_SME2 | UK_HWCAP2_SME2P1) ||
+         !(caps->hwcap & UK_HWCAP_SME2P2) ||
+         !(caps->hwcap3 & UK_HWCAP3_SME2P3) ||
+         !(caps->id_smfr0 & (1ull << 61)) ||
+         !(((caps->id_smfr0 >> 56) & 0xfull) >= 4)))
+        r |= UK_CAPS_BAD_SME_LUT6;
+    /* phase82 HWCAP_SVE2P2 单向核对: AT_HWCAP bit41 在则
+     * SVE+SVE2+SVE2P1 位同在且 ZFR0.SVEver>=3;
+     * 反向少报合法。 */
+    if ((caps->hwcap & UK_HWCAP_SVE2P2) &&
+        (!(caps->hwcap & UK_HWCAP_SVE) ||
+         (caps->hwcap2 & (UK_HWCAP2_SVE2 | UK_HWCAP2_SVE2P1)) !=
+             (UK_HWCAP2_SVE2 | UK_HWCAP2_SVE2P1) ||
+         !((caps->id_zfr0 & 0xfull) >= 3)))
+        r |= UK_CAPS_BAD_SVE2P2_ID;
+    /* phase95 HWCAP_SVE_AES2 单向核对: bit39 在则 SVE 位
+     * 同在且 ZFR0.AES>=3; 反向少报合法。 */
+    if ((caps->hwcap & UK_HWCAP_SVE_AES2) &&
+        (!(caps->hwcap & UK_HWCAP_SVE) ||
+         !(((caps->id_zfr0 >> 4) & 0xfull) >= 3)))
+        r |= UK_CAPS_BAD_SVE_AES2;
+    /* phase96 HWCAP_SVE_ELTPERM 单向核对: bit38 在则 SVE
+     * 位同在且 ZFR0.EltPerm[15:12]>=1; 反向少报合法
+     * (SVE2P2 位在而 ELTPERM 位缺的旧 caps 不判坏)。 */
+    if ((caps->hwcap & UK_HWCAP_SVE_ELTPERM) &&
+        (!(caps->hwcap & UK_HWCAP_SVE) ||
+         !(((caps->id_zfr0 >> 12) & 0xfull) >= 1)))
+        r |= UK_CAPS_BAD_SVE_ELTPERM;
+    /* phase83 HWCAP_SVE_BFSCALE 单向核对: bit40 在则
+     * SVE 位同在且 ZFR0.B16B16>=2; 反向少报合法。 */
+    if ((caps->hwcap & UK_HWCAP_SVE_BFSCALE) &&
+        (!(caps->hwcap & UK_HWCAP_SVE) ||
+         !(((caps->id_zfr0 >> 24) & 0xfull) >= 2)))
+        r |= UK_CAPS_BAD_SVE_BFSCALE;
+    /* phase84 HWCAP3_SVE_B16MM 单向核对: bit4 在则
+     * SVE+SVE_BFSCALE (HWCAP) + SVE_B16B16 (HWCAP2) 位
+     * 同在且 ZFR0.B16B16>=3 (层级 =3 蕴含 =2/=1);
+     * 反向少报合法。 */
+    if ((caps->hwcap3 & UK_HWCAP3_SVE_B16MM) &&
+        ((caps->hwcap & (UK_HWCAP_SVE | UK_HWCAP_SVE_BFSCALE)) !=
+             (UK_HWCAP_SVE | UK_HWCAP_SVE_BFSCALE) ||
+         !(caps->hwcap2 & UK_HWCAP2_SVE_B16B16) ||
+         !(((caps->id_zfr0 >> 24) & 0xfull) >= 3)))
+        r |= UK_CAPS_BAD_SVE_B16MM;
+    /* phase85 HWCAP3_LSFE 单向核对: bit2 在且 ISAR3 已读
+     * (非 0) 则 LSFE[19:16] 须 =1; ISAR3 未读不判定
+     * (旧 caps/未探测面), 反向少报合法。 */
+    if ((caps->hwcap3 & UK_HWCAP3_LSFE) && caps->id_isar3 &&
+        ((caps->id_isar3 >> 16) & 0xfull) != 1)
+        r |= UK_CAPS_BAD_LSFE;
+    /* phase86 HWCAP3_F16F32DOT/F16F32MM 单向核对: bit9
+     * 在且 ISAR0 已读 (非 0) 则 FHM[51:48]>=2, bit10
+     * 在则 FHM>=3 (层级蕴含); ISAR0 未读不判定,
+     * 反向少报合法。phase87 起 F16F32MM 基线派生。 */
+    if ((caps->hwcap3 & UK_HWCAP3_F16F32DOT) && caps->id_isar0 &&
+        !(((caps->id_isar0 >> 48) & 0xfull) >= 2))
+        r |= UK_CAPS_BAD_F16F32DOT;
+    if ((caps->hwcap3 & UK_HWCAP3_F16F32MM) && caps->id_isar0 &&
+        !(((caps->id_isar0 >> 48) & 0xfull) >= 3))
+        r |= UK_CAPS_BAD_F16F32MM;
+    /* phase89 HWCAP3_LS64 单向核对: bit3 在且 ISAR1 已读
+     * (非 0) 则 LS64[63:60]>=1 (=1 LS64/=2 LS64_V/
+     * =3 ACCDATA 均蕴含 LD64B/ST64B); ISAR1 未读不
+     * 判定, 反向少报合法。 */
+    if ((caps->hwcap3 & UK_HWCAP3_LS64) && caps->id_isar1 &&
+        !(((caps->id_isar1 >> 60) & 0xfull) >= 1))
+        r |= UK_CAPS_BAD_LS64;
+    /* phase91 HWCAP3_F16MM 单向核对: bit8 在且 FPFR0
+     * 已读 (非 0) 则 F16MM2[15] 须 =1; FPFR0 未读不
+     * 判定, 反向少报合法。注 ZFR0.F16MM (SVE 加宽面)
+     * 与 FPFR0.F16MM2 (非加宽面) 不同特性不互推。 */
+    if ((caps->hwcap3 & UK_HWCAP3_F16MM) && caps->id_fpfr0 &&
+        !(caps->id_fpfr0 & (1ull << 15)))
+        r |= UK_CAPS_BAD_F16MM;
+    /* phase90/98 SVE 矩阵字段单向核对: 位在则 SVE 位
+     * 同在且 ZFR0 对应字段>=1 (F16MM 位在 AT_HWCAP
+     * bit37, 余矩阵位在 HWCAP2); F16MM 字段>=1 而 SVE
+     * 位不在亦孤报。字段在而位不在少报合法 (旧 caps)。 */
+    if (((caps->hwcap & UK_HWCAP_SVE_F16MM) &&
+         (!(caps->hwcap & UK_HWCAP_SVE) ||
+          !(((caps->id_zfr0 >> 48) & 0xfull) >= 1))) ||
+        (((caps->id_zfr0 >> 48) & 0xfull) >= 1 &&
+         !(caps->hwcap & UK_HWCAP_SVE)))
+        r |= UK_CAPS_BAD_SVE_F16MM;
+    if ((caps->hwcap2 & UK_HWCAP2_SVE_F32MM) &&
+        (!(caps->hwcap & UK_HWCAP_SVE) ||
+         !(((caps->id_zfr0 >> 52) & 0xfull) >= 1)))
+        r |= UK_CAPS_BAD_SVE_F32MM;
+    if ((caps->hwcap2 & UK_HWCAP2_SVE_F64MM) &&
+        (!(caps->hwcap & UK_HWCAP_SVE) ||
+         !(((caps->id_zfr0 >> 56) & 0xfull) >= 1)))
+        r |= UK_CAPS_BAD_SVE_F64MM;
+    if ((caps->hwcap2 & UK_HWCAP2_SVE_I8MM) &&
+        (!(caps->hwcap & UK_HWCAP_SVE) ||
+         !(((caps->id_zfr0 >> 44) & 0xfull) >= 1)))
+        r |= UK_CAPS_BAD_SVE_I8MM;
+    if ((caps->hwcap2 & UK_HWCAP2_SVE_BF16) &&
+        (!(caps->hwcap & UK_HWCAP_SVE) ||
+         !(((caps->id_zfr0 >> 20) & 0xfull) >= 1)))
+        r |= UK_CAPS_BAD_SVE_BF16;
+    /* phase81 HWCAP3_SVE2P3 单向核对: bit5 在则
+     * SVE+SVE2P2 (HWCAP) + SVE2+SVE2P1 (HWCAP2) 位同在且
+     * ZFR0.SVEver>=4 (phase82 补 SVE2P2 核);
+     * 反向少报合法。 */
+    if ((caps->hwcap3 & UK_HWCAP3_SVE2P3) &&
+        ((caps->hwcap & (UK_HWCAP_SVE | UK_HWCAP_SVE2P2)) !=
+             (UK_HWCAP_SVE | UK_HWCAP_SVE2P2) ||
+         (caps->hwcap2 & (UK_HWCAP2_SVE2 | UK_HWCAP2_SVE2P1)) !=
+             (UK_HWCAP2_SVE2 | UK_HWCAP2_SVE2P1) ||
+         !((caps->id_zfr0 & 0xfull) >= 4)))
+        r |= UK_CAPS_BAD_SVE2P3_ID;
+    /* phase81 HWCAP3_SVE_LUT6 单向核对: bit11 在则
+     * SVE+SVE2+SVE2P1+SVE2P3 位同在且 SVEver>=4、
+     * ISAR2.LUT=2 (LUTI6 强制, =2 仅 SVE2p3 合法面);
+     * 反向少报合法。 */
+    if ((caps->hwcap3 & UK_HWCAP3_SVE_LUT6) &&
+        ((caps->hwcap & (UK_HWCAP_SVE | UK_HWCAP_SVE2P2)) !=
+             (UK_HWCAP_SVE | UK_HWCAP_SVE2P2) ||
+         (caps->hwcap2 & (UK_HWCAP2_SVE2 | UK_HWCAP2_SVE2P1)) !=
+             (UK_HWCAP2_SVE2 | UK_HWCAP2_SVE2P1) ||
+         !(caps->hwcap3 & UK_HWCAP3_SVE2P3) ||
+         !((caps->id_zfr0 & 0xfull) >= 4) ||
+         ((caps->id_isar2 >> 56) & 0xfull) != 2))
+        r |= UK_CAPS_BAD_SVE_LUT6;
     /* phase32 SME 子位单向核对 (CHIP G8): B16B16/F16F16 是
      * SME2 子特性, 位在则 SME+SME2 位须同在; 反向不报
      * (少报合法)。phase41 子字段钉版 (Arm SMFR0/ZFR0
@@ -232,6 +479,50 @@ uint32_t uk_hw_caps_id_consistent(const uk_hw_cpu_caps *caps,
         (!(caps->hwcap2 & UK_HWCAP2_SME) ||
          !(caps->id_smfr0 & (1ull << 35))))
         r |= UK_CAPS_BAD_SME_F16F32;
+    /* phase60 F8F16/F8F32 单向核对: SME2 子特性, 位在
+     * 则 SME+SME2 位同在且 SMFR0.F8F16[41]/F8F32[40]=1;
+     * 字段在而位不在少报合法。 */
+    if ((caps->hwcap2 & UK_HWCAP2_SME_F8F16) &&
+        ((caps->hwcap2 & (UK_HWCAP2_SME | UK_HWCAP2_SME2)) !=
+             (UK_HWCAP2_SME | UK_HWCAP2_SME2) ||
+         !(caps->id_smfr0 & (1ull << 41))))
+        r |= UK_CAPS_BAD_SME_F8F16;
+    if ((caps->hwcap2 & UK_HWCAP2_SME_F8F32) &&
+        ((caps->hwcap2 & (UK_HWCAP2_SME | UK_HWCAP2_SME2)) !=
+             (UK_HWCAP2_SME | UK_HWCAP2_SME2) ||
+         !(caps->id_smfr0 & (1ull << 40))))
+        r |= UK_CAPS_BAD_SME_F8F32;
+    /* phase64 STMOP/SMOP4 单向核对: AT_HWCAP 位在则
+     * SME+SME2 位同在且 SMFR0.STMOP[16]/SMOP4[0]=1;
+     * 字段在而位不在少报合法。 */
+    if ((caps->hwcap & UK_HWCAP_SME_STMOP) &&
+        ((caps->hwcap2 & (UK_HWCAP2_SME | UK_HWCAP2_SME2)) !=
+             (UK_HWCAP2_SME | UK_HWCAP2_SME2) ||
+         !(caps->id_smfr0 & (1ull << 16))))
+        r |= UK_CAPS_BAD_SME_STMOP;
+    if ((caps->hwcap & UK_HWCAP_SME_SMOP4) &&
+        ((caps->hwcap2 & (UK_HWCAP2_SME | UK_HWCAP2_SME2)) !=
+             (UK_HWCAP2_SME | UK_HWCAP2_SME2) ||
+         !(caps->id_smfr0 & 1ull)))
+        r |= UK_CAPS_BAD_SME_SMOP4;
+    /* phase76/77 SBITPERM/AES/SFEXPA 单向核对: AT_HWCAP 位在
+     * 则 SME+SME2 位同在且 SMFR0 对应字段=1; 字段在而
+     * 位不在少报合法。phase77 三位拆独立 BAD 位 31/32/33。 */
+    if ((caps->hwcap & UK_HWCAP_SME_SBITPERM) &&
+        ((caps->hwcap2 & (UK_HWCAP2_SME | UK_HWCAP2_SME2)) !=
+             (UK_HWCAP2_SME | UK_HWCAP2_SME2) ||
+         !(caps->id_smfr0 & (1ull << 25))))
+        r |= UK_CAPS_BAD_SME_SBITPERM;
+    if ((caps->hwcap & UK_HWCAP_SME_AES) &&
+        ((caps->hwcap2 & (UK_HWCAP2_SME | UK_HWCAP2_SME2)) !=
+             (UK_HWCAP2_SME | UK_HWCAP2_SME2) ||
+         !(caps->id_smfr0 & (1ull << 24))))
+        r |= UK_CAPS_BAD_SME_AES;
+    if ((caps->hwcap & UK_HWCAP_SME_SFEXPA) &&
+        ((caps->hwcap2 & (UK_HWCAP2_SME | UK_HWCAP2_SME2)) !=
+             (UK_HWCAP2_SME | UK_HWCAP2_SME2) ||
+         !(caps->id_smfr0 & (1ull << 23))))
+        r |= UK_CAPS_BAD_SME_SFEXPA;
     /* phase43 FA64 单向核对: 位在则 SME 位同在且
      * SMFR0.FA64[63]=1; 字段在而位不在少报合法。 */
     if ((caps->hwcap2 & UK_HWCAP2_SME_FA64) &&
@@ -279,6 +570,15 @@ uint32_t uk_hw_caps_id_consistent(const uk_hw_cpu_caps *caps,
      * 芯片画像 validate 强制三编码同值是画像声明口径, 非硬件律。 */
     if (bad) *bad = r;
     return r;
+}
+
+/* phase77 旧 32 位口径: 低 32 位截断 (数值与扩宽前逐位同,
+ * caps 空 0xffffffff); bit>=32 不一致在此不可见。 */
+uint32_t uk_hw_caps_id_consistent(const uk_hw_cpu_caps *caps,
+                                  uint32_t *bad) {
+    uint64_t r = uk_hw_caps_id_consistent64(caps, NULL);
+    if (bad) *bad = (uint32_t)r;
+    return (uint32_t)r;
 }
 
 uint32_t uk_hw_dc_zva_bytes(const uk_hw_cpu_caps *caps) {
@@ -399,11 +699,29 @@ int uk_hw_sve2_baseline_need(uint32_t w) {
     if ((w & 0xff20e000u) == 0x25200000u)
         return !(w & 0x400u);                          /* WHILEGE/GT/HS/HI */
     if (top == 0x44u && !b21) {
-        if (b1510 == 4u || b1510 == 8u) return 1;      /* CDOT/CMLA 向量 */
-        if (b1510 >= 24u && b1510 <= 29u) return 1;    /* SQDMLAL/SL,
-                                                          SQRDMLAH/SH 向量 */
+        /* phase116: CDOT b1510 4..7 仅 sz>=2 (sz<2 保留旧
+         * 过报), CMLA 8..11/SQRDCMLAH 12..15 全 rot
+         * (旧只认 rot0 且漏 SQRDCMLAH) */
+        if (b1510 >= 4u && b1510 <= 7u) return sz >= 2u;
+        if (b1510 >= 8u && b1510 <= 15u) return 1;
+        /* phase117: 长乘累加 16..27 仅 sz>=1 (旧漏
+         * 16..23 S/UMLAL/SL、24..27 sz0 保留过报),
+         * SQRDMLAH/SH 28/29 全 sz, 30/31 保留 0 */
+        if (b1510 >= 16u && b1510 <= 27u) return sz >= 1u;
+        if (b1510 == 28u || b1510 == 29u) return 1;
+        /* phase118: SQDMLALBT/SLBT b2/3 sz>=1 SVE2 基线
+         * (sz0 保留 0); SDOT .h 属 SVE2p3 不入基线,
+         * .d 属 SVE 基础不入。 */
+        if (b1510 == 2u || b1510 == 3u) return sz >= 1u;
         if ((w & 0xff3ce000u) == 0x44188000u) return 1;/* SQ/UQ 谓词饱和 */
         if ((w & 0xff3fe000u) == 0x4408a000u) return 1;/* SQABS */
+        /* phase115 pairwise: b1513=5, f=17/20..23 与
+         * SADALP/UADALP f=4/5 (sz!=0); f=16/18/19 保留不派生 */
+        if (((w >> 13) & 7u) == 5u) {
+            unsigned f = (w >> 16) & 31u;
+            if (f == 17u || (f >= 20u && f <= 23u)) return 1;
+            if ((f == 4u || f == 5u) && sz) return 1;
+        }
     }
     if (top == 0x44u && b21) {                         /* 元素形 */
         if (b1510 == 4u || b1510 == 5u) return 1;      /* SQRDMLAH/SH */
@@ -416,17 +734,36 @@ int uk_hw_sve2_baseline_need(uint32_t w) {
         if (b1510 == 24u || b1510 == 25u) return 1;    /* SQDMULLB/T 向量 */
         if (b1510 >= 48u && b1510 <= 54u) return 1;    /* SABAL/UABAL/
                                                           ADCL/SBCL/CADD/SQCADD */
-        if (b1510 == 60u || b1510 == 61u) return 1;    /* SRI/SLI */
+        /* phase114: 立即数移位组保留形不派生 (imm7<8;
+         * SSHLL imm7>=64); 旧 SRI/SLI 无条件报 1 过报。 */
+        { unsigned imm7 = (sz << 5) | ((w >> 16) & 31u);
+          if (b1510 >= 40u && b1510 <= 43u)
+              return imm7 >= 8u && imm7 <= 63u;
+          if (b1510 >= 56u && b1510 <= 61u) return imm7 >= 8u; }
         if (b1510 >= 62u) return 1;                    /* SABA/UABA */
+        if (b1510 == 36u || b1510 == 37u) return 1;    /* phase109
+                                                          EORBT/EORTB */
+        if (sz && (b1510 <= 7u || (b1510 >= 12u && b1510 <= 23u) ||
+                   b1510 >= 28u) && b1510 <= 31u)
+            return 1;                                  /* phase110
+                                                          widening */
+        if (sz && (b1510 == 32u || b1510 == 34u || b1510 == 35u))
+            return 1;                                  /* phase112
+                                                          saddlbt 族 */
     }
     if (top == 0x45u && b21) {
-        if (b1510 < 16u) return 1;                     /* 收窄移位组
-                                                          SQSHRN/UQRSHRN 等 */
-        if (b1510 >= 24u && b1510 <= 31u) return 1;    /* ADDHN/RADDHN/
-                                                          SUBHN/RSUBHN */
-        if (b1510 == 33u && sz < 2u) return 1;          /* MATCH/NMATCH */
-        if (b1510 == 40u) return 1;                    /* HISTSEG */
-        if (b1510 == 48u) return 1;                    /* HISTCNT */
+        /* phase113: 收窄组保留形不派生 (imm7<8/>=64,
+         * ADDHN size=00) */
+        if (b1510 < 16u) {
+            unsigned imm7 = (sz << 5) | ((w >> 16) & 31u);
+            return imm7 >= 8u && imm7 <= 63u;
+        }
+        if (b1510 >= 24u && b1510 <= 31u) return sz != 0u;
+        /* phase108: b1510 低 3 位是 Pg, 旧判定只认 MATCH p1/
+         * HISTCNT p0; HISTSEG 无 Pg 且只 .b (sz=0)。 */
+        if (b1510 >= 32u && b1510 <= 39u && sz < 2u) return 1; /* MATCH */
+        if (b1510 == 40u && sz == 0u) return 1;        /* HISTSEG */
+        if (b1510 >= 48u && b1510 <= 55u && sz >= 2u) return 1; /* HISTCNT */
     }
     if (top == 0x64u && b21 && sz == 2u) {             /* FMLAL/SL (sz3 同位
                                                           为 BFMLAL, 不派生) */
@@ -456,10 +793,26 @@ int uk_hw_sve2p1_need(uint32_t w) {
      * FEAT_SVE2p1; PEXT pair imm>1 保留不派生) */
     if ((w & 0xff3ffff8u) == 0x25207810u) return 1;
     if ((w & 0xff20d010u) == 0x25204010u) return 1;
+    /* phase57 WHILE 谓词对 25215410 (bit13 保留不派生) */
+    if ((w & 0xff20f010u) == 0x25205010u) return 1;
     if ((w & 0xff3f7810u) == 0x25207010u &&
         !((w & 0x400u) && ((w >> 8) & 3u) > 1u)) return 1;
     if ((w & 0xff3ffa00u) == 0x25208200u) return 1;
     return 0;
+}
+int uk_hw_sve_ldpn_need(uint32_t w) {
+    /* phase56 LD1/ST1 pn 多向量 a0400000/a1408000 (clang
+     * sme2/sve2p1 接受, FEAT_SME2||FEAT_SVE2p1)。固定面:
+     * bits31:25=1010000, bit23=0; imm 形 (bit22) bit20
+     * 保留, 四组 (bit15) 对齐位 (连续 bit1/步距 bit2)
+     * 保留不派生 (objdump 扫邻域核对)。 */
+    unsigned zt = w & 31u;
+    if ((w & 0xfe800000u) != 0xa0000000u) return 0;
+    if ((w & 0x400000u) && (w & 0x100000u)) return 0;
+    if (w & 0x8000u) {
+        if ((w & 0x1000000u) ? (zt & 4u) : (zt & 2u)) return 0;
+    }
+    return 1;
 }
 int uk_hw_sme2_selpn_need(uint32_t w) {
     /* phase55 SME2 SEL 多向量 c1248040/c1a98080 (clang
@@ -484,9 +837,61 @@ int uk_hw_sme2_multireg_need(uint32_t w) {
     /* 多寄存器 clamp: c163c040 fclamp2.h / c1a5c880 fclamp4.s /
      * c123c440 sclamp2.b / c125cc80 sclamp4.b / c123c441 uclamp2
      * (bit0=U, Zd bits4:1) / c1e5cc81 uclamp4.d。固定面: 顶字节
-     * C1, bit21=1, bits15:12=1100; sz(23:22)/Zm(20:16)/组数
-     * (bit11)/F-vs-SU(bit10)/Zn(9:5)/Zd(4:1) 不入掩码。 */
-    return (w & 0xff20f000u) == 0xc120c000u;
+     * C1, bit21=1, bits15:12=1100。phase56 全子空间审计收紧:
+     * cnt=bit11 两/四组, isint=bit10 时 bit0 为 U 标记且基址
+     * Zd&~1 须 cnt 对齐; FP/BF 形 Zd 本身须 cnt 对齐。保留
+     * 对齐外形不派生 (与解释器 CLAMP2 解码同口径)。 */
+    unsigned cnt, zd;
+    if ((w & 0xff20f000u) != 0xc120c000u) return 0;
+    cnt = ((w >> 11) & 1u) ? 4u : 2u;
+    zd = w & 31u;
+    if (w & 0x400u) zd &= ~1u;
+    return zd % cnt == 0u;
+}
+int uk_hw_sme2_famax_need(uint32_t w) {
+    /* phase51 多向量 famax/famin: c162b140/c1a4b940 锚点;
+     * sz=00 保留与 Zd/Zm 对齐不派生。 */
+    unsigned sz = (w >> 22) & 3u, cnt = ((w >> 11) & 1u) ? 4u : 2u;
+    if ((w & 0xff20f7e0u) != 0xc120b140u || !sz) return 0;
+    if (((w & 31u) & ~1u) % cnt || ((w >> 16) & 31u) % cnt) return 0;
+    return 1;
+}
+int uk_hw_sme2_mvminmax_need(uint32_t w) {
+    /* phase52 多-多 min/max: c1a2b000/c1a2b100/c122b100
+     * 锚点; op0/1/8/9 外邻域与 Zd/Zm 对齐外不派生。 */
+    unsigned op = (w >> 5) & 63u;
+    unsigned cnt = ((w >> 11) & 1u) ? 4u : 2u;
+    if ((w & 0xff20f000u) != 0xc120b000u) return 0;
+    if (!(op <= 1u || op == 8u || op == 9u)) return 0;
+    if (((w & 31u) & ~1u) % cnt || ((w >> 16) & 31u) % cnt) return 0;
+    return 1;
+}
+int uk_hw_sme2_mvrest_need(uint32_t w) {
+    /* phase53 多-多余族: c1a2b180 fscale/c1a2b220 srshl/
+     * c122b221 urshl/c1a2b400 sqdmulh 锚点; op12 须
+     * mn=0 且 sz!=0, op17 全 sz/mn, op32 须 mn=0;
+     * Zd/Zm 对齐外不派生。fscale FP8 位未钉版不置,
+     * 靠 SIGILL 回落 (同 BF 口径)。 */
+    unsigned op = (w >> 5) & 63u;
+    unsigned cnt = ((w >> 11) & 1u) ? 4u : 2u;
+    if ((w & 0xff20f000u) != 0xc120b000u) return 0;
+    if (!(op == 17u || (op == 32u && !(w & 1u)) ||
+          (op == 12u && !(w & 1u) && ((w >> 22) & 3u)))) return 0;
+    if (((w & 31u) & ~1u) % cnt || ((w >> 16) & 31u) % cnt) return 0;
+    return 1;
+}
+int uk_hw_sme2_mvsingle_need(uint32_t w) {
+    /* phase54 多-单: c124a000 smax/c124a100 bfmax/
+     * c124a180 bfscale/c1e4ab00 add/c124a400 sqdmulh 锚点;
+     * 合法 mid/NM/mn 子集同分类, Zd 对齐外不派生。 */
+    unsigned mid = (w >> 6) & 31u;
+    unsigned cnt = ((w >> 11) & 1u) ? 4u : 2u;
+    if ((w & 0xff20f000u) != 0xc120a000u) return 0;
+    if (!((mid <= 4u && !(mid & 3u)) ||
+          ((mid == 6u || mid == 12u || mid == 16u) && !(w & 33u)) ||
+          (mid == 8u && (w & 32u)))) return 0;
+    if (((w & 31u) & ~1u) % cnt) return 0;
+    return 1;
 }
 int uk_hw_sme2_luti_need(uint32_t w) {
     /* LUTI2/LUTI4: c08c4040 {z0.b-z1.b} / c08c8040 {z0.b-z3.b} /
@@ -504,6 +909,28 @@ int uk_hw_sme2_luti_need(uint32_t w) {
     if (((w >> 12) & 3u) == 3u) return 0;
     if (w & 0x400000u) return 1;
     return (w & 0xc000u) ? 2 : 0;
+}
+int uk_hw_sme2_luti6_need(uint32_t w) {
+    /* phase56 SME2p3 LUTI6 (clang sme2p3 锚点 c123f400
+     * vector 连续 / c123fc00 vector 跨步 / c08a0000 table
+     * 四连续 / c09a0000 table 四跨步 / c0c84000 table 单;
+     * sme2p2 拒绝 requires sme2p3)。保留邻域不派生:
+     * vector bits11:10 仅 01/11 且低位保留零; table 四组
+     * bits6:5=0 且连续 bits1:0=0/跨步 bits3:2=0。
+     * HWCAP3 位未建模, 计划只派生 SME|SME2 下界。 */
+    if ((w & 0xff20f000u) == 0xc120f000u && !(w & 0x800000u)) {
+        unsigned b1110 = (w >> 10) & 3u;
+        if (b1110 == 1u) return !(w & 3u) ? 2 : 0;
+        if (b1110 == 3u) return !((w >> 2) & 3u) ? 2 : 0;
+        return 0;
+    }
+    if ((w & 0xffeffc00u) == 0xc08a0000u) {
+        if ((w >> 5) & 3u) return 0;
+        if (w & 0x100000u) return !((w >> 2) & 3u) ? 2 : 0;
+        return !(w & 3u) ? 2 : 0;
+    }
+    if ((w & 0xfffffc00u) == 0xc0c84000u) return 1;
+    return 0;
 }
 int uk_hw_sme2_zt0_need(uint32_t w) {
     /* ZT0 三形 (clang sme 拒绝 / sme2 接受): ZERO {ZT0}
@@ -546,8 +973,14 @@ int uk_hw_sme2_multivec_need(uint32_t w) {
         case 0x33: case 0xb3:                   /* sqcvt(n)/uqcvtn */
         case 0x65: case 0xa5: case 0xe5:        /* sunpk/uunpk 对组 */
             return 1;
-        case 0xa0:                              /* fcvt 宽化 SME_F16F16 */
-            return (zd & 1u) ? 0 : 2;
+        case 0xa0:                              /* fcvt/fcvtl 宽化 SME_F16F16 */
+            return 2;
+        case 0x24: case 0x64:                   /* fcvt/bfcvt .b<-.h FP8 */
+            return !(mid & 1u) ? 3 : 0;
+        case 0x34:                              /* fcvt(n) .b<-.s FP8 */
+            return !(mid & 2u) ? 3 : 0;
+        case 0x26: case 0x66: case 0xa6: case 0xe6:
+            return 3;                           /* f1/f2/bf1/bf2cvt(l) FP8 */
         case 0x21: case 0x22:                   /* fcvtzs/zu scvtf/ucvtf */
             return !(zd & 1u);
         case 0xa8: case 0xa9: case 0xaa: case 0xac: /* frint 对组 */
@@ -595,18 +1028,23 @@ int uk_hw_sme2_zaarray_need(uint32_t w) {
     }
     if ((w & 0xffa08000u) == 0xc1a00000u) {
         /* phase53 三源 ZA array fam100/101/110; phase54
-         * 宽化长长 fam000/宽化长 fam010 (FP8 形不派生,
-         * 同解释器 decode) */
+         * 宽化长长 fam000/宽化长 fam010; phase59 FP8 四形
+         * 返回 6=F8F16/7=F8F32 (phase60 HWCAP2 位钉版,
+         * 计划派生对应子位) */
         unsigned fam = (w >> 10) & 7u, op = (w >> 3) & 7u;
         unsigned sz = (w >> 22) & 1u;
         if ((w & 0x10000u) && ((w & 0x20000u) || (w & 0x40u)))
             return 0;
         if (fam == 0u) {
-            if (op > 3u) return 0;      /* fmlall FP8 */
+            if (op == 4u)               /* fmlall FP8 */
+                return (!sz && (w & 7u) <= 1u) ? 7 : 0;
+            if (op > 3u) return 0;
             if (op == 0u ? (w & 2u) : (w & 7u) > 1u) return 0;
             return sz ? 2 : 1;          /* .d 须 I16I64 */
         }
         if (fam == 2u) {
+            if (op == 4u)               /* fmlal.h FP8 */
+                return (!sz && (w & 7u) <= 3u) ? 6 : 0;
             if (op > 3u || (w & 7u) > 3u) return 0;
             return 1;   /* 整数/FP16/BF 宽化长 SME2 基线 */
         }
@@ -622,15 +1060,128 @@ int uk_hw_sme2_zaarray_need(uint32_t w) {
         if (fam == 4u) {
             if (sz) return (op == 1u || op == 3u) ? 5 : 0;
             if (op == 1u || op == 3u) return 4; /* fmla/fmls .h */
+            if (op == 4u) return 6;             /* fdot.h FP8 */
+            if (op == 6u) return 7;             /* fdot.s FP8 */
             return op <= 2u ? 1 : 0;            /* fdot/bfdot */
         }
         return 0;
     }
     if ((w & 0xff3d1000u) == 0xc0040000u) {
-        if ((w & 31u) >= 8u) return 0;
-        if ((w & 0x400u) && (w & 0x40u)) return 0;
+        /* phase58 字段修正: Zd=bits4:0 对齐, field=bits7:5,
+         * bit8 保留/bit9 MOVAZ 不派生 SME2 (走 sme2p1) */
+        unsigned nreg = (w & 0x400u) ? 4u : 2u;
+        if (w & 0x300u) return 0;
+        if ((w & 31u) % nreg) return 0;
         if ((w & 0x800u) && ((w >> 22) & 3u)) return 0;
         if ((w & 0x800u) && (w & 0x8000u)) return 0;
+        return 1;
+    }
+    return 0;
+}
+int uk_hw_sme_mopa_need(uint32_t w) {
+    /* phase60: FP MOPA 空间 bits31:29=100, bits28:25=0,
+     * op=bits24:21, bit4=subtract, tile=bits3:0 */
+    unsigned op, tile;
+    if (((w >> 29) & 7u) != 4u || ((w >> 25) & 0xfu)) return 0;
+    op = (w >> 21) & 0xfu; tile = w & 0xfu;
+    if (op == 5u) {                    /* FP8 FMOPA, 无减法形 */
+        if (w & 0x10u) return 0;
+        if (tile < 4u) return 7;       /* za.s F8F32 */
+        if (tile == 8u || tile == 9u) return 6;  /* za.h F8F16 */
+        return 0;
+    }
+    if (tile == 8u || tile == 9u) {    /* 非宽化 .h 外积 */
+        if (op == 12u) return 4;       /* FMOPA.h F16F16 */
+        if (op == 13u) return 5;       /* BFMOPA.h B16B16 */
+    }
+    return 0;
+}
+
+int uk_hw_sme_tmop_need(uint32_t w) {
+    /* phase61: 与 a64_sme_tmop_decode 同表 */
+    unsigned op = (w >> 21) & 0xfu, tile = w & 0xfu;
+    int isint = (int)((w >> 15) & 1u);
+    if (((w >> 29) & 7u) != 4u || ((w >> 25) & 0xfu) ||
+        ((w >> 13) & 3u)) return 0;
+    if (op != 2u && op != 3u && op != 10u && op != 11u) return 0;
+    if (!isint) {
+        if (op == 2u) return tile < 4u ? 1 : 0;
+        if (op == 3u) {
+            if (tile < 4u) return 7;
+            if (tile == 8u || tile == 9u) return 6;
+            return 0;
+        }
+        if (op == 10u) {
+            if (tile < 4u) return 1;
+            if (tile == 8u || tile == 9u) return 4;
+            return 0;
+        }
+        if (tile < 4u) return 1;
+        if (tile == 8u || tile == 9u) return 5;
+        return 0;
+    }
+    if (op == 2u)
+        return (tile < 4u || (tile >= 8u && tile <= 11u)) ? 1 : 0;
+    if (op == 3u || op == 11u) return tile < 4u ? 1 : 0;
+    return (tile < 4u || (tile >= 8u && tile <= 11u)) ? 1 : 0;
+}
+int uk_hw_sme_mop4_need(uint32_t w) {
+    /* phase62/63: 与 a64_sme_mop4_decode 同表 (.d 返回
+     * 2=I16I64/3=F64F64, 同 MOPA 编号) */
+    unsigned op = (w >> 21) & 0xfu, tile = w & 0xfu;
+    unsigned top = (w >> 29) & 7u;
+    int isint = (int)((w >> 15) & 1u);
+    if ((top != 4u && top != 5u) || ((w >> 25) & 0xfu) ||
+        ((w >> 10) & 0x1fu) || ((w >> 16) & 1u) ||
+        ((w >> 5) & 1u)) return 0;
+    if (op == 6u || op == 7u || op == 14u || op == 15u) {
+        if (tile < 8u || isint) return 0;
+        if (top == 4u) return op == 6u ? 3 : 0;
+        return 2;
+    }
+    if (top != 4u) return 0;
+    if (op != 0u && op != 1u && op != 8u && op != 9u) return 0;
+    if (!isint) {
+        if (op == 0u) return tile < 4u ? 1 : 0;
+        if (op == 1u) {
+            if ((w >> 4) & 1u) return 0;   /* FP8 无减法形 */
+            if (tile < 4u) return 7;
+            if (tile == 8u || tile == 9u) return 6;
+            return 0;
+        }
+        if (op == 8u) {
+            if (tile < 4u) return 1;
+            if (tile == 8u || tile == 9u) return 4;
+            return 0;
+        }
+        if (tile < 4u) return 1;
+        if (tile == 8u || tile == 9u) return 5;
+        return 0;
+    }
+    if (op == 0u || op == 8u)
+        return (tile < 4u || (tile >= 8u && tile <= 11u)) ? 1 : 0;
+    return tile < 4u ? 1 : 0;
+}
+int uk_hw_sme2p1_need(uint32_t w) {
+    /* phase58 MOVAZ 多组 c0060200/c0060a00, 单片 c0020200
+     * (.q c0c30200), ZERO DV c00c8000/c00d0000/c00d8000;
+     * 保留形 (bit8/Zd 不对齐/vgx sz|V/Pg 非零/ZERO DV
+     * 保留位) 不派生, 与解释器 decode 对齐。 */
+    if ((w & 0xff3f1200u) == 0xc0060200u) {
+        unsigned nreg = (w & 0x400u) ? 4u : 2u;
+        if (w & 0x100u) return 0;
+        if ((w & 31u) % nreg) return 0;
+        if ((w & 0x800u) && (((w >> 22) & 3u) || (w & 0x8000u)))
+            return 0;
+        return 1;
+    }
+    if ((w & 0xff3f1e00u) == 0xc0020200u) return 1;
+    if ((w & 0xff3f1e00u) == 0xc0030200u)
+        return ((w >> 22) & 3u) == 3u;   /* .q 仅 sz=3 */
+    if ((w & 0xfffe1ff8u) == 0xc00c0000u) {
+        unsigned ng = (w >> 15) & 3u;
+        if (!ng) return 0;
+        if (ng != 1u && (w & 4u)) return 0;
         return 1;
     }
     return 0;
@@ -784,31 +1335,55 @@ uint32_t uk_hw_caps_diff(const uk_hw_cpu_caps *native_caps,
     return r;
 }
 
+/* intercept-coverage phase4: 分级优先路由实现 (口径见
+ * uk_hwbridge.h)。统一试全部通道得 supported_mask 后一次
+ * 取最好档走 (不是一个一个串行试降级); 直通在支持集里
+ * 就走直通, 绝不拦下来模拟。 */
+int uk_route_pick(uint32_t supported_mask) {
+    int tier;
+    for (tier = 0; tier < UK_ROUTE_COUNT; tier++)
+        if (supported_mask & UK_ROUTE_BIT(tier)) return tier;
+    return -1;
+}
+int uk_route_pick_mask(uint32_t supported_mask, int count) {
+    int tier;
+    if (count > 32) count = 32;
+    for (tier = 0; tier < count; tier++)
+        if (supported_mask & (1u << tier)) return tier;
+    return -1;
+}
+int uk_route_selinux_tier(int host_allowed, int policy_ok) {
+    return (host_allowed || policy_ok) ? UK_ROUTE_PASSTHROUGH
+                                      : UK_ROUTE_SIMULATE;
+}
+
 int uk_hw_channel_pick(int requested, const uk_hw_cpu_caps *native_caps,
                        uint64_t need_hwcap, uint64_t need_hwcap2,
                        int plan_ok, int *reason) {
     int why = UK_CHAN_WHY_REQUESTED;
-    uint32_t mask = UK_CH_BIT(UK_CH_A64_INTERP); /* 解释器恒支持 */
-    int arb;
-    /* 先按真机能力判定「支持集合」, 再一次仲裁选最优 (best-first),
-     * 不逐个试错: 真机允许直通时 HOST_DIRECT 位必置 -> 仲裁首选直通;
-     * 否则仅解释器位 -> 逐级降级到解释模拟。 */
+    int pick = UK_CHAN_INTERP;
     if (requested == UK_CHAN_INTERP) {
-        /* 仅解释器 */
+        pick = UK_CHAN_INTERP;
     } else if (!native_caps || !native_caps->native_present) {
-        why = UK_CHAN_WHY_NO_NATIVE;
+        why = UK_CHAN_WHY_NO_NATIVE; pick = UK_CHAN_INTERP;
     } else if ((need_hwcap & ~native_caps->hwcap) ||
                (need_hwcap2 & ~native_caps->hwcap2)) {
-        why = UK_CHAN_WHY_CAPS_MISSING;
+        why = UK_CHAN_WHY_CAPS_MISSING; pick = UK_CHAN_INTERP;
     } else if (!plan_ok) {
-        why = UK_CHAN_WHY_PLAN_BLOCKED;
+        why = UK_CHAN_WHY_PLAN_BLOCKED; pick = UK_CHAN_INTERP;
     } else {
-        mask |= UK_CH_BIT(UK_CH_HOST_DIRECT) | UK_CH_BIT(UK_CH_CPU_NATIVE);
+        /* intercept-coverage phase4: AUTO/NATIVE 请求走分级
+         * 优先路由——统一试全部通道, 直调与解释都支持时
+         * 走最好 (直调); 直调不支持则支持集只有解释, 记
+         * reason 如实回落。 */
+        uint32_t supported = UK_ROUTE_BIT(UK_ROUTE_NATIVE) |
+                             UK_ROUTE_BIT(UK_ROUTE_INTERP);
+        pick = uk_route_pick(supported) == UK_ROUTE_NATIVE
+             ? UK_CHAN_NATIVE : UK_CHAN_INTERP;
     }
-    arb = uk_channel_arbitrate(UK_CD_EXEC, mask, "hw_channel_pick", NULL);
+    uk_channel_arbitrate(UK_CD_EXEC, UK_CH_BIT(UK_CH_HOST_DIRECT) | UK_CH_BIT(UK_CH_CPU_NATIVE) | UK_CH_BIT(UK_CH_A64_INTERP), "hw_channel_pick", NULL);
     if (reason) *reason = why;
-    return (arb == UK_CH_HOST_DIRECT || arb == UK_CH_CPU_NATIVE)
-           ? UK_CHAN_NATIVE : UK_CHAN_INTERP;
+    return pick;
 }
 
 int uk_hw_channel_pick_plan(int requested,
@@ -816,10 +1391,9 @@ int uk_hw_channel_pick_plan(int requested,
                             const uk_hw_block_plan_info *plan,
                             uint32_t interp_sve_vl, int *reason) {
     int why = UK_CHAN_WHY_REQUESTED;
-    uint32_t mask = UK_CH_BIT(UK_CH_A64_INTERP); /* 解释器恒支持 */
-    int arb;
+    int pick = UK_CHAN_INTERP;
     if (requested == UK_CHAN_INTERP) {
-        /* 仅解释器 */
+        pick = UK_CHAN_INTERP;
     } else if (!native_caps || !native_caps->native_present) {
         why = UK_CHAN_WHY_NO_NATIVE;
     } else if (!plan) {
@@ -856,13 +1430,16 @@ int uk_hw_channel_pick_plan(int requested,
                native_caps->sve_vl_bits != interp_sve_vl) {
         why = UK_CHAN_WHY_VL_MISMATCH;
     } else {
-        /* 真机允许直通: 原生块可执行, 置直通/直调位 -> 仲裁首选最优 */
-        mask |= UK_CH_BIT(UK_CH_HOST_DIRECT) | UK_CH_BIT(UK_CH_CPU_NATIVE);
+        /* intercept-coverage phase4: 同 channel_pick, 计划面
+         * 直调支持时分级路由取最好档 (直调优先于解释)。 */
+        uint32_t supported = UK_ROUTE_BIT(UK_ROUTE_NATIVE) |
+                             UK_ROUTE_BIT(UK_ROUTE_INTERP);
+        pick = uk_route_pick(supported) == UK_ROUTE_NATIVE
+             ? UK_CHAN_NATIVE : UK_CHAN_INTERP;
     }
-    arb = uk_channel_arbitrate(UK_CD_EXEC, mask, "hw_channel_pick_plan", NULL);
+    uk_channel_arbitrate(UK_CD_EXEC, UK_CH_BIT(UK_CH_HOST_DIRECT) | UK_CH_BIT(UK_CH_CPU_NATIVE) | UK_CH_BIT(UK_CH_A64_INTERP), "hw_channel_pick_plan", NULL);
     if (reason) *reason = why;
-    return (arb == UK_CH_HOST_DIRECT || arb == UK_CH_CPU_NATIVE)
-           ? UK_CHAN_NATIVE : UK_CHAN_INTERP;
+    return pick;
 }
 
 int uk_hw_fallback_decide(const uk_hw_ctx *ctx) {
@@ -945,6 +1522,7 @@ static int uk_hw_mrs_ok(uint32_t base) {
         0xd53b4240u, /* SVCR 只读 */   0xd53b2400u, /* RNDR */
         0xd53b2420u, /* RNDRRS */
         0xd5390020u, /* CLIDR_EL1 (phase20) */ 0xd5390000u, /* CCSIDR_EL1 */
+        0xd5390040u, /* CCSIDR2_EL1 (phase75, 宿主无 CCIDX 时陷落回退) */
         0xd53a0000u, /* CSSELR_EL1 */  0xd53b42c0u, /* SSBS */
         0xd53b42a0u, /* DIT */
     };
@@ -983,8 +1561,10 @@ static int uk_hw_is_sme(uint32_t w) {
     if ((w & 0xffffff00u) == 0xc0080000u) return 1; /* ZERO */
     if ((w & 0xff3e0000u) == 0xc0100000u) return 1; /* ADDHA/ADDVA */
     if ((w & 0xff3d0000u) == 0xc0000000u) return 1; /* MOVA */
-    if (((w >> 29) & 6u) == 4u && ((w >> 25) & 0xfu) == 0u)
-        return 1;                                   /* MOPA/MOPS */
+    if (((w >> 29) & 6u) == 4u && ((w >> 25) & 0xfu) == 0u &&
+        (w & 0x800000u))
+        return 1;              /* MOPA/MOPS (bit23=1; phase56
+                                  bit23=0 为 LD/ST pn 空间) */
     if ((w & 0xff000000u) == 0xe0000000u) return 1; /* LD1/ST1 ZA */
     if ((w & 0xfffff800u) == 0x04bf5800u) return 1; /* RDSVL */
     if ((w & 0xff20f800u) == 0x04205800u) return 1; /* ADDSVL/ADDSPL */
@@ -1032,6 +1612,77 @@ int uk_hw_block_plan(const uint32_t *words, uint32_t nwords,
         if ((w & 0xffe0001fu) == 0xd4200000u) { info->n_brk++; continue; }
         if ((w >> 24) == 0xd4u) goto priv;      /* HLT/SMC/HVC/DCPS 等 */
         if ((w & 0xffff0000u) == 0u) goto priv; /* UDF 永久未定义 */
+        if (uk_hw_sve_ldpn_need(w)) {
+            /* phase56: LD/ST pn 在 A0 空间 (不在 SVE 粗分类),
+             * 派生 SVE|SVE2|SVE2P1 同谓词计数器口径。 */
+            info->n_sve++;
+            info->n_sve2p1++;
+            info->n_sve_ldpn++;
+            info->need_hwcap |= UK_HWCAP_SVE;
+            info->need_hwcap2 |= UK_HWCAP2_SVE2 |
+                                 UK_HWCAP2_SVE2P1;
+            continue;
+        }
+        if (uk_hw_sme2p1_need(w)) {
+            /* phase58: MOVAZ/ZERO DV 在 C0 空间, 单片此前落
+             * MOVA 粗分类只派生 SME; 现派生 SME2P1 全位。 */
+            info->n_sme++;
+            info->n_sme2p1++;
+            info->need_hwcap2 |= UK_HWCAP2_SME | UK_HWCAP2_SME2 |
+                                 UK_HWCAP2_SME2P1;
+            continue;
+        }
+        { int mneed = uk_hw_sme_mopa_need(w);
+          if (mneed) {
+            /* phase60: FP8 FMOPA / 非宽化 .h 外积此前落
+             * is_sme 只派生 SME; 现派生 SME|SME2+子位。 */
+            info->n_sme++;
+            if (mneed >= 6) info->n_sme2_zaf8++;
+            info->need_hwcap2 |= UK_HWCAP2_SME | UK_HWCAP2_SME2 |
+                (mneed == 4 ? UK_HWCAP2_SME_F16F16 :
+                 mneed == 5 ? UK_HWCAP2_SME_B16B16 :
+                 mneed == 6 ? UK_HWCAP2_SME_F8F16 :
+                              UK_HWCAP2_SME_F8F32);
+            continue;
+          }
+        }
+        { int tneed = uk_hw_sme_tmop_need(w);
+          if (tneed) {
+            /* phase61: TMOP 此前不在 is_sme 计划无需求;
+             * 现派生 SME|SME2(+子位) 并计 n_sme_tmop;
+             * phase64 补 need_hwcap SME_STMOP (直调通道
+             * 可据此判定, 不再只靠 SIGILL 回落)。 */
+            info->n_sme++;
+            info->n_sme_tmop++;
+            info->need_hwcap |= UK_HWCAP_SME_STMOP;
+            if (tneed >= 6) info->n_sme2_zaf8++;
+            info->need_hwcap2 |= UK_HWCAP2_SME | UK_HWCAP2_SME2 |
+                (tneed == 4 ? UK_HWCAP2_SME_F16F16 :
+                 tneed == 5 ? UK_HWCAP2_SME_B16B16 :
+                 tneed == 6 ? UK_HWCAP2_SME_F8F16 :
+                 tneed == 7 ? UK_HWCAP2_SME_F8F32 : 0);
+            continue;
+          }
+        }
+        { int qneed = uk_hw_sme_mop4_need(w);
+          if (qneed) {
+            /* phase62: MOP4 此前不在 is_sme 计划无需求;
+             * 现派生 SME|SME2(+子位) 并计 n_sme_mop4;
+             * phase64 补 need_hwcap SME_SMOP4。 */
+            info->n_sme++;
+            info->n_sme_mop4++;
+            info->need_hwcap |= UK_HWCAP_SME_SMOP4;
+            if (qneed >= 6) info->n_sme2_zaf8++;
+            info->need_hwcap2 |= UK_HWCAP2_SME | UK_HWCAP2_SME2 |
+                (qneed == 2 ? UK_HWCAP2_SME_I16I64 :
+                 qneed == 3 ? UK_HWCAP2_SME_F64F64 :
+                 qneed == 4 ? UK_HWCAP2_SME_F16F16 :
+                 qneed == 5 ? UK_HWCAP2_SME_B16B16 :
+                 qneed == 6 ? UK_HWCAP2_SME_F8F16 :
+                 qneed == 7 ? UK_HWCAP2_SME_F8F32 : 0);
+            continue;
+          }
+        }
         if (uk_hw_is_sme(w)) {
             info->n_sme++;
             info->need_hwcap2 |= UK_HWCAP2_SME;
@@ -1045,6 +1696,51 @@ int uk_hw_block_plan(const uint32_t *words, uint32_t nwords,
             info->n_sme2_multi++;
             info->need_hwcap2 |= UK_HWCAP2_SME | UK_HWCAP2_SME2;
             continue;
+        }
+        if (uk_hw_sme2_famax_need(w)) {
+            /* phase51: 多向量 famax/famin 派生 SME|SME2
+             * (FAMINMAX HWCAP2 位未钉版不置)。 */
+            info->n_sme++;
+            info->n_sme2_multi++;
+            info->need_hwcap2 |= UK_HWCAP2_SME | UK_HWCAP2_SME2;
+            continue;
+        }
+        if (uk_hw_sme2_mvminmax_need(w)) {
+            /* phase52: 多-多 min/max 派生 SME|SME2
+             * (BF 形 B16B16 位未派生, 靠 SIGILL 回落)。 */
+            info->n_sme++;
+            info->n_sme2_multi++;
+            info->need_hwcap2 |= UK_HWCAP2_SME | UK_HWCAP2_SME2;
+            continue;
+        }
+        if (uk_hw_sme2_mvrest_need(w)) {
+            /* phase53: 多-多余族派生 SME|SME2
+             * (fscale FP8 位未派生, 靠 SIGILL 回落)。 */
+            info->n_sme++;
+            info->n_sme2_multi++;
+            info->need_hwcap2 |= UK_HWCAP2_SME | UK_HWCAP2_SME2;
+            continue;
+        }
+        if (uk_hw_sme2_mvsingle_need(w)) {
+            /* phase54: 多-单全族派生 SME|SME2
+             * (BF/BFSCALE/FP8 位未派生, 靠 SIGILL 回落)。 */
+            info->n_sme++;
+            info->n_sme2_multi++;
+            info->need_hwcap2 |= UK_HWCAP2_SME | UK_HWCAP2_SME2;
+            continue;
+        }
+        { int l6need = uk_hw_sme2_luti6_need(w);
+          if (l6need) {
+            /* phase56: LUTI6 table 四组落 LUTI2/4 宽掩码,
+             * 须先判; 派生 SME|SME2 下界并计 n_sme 走流式
+             * 门, HWCAP3_SME2P3/SME_LUT6 未建模靠 SIGILL
+             * 回落解释。 */
+            info->n_sme++;
+            info->n_sme2_luti6++;
+            if (l6need == 2) info->n_sme2_multi++;
+            info->need_hwcap2 |= UK_HWCAP2_SME | UK_HWCAP2_SME2;
+            continue;
+          }
         }
         if (uk_hw_sme2_luti_need(w)) {
             /* phase24: LUTI2/LUTI4 (单+多寄存器组) 同 clamp
@@ -1080,7 +1776,9 @@ int uk_hw_block_plan(const uint32_t *words, uint32_t nwords,
              * 粗分类内, 此前计划无需求派生靠 SIGILL 兜底;
              * 现派生 SME|SME2 并计 n_sme 走流式门。
              * phase31: mvneed==2 为 fcvt 宽化, 另派生
-             * SME_F16F16 (仅 SME2 宿主直调必 SIGILL)。 */
+             * SME_F16F16 (仅 SME2 宿主直调必 SIGILL)。
+             * phase55: mvneed==3 为 FP8 转换族, HWCAP2 FP8 位
+             * 未钉版少报, 靠 SIGILL 回落解释。 */
             info->n_sme++;
             info->n_sme2_multi++;
             info->n_sme2_multivec++;
@@ -1117,6 +1815,11 @@ int uk_hw_block_plan(const uint32_t *words, uint32_t nwords,
                 info->need_hwcap2 |= UK_HWCAP2_SME_F16F16;
             else if (zaneed == 5)
                 info->need_hwcap2 |= UK_HWCAP2_SME_B16B16;
+            else if (zaneed == 6 || zaneed == 7) {
+                info->n_sme2_zaf8++;
+                info->need_hwcap2 |= zaneed == 6
+                    ? UK_HWCAP2_SME_F8F16 : UK_HWCAP2_SME_F8F32;
+            }
             continue;
           }
         }
@@ -1178,6 +1881,19 @@ int uk_hw_block_plan(const uint32_t *words, uint32_t nwords,
                 base == 0xd50b7520u) {          /* IC IVAU */
                 info->n_dc_el0++;
                 if (base == 0xd50b7420u) info->n_dc_zva++;
+                continue;
+            }
+            /* phase47 WFET/WFIT (FEAT_WFxT) 派生 HWCAP2_WFXT;
+             * CFP/DVP/COSP/CPP RCTX (FEAT_SPECRES/2) 无 Linux
+             * hwcap 位, 仅计 EL0 系统指令不派生需求。 */
+            if (base == 0xd5031000u || base == 0xd5031020u) {
+                info->n_sys_el0++;
+                info->need_hwcap2 |= UK_HWCAP2_WFXT;
+                continue;
+            }
+            if (base == 0xd50b7380u || base == 0xd50b73a0u ||
+                base == 0xd50b73c0u || base == 0xd50b73e0u) {
+                info->n_sys_el0++;
                 continue;
             }
             /* phase20 FLAGM/FLAGM2 + SSBS/DIT 立即数形 (编码 GNU
@@ -1306,9 +2022,12 @@ int uk_hw_block_plan(const uint32_t *words, uint32_t nwords,
                  (w & 0xffffbc1fu) == 0x3a00080du)
             info->need_hwcap |= UK_HWCAP_FLAGM;
         else if ((w & 0xffffe000u) == 0xf820a000u ||
+                 (w & 0xffffe000u) == 0xf860a000u ||
                  (w & 0xfffff000u) == 0xf83fd000u ||
-                 (w & 0xfffff000u) == 0xf83f9000u)
-            info->need_hwcap |= UK_HWCAP_USCAT;
+                 (w & 0xfffff000u) == 0xf8bfd000u ||
+                 (w & 0xfffff000u) == 0xf83f9000u ||
+                 (w & 0xfffff000u) == 0xf87f9000u)
+            info->need_hwcap |= UK_HWCAP_USCAT; /* phase99 LSC64B 同 USCAT 需求面 */
         else if ((w & 0x7fe0e000u) == 0x1ac04000u)
             info->need_hwcap |= UK_HWCAP_CRC32;
         else if ((w & 0xffff0c00u) == 0x4e280800u &&
@@ -1344,8 +2063,23 @@ int uk_hw_block_plan(const uint32_t *words, uint32_t nwords,
                  (w & 0x3fa07c00u) == 0x08a07c00u ||   /* CAS */
                  (w & 0xbfe07c00u) == 0x08207c00u)     /* CASP */
             info->need_hwcap |= UK_HWCAP_ATOMICS;
-        else if (((w >> 24) & 0x3fu) == 0x19u)
-            info->need_hwcap |= UK_HWCAP_ILRCPC;        /* LDAPUR/STLUR */
+        else if ((w & 0xffe0fc00u) == 0xd9405800u ||
+                 (w & 0xffe0fc00u) == 0xd9407800u ||
+                 (w & 0xffe0fc00u) == 0xd9005800u)
+            ; /* phase100 FEAT_LSCP ldap/ldapp/stlp: Linux
+               * hwcap 位未钉版少报, 不误派 ILRCPC (直调靠
+               * SIGILL 回退兜底登记) */
+        else if ((w & 0xffe0fc00u) == 0xd9401800u ||
+                 (w & 0xffe0fc00u) == 0xd9001800u)
+            info->need_hwcap2 |= UK_HWCAP2_LRCPC3;      /* phase101 LDIAPP/STILP ordered pair, 不误派 ILRCPC */
+        else if ((w & 0x3b200000u) == 0x19000000u) {
+            /* phase102: 整数 LDAPUR/STLUR(S) 为 LRCPC2,
+             * SIMD 形 (V=bit26) 为 LRCPC3, 分开派生 */
+            if (w & (1u << 26))
+                info->need_hwcap2 |= UK_HWCAP2_LRCPC3;
+            else
+                info->need_hwcap |= UK_HWCAP_ILRCPC;
+        }
         else if ((w & 0xfffffc00u) == 0x1e7e0000u)
             info->need_hwcap |= UK_HWCAP_JSCVT;         /* FJCVTZS */
         else if ((w & 0x1f000000u) == 0x1e000000u &&

@@ -65,8 +65,8 @@ void uk_dv_set_host(uk_dv *d, const uk_dv_host *h) {
 int uk_dv_set_mode(uk_dv *d, int dev, int mode) {
     uk_surface_decision("dv_device", "uk_dv_set_mode", NULL);
     uk_channel_arbitrate(UK_CD_DEVICE,
-                         UK_CH_BIT(UK_CH_HOST_DIRECT) |
-                         UK_CH_BIT(UK_CH_VIRTUAL), "dv_set_mode", NULL);
+    UK_CH_BIT(UK_CH_HOST_DIRECT) |
+    UK_CH_BIT(UK_CH_VIRTUAL), "dv_set_mode", NULL);
     if (!d || dev < 0 || dev >= UK_DV_NDEV ||
         mode < UK_DV_VIRTUAL || mode > UK_DV_AUTO) return -UK_DV_EINVAL;
     if (dev == UK_DV_IDENTITY && mode == UK_DV_REAL)
@@ -212,8 +212,8 @@ int uk_dv_imei_luhn_ok(const char *s) {
 int uk_dv_identity_get(uk_dv *d, uk_dv_identity *o) {
     uk_surface_decision("dv_device", "uk_dv_identity_get", NULL);
     uk_channel_arbitrate(UK_CD_DEVICE,
-                         UK_CH_BIT(UK_CH_HOST_DIRECT) |
-                         UK_CH_BIT(UK_CH_VIRTUAL), "dv_identity_get", NULL);
+    UK_CH_BIT(UK_CH_HOST_DIRECT) |
+    UK_CH_BIT(UK_CH_VIRTUAL), "dv_identity_get", NULL);
     uint64_t x; int i;
     static const char hexd[] = "0123456789abcdef";
     if (!d || !o) return -UK_DV_EINVAL;
@@ -527,11 +527,11 @@ static void uk_dv_sanitize(char *s) {
     for (; *s; s++) if (*s == ' ' || *s == '\t' || *s == '\n') *s = '_';
 }
 int uk_dv_call_text(uk_dv *d, int op, uint32_t arg, char *buf, size_t cap) {
-    char tmp[1024]; int r, is_real = 0, n;
     uk_surface_decision("dv_device", "uk_dv_call_text", NULL);
     uk_channel_arbitrate(UK_CD_DEVICE,
-                         UK_CH_BIT(UK_CH_HOST_DIRECT) |
-                         UK_CH_BIT(UK_CH_VIRTUAL), "dv_call_text", NULL);
+    UK_CH_BIT(UK_CH_HOST_DIRECT) |
+    UK_CH_BIT(UK_CH_VIRTUAL), "dv_call_text", NULL);
+    char tmp[1024]; int r, is_real = 0, n;
     if (!d || !buf || cap == 0) return -UK_DV_EINVAL;
     switch (op) {
     case UK_DV_OP_CAPS:

@@ -22,8 +22,8 @@
  *   载体 50ms 重放 (同 pipe/ppoll 既有模型), 信号在重放入口投递。
  * - SELinux allow-only: socket create/bind/connect/accept 经
  *   uk_hook_named 登记审计, 永不因策略拒绝 (岡田纠正口径)。
- * - dgram connect 后不做源过滤; MSG_OOB/MSG_ERRQUEUE 等未建模
- *   标志明确 EINVAL, 不静默忽略。
+ * - dgram connect 后不做源过滤; MSG_ERRQUEUE 等未建模标志
+ *   明确 EINVAL, 不静默忽略。MSG_OOB mark 分离 phase21。
  *
  * 第十九阶段线C (NETLINK_ROUTE + epoll 宿主映射):
  * - AF_NETLINK/NETLINK_ROUTE 进程内模拟回答 (batch-088/089/090/093
@@ -61,6 +61,9 @@
 #define UK_EMSGSIZE 90
 #define UK_EPROTOTYPE 91
 #define UK_ENOPROTOOPT 92
+#ifndef UK_EOPNOTSUPP
+#define UK_EOPNOTSUPP 95
+#endif
 #define UK_EPROTONOSUPPORT 93
 #define UK_EAFNOSUPPORT 97
 #define UK_EADDRINUSE 98
@@ -73,6 +76,32 @@
 #define UK_ECONNREFUSED 111
 #define UK_EALREADY 114
 #define UK_EINPROGRESS 115
+
+/* phase28: NOTIFY_SOCKET 通知面 (init 线)。/run/systemd/notify
+ * pathname 与 abstract @/run/systemd/notify 均为 init 拥有的
+ * dgram 端点: sendto/sendmsg/write(connect 后) 数据报按
+ * sd_notify 赋值行投递 uk_init.inc 的 uk_notify_socket_send
+ * (归属/NotifyAccess 口径同 systemd-notify 命令面); guest
+ * bind 该地址 EADDRINUSE, stream connect ECONNREFUSED。 */
+static int32_t uk_notify_socket_send(uk_kernel *k,
+                                     const uint8_t *data,
+                                     uint32_t len,
+                                     uk_fd *pass, int npass);
+/* lk24: socket FASYNC 写就绪/对端关/listen 到达 (定义在后) */
+static void uk_sock_owner_notify(uk_kernel *k, uk_sock *dst, int oob);
+static void uk_sock_drained(uk_kernel *k, uk_sock *s);
+static uk_sock *uk_hostfd_peer(uk_kernel *k, uk_sock *s); /* lk25 */
+static uk_sock *uk_hostfd_listener(uk_kernel *k,
+    const struct sockaddr_storage *dst); /* lk25 */
+static int uk_is_notify_addr(const char *path, int abstract) {
+    if (!path) return 0;
+    if (abstract == 0)
+        return !strcmp(path, "/run/systemd/notify");
+    if (abstract == 1)
+        return !strcmp(path, "/run/systemd/notify") ||
+               !strcmp(path, "run/systemd/notify");
+    return 0;
+}
 
 /* ---- 对象查找 / 引用 ---- */
 static uk_sock *uk_sock_of(uk_kernel *k, uk_fd *f) {
@@ -99,7 +128,14 @@ static void uk_sock_obj_free(uk_kernel *k, int idx) {
     uk_sock *s = &k->socks[idx];
     uk_sock *peer = uk_sock_peer(k, s);
     int i;
-    if (peer) peer->peer_closed = 1;
+    if (peer) { peer->peer_closed = 1;
+        /* lk24: 对端关发 FASYNC 给本端 owner (宿主实测) */
+        uk_sock_owner_notify(k, peer, 0); }
+    else if (s->hostfd >= 0) {
+        /* lk25: hostfd 对端关同口径 (关 hostfd 前查对端) */
+        uk_sock *hp = uk_hostfd_peer(k, s);
+        if (hp) uk_sock_owner_notify(k, hp, 0);
+    }
     while (s->head) {
         uk_sockseg *seg = s->head;
         s->head = seg->next;
@@ -170,44 +206,175 @@ static int uk_sock_alloc_obj(uk_kernel *k, int type) {
         s->gen = ++k->sock_gen_ctr;
         s->owner_pid = p->pid; s->owner_uid = p->euid;
         s->owner_gid = p->egid;
+        /* SELinux 本体 phase3: sockcreate 落标 (未设=创建者域);
+         * accept 侧对象在 accept/connect 点覆盖为监听标。 */
+        uk_secore_create_label(k, p->se_sockcreate,
+                               s->se_label, sizeof(s->se_label));
         s->rcvbuf = s->sndbuf = UK_SOCK_QCAP;
         s->rcvtimeo_ms = s->sndtimeo_ms = -1;
         return i;
     }
     return -1;
 }
+/* syscall_fail phase35: sibling 线程阻塞 unix connect 满队列
+ * waiter 完成面。srv 已关/不再监听回 ECONNREFUSED (宿主实测
+ * 监听关闭唤醒 111); 容量未释放继续等; 释放后在此完成
+ * accept 侧对象分配+pending 入队并唤醒 connect 回 0。
+ * connectto 钩子不补评 (服务上下文为 accept/relisten 调用
+ * 者, 归属会误记; 只放行不变, 登记)。client 对象已失效
+ * (sibling 关 fd) 继续等不误唤醒, 登记。 */
+static void uk_sock_connect_waiter_service(uk_kernel *k, uk_waiter *w) {
+    int si = (int)w->iov[0][0];
+    uk_sock *srv, *s, *acc;
+    uk_proc *wp;
+    int ao, cap;
+    if (w->obj < 0 || w->obj >= UK_NSOCK) return;
+    s = &k->socks[w->obj];
+    if (!s->used || s->gen != (uint32_t)w->iov[1][0] || s->connected)
+        return;
+    if (si < 0 || si >= UK_NSOCK || !k->socks[si].used ||
+        k->socks[si].gen != (uint32_t)w->iov[0][1] ||
+        !k->socks[si].listening) {
+        w->used = 0;
+        uk_wake_tid(k, w->tid, -UK_ECONNREFUSED, w->depth, w->pid);
+        return;
+    }
+    srv = &k->socks[si];
+    cap = srv->backlog + 1 > 16 ? 16 : srv->backlog + 1;
+    if (srv->npending >= cap) return;
+    ao = uk_sock_alloc_obj(k, 1);
+    if (ao < 0) return;               /* 对象表满继续等 */
+    acc = &k->socks[ao];
+    wp = uk_proc_find(k, w->pid);
+    acc->connected = 1;
+    acc->peer = w->obj; acc->peer_gen = s->gen;
+    acc->peer_pid = w->pid;
+    acc->peer_uid = wp ? wp->euid : 0;
+    acc->peer_gid = wp ? wp->egid : 0;
+    acc->owner_pid = srv->owner_pid;
+    acc->owner_uid = srv->owner_uid;
+    acc->owner_gid = srv->owner_gid;
+    snprintf(acc->se_label, sizeof(acc->se_label), "%s", srv->se_label);
+    snprintf(acc->path, sizeof(acc->path), "%s", srv->path);
+    acc->abstract = srv->abstract; acc->bound = 1;
+    acc->nll = srv->nll;
+    memcpy(acc->ll_dom, srv->ll_dom, sizeof(acc->ll_dom));
+    s->peer = ao; s->peer_gen = acc->gen;
+    s->connected = 1; s->peer_closed = 0;
+    s->peer_pid = srv->owner_pid;
+    s->peer_uid = srv->owner_uid;
+    s->peer_gid = srv->owner_gid;
+    srv->pending[srv->npending] = ao;
+    srv->pending_gen[srv->npending] = acc->gen;
+    srv->npending++;
+    uk_sock_owner_notify(k, srv, 0);
+    w->used = 0;
+    uk_wake_tid(k, w->tid, 0, w->depth, w->pid);
+}
 static int uk_sock_new_fd(uk_kernel *k, int obj, uint32_t flags) {
-    int fd = uk_alloc_fd(k);
+    /* phase7 file-max: socket 新建 fd 面同受系统级上限,
+     * 且分配 OFD 计入计数 (真内核 struct file 计数);
+     * -2 = ENFILE 与 -1 = fd 表满区分, 调用方映射。 */
+    int fd;
+    if (uk_file_max_reached(k)) return -2;
+    fd = uk_alloc_fd(k);
     uk_fd *f;
     if (fd < 0) return -1;
     f = &k->fds[fd];
     memset(f, 0, sizeof(*f));
     f->used = 1; f->kind = UK_FD_SOCK; f->obj = obj;
     f->flags = 2u | (flags & (0x800u | 0x80000u));   /* RDWR|NONBLOCK|CLOEXEC */
-    f->ofd = -1;
+    f->ofd = uk_ofd_new_host(k); /* phase7 file-max 计数 */
     f->ctx = uk_label_for_path(k->pol, "/dev/socket");
     f->gen = ++k->fd_gen_ctr;
     return fd;
 }
-static void uk_sock_hook(uk_kernel *k, int type, const char *perm,
-                         const char *comm) {
-    const char *pn[1];
-    pn[0] = perm;
+static void uk_sock_hook_addr(uk_kernel *k, int family, int type,
+                         const char *perm, const char *comm,
+                         const char *label,
+                         const struct sockaddr_storage *sa) {
+    const char *pn[1], *cls;
+    int inet = family == 2 || family == 10;
     uk_surface_decision("net_host", perm, comm);
     /* 网络面: 宿主 socket 透传允许则首选 HOST_DIRECT, 否则虚拟网络兜底 */
     uk_channel_arbitrate(UK_CD_NET,
                          UK_CH_BIT(UK_CH_HOST_DIRECT) |
                          UK_CH_BIT(UK_CH_VIRTUAL), "sock", perm);
-    /* phase23: socket 对象 guest 标签=创建者域, 不落默认客体误报 */
-    /* phase29: connectto 自域 guest 面抑制, 对端标签由
-     * uk_guest_hook_sock_path 按 well-known 路径精确评估 */
-    k->guest_hook_skip = !strcmp(perm, "connectto");
-    k->guest_tctx_override = k->guest_curctx + 1;
-    uk_hook_named(k, k->curctx,
-                  type == 2 ? "unix_dgram_socket" : "unix_stream_socket",
-                  pn, 1, comm);
-    k->guest_tctx_override = 0;
+
+    /* 本体 phase7: 类名按 family 分 (真内核 LSM 口径):
+     * INET/6 stream=tcp_socket, dgram=udp_socket,
+     * raw=rawip_socket; 此前恒 unix 类名, guest tcp/udp
+     * 规则永不命中。INET connect 权限名 connect
+     * (tcp/udp 类无 connectto)。本体 phase16: INET
+     * stream connect 另评 name_connect (真内核
+     * inet_stream_connect 目标端口类型; 本策略无
+     * portcon, 目标同 socket 标签), UDP sendto/
+     * recvfrom 对端面同接此钩子。只放行不变。 */
+    cls = inet ? (type == 2 ? "udp_socket" :
+                  type == 3 ? "rawip_socket" : "tcp_socket")
+               : (type == 2 ? "unix_dgram_socket"
+                            : "unix_stream_socket");
+    if (inet && !strcmp(perm, "connectto")) perm = "connect";
+    pn[0] = perm;
+    /* 本体 phase6: 评估目标 = socket 对象标签 (sockcreate
+     * 落标/创建者域/accept 继承监听标), 不再恒当前域。
+     * phase29: connectto guest 面抑制维持 (对端 well-known
+     * 路径面 uk_guest_hook_sock_path 已评估, 防双记;
+     * android 面目标为对端 srv 标签)。INET connect 无
+     * well-known 路径面, guest 面不抑制。 */
+    k->guest_hook_skip = !inet && !strcmp(perm, "connectto");
+    uk_secore_obj_hook(k, label, cls, pn, 1, comm);
     k->guest_hook_skip = 0;
+    /* 本体 phase18: portcon/nodecon 目标类型面。sa 为
+     * INET bind/connect 地址时: stream connect
+     * name_connect 命中 portcon 目标 = 端口类型上下文
+     * (未命中维持 socket 标签回落 phase16 口径);
+     * bind 命中评 name_bind/node_bind; sendto/recvfrom
+     * (含 sendmsg 显式目标) 命中 nodecon 评 node 类
+     * sendto/recvfrom (真内核 selinux_socket_sendmsg/
+     * recvmsg 节点面; tcp/udp 类无 node_connect 权限,
+     * 不虚构)。未命中不评估不伪造。
+     * 只放行: 结果不变, would-deny 只记 FINDING。 */
+    if (inet && sa && (type == 1 || type == 2) &&
+        (!strcmp(perm, "connect") || !strcmp(perm, "bind") ||
+         !strcmp(perm, "sendto") || !strcmp(perm, "recvfrom"))) {
+        const uint8_t *sb = (const uint8_t *)sa;
+        uint32_t port = ((uint32_t)sb[2] << 8) | sb[3];
+        const char *pl = uk_secore_portcon_label(
+            k, type == 1 ? 6 : 17, port);
+        const char *nl = uk_secore_nodecon_label(
+            k, family, sb + (family == 2 ? 4 : 8));
+        if (!strcmp(perm, "connect")) {
+            if (type == 1) {
+                pn[0] = "name_connect";
+                uk_secore_obj_hook(k, pl ? pl : label, cls,
+                                   pn, 1, comm);
+            }
+        } else if (!strcmp(perm, "sendto") ||
+                   !strcmp(perm, "recvfrom")) {
+            if (nl) {
+                pn[0] = perm;
+                uk_secore_obj_hook(k, nl, "node", pn, 1, comm);
+            }
+        } else {
+            if (pl) {
+                pn[0] = "name_bind";
+                uk_secore_obj_hook(k, pl, cls, pn, 1, comm);
+            }
+            if (nl) {
+                pn[0] = "node_bind";
+                uk_secore_obj_hook(k, nl, cls, pn, 1, comm);
+            }
+        }
+    } else if (inet && type == 1 && !strcmp(perm, "connect")) {
+        pn[0] = "name_connect";
+        uk_secore_obj_hook(k, label, cls, pn, 1, comm);
+    }
+}
+static void uk_sock_hook(uk_kernel *k, int family, int type,
+                         const char *perm, const char *comm,
+                         const char *label) {
+    uk_sock_hook_addr(k, family, type, perm, comm, label, NULL);
 }
 
 /* ---- 地址 (sockaddr_un) ---- */
@@ -222,12 +389,15 @@ static int uk_sock_addr_parse(uk_kernel *k, uint32_t addr, uint32_t addrlen,
     uint32_t n;
     *abstract = 0;
     path_out[0] = 0;
-    if (!addr || addrlen < 2) return -UK_EINVAL;
-    if (addrlen > 110) return -UK_EINVAL;
-    if (uk_mem_check(k, addr, addrlen, 1)) return -UK_EFAULT;
+    if (!addr) return -UK_EINVAL;
+    /* phase20 宿主逐形: 坏指针先 EFAULT (namelen=1 亦然),
+     * 长度/家族后 EINVAL (bind/connect/sendto/sendmsg 同)。 */
+    if (addrlen && uk_mem_check(k, addr,
+                                 addrlen > 110 ? 110 : addrlen, 1))
+        return -UK_EFAULT;
+    if (addrlen < 2 || addrlen > 110) return -UK_EINVAL;
     memcpy(&fam, k->mem + addr, 2);
-    if (fam == 0 && addrlen == 2) { *abstract = 2; return 0; }
-    if (fam != 1) return -UK_EAFNOSUPPORT;          /* AF_UNIX=1 */
+    if (fam != 1) return -UK_EINVAL;                /* AF_UNIX=1 */
     n = addrlen - 2;
     if (n > sizeof(raw) - 1) n = sizeof(raw) - 1;
     memcpy(raw, k->mem + addr + 2, n);
@@ -244,13 +414,11 @@ static int uk_sock_addr_parse(uk_kernel *k, uint32_t addr, uint32_t addrlen,
     if (!raw[0]) { *abstract = 2; return 0; }        /* 未命名 */
     return uk_resolve_path(k, (uint32_t)-100, raw, path_out, cap);
 }
-/* 写回 sockaddr_un, 返回实际长度 (截断到 cap 由调用方处理)。 */
-static uint32_t uk_sock_addr_write(uk_kernel *k, uint32_t addr,
-                                   uint32_t cap, const char *path,
-                                   int abstract) {
-    uint8_t buf[112];
+/* 组 sockaddr_un 到 buf (>=112), 返回实际长度。 */
+static uint32_t uk_sock_addr_buf(uint8_t *buf, const char *path,
+                                 int abstract) {
     uint32_t len;
-    memset(buf, 0, sizeof(buf));
+    memset(buf, 0, 112);
     buf[0] = 1;                                      /* AF_UNIX */
     if (abstract == 1) {
         len = 2 + 1 + (uint32_t)strlen(path);
@@ -261,8 +429,6 @@ static uint32_t uk_sock_addr_write(uk_kernel *k, uint32_t addr,
         len = 2 + (uint32_t)strlen(path) + 1;
         memcpy(buf + 2, path, strlen(path) + 1);
     }
-    if (cap && vm_write(k, addr, buf, cap < len ? cap : len))
-        return 0;
     return len;
 }
 static uk_sock *uk_sock_find_bound(uk_kernel *k, const char *path,
@@ -306,6 +472,34 @@ static int uk_sock_enqueue(uk_kernel *k, uk_sock *dst,
     dst->qgen++;                       /* epoll ET: drain+refill 边沿 */
     uk_service_waiters(k);
     return 0;
+}
+
+/* linux_kernel phase21: OOB mark 辅助。urgent 字节以 oob 段
+ * 入队, mark_off 为其前普通字节数; 旧 urgent 转普通即清段
+ * oob 标志 (字节留在原位)。 */
+static uk_sockseg *uk_sock_oob_seg(uk_sock *s) {
+    uk_sockseg *g;
+    for (g = s->head; g; g = g->next) if (g->oob) return g;
+    return NULL;
+}
+static void uk_sock_seg_unlink(uk_kernel *k, uk_sock *s,
+                               uk_sockseg *seg) {
+    uk_sockseg **pp = &s->head;
+    while (*pp && *pp != seg) pp = &(*pp)->next;
+    if (!*pp) return;
+    *pp = seg->next;
+    if (s->tail == seg) {
+        s->tail = NULL;
+        for (seg = s->head; seg; seg = seg->next) s->tail = seg;
+    }
+    (void)k;
+}
+static void uk_sock_oob_discard(uk_kernel *k, uk_sock *s) {
+    uk_sockseg *g = uk_sock_oob_seg(s);
+    if (!g) return;
+    uk_sock_seg_unlink(k, s, g);
+    s->qbytes -= g->len - g->off;
+    uk_sock_seg_free(k, g);
 }
 
 /* DNS stub (batch-093 Appine 架构借鉴, 自研实现不抄 AGPL 代码):
@@ -410,16 +604,49 @@ static int32_t uk_dns_stub_query(uk_kernel *k, uk_sock *s,
     return (int32_t)qlen;
 }
 /* DNS stub 回复源地址写回 (sockaddr_in 127.0.0.53:53)。 */
-static uint32_t uk_dns_addr_write(uk_kernel *k, uint32_t addr,
-                                  uint32_t cap) {
-    uint8_t buf[16];
-    memset(buf, 0, sizeof(buf));
+static uint32_t uk_dns_addr_buf(uint8_t *buf) {
+    memset(buf, 0, 16);
     buf[0] = 2;                                /* AF_INET */
     buf[2] = 0; buf[3] = 53;                   /* port 网络序 */
     buf[4] = 127; buf[7] = 53;
-    if (cap && vm_write(k, addr, buf, cap < 16 ? cap : 16))
-        return 0;
     return 16;
+}
+
+/* 本体 phase21: IPv6 源地址编码 src_abstract=5,
+ * src_path="<32 hex addr>:<port>:<flowinfo>:<scope>"
+ * (sockaddr_in6 全字段无损, 队列段/宿主捕获共用)。
+ * 此前 IPv6 源无格式: 宿主 recvmsg 写回空名、node
+ * recvfrom 无源评估, UDP ::1 无队列投递。只放行。 */
+static void uk_inet6_src_encode(char *out, size_t cap,
+                                const uint8_t *sb) {
+    int i; char *w = out;
+    for (i = 0; i < 16 && (size_t)(w - out) + 3 < cap; i++)
+        w += snprintf(w, cap - (size_t)(w - out), "%02x", sb[8 + i]);
+    snprintf(w, cap - (size_t)(w - out), ":%u:%u:%u",
+             ((unsigned)sb[2] << 8) | sb[3],
+             ((unsigned)sb[4] << 24) | ((unsigned)sb[5] << 16) |
+             ((unsigned)sb[6] << 8) | sb[7],
+             ((unsigned)sb[27] << 24) | ((unsigned)sb[26] << 16) |
+             ((unsigned)sb[25] << 8) | sb[24]);
+}
+static int uk_inet6_src_parse(const char *src, uint8_t *sb) {
+    unsigned port, flow, scope; int i, n = 0;
+    if (!src || strlen(src) < 35) return -1;
+    for (i = 0; i < 16; i++) {
+        unsigned v;
+        if (sscanf(src + i * 2, "%2x", &v) != 1) return -1;
+        sb[8 + i] = (uint8_t)v;
+    }
+    if (sscanf(src + 32, ":%u:%u:%u%n", &port, &flow, &scope,
+               &n) != 3 || src[32 + n] || port >= 65536)
+        return -1;
+    sb[0] = 10; sb[1] = 0;
+    sb[2] = (uint8_t)(port >> 8); sb[3] = (uint8_t)port;
+    sb[4] = (uint8_t)(flow >> 24); sb[5] = (uint8_t)(flow >> 16);
+    sb[6] = (uint8_t)(flow >> 8); sb[7] = (uint8_t)flow;
+    sb[24] = (uint8_t)scope; sb[25] = (uint8_t)(scope >> 8);
+    sb[26] = (uint8_t)(scope >> 16); sb[27] = (uint8_t)(scope >> 24);
+    return 0;
 }
 
 /* AK5: guest UDP loopback 进程内投递。宿主沙箱/App 网络策略可能
@@ -434,47 +661,159 @@ static int32_t uk_udp_loopback_deliver(uk_kernel *k, uk_sock *from,
                                        const uint8_t *data, uint32_t len,
                                        const struct sockaddr_storage *dst) {
     const uint8_t *d = (const uint8_t *)dst;
-    uint16_t dport; int i;
-    if (dst->ss_family != 2) return -9999;
-    if (d[4] != 127) return -9999;
+    uint16_t dport; int i, v6 = dst->ss_family == 10;
+    if (dst->ss_family != 2 && !v6) return -9999;
+    if (!v6 && d[4] != 127) return -9999;
+    if (v6) {   /* phase21: ::1 队列投递同 v4 口径 */
+        int j, loop = d[23] == 1;
+        for (j = 8; j < 23; j++) if (d[j]) loop = 0;
+        /* 本体 phase22: v4-mapped loopback
+         * ::ffff:127.0.0.0/8 同为 guest 本机投递
+         * (双栈程序常用形), 此前落宿主 sendto 在
+         * 沙箱/App 策略下 EPERM, guest 内互通被宿主
+         * 策略截断。bound 对端仍按 family10 同端口
+         * 匹配。只放行。 */
+        if (!loop && d[18] == 0xff && d[19] == 0xff &&
+            d[20] == 127) {
+            loop = 1;
+            for (j = 8; j < 18; j++) if (d[j]) loop = 0;
+        }
+        if (!loop) return -9999;
+    }
     dport = (uint16_t)((d[2] << 8) | d[3]);
     if (!dport) return -UK_EINVAL;
+    /* 本体 phase23: 跨族 loopback 投递。同族优先一趟,
+     * 跨族第二趟: mapped 目标可达 v4 bound 对端 (通配
+     * 或嵌入地址精确), v4 目标可达双栈 v6 bound 对端
+     * (通配 :: 或 ::ffff:目标精确; ::1 专绑不收 v4,
+     * 同 Linux mapped 语义)。此前只同族匹配, 双栈
+     * 程序一端 v4 一端 mapped 时 guest 内互通假
+     * ECONNREFUSED。源地址按接收端族编码 (abs 4/5),
+     * node recvfrom 评估随之同族。只放行。 */
+    { int pass, mapped = v6 && d[18] == 0xff && d[19] == 0xff &&
+          d[20] == 127;
+      for (pass = 0; pass < 2; pass++)
     for (i = 0; i < UK_NSOCK; i++) {
         uk_sock *t = &k->socks[i];
         struct sockaddr_storage la; socklen_t ll = sizeof(la);
-        uint16_t lport;
-        if (!t->used || t->family != 2 || t->type != 2 || t->hostfd < 0)
+        const uint8_t *lb = (const uint8_t *)&la;
+        uint16_t lport; int cross;
+        if (!t->used || t->type != 2 || t->hostfd < 0)
             continue;
+        cross = t->family != dst->ss_family;
+        if (cross != pass) continue;
+        if (cross && !(mapped && t->family == 2) &&
+            !(!v6 && t->family == 10)) continue;
         if (getsockname(t->hostfd, (struct sockaddr *)&la, &ll) != 0)
             continue;
-        lport = (uint16_t)(((uint8_t *)&la)[2] << 8 | ((uint8_t *)&la)[3]);
+        lport = (uint16_t)(lb[2] << 8 | lb[3]);
         if (lport != dport) continue;
-        { char src[64]; struct sockaddr_storage fa; socklen_t fl = sizeof(fa);
+        if (cross && mapped) {   /* v4 对端通配或精确 */
+            if (!((!lb[4] && !lb[5] && !lb[6] && !lb[7]) ||
+                  !memcmp(lb + 4, d + 20, 4))) continue;
+        }
+        if (cross && !v6) {      /* v6 对端 :: 或 mapped 精确 */
+            int j, wild = 1, exact = lb[18] == 0xff &&
+                lb[19] == 0xff && !memcmp(lb + 20, d + 4, 4);
+            for (j = 8; j < 24; j++) if (lb[j]) wild = 0;
+            if (exact) for (j = 8; j < 18; j++)
+                if (lb[j]) exact = 0;
+            if (!wild && !exact) continue;
+        }
+        { char src[96]; struct sockaddr_storage fa; socklen_t fl = sizeof(fa);
           const uint8_t *fb = (const uint8_t *)&fa;
-          if (from->hostfd >= 0 &&
+          int have = from->hostfd >= 0 &&
               getsockname(from->hostfd, (struct sockaddr *)&fa, &fl) == 0 &&
-              ((fb[2] << 8) | fb[3]))
-              snprintf(src, sizeof(src), "%u.%u.%u.%u:%u",
-                       fb[4] ? fb[4] : 127, fb[5], fb[6], fb[7],
-                       (fb[2] << 8) | fb[3]);
-          else
-              snprintf(src, sizeof(src), "127.0.0.1:0");
-          if (uk_sock_enqueue(k, t, data, len, NULL, 0, src, 4))
-              return -UK_ENOBUFS;
+              (fa.ss_family == 2 || fa.ss_family == 10) &&
+              ((fb[2] << 8) | fb[3]);
+          unsigned sport = have ? ((fb[2] << 8) | fb[3]) : 0;
+          if (t->family == 10) {
+              if (have && fa.ss_family == 10)
+                  uk_inet6_src_encode(src, sizeof(src), fb);
+              else if (have)   /* v4 源映射形 */
+                  snprintf(src, sizeof(src),
+                      "00000000000000000000ffff%02x%02x%02x%02x:%u:0:0",
+                      fb[4] ? fb[4] : 127, fb[5], fb[6], fb[7], sport);
+              else snprintf(src, sizeof(src), "%s",
+                      mapped || !v6 ?
+                      "00000000000000000000ffff7f000001:0:0:0" :
+                      "00000000000000000000000000000001:0:0:0");
+              if (uk_sock_enqueue(k, t, data, len, NULL, 0, src, 5))
+                  return -UK_ENOBUFS;
+          } else {
+              if (have && fa.ss_family == 2)
+                  snprintf(src, sizeof(src), "%u.%u.%u.%u:%u",
+                           fb[4] ? fb[4] : 127, fb[5], fb[6], fb[7], sport);
+              else if (have && fb[18] == 0xff && fb[19] == 0xff)
+                  snprintf(src, sizeof(src), "%u.%u.%u.%u:%u",
+                           fb[20] ? fb[20] : 127, fb[21], fb[22],
+                           fb[23], sport);
+              else
+                  snprintf(src, sizeof(src), "127.0.0.1:%u", sport);
+              if (uk_sock_enqueue(k, t, data, len, NULL, 0, src, 4))
+                  return -UK_ENOBUFS;
+          }
+          /* lk25: UDP loopback 投递发 FASYNC 给接收 owner */
+          if (len) uk_sock_owner_notify(k, t, 0);
           return (int32_t)len; }
-    }
+    } }
     return -UK_ECONNREFUSED;
 }
-static uint32_t uk_inet_src_write(uk_kernel *k, uint32_t addr, uint32_t cap,
-                                  const char *src) {
-    uint8_t buf[16]; unsigned a=127,b=0,c=0,d=1,port=0;
-    memset(buf, 0, sizeof(buf));
+static uint32_t uk_inet_src_buf(uint8_t *buf, const char *src) {
+    unsigned a=127,b=0,c=0,d=1,port=0;
+    memset(buf, 0, 16);
     sscanf(src, "%u.%u.%u.%u:%u", &a, &b, &c, &d, &port);
     buf[0] = 2; buf[2] = (uint8_t)(port >> 8); buf[3] = (uint8_t)port;
     buf[4] = (uint8_t)a; buf[5] = (uint8_t)b;
     buf[6] = (uint8_t)c; buf[7] = (uint8_t)d;
-    if (cap && vm_write(k, addr, buf, cap < 16 ? cap : 16)) return 0;
     return 16;
+}
+static uint32_t uk_inet6_src_buf(uint8_t *buf, const char *src) {
+    memset(buf, 0, 28);
+    buf[0] = 10;
+    if (uk_inet6_src_parse(src, buf) != 0) {
+        memset(buf, 0, 28); buf[0] = 10; buf[23] = 1;
+    }
+    return 28;
+}
+/* 本体 phase19: loopback 队列面 node recvfrom 源地址。
+ * 队列段源以 src_abstract=4 + "a.b.c.d:port" 登记
+ * (uk_udp_loopback_deliver), 此前 recvfrom/recvmsg
+ * 队列面只评 udp_socket recvfrom, nodecon 节点类型
+ * 未评估 (宿主 recvfrom 面 phase18 已带地址)。现源
+ * 转 sockaddr_in 同 uk_sock_hook_addr 评估 node 类
+ * recvfrom; 非 loopback 源/解析失败维持无地址评估,
+ * 不伪造目标。只放行: 结果不变, would-deny 只记
+ * FINDING granted=1, 有 allow 记录直通不记。 */
+static void uk_sock_hook_recv_src(uk_kernel *k, uk_sock *hs,
+                                  const char *comm,
+                                  const char *src, int src_abs) {
+    unsigned a, b, c, d, port;
+    if (src_abs == 4 &&
+        sscanf(src, "%u.%u.%u.%u:%u", &a, &b, &c, &d, &port) == 5 &&
+        a < 256 && b < 256 && c < 256 && d < 256 && port < 65536) {
+        struct sockaddr_storage sa;
+        uint8_t *sb = (uint8_t *)&sa;
+        memset(&sa, 0, sizeof(sa));
+        sb[0] = 2; sb[2] = (uint8_t)(port >> 8);
+        sb[3] = (uint8_t)port;
+        sb[4] = (uint8_t)a; sb[5] = (uint8_t)b;
+        sb[6] = (uint8_t)c; sb[7] = (uint8_t)d;
+        uk_sock_hook_addr(k, hs->family, hs->type, "recvfrom",
+                          comm, hs->se_label, &sa);
+    } else if (src_abs == 5) {   /* phase21: IPv6 源同评 */
+        struct sockaddr_storage sa;
+        memset(&sa, 0, sizeof(sa));
+        if (uk_inet6_src_parse(src, (uint8_t *)&sa) == 0)
+            uk_sock_hook_addr(k, hs->family, hs->type, "recvfrom",
+                              comm, hs->se_label, &sa);
+        else
+            uk_sock_hook(k, hs->family, hs->type, "recvfrom",
+                         comm, hs->se_label);
+    } else {
+        uk_sock_hook(k, hs->family, hs->type, "recvfrom",
+                     comm, hs->se_label);
+    }
 }
 static int uk_sock_peer_gone(uk_kernel *k, uk_sock *s) {
     uk_sock *peer = uk_sock_peer(k, s);
@@ -507,20 +846,40 @@ static int uk_host_addr_read(uk_kernel *k, uk_sock *s, uint32_t addr,
     *outlen = addrlen;
     return 0;
 }
-static uint32_t uk_host_addr_write(uk_kernel *k, uint32_t addr,
-                                   uint32_t cap,
-                                   const struct sockaddr_storage *sa,
-                                   socklen_t len) {
-    if (cap && vm_write(k, addr, (const uint8_t *)sa,
-                        cap < len ? cap : len))
-        return 0;
-    return len;
+/* linux_kernel phase16/17: move_addr_to_user 本体语义
+ * (宿主实测钉版)。真内核先完成本体操作 (accept/recv/
+ * getsockname 取址) 再 move_addr_to_user: addr 错误回
+ * EFAULT/EINVAL 且本体结果已被消费 (accept 连接被吞、
+ * recv 数据已入用户缓冲)。addrlen 为空/坏指针 EFAULT;
+ * *addrlen<0 EINVAL (不动); cap==0 成功写回实际长度;
+ * 本体坏指针 EFAULT 但实际长度仍写回。null_ok 面
+ * (accept/recvfrom) addr==NULL 成功且 *addrlen 不动;
+ * getsockname/getpeername addr==NULL 按坏本体判
+ * (cap>0 EFAULT 写回长度, cap==0 成功)。返回 0/-errno。 */
+static int uk_move_addr(uk_kernel *k, uint32_t a1, uint32_t a2,
+                        const uint8_t *buf, uint32_t len, int null_ok) {
+    int32_t cap;
+    if (!a1 && null_ok) return 0;
+    if (!a2 || uk_mem_check(k, a2, 4, 3)) return -UK_EFAULT;
+    memcpy(&cap, k->mem + a2, 4);
+    if (cap < 0) return -UK_EINVAL;
+    if (cap && vm_write(k, a1, buf,
+                        (uint32_t)cap < len ? (uint32_t)cap : len)) {
+        memcpy(k->mem + a2, &len, 4);
+        return -UK_EFAULT;
+    }
+    memcpy(k->mem + a2, &len, 4);
+    return 0;
+}
+static int uk_accept_addr(uk_kernel *k, uint32_t a1, uint32_t a2,
+                          const uint8_t *buf, uint32_t len) {
+    return uk_move_addr(k, a1, a2, buf, len, 1);
 }
 /* 阻塞模拟: 宿主 EAGAIN 且 guest 阻塞 -> block_req 重放 */
 static int32_t uk_host_block(uk_kernel *k, uk_fd *f, uk_sock *s,
                              int32_t r, int64_t timeo_ms) {
     if (r == -UK_EAGAIN && !(f->flags & 0x800u)) {
-        k->block_req.kind = 9; k->block_req.obj = f->obj;
+        k->block_req.kind = 9; k->block_req.options = 0; k->block_req.obj = f->obj;
         k->block_req.timeout_ms = timeo_ms;
     }
     (void)s;
@@ -655,16 +1014,24 @@ static int uk_nl_addr_parse(uk_kernel *k, uint32_t addr, uint32_t addrlen,
     memcpy(groups, k->mem + addr + 8, 4);
     return 0;
 }
-static uint32_t uk_nl_addr_write(uk_kernel *k, uint32_t addr, uint32_t cap,
-                                 uint32_t pid, uint32_t groups) {
-    uint8_t buf[12];
-    memset(buf, 0, sizeof(buf));
+static uint32_t uk_nl_addr_buf(uint8_t *buf, uint32_t pid,
+                               uint32_t groups) {
+    memset(buf, 0, 12);
     buf[0] = UK_AF_NETLINK;
     uk_put32(buf, 4, pid);
     uk_put32(buf, 8, groups);
-    if (cap && vm_write(k, addr, buf, cap < 12 ? cap : 12))
-        return 0;
     return 12;
+}
+/* recv 源地址组 buf (>=112): netlink 内核源 / DNS stub /
+ * UDP loopback 源 / unix 源, 返回实际长度。 */
+static uint32_t uk_src_addr_buf(uk_sock *hs, const char *src,
+                                int src_abs, uint8_t *buf) {
+    if (hs && hs->family == UK_AF_NETLINK)
+        return uk_nl_addr_buf(buf, 0, 0);
+    if (src_abs == 3) return uk_dns_addr_buf(buf);
+    if (src_abs == 4) return uk_inet_src_buf(buf, src);
+    if (src_abs == 5) return uk_inet6_src_buf(buf, src);
+    return uk_sock_addr_buf(buf, src, src_abs);
 }
 /* 自动 bind: port id 取 owner pid, 冲突则递增找空位 (Linux 形态)。 */
 static void uk_nl_autobind(uk_kernel *k, uk_sock *s) {
@@ -1349,21 +1716,195 @@ static int32_t uk_nl_send(uk_kernel *k, uk_sock *s,
     return (int32_t)len;
 }
 
+
+/* lk22: F_SETOWN/F_GETOWN/F_SETSIG/F_GETSIG/F_SETOWN_EX/
+ * F_GETOWN_EX + SIGURG/FASYNC 投递。宿主逐形: owner 归
+ * open file description (dup 共享); F_SETOWN 正=pid 负=-pgrp
+ * 0=清, 不存在 ESRCH; EX type 0=TID 1=PID 2=PGRP, 坏 type
+ * EINVAL, pid0 清; F_SETSIG 0..64 (32/33 亦收), 越界 EINVAL,
+ * 0=默认 SIGIO; OOB 到达恒 SIGURG (不随 F_SETSIG 变,
+ * SO_OOBINLINE 开亦然, 无须 FASYNC); 普通数据仅 FASYNC
+ * 开时发 F_SETSIG 或默认 SIGIO。只放行不变。 */
+static int uk_owner_exists(uk_kernel *k, int type, int pid) {
+    int i;
+    if (!pid) return 1;
+    for (i = 0; i < UK_NPROC; i++) {
+        if (!k->procs[i].used || k->procs[i].state == 3) continue;
+        if (type == 2) { if ((int)k->procs[i].pgid == pid) return 1; }
+        else if ((int)k->procs[i].pid == pid) return 1;
+    }
+    { uk_proc *c = uk_cur_proc(k);
+      if (c && ((type == 2 && (int)c->pgid == pid) ||
+                (type != 2 && (int)c->pid == pid))) return 1; }
+    return 0;
+}
+static int32_t uk_fcntl_owner(uk_kernel *k, uk_fd *f, int cmd,
+                              uint32_t arg) {
+    uk_ofd *o;
+    if (f->ofd < 0 || f->ofd >= UK_NFD || !k->ofds[f->ofd].used)
+        return -UK_EINVAL;      /* 无 OFD 面不冒充 owner */
+    o = &k->ofds[f->ofd];
+    switch (cmd) {
+    case 9:                     /* F_GETOWN */
+        if (!o->own_pid) return 0;
+        return o->own_type == 2 ? -o->own_pid : o->own_pid;
+    case 8: {                   /* F_SETOWN */
+        int v = (int32_t)arg, type = v < 0 ? 2 : 1, pid = v < 0 ? -v : v;
+        if (!uk_owner_exists(k, type, pid)) return -UK_ESRCH;
+        o->own_type = type; o->own_pid = pid;
+        if (pid) { uk_proc *cp = uk_cur_proc(k); /* lk23 设定者 cred */
+            if (cp) { o->own_uid = cp->uid; o->own_euid = cp->euid; } }
+        return 0; }
+    case 11: return o->own_sig; /* F_GETSIG */
+    case 10:                    /* F_SETSIG */
+        if ((int32_t)arg < 0 || (int32_t)arg > 64) return -UK_EINVAL;
+        o->own_sig = (int32_t)arg; return 0;
+    case 16: {                  /* F_GETOWN_EX */
+        int32_t ex[2];
+        if (uk_mem_check(k, arg, 8, 2)) return -UK_EFAULT;
+        ex[0] = o->own_pid ? o->own_type : 0;
+        ex[1] = o->own_pid;
+        memcpy(k->mem + arg, ex, 8); return 0; }
+    case 15: {                  /* F_SETOWN_EX */
+        int32_t ex[2];
+        if (uk_mem_check(k, arg, 8, 1)) return -UK_EFAULT;
+        memcpy(ex, k->mem + arg, 8);
+        if (ex[0] < 0 || ex[0] > 2 || ex[1] < 0) return -UK_EINVAL;
+        if (!uk_owner_exists(k, ex[0], ex[1])) return -UK_ESRCH;
+        o->own_type = ex[0]; o->own_pid = ex[1];
+        if (ex[1]) { uk_proc *cp = uk_cur_proc(k);
+            if (cp) { o->own_uid = cp->uid; o->own_euid = cp->euid; } }
+        return 0; }
+    case 17: {                  /* lk23 F_GETOWNER_UIDS */
+        uint32_t u[2];
+        if (!arg) return -UK_EINVAL;   /* 宿主: NULL EINVAL */
+        if (uk_mem_check(k, arg, 8, 2)) return -UK_EFAULT;
+        u[0] = o->own_uid; u[1] = o->own_euid;
+        memcpy(k->mem + arg, u, 8); return 0; }
+    }
+    return -UK_EINVAL;
+}
+static void uk_sock_owner_notify(uk_kernel *k, uk_sock *dst, int oob) {
+    /* lk25: 独立 OFD 各发 (此前只取首个 OFD, 其余 owner
+     * 静默漏发); dup/fork/SCM 共享同一 OFD 去重只发一次,
+     * 同 pipe/pty 面 uk_fd_owner_notify 口径。oob=SIGURG
+     * 不看 FASYNC (lk22), 其余须 FASYNC 开。只放行不变。 */
+    int di = (int)(dst - k->socks), i, j, nseen = 0;
+    int seen[64];
+    for (i = -1; i < UK_NPROC; i++) {
+        uk_fd *tab = i < 0 ? k->fds : k->procs[i].fds;
+        if (i >= 0 && !k->procs[i].used) continue;
+        for (j = 0; j < UK_NFD; j++) {
+            uk_fd *f = &tab[j];
+            uk_ofd *o;
+            int t, dup = 0, sig;
+            if (!f->used || f->kind != UK_FD_SOCK || f->obj != di ||
+                f->ofd < 0 || f->ofd >= UK_NFD ||
+                !k->ofds[f->ofd].used) continue;
+            for (t = 0; t < nseen; t++)
+                if (seen[t] == f->ofd) dup = 1;
+            if (dup) continue;
+            if (nseen < 64) seen[nseen++] = f->ofd;
+            o = &k->ofds[f->ofd];
+            if (!o->own_pid) continue;
+            if (!oob && !o->fasync) continue;
+            sig = oob ? 23 : (o->own_sig ? o->own_sig : 29);
+            if (o->own_type == 2)
+                uk_sig_send_pgrp(k, (uint32_t)o->own_pid, sig);
+            else { uk_proc *p = uk_proc_by_pid(k,
+                                               (uint32_t)o->own_pid);
+                   if (p) uk_sig_send(k, p, sig); }
+        }
+    }
+}
+/* lk25: hostfd (AF_INET 转发) 对端 guest sock 查找。已连接
+ * 双端同在 guest 时 local/peer 地址互换相等; 外部对端无
+ * guest 对象回 NULL (异步到达无宿主线程, 登记未建模)。
+ * 地址比较只比 family/port/addr 本体 (v4 8B/v6 28B)。 */
+static int uk_hostfd_addr_eq(const struct sockaddr_storage *a,
+                             const struct sockaddr_storage *b) {
+    if (a->ss_family != b->ss_family) return 0;
+    if (a->ss_family == 2) return !memcmp(a, b, 8);
+    if (a->ss_family == 10) return !memcmp(a, b, 28);
+    return 0;
+}
+static uk_sock *uk_hostfd_peer(uk_kernel *k, uk_sock *s) {
+    struct sockaddr_storage la, pa;
+    socklen_t ll = sizeof(la), pl = sizeof(pa);
+    int i;
+    if (s->hostfd < 0) return NULL;
+    if (getsockname(s->hostfd, (struct sockaddr *)&la, &ll) ||
+        getpeername(s->hostfd, (struct sockaddr *)&pa, &pl))
+        return NULL;
+    for (i = 0; i < UK_NSOCK; i++) {
+        uk_sock *t = &k->socks[i];
+        struct sockaddr_storage tla, tpa;
+        socklen_t tll = sizeof(tla), tpl = sizeof(tpa);
+        if (!t->used || t == s || t->hostfd < 0) continue;
+        if (getsockname(t->hostfd, (struct sockaddr *)&tla, &tll) ||
+            getpeername(t->hostfd, (struct sockaddr *)&tpa, &tpl))
+            continue;
+        if (uk_hostfd_addr_eq(&tla, &pa) &&
+            uk_hostfd_addr_eq(&tpa, &la)) return t;
+    }
+    return NULL;
+}
+/* lk25: connect 目标对应的 guest listening sock (同 family/
+ * port, 本地通配或精确地址); 无回 NULL。 */
+static uk_sock *uk_hostfd_listener(uk_kernel *k,
+                                   const struct sockaddr_storage *dst) {
+    const uint8_t *d = (const uint8_t *)dst;
+    int i;
+    for (i = 0; i < UK_NSOCK; i++) {
+        uk_sock *t = &k->socks[i];
+        struct sockaddr_storage la;
+        socklen_t ll = sizeof(la);
+        const uint8_t *lb = (const uint8_t *)&la;
+        int wild = 1, j, alen;
+        if (!t->used || !t->listening || t->hostfd < 0) continue;
+        if (getsockname(t->hostfd, (struct sockaddr *)&la, &ll))
+            continue;
+        if (la.ss_family != dst->ss_family) continue;
+        if (lb[2] != d[2] || lb[3] != d[3]) continue;
+        alen = la.ss_family == 10 ? 16 : 4;
+        for (j = 0; j < alen; j++)
+            if (lb[4 + j]) wild = 0;
+        if (wild || !memcmp(lb + 4, d + 4, (size_t)alen))
+            return t;
+    }
+    return NULL;
+}
+/* lk24: 接收队列排空至空。宿主逐形: 仅写端曾写满尝试
+ * (EAGAIN/短写/ENOBUFS 置 wr_full) 才发写就绪 FASYNC;
+ * 小数据排空、精确填满无写满尝试排空、部分排空均不发;
+ * 开启 FASYNC 不补发。只放行不变。 */
+static void uk_sock_drained(uk_kernel *k, uk_sock *s) {
+    uk_sock *peer;
+    if (s->qbytes) return;
+    peer = uk_sock_peer(k, s);
+    if (peer && peer->wr_full) {
+        peer->wr_full = 0;
+        uk_sock_owner_notify(k, peer, 0);
+    }
+    if (s->wr_full && !peer) s->wr_full = 0;
+}
+
 /* ---- 发送 ---- */
 /* stream/dgram 发送核心。dst_path 非空为 dgram 显式目标。
  * pass/npass: 已 +ref 的传递 fd (成功转移, 失败调用方回收)。 */
-static int32_t uk_sock_send_core(uk_kernel *k, uint32_t fd,
+/* distro phase91: fd 指针面供 waiter 服务以等待进程 fd 表
+ * 发送 (k->fds 为当前进程活表, sibling 目标 fd 不在其内)。 */
+static int32_t uk_sock_send_core_fd(uk_kernel *k, uk_fd *f,
                                  const uint8_t *data, uint32_t len,
                                  uint32_t flags, uk_fd *pass, int npass,
                                  const char *dst_path, int dst_abstract,
                                  int has_dst) {
-    uk_fd *f = &k->fds[fd];
     uk_sock *s = uk_sock_of(k, f), *dst = NULL;
     int nonblock = (f->flags & 0x800u) || (flags & 0x40u); /* MSG_DONTWAIT */
     if (!s) return -UK_ENOTSOCK;
     if (s->family == UK_AF_NETLINK) {          /* 进程内回答 */
         if (npass) return -UK_EINVAL;
-        if (flags & ~0x8040u) return -UK_EINVAL;
+        if (flags & ~0xc040u) return -UK_EINVAL; /* MORE|NOSIGNAL|DONTWAIT (BQ1) */
         if (s->shutdown_wr) return -UK_EPIPE;
         (void)dst_path; (void)dst_abstract; (void)has_dst;
         return uk_nl_send(k, s, data, len);
@@ -1384,9 +1925,16 @@ static int32_t uk_sock_send_core(uk_kernel *k, uint32_t fd,
                 uk_sig_send(k, uk_cur_proc(k), 13);
             return uk_host_block(k, f, s, e, s->sndtimeo_ms);
         }
+        if (r > 0) { /* lk25: hostfd 数据到达发对端 owner */
+            uk_sock *hp = uk_hostfd_peer(k, s);
+            if (hp) uk_sock_owner_notify(k, hp, !!(flags & 1u));
+        }
         return (int32_t)r;
     }
-    if (flags & ~0x8040u) return -UK_EINVAL;   /* NOSIGNAL|DONTWAIT */
+    /* phase20 宿主逐形: flags 余位忽略成功 (此前 BQ1 白名单
+     * EINVAL), 仅 MSG_OOB 非 stream EOPNOTSUPP。phase21:
+     * stream OOB mark 分离 (见入队尾)。 */
+    if ((flags & 1u) && s->type != 1) return -UK_EOPNOTSUPP;
     if (s->listening) return -UK_EINVAL;
     if (s->shutdown_wr) return -UK_EPIPE;
     if (s->type == 1) {                        /* stream */
@@ -1398,19 +1946,38 @@ static int32_t uk_sock_send_core(uk_kernel *k, uint32_t fd,
                 uk_sig_send(k, uk_cur_proc(k), 13);
             return -UK_EPIPE;
         }
-        if (len > dst->rcvbuf) len = dst->rcvbuf;
+        if (len > dst->rcvbuf) { len = dst->rcvbuf;
+            s->wr_full = 1; }          /* lk24 写满尝试 */
         if (dst->qbytes + len > dst->rcvbuf) {
             uint32_t space = dst->rcvbuf > dst->qbytes
                                  ? dst->rcvbuf - dst->qbytes : 0;
+            s->wr_full = 1;            /* lk24 写满尝试 */
             if (!space) {
                 if (nonblock) return -UK_EAGAIN;
-                k->block_req.kind = 9; k->block_req.obj = f->obj;
+                k->block_req.kind = 9; k->block_req.options = 0; k->block_req.obj = f->obj;
                 k->block_req.timeout_ms = s->sndtimeo_ms;
                 return -UK_EAGAIN;
             }
             len = space;                       /* 短写 */
         }
     } else {                                   /* dgram */
+        if (len > UK_SOCK_QCAP) return -UK_EMSGSIZE;
+        if ((has_dst && uk_is_notify_addr(dst_path, dst_abstract)) ||
+            (!has_dst && s->connected && s->notify_peer)) {
+            /* syscall FAIL phase31: 已连接 abstract notify
+             * 端点发送豁免 scoped 判 (真内核已连接 dgram
+             * 同 stream 口径); 未连接显式投递仍判。 */
+            if (has_dst && dst_abstract == 1 &&
+                !(s->connected && s->notify_peer == 2)) {
+                int le = uk_landlock_abstract_check(k, NULL);
+                if (le) return le; /* phase28 scoped abstract */
+            }
+            /* phase28 NOTIFY_SOCKET: 数据报投递 init 通知面。
+             * phase34: SCM_RIGHTS ancillary 所有权转 handler
+             * (FDSTORE=1 真存/余者释放), 本层不再预释放。 */
+            return uk_notify_socket_send(k, data, len,
+                                         pass, npass);
+        }
         if (has_dst) {
             if (dst_abstract == 2) return -UK_EDESTADDRREQ;
             dst = uk_sock_find_bound(k, dst_path, dst_abstract);
@@ -1419,17 +1986,74 @@ static int32_t uk_sock_send_core(uk_kernel *k, uint32_t fd,
             dst = uk_sock_peer(k, s);
             if (!dst) return -UK_ECONNREFUSED;
         } else return -UK_EDESTADDRREQ;
-        if (len > UK_SOCK_QCAP) return -UK_EMSGSIZE;
+        /* syscall FAIL phase31: 已连接 dgram 向同 peer
+         * 发送 (无址或显式同址) 豁免 scoped 判, 真内核
+         * hook_unix_may_send 已连接同 stream 口径;
+         * 未连接显式 sendto 为隐式 connect 仍判, 已
+         * 连接改投另一址仍判, 断开后恢复判。 */
+        if (!(s->connected && dst == uk_sock_peer(k, s))) {
+            int le = uk_landlock_abstract_check(k, dst);
+            if (le) return le; /* phase28 scoped abstract */
+        }
     }
+    if ((flags & 1u) && s->type == 1 && !dst->oob_inline) {
+        /* phase21 宿主逐形: 仅末字节 urgent, 前部普通 (SCM
+         * rights 附普通部, 宿主实测); 旧 urgent 转普通;
+         * len0 EOPNOTSUPP。队列空间已由 stream 分支截断
+         * 保证两段均可入队。 */
+        uk_sockseg *old, *g;
+        uint32_t pre = 0;
+        int rc;
+        if (!len) return -UK_EOPNOTSUPP;
+        old = uk_sock_oob_seg(dst);
+        if (old) old->oob = 0;
+        for (g = dst->head; g; g = g->next) pre += g->len - g->off;
+        if (len > 1) {
+            rc = uk_sock_enqueue(k, dst, data, len - 1, pass, npass,
+                                 s->bound ? s->path : "",
+                                 s->bound ? s->abstract : 2);
+            if (rc) return rc;
+            pass = NULL; npass = 0;
+        }
+        dst->mark_valid = 1;
+        dst->mark_off = pre + (len - 1);
+        rc = uk_sock_enqueue(k, dst, data + len - 1, 1, pass, npass,
+                             s->bound ? s->path : "",
+                             s->bound ? s->abstract : 2);
+        if (rc) return rc;
+        dst->tail->oob = 1;
+        uk_sock_owner_notify(k, dst, 1);   /* lk22 SIGURG */
+        return (int32_t)len;
+    }
+    if ((flags & 1u) && s->type == 1 && !len)
+        return -UK_EOPNOTSUPP;   /* inline 面 len0 同宿主 */
     { int rc = uk_sock_enqueue(k, dst, data, len, pass, npass,
                                s->bound ? s->path : "",
                                s->bound ? s->abstract : 2);
-      if (rc == -UK_ENOBUFS && !nonblock && s->type == 1) {
-          k->block_req.kind = 9; k->block_req.obj = f->obj;
+      if (rc == -UK_ENOBUFS) {
+          /* lk24: dgram 队列满宿主回 EAGAIN (非阻塞) /
+           * 阻塞等待, 不回 ENOBUFS; 置写满待排空发 FASYNC */
+          s->wr_full = 1;
+          if (nonblock) return -UK_EAGAIN;
+          k->block_req.kind = 9; k->block_req.options = 0; k->block_req.obj = f->obj;
           k->block_req.timeout_ms = s->sndtimeo_ms;
           return -UK_EAGAIN;
       }
+      /* distro phase99: dgram 空报文是真报文, 到达通知
+       * 同非空; stream len0 无字节不通知。 */
+      if (!rc && (len || s->type == 2))
+          uk_sock_owner_notify(k, dst, !!(flags & 1u));
       return rc ? rc : (int32_t)len; }
+}
+
+static int32_t uk_sock_send_core(uk_kernel *k, uint32_t fd,
+                                 const uint8_t *data, uint32_t len,
+                                 uint32_t flags, uk_fd *pass, int npass,
+                                 const char *dst_path, int dst_abstract,
+                                 int has_dst) {
+    return uk_sock_send_core_fd(k, &k->fds[fd], data, len, flags,
+                                pass, npass, dst_path, dst_abstract,
+                                has_dst);
 }
 
 /* ---- 接收 ---- */
@@ -1446,61 +2070,145 @@ static int32_t uk_sock_recv_core(uk_kernel *k, uint32_t fd,
                                  uint32_t *src_gid) {
     uk_fd *f = &k->fds[fd];
     uk_sock *s = uk_sock_of(k, f);
-    uk_sockseg *seg;
+    uk_sockseg *seg = NULL;
+    int oob_recv = 0;                  /* phase21 */
     uint32_t cap = 0, got, pos;
     int i, nonblock = (f->flags & 0x800u) || (flags & 0x40u);
     if (ctrl_len_out) *ctrl_len_out = 0;
     if (msg_flags_out) *msg_flags_out = 0;
     if (!s) return -UK_ENOTSOCK;
-    if (flags & ~0x40000042u) return -UK_EINVAL; /* PEEK|DONTWAIT|CMSG_CLOEXEC */
+    if (flags & ~0x40000043u) return -UK_EINVAL; /* OOB|PEEK|DONTWAIT|CMSG_CLOEXEC */
     if (s->listening) return -UK_EINVAL;
     for (i = 0; i < iovcnt; i++) cap += (uint32_t)iov[i * 2 + 1];
     if (!cap) return 0;
+    if ((flags & 1u) && s->type != 1)
+        return -UK_EOPNOTSUPP;         /* phase21 dgram recv OOB */
     if (s->hostfd >= 0 && !s->head) {          /* AF_INET 转发 */
         struct iovec hiov[16]; struct msghdr hm;
         ssize_t r; int hi = iovcnt > 16 ? 16 : iovcnt;
-        if (flags & ~0x40000042u) return -UK_EINVAL;
+        if (flags & ~0x40000043u) return -UK_EINVAL;
         for (i = 0; i < hi; i++) {
             hiov[i].iov_base = k->mem + (uint32_t)iov[i * 2];
             hiov[i].iov_len = (size_t)iov[i * 2 + 1];
         }
+        struct sockaddr_storage hsa;
         memset(&hm, 0, sizeof(hm));
+        memset(&hsa, 0, sizeof(hsa));
+        hm.msg_name = &hsa; hm.msg_namelen = sizeof(hsa);
         hm.msg_iov = hiov; hm.msg_iovlen = hi;
         r = recvmsg(s->hostfd, &hm,
+                    (flags & 1u ? MSG_OOB : 0) |
                     (flags & 2u ? MSG_PEEK : 0) |
                     (nonblock ? MSG_DONTWAIT : 0));
         if (r < 0)
             return uk_host_block(k, f, s, uk_host_err(), s->rcvtimeo_ms);
         if (msg_flags_out && (hm.msg_flags & MSG_TRUNC))
             *msg_flags_out |= 0x20;
+        if (msg_flags_out && (hm.msg_flags & MSG_OOB))
+            *msg_flags_out |= 1;       /* phase21 */
+        /* 本体 phase20: 宿主转发源地址捕获。此前
+         * hm.msg_name 未填, recvmsg 对端 node recvfrom
+         * 无源评估、msg_name 写回空名 (宿主 recvfrom
+         * 面 phase18 已带地址)。现 IPv4 源以
+         * src_abstract=4 + "a.b.c.d:port" 同 loopback
+         * 队列口径回传, recvmsg 同 uk_sock_hook_recv_src
+         * 评 node 类且 uk_inet_src_buf 写回真名;
+         * phase21: IPv6 源 src_abstract=5 同口径。只放行。 */
+        /* stream 面宿主 recvmsg 不填 msg_name
+         * (namelen 回 0, 实测), 源 = 连接对端
+         * peer_addr (connect 登记) 兜底。 */
+        if (hm.msg_namelen < 8 && s->peer_addrlen >= 8) {
+            memcpy(&hsa, s->peer_addr,
+                   s->peer_addrlen < (int)sizeof(hsa) ?
+                   (size_t)s->peer_addrlen : sizeof(hsa));
+            hm.msg_namelen = (socklen_t)s->peer_addrlen;
+        }
+        if (src_out && hm.msg_namelen >= 8 &&
+            ((uint8_t *)&hsa)[0] == 2) {
+            const uint8_t *sb = (const uint8_t *)&hsa;
+            snprintf(src_out, 128, "%u.%u.%u.%u:%u",
+                     sb[4], sb[5], sb[6], sb[7],
+                     ((unsigned)sb[2] << 8) | sb[3]);
+            *src_abstract_out = 4;
+        } else if (src_out && hm.msg_namelen >= 28 &&
+                   ((uint8_t *)&hsa)[0] == 10) {
+            uk_inet6_src_encode(src_out, 128,
+                                (const uint8_t *)&hsa);
+            *src_abstract_out = 5;
+        }
         return (int32_t)r;
     }
-    while (s->head && !s->head->len && !s->head->nfds) {
-        uk_sockseg *z = s->head;      /* 空段不冒充 EOF */
+    if (flags & 1u) {
+        /* phase21: recv MSG_OOB 取 urgent 段 (任意位置),
+         * 无 urgent EINVAL (宿主实测, 阻塞面同); 数据/
+         * fd 投递/peek 共用下方段路径, mark 不随取走消失。 */
+        seg = uk_sock_oob_seg(s);
+        if (!seg) return -UK_EINVAL;
+        oob_recv = 1;
+        if (msg_flags_out) *msg_flags_out |= 1;
+    }
+    /* distro phase99: 空段丢弃仅 stream (不冒充 EOF);
+     * dgram 空报文是真报文, recv 回 0 并消费该段 (宿主
+     * 实测 write/send 0 字节均投递空报文), 旧面一律
+     * 丢弃致空报文消失、后续 recv 误等下一报文。 */
+    while (!oob_recv && s->type == 1 && s->head &&
+           !s->head->len && !s->head->nfds) {
+        uk_sockseg *z = s->head;
         s->head = z->next;
         if (!s->head) s->tail = NULL;
         free(z->data); free(z);
     }
-    seg = s->head;
+    if (!oob_recv && !(flags & 2u) && s->head && s->head->oob) {
+        /* 普通 recv 跨 mark: urgent 丢弃后读 mark 后数据
+         * (无数据则按空队列 EAGAIN/EOF, 宿主实测)。 */
+        uk_sock_oob_discard(k, s);
+        s->mark_valid = 0; s->mark_off = 0;
+    }
+    if (!oob_recv) seg = s->head;
+    if (!oob_recv && (flags & 2u) && seg && seg->oob)
+        seg = seg->next;               /* peek 跳过 urgent */
     if (!seg) {
         if (s->shutdown_rd) return 0;
         if (s->type == 1 && s->connected && uk_sock_peer_gone(k, s))
             return 0;                          /* EOF */
         if (!s->connected && s->type == 1) return -UK_ENOTCONN;
         if (nonblock) return -UK_EAGAIN;
-        k->block_req.kind = 9; k->block_req.obj = f->obj;
+        k->block_req.kind = 9; k->block_req.options = 0; k->block_req.obj = f->obj;
         k->block_req.timeout_ms = s->rcvtimeo_ms;
         return -UK_EAGAIN;
     }
     got = seg->len - seg->off;
     if (got > cap) got = cap;
+    if (!oob_recv && s->mark_valid && s->mark_off &&
+        got > s->mark_off)
+        got = s->mark_off;             /* phase21 停在 mark 前 */
     pos = 0;
     for (i = 0; i < iovcnt && pos < got; i++) {
         uint32_t base = (uint32_t)iov[i * 2];
         uint32_t n = (uint32_t)iov[i * 2 + 1];
         if (n > got - pos) n = got - pos;
-        if (n && vm_write(k, base, seg->data + seg->off + pos, n))
+        if (n && vm_write(k, base, seg->data + seg->off + pos, n)) {
+            /* linux_kernel phase19: 坏 iov 时序宿主实测:
+             * dgram/netlink 段消费、传递 fd 丢弃不投递
+             * (ctrl 不动) 回 EFAULT; stream/PEEK 段保留
+             * 重试完整。此前一律保留, dgram 可重读。 */
+            if (!(flags & 2u) &&
+                (s->type == 2 || s->family == UK_AF_NETLINK)) {
+                int j;
+                for (j = 0; j < seg->nfds; j++) {
+                    uk_fd_obj_ref(k, &seg->fds[j], -1);
+                    uk_ofd_unref(k, seg->fds[j].ofd);
+                }
+                s->qbytes -= seg->len - seg->off;
+                s->head = seg->next;
+                if (!s->head) s->tail = NULL;
+                free(seg->data);
+                free(seg);
+                uk_sock_drained(k, s); /* lk24 */
+                uk_service_waiters(k);
+            }
             return -UK_EFAULT;
+        }
         pos += n;
     }
     if (src_out) {
@@ -1510,63 +2218,79 @@ static int32_t uk_sock_recv_core(uk_kernel *k, uint32_t fd,
     if (src_pid) *src_pid = seg->src_pid;
     if (src_uid) *src_uid = seg->src_uid;
     if (src_gid) *src_gid = seg->src_gid;
-    if (flags & 2u) return (int32_t)got;       /* MSG_PEEK: 不消费 */
-    /* 传递 fd 投递/丢弃 (段首次被消费时) */
+    /* 传递 fd 投递/丢弃。linux_kernel phase19 宿主逐形:
+     * 坏 control 不 EFAULT: CTRUNC+controllen=0 成功消费
+     * 丢弃; cap<20 (装不下 1 fd) 不写 hdr controllen=0;
+     * controllen=min(cap,16+align(nf*4)) (cap20..23 回 cap);
+     * MSG_PEEK 投递副本 (新 fd+ref, 段 fd 保留, 真 recv
+     * 再投递), 此前 peek 不投递、坏 ctrl 前查 EFAULT。 */
     if (seg->nfds) {
-        int delivered = 0;
-        if (ctrl_addr && ctrl_cap >= 16) {
-            uint32_t space_fds = (ctrl_cap - 16) / 4;
-            uint32_t nf = (uint32_t)seg->nfds;
+        int delivered = 0, peek = !!(flags & 2u), j;
+        uint32_t space_fds = (ctrl_addr && ctrl_cap >= 20)
+                                 ? (ctrl_cap - 16) / 4 : 0;
+        uint32_t nf = (uint32_t)seg->nfds;
+        if (nf > space_fds) nf = space_fds;
+        if (nf && uk_mem_check(k, ctrl_addr, 16 + nf * 4, 2))
+            nf = 0;                            /* 坏 control */
+        if (nf) {
             uint8_t hdr[16];
-            int j;
-            if (nf > space_fds) {
-                nf = space_fds;
-                if (msg_flags_out) *msg_flags_out |= 8;  /* MSG_CTRUNC */
-            }
             memset(hdr, 0, sizeof(hdr));
             uk_put64(hdr, 0, 16 + nf * 4);
             uk_put32(hdr, 8, 1);               /* SOL_SOCKET */
             uk_put32(hdr, 12, 1);              /* SCM_RIGHTS */
-            if (vm_write(k, ctrl_addr, hdr, 16)) return -UK_EFAULT;
+            vm_write(k, ctrl_addr, hdr, 16);
             for (j = 0; j < (int)nf; j++) {
                 int nfd = uk_alloc_fd(k);
-                if (nfd < 0) {
-                    if (msg_flags_out) *msg_flags_out |= 8;
-                    break;
-                }
+                uint32_t v;
+                if (nfd < 0) break;
                 k->fds[nfd] = seg->fds[j];
+                if (peek) {                    /* 副本加引用 */
+                    uk_fd_obj_ref(k, &k->fds[nfd], 1);
+                    if (k->fds[nfd].ofd >= 0)
+                        k->ofds[k->fds[nfd].ofd].ref++;
+                }
                 if (flags & 0x40000000u)       /* MSG_CMSG_CLOEXEC */
                     k->fds[nfd].flags |= 0x80000u;
                 else
                     k->fds[nfd].flags &= ~0x80000u;
                 k->fds[nfd].gen = ++k->fd_gen_ctr;
-                { uint32_t v = (uint32_t)nfd;
-                  if (vm_write(k, ctrl_addr + 16 + (uint32_t)j * 4,
-                               (const uint8_t *)&v, 4))
-                      return -UK_EFAULT; }
+                v = (uint32_t)nfd;
+                vm_write(k, ctrl_addr + 16 + (uint32_t)j * 4,
+                         (const uint8_t *)&v, 4);
                 delivered++;
             }
-            if (ctrl_len_out)
-                *ctrl_len_out = 16 + ((nf * 4 + 7) & ~7u);
+            if (ctrl_len_out && delivered) {
+                uint32_t cl = 16 + (((uint32_t)delivered * 4 + 7)
+                                    & ~7u);
+                *ctrl_len_out = ctrl_cap < cl ? ctrl_cap : cl;
+            }
+        }
+        if (delivered < seg->nfds && msg_flags_out)
+            *msg_flags_out |= 8;               /* MSG_CTRUNC */
+        if (!peek) {
             /* 未投递的传递 fd 关闭 (Linux CTRUNC 语义) */
             for (j = delivered; j < seg->nfds; j++) {
                 uk_fd_obj_ref(k, &seg->fds[j], -1);
                 uk_ofd_unref(k, seg->fds[j].ofd);
             }
-        } else {
-            if (msg_flags_out && seg->nfds) *msg_flags_out |= 8;
-            for (i = 0; i < seg->nfds; i++) {
-                uk_fd_obj_ref(k, &seg->fds[i], -1);
-                uk_ofd_unref(k, seg->fds[i].ofd);
-            }
+            seg->nfds = 0;
         }
-        seg->nfds = 0;
     }
+    if (flags & 2u) return (int32_t)got;       /* MSG_PEEK: 不消费 */
     seg->off += got;
     s->qbytes -= got;
+    if (!oob_recv && s->mark_valid) {
+        /* phase21 mark 推进: 读到 mark 保持 atmark, 跨过
+         * (mark 后数据) 清 mark 并丢弃未取 urgent。 */
+        if (got < s->mark_off) s->mark_off -= got;
+        else if (got == s->mark_off) s->mark_off = 0;
+        else {
+            s->mark_valid = 0; s->mark_off = 0;
+            uk_sock_oob_discard(k, s);
+        }
+    }
     if (seg->off >= seg->len) {
-        s->head = seg->next;
-        if (!s->head) s->tail = NULL;
+        uk_sock_seg_unlink(k, s, seg);
         free(seg->data);
         free(seg);
     } else if (s->type == 2 || s->family == UK_AF_NETLINK) {
@@ -1578,6 +2302,7 @@ static int32_t uk_sock_recv_core(uk_kernel *k, uint32_t fd,
         free(seg->data);
         free(seg);
     }
+    uk_sock_drained(k, s);             /* lk24 写就绪 FASYNC */
     uk_service_waiters(k);
     return (int32_t)got;
 }
@@ -1594,7 +2319,7 @@ static int32_t uk_sock_read(uk_kernel *k, uint32_t fd, uint32_t buf,
         if (n < 8) return -UK_EINVAL;
         if (!e->counter) {
             if (f->flags & 0x800u) return -UK_EAGAIN;
-            k->block_req.kind = 9; k->block_req.obj = f->obj;
+            k->block_req.kind = 9; k->block_req.options = 0; k->block_req.obj = f->obj;
             k->block_req.timeout_ms = -1;
             return -UK_EAGAIN;
         }
@@ -1620,7 +2345,7 @@ static int32_t uk_sock_write(uk_kernel *k, uint32_t fd, uint32_t buf,
         if (v == 0xffffffffffffffffull) return -UK_EINVAL;
         if (e->counter + v >= 0xfffffffffffffffeull) {
             if (f->flags & 0x800u) return -UK_EAGAIN;
-            k->block_req.kind = 9; k->block_req.obj = f->obj;
+            k->block_req.kind = 9; k->block_req.options = 0; k->block_req.obj = f->obj;
             k->block_req.timeout_ms = -1;
             return -UK_EAGAIN;
         }
@@ -1658,6 +2383,11 @@ static int32_t uk_sock_ioctl(uk_kernel *k, uint32_t fd, uint32_t cmd,
         uk_put32(v, 0, peer ? peer->qbytes : 0);
         return vm_write(k, arg, v, 4) ? -UK_EFAULT : 0;
     }
+    if (cmd == 0x8905u && s) {                 /* SIOCATMARK phase21 */
+        if (s->type != 1) return -UK_EOPNOTSUPP;
+        uk_put32(v, 0, (s->mark_valid && !s->mark_off) ? 1u : 0u);
+        return vm_write(k, arg, v, 4) ? -UK_EFAULT : 0;
+    }
     if (cmd == 0x5421u) {                      /* FIONBIO */
         uint32_t on;
         if (uk_mem_check(k, arg, 4, 1)) return -UK_EFAULT;
@@ -1672,6 +2402,16 @@ static int32_t uk_sock_ioctl(uk_kernel *k, uint32_t fd, uint32_t cmd,
 /* ---- poll 就绪 (ppoll/pselect/epoll/waiter 共用) ---- */
 static uint16_t uk_extra_poll_rev(uk_kernel *k, uk_fd *f,
                                   uint32_t *len_hint);
+/* phase70: 合成 DRM fd 就绪 (epoll 条目面): 同 ppoll 口径
+ * fence/syncobj signaled/lease 待投事件 POLLIN, lease 撤销/
+ * syncobj 对象回收 POLLERR; 未知/已关回 -1 (条目摘除)。
+ * events 只取 EPOLLIN 位参与判定, ERR/HUP 恒报。 */
+static int uk_vgpu_epoll_rev(uk_kernel *k, int fd, uint32_t events) {
+    int r;
+    if (!k->vgpu || fd < 0) return -1;
+    r = uk_vgpu_guest_fd_poll(k->vgpu, fd, events | 0x8u);
+    return r < 0 ? -1 : r;
+}
 static uint16_t uk_poll_rev(uk_kernel *k, uk_fd *f, uint32_t *len_hint) {
     uint16_t rev = 0;
     if (len_hint) *len_hint = 0;
@@ -1738,6 +2478,7 @@ static uint16_t uk_poll_rev(uk_kernel *k, uk_fd *f, uint32_t *len_hint) {
         } else {
             uk_sock *peer = uk_sock_peer(k, s);
             if (s->qbytes) rev |= 1;
+            if (uk_sock_oob_seg(s)) rev |= 0x02;  /* POLLPRI phase21 */
             if (s->type == 1 && s->connected &&
                 (s->peer_closed || !peer || peer->shutdown_wr)) {
                 rev |= 1 | 0x2000;             /* POLLIN|POLLRDHUP */
@@ -1748,6 +2489,7 @@ static uint16_t uk_poll_rev(uk_kernel *k, uk_fd *f, uint32_t *len_hint) {
                 !peer->shutdown_rd && peer->qbytes < peer->rcvbuf)
                 rev |= 4;                      /* POLLOUT */
             if (s->type == 2 && !s->connected) rev |= 4;
+            if (s->notify_peer && !s->shutdown_wr) rev |= 4;
         }
         break; }
     case UK_FD_EVENTFD: {
@@ -1765,12 +2507,33 @@ static uint16_t uk_poll_rev(uk_kernel *k, uk_fd *f, uint32_t *len_hint) {
         if (!e || !e->used) { rev = 0x20; break; }
         for (i = 0; i < e->n; i++) {
             int tfd = e->ent[i].fd;
+            if (e->ent[i].vgpu) {   /* phase70 合成 DRM fd 条目 */
+                int vr = uk_vgpu_epoll_rev(k, tfd, e->ent[i].events);
+                if (vr > 0 && (vr & (int)(e->ent[i].events | 0x18u))) {
+                    rev = 1; break;
+                }
+                continue;
+            }
             if (tfd >= 0 && tfd < UK_NFD && k->fds[tfd].used &&
                 k->fds[tfd].gen == e->ent[i].gen &&
                 k->fds[tfd].kind != UK_FD_EPOLL &&
                 (uk_poll_rev(k, &k->fds[tfd], NULL) &
                  (e->ent[i].events | 0x18u))) { rev = 1; break; }
         }
+        break; }
+    case UK_FD_GPU: {
+        /* gpu phase132: 内核 drm_poll EPOLLIN|
+         * EPOLLRDNORM iff 本 open client 有待读 DRM
+         * 事件; 此前落 default 恒 POLLIN|POLLOUT。 */
+        int idx = f->obj - 1;
+        uint32_t n = 0;
+        if (k->vgpu && idx >= 0 && idx < 256 &&
+            k->vgpu_opens[idx].used &&
+            k->vgpu_opens[idx].client_open)
+            n = uk_vgpu_drm_event_pending(
+                k->vgpu, k->vgpu_opens[idx].client);
+        if (len_hint) *len_hint = n * 32;
+        rev = n ? 0x41 : 0;
         break; }
     case UK_FD_INPUT:
         rev = k->input_len ? 1 : 0;
@@ -1794,6 +2557,37 @@ static uint16_t uk_poll_rev(uk_kernel *k, uk_fd *f, uint32_t *len_hint) {
     case 15: case 16: case 17: case 18: case 19: case 20:
         rev = uk_extra_poll_rev(k, f, len_hint);
         break;
+    case UK_FD_STDIO: {
+        /* DIRECT-EXEC-INIT4: 直通标准通道就绪按宿主真类型。
+         * 旧面落 default 恒 POLLIN|POLLOUT: 空管道 stdin
+         * ppoll/epoll/pselect 假就绪立即回 (apt method 协议
+         * 判读后 read 宿主阻塞挂死), EOF 无 POLLHUP, 满
+         * stdout 管道假 POLLOUT。宿主背书通道 (stdin 须
+         * stdin_host, stdout/stderr 须 stdio_host) 真 poll
+         * 宿主 fd; 裸载体/EOF 源精确回: stdin 可读 (EOF),
+         * stdout/stderr 可写, 不交叉冒充。 */
+        int host_backed = f->obj == 0 ? k->stdin_host
+                                      : k->stdio_host;
+        if (!host_backed) { rev = f->obj == 0 ? 1 : 4; break; }
+        { struct pollfd hp;
+          hp.fd = f->obj;
+          hp.events = POLLIN | POLLOUT | POLLPRI | POLLRDHUP;
+          hp.revents = 0;
+          if (len_hint && f->obj == 0) {
+              int hn = 0;
+              if (ioctl(0, FIONREAD, &hn) == 0 && hn > 0)
+                  *len_hint = (uint32_t)hn;
+          }
+          if (poll(&hp, 1, 0) > 0) {
+              if (hp.revents & POLLIN) rev |= 1;
+              if (hp.revents & POLLPRI) rev |= 0x02;
+              if (hp.revents & POLLOUT) rev |= 4;
+              if (hp.revents & POLLERR) rev |= 0x08;
+              if (hp.revents & POLLHUP) rev |= 0x10;
+              if (hp.revents & POLLRDHUP) rev |= 0x2000;
+              if (hp.revents & POLLNVAL) rev |= 0x20;
+          } }
+        break; }
     default:
         rev = 1 | 4;                           /* 普通文件/hostfile/dir */
         break;
@@ -1819,10 +2613,12 @@ static uint16_t uk_poll_rev(uk_kernel *k, uk_fd *f, uint32_t *len_hint) {
 static uint64_t uk_epoll_token(const uk_epoll_ent *e) {
     return ((uint64_t)e->gen << 32) | (uint32_t)e->fd;
 }
-static int uk_epoll_find_ent(uk_epoll *ep, int fd, uint32_t gen) {
+static int uk_epoll_find_ent(uk_epoll *ep, int fd, uint32_t gen,
+                             int vgpu) {
     int i;
     for (i = 0; i < ep->n; i++)
-        if (ep->ent[i].fd == fd && ep->ent[i].gen == gen) return i;
+        if (ep->ent[i].fd == fd && ep->ent[i].gen == gen &&
+            ep->ent[i].vgpu == vgpu) return i;
     return -1;
 }
 /* 摘除条目: 桥关闭; socket 类在对象仍活且 hostfd 未被其它条目
@@ -1861,8 +2657,11 @@ static uint32_t uk_epoll_host_events(uint32_t guest_events, int bridge) {
 static void uk_epoll_ent_register(uk_kernel *k, uk_epoll *ep, int idx,
                                   int is_mod) {
     uk_epoll_ent *e = &ep->ent[idx];
-    uk_fd *f = &k->fds[e->fd];
+    uk_fd *f;
     struct epoll_event hev;
+    /* phase70: 合成 DRM fd 无宿主 fd 可注册, 恒扫描投递 */
+    if (e->vgpu) { e->hostfd = -1; e->bridge = 0; return; }
+    f = &k->fds[e->fd];
     if (ep->hostfd < 0) { e->hostfd = -1; e->bridge = 0; return; }
     memset(&hev, 0, sizeof(hev));
     hev.data.u64 = uk_epoll_token(e);
@@ -1924,6 +2723,8 @@ static uint32_t uk_poll_gen(uk_kernel *k, uk_fd *f) {
         f->obj >= 0 && f->obj < UK_NTTY && k->ttys[f->obj].used)
         return f->kind == UK_FD_PTY_MASTER ? k->ttys[f->obj].out_gen
                                            : k->ttys[f->obj].in_gen;
+    if (f->kind == UK_FD_GPU && k->vgpu) /* gpu phase132 */
+        return uk_vgpu_event_gen(k->vgpu);
     return 0;
 }
 /* wait 入口刷新全部桥计数: LT 保持可读/不可读, ET 只在新就绪
@@ -1984,9 +2785,32 @@ static int uk_epoll_scan_deliver(uk_kernel *k, uk_epoll *ep, int idx,
                                  uint32_t events_addr, int ready) {
     uk_epoll_ent *e = &ep->ent[idx];
     uint32_t len_hint = 0, rev;
-    uk_fd *f = &k->fds[e->fd];
-    uk_sock *s = f->kind == UK_FD_SOCK ? uk_sock_of(k, f) : NULL;
+    uk_fd *f = e->vgpu ? NULL : &k->fds[e->fd];
+    uk_sock *s = f && f->kind == UK_FD_SOCK ? uk_sock_of(k, f) : NULL;
     if (e->disabled) return 0;
+    if (e->vgpu) {
+        /* phase70: 合成 DRM fd 扫描投递; len_hint 以就绪
+         * 位作 ET 边沿量 (signal 后恒就绪, ET 只报一次,
+         * rev 变化/先回未就绪再就绪才再报) */
+        int vr = uk_vgpu_epoll_rev(k, e->fd, e->events);
+        if (vr < 0) return 0;      /* 已关: wait 清理摘除 */
+        rev = (uint32_t)vr & (e->events | UK_EPOLLERR | UK_EPOLLHUP);
+        if (!rev) { e->reported = 0; e->last_rev = 0; return 0; }
+        len_hint = 1;
+        if ((e->events & UK_EPOLLET) && e->reported &&
+            !(rev & ~e->last_rev))
+            return 0;
+        { uint8_t b[16];
+          memset(b, 0, sizeof(b));
+          uk_put32(b, 0, rev);
+          uk_put64(b, 8, e->data);
+          memcpy(k->mem + events_addr + (uint32_t)ready * 16, b, 16); }
+        e->reported = 1;
+        e->last_len = len_hint;
+        e->last_rev = rev;
+        if (e->events & UK_EPOLLONESHOT) e->disabled = 1;
+        return 1;
+    }
     if (s && s->hostfd >= 0 && e->hostfd >= 0 && !e->bridge) {
         /* 已注册 socket: 仅 DNS stub 队列对宿主不可见需合成 */
         if (!s->head) { e->reported = 0; e->last_rev = 0; return 0; }
@@ -2041,7 +2865,7 @@ static int uk_msghdr_read(uk_kernel *k, uint32_t addr, uk_msghdr *m) {
 static int uk_iov_snapshot(uk_kernel *k, uint64_t iov, uint64_t iovlen,
                            uint64_t *snap, int write_side) {
     uint64_t i, total = 0;
-    if (iovlen > 1024) return -UK_EINVAL; /* IOV_MAX; Ubuntu tmux imsg iovlen=84 实测 */
+    if (iovlen > 1024) return -UK_EMSGSIZE; /* IOV_MAX; phase20 宿主 send/recv 均 EMSGSIZE */
     if (iovlen && (iov > UK_MEM || iovlen * 16 > UK_MEM - iov ||
                    uk_mem_check(k, (uint32_t)iov, (uint32_t)(iovlen * 16), 1)))
         return -UK_EFAULT;
@@ -2049,15 +2873,22 @@ static int uk_iov_snapshot(uk_kernel *k, uint64_t iov, uint64_t iovlen,
     for (i = 0; i < iovlen; i++) {
         uint64_t base = snap[i * 2], len = snap[i * 2 + 1];
         if (!len) continue;
-        if (base > UK_MEM || len > UK_MEM || base + len > UK_MEM ||
-            uk_mem_check(k, (uint32_t)base, (uint32_t)len,
-                         write_side ? 1 : 2))
+        /* linux_kernel phase19: write_side=2 (队列面 recvmsg)
+         * 不前查缓冲: 宿主坏 iov 在 copy 时 EFAULT 且按
+         * dgram/stream 消费口径, 无数据先 EAGAIN; 前查会
+         * 误报且不消费。宿主转发面仍前查防野指针入宿主。 */
+        if (write_side != 2 &&
+            (base > UK_MEM || len > UK_MEM || base + len > UK_MEM ||
+             uk_mem_check(k, (uint32_t)base, (uint32_t)len,
+                          write_side ? 1 : 2)))
             return -UK_EFAULT;
+        if (len > (1u << 20) || total > (1u << 20) - len)
+            return -UK_EMSGSIZE;
         total += len;
-        if (total > (1u << 20)) return -UK_EMSGSIZE;
     }
     return (int)iovlen;
 }
+static void uk_pass_release(uk_kernel *k, uk_fd *pass, int npass);
 /* 解析 sendmsg 控制消息中的 SCM_RIGHTS。成功填 pass[] (已 +ref,
  * 调用方在发送失败时回收) 返回个数; 负 errno。 */
 static int uk_cmsg_parse_rights(uk_kernel *k, uint64_t ctrl,
@@ -2100,9 +2931,23 @@ static int uk_cmsg_parse_rights(uk_kernel *k, uint64_t ctrl,
             }
         } else if (level == 1 && type == 2) {
             /* SCM_CREDENTIALS: 发送方自报, 内核以真实凭据盖章
-             * (段 src_*), 此处忽略 guest 自报值不采信。 */
+             * (段 src_*), 不采信自报值。phase20 宿主逐形:
+             * cmsg_len!=28 EINVAL; pid 不存在 (0/无此进程)
+             * ESRCH; 此前任意尺寸静默成功。 */
+            uint32_t cpid; int t, found = 0;
+            uk_proc *cur = uk_cur_proc(k);
+            if (clen != 28) { uk_pass_release(k, pass, npass);
+                              return -UK_EINVAL; }
+            memcpy(&cpid, k->mem + ctrl + off + 16, 4);
+            for (t = 0; t < UK_NPROC; t++)
+                if (k->procs[t].used &&
+                    uk_pid_for_viewer(k, cur, k->procs[t].pid) == cpid)
+                    found = 1;
+            if (!cpid || !found) { uk_pass_release(k, pass, npass);
+                                   return -UK_ESRCH; }
         } else {
-            return -UK_EINVAL;                 /* 未建模 cmsg 不静默 */
+            /* phase20 宿主实测: 未知 level/type cmsg 跳过
+             * 成功 (clen 形态仍校验), 此前 EINVAL。 */
         }
         off += (uint32_t)((clen + 7) & ~7ull);
     }
@@ -2165,9 +3010,13 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
             k->socks[obj].hostfd = hfd;
         }
         fd = uk_sock_new_fd(k, obj, a1);
-        if (fd < 0) { uk_sock_obj_free(k, obj); return -UK_ENOSPC; }
+        if (fd < 0) { uk_sock_obj_free(k, obj);
+                      /* linux_kernel phase14: fd 表满 EMFILE
+                       * (此前误报 ENOSPC, obj 表满才 ENOSPC) */
+                      return fd == -2 ? -UK_ENFILE : -UK_EMFILE; }
         if (a0 == UK_AF_NETLINK) uk_nl_hook(k, "create");
-        else uk_sock_hook(k, type, "create", "socket");
+        else uk_sock_hook(k, (int)a0, type, "create", "socket",
+                          k->socks[obj].se_label);
         return fd;
     }
     case 199: { /* socketpair(domain, type, protocol, sv[2]) */
@@ -2178,6 +3027,10 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
         if (a1 & ~0x80803u) return -UK_EINVAL;
         if (a2) return -UK_EPROTONOSUPPORT;
         if (uk_mem_check(k, a3, 8, 2)) return -UK_EFAULT;
+        /* linux_kernel phase14: 两 fd/两 OFD 余量前查整拒,
+         * 不先占一端再回滚 (errno 同 socket: EMFILE/ENFILE) */
+        if (!uk_file_max_room(k, 2)) return -UK_ENFILE;
+        if (!uk_fd_room(k, 2)) return -UK_EMFILE;
         o1 = uk_sock_alloc_obj(k, type);
         if (o1 < 0) return -UK_ENOSPC;
         o2 = uk_sock_alloc_obj(k, type);
@@ -2191,14 +3044,16 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
         f1 = uk_sock_new_fd(k, o1, a1);
         f2 = f1 < 0 ? -1 : uk_sock_new_fd(k, o2, a1);
         if (f1 < 0 || f2 < 0) {
+            int enfile = (f1 == -2 || f2 == -2); /* phase7 */
             if (f1 >= 0) uk_close_fd_at(k, f1);
             else uk_sock_obj_free(k, o1);
             uk_sock_obj_free(k, o2);
-            return -UK_ENOSPC;
+            return enfile ? -UK_ENFILE : -UK_EMFILE; /* phase14 */
         }
         v[0] = (uint32_t)f1; v[1] = (uint32_t)f2;
         memcpy(k->mem + a3, v, 8);
-        uk_sock_hook(k, type, "create", "socketpair");
+        uk_sock_hook(k, (int)a0, type, "create", "socketpair",
+                     k->socks[o1].se_label);
         return 0;
     }
     case 200: { /* bind(fd, addr, addrlen) */
@@ -2233,16 +3088,25 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
             struct sockaddr_storage sa; socklen_t sl;
             e = uk_host_addr_read(k, s, a1, a2, &sa, &sl);
             if (e) return e;
+            if (s->type == 1) { /* phase23 landlock BIND_TCP */
+                const uint8_t *sb = (const uint8_t *)&sa;
+                int le = uk_landlock_net_check(
+                    k, 1ull << 0, ((uint32_t)sb[2] << 8) | sb[3]);
+                if (le) return le;
+            }
             if (bind(s->hostfd, (struct sockaddr *)&sa, sl))
                 return uk_host_err();
             s->bound = 1;
-            uk_sock_hook(k, s->type, "bind", "bind");
+            uk_sock_hook_addr(k, s->family, s->type, "bind",
+                              "bind", s->se_label, &sa);
             return 0;
         }
         e = uk_sock_addr_parse(k, a1, a2, path, sizeof(path), &abstract);
         if (e) return e;
         if (abstract == 2) return -UK_EINVAL;
         if (strlen(path) >= sizeof(s->path)) return -UK_ENAMETOOLONG;
+        if (uk_is_notify_addr(path, abstract))
+            return -UK_EADDRINUSE;   /* phase28: init 通知端点占用 */
         if (uk_sock_find_bound(k, path, abstract))
             return -UK_EADDRINUSE;
         if (!abstract) {
@@ -2269,11 +3133,21 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
         snprintf(s->path, sizeof(s->path), "%s", path);
         s->abstract = abstract;
         s->bound = 1;
+        if (abstract == 1) { /* phase28: abstract 域归属按 bind 者 */
+            int li;
+            s->owner_pid = p->pid; s->owner_uid = p->euid;
+            s->owner_gid = p->egid;
+            /* phase29: landlock 层快照随 socket (bind 者退出后
+             * 域归属仍判, 同真内核 sock 域登记口径) */
+            s->nll = p->nlandlock < 8 ? p->nlandlock : 8;
+            for (li = 0; li < s->nll; li++)
+                s->ll_dom[li] = p->landlock_dom[li];
+        }
         if (!abstract) {
             static const char *cp[] = { "create" };
             uk_guest_hook_named_path(k, path, "sock_file", cp, 1, "bind");
         }
-        uk_sock_hook(k, s->type, "bind", "bind");
+        uk_sock_hook(k, s->family, s->type, "bind", "bind", s->se_label);
         return 0;
     }
     case 201: { /* listen(fd, backlog) */
@@ -2282,12 +3156,23 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
         s = uk_sock_of(k, &k->fds[a0]);
         if (!s) return -UK_ENOTSOCK;
         if (s->type != 1) return -UK_ENOTSUP;
-        if (!s->bound) return -UK_EINVAL;
+        /* syscall_fail phase33: 已连接 stream listen EINVAL
+         * (宿主口径; unix accept 侧 bound=1 此前误成功并置
+         * listening, TCP 此前靠宿主 errno 透传)。监听中
+         * socket connected=0, 再 listen 改 backlog 不受影响。 */
+        if (s->connected) return -UK_EINVAL;
+        /* phase32: TCP (hostfd) listen 未 bind 自动分配临时
+         * 端口 (宿主 Linux 口径), 隐式自动 bind 不查
+         * landlock BIND_TCP (hook 只在显式 bind 路径);
+         * unix stream 未 bind 维持 EINVAL。 */
+        if (!s->bound && s->hostfd < 0) return -UK_EINVAL;
         if (s->hostfd >= 0 && listen(s->hostfd, (int)a1))
             return uk_host_err();
+        if (s->hostfd >= 0) s->bound = 1;
         s->listening = 1;
         s->backlog = (int)a1 < 0 ? 0 : ((int)a1 > 16 ? 16 : (int)a1);
-        uk_sock_hook(k, s->type, "listen", "listen");
+        uk_sock_hook(k, s->family, s->type, "listen", "listen", s->se_label);
+        uk_service_waiters(k); /* phase35: relisten 扩容释放阻塞 connect */
         return 0;
     }
     case 203: { /* connect(fd, addr, addrlen) */
@@ -2321,7 +3206,7 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
                 hp.fd = s->hostfd; hp.events = POLLOUT; hp.revents = 0;
                 if (poll(&hp, 1, 0) <= 0 || !(hp.revents & (POLLOUT|POLLERR|POLLHUP))) {
                     if (nonblock) return -UK_EALREADY;
-                    k->block_req.kind = 9; k->block_req.obj = k->fds[a0].obj;
+                    k->block_req.kind = 9; k->block_req.options = 0; k->block_req.obj = k->fds[a0].obj;
                     k->block_req.timeout_ms = -1;
                     return -UK_EAGAIN;
                 }
@@ -2329,6 +3214,10 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
                 s->conn_pending = 0;
                 if (soerr) return -soerr;
                 s->connected = 1;
+                /* lk25: connect 完成发 FASYNC 给本端 owner
+                 * (宿主实测阻塞/非阻塞完成均发; UDP connect
+                 * 面宿主沙箱未探, 只 stream) */
+                if (s->type == 1) uk_sock_owner_notify(k, s, 0);
                 return 0;
             }
             if (s->connected && s->type == 1) return -UK_EISCONN;
@@ -2348,33 +3237,76 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
               } }
             e = uk_host_addr_read(k, s, a1, a2, &sa, &sl);
             if (e) return e;
+            if (s->type == 1) { /* phase23 landlock CONNECT_TCP */
+                const uint8_t *sb = (const uint8_t *)&sa;
+                int le = uk_landlock_net_check(
+                    k, 1ull << 1, ((uint32_t)sb[2] << 8) | sb[3]);
+                if (le) return le;
+            }
             memcpy(s->peer_addr, &sa, sl < 28 ? sl : 28);
             s->peer_addrlen = sl;
+            /* 本体 phase16: 发起点评估 connect+name_connect
+             * (真内核连接前检查; 此前仅即时成功评估,
+             * EINPROGRESS 完成面漏评)。只放行不变。 */
+            uk_sock_hook_addr(k, s->family, s->type, "connectto",
+                              "connect", s->se_label, &sa);
             if (uk_dns_is_stub(&sa)) {         /* stub 不真连 */
                 s->connected = 1;
                 return 0;
             }
             if (connect(s->hostfd, (struct sockaddr *)&sa, sl) == 0) {
+                uk_sock *ls;
                 s->connected = 1;
-                uk_sock_hook(k, s->type, "connectto", "connect");
+                /* lk25: 监听到达 + connect 完成双发 owner */
+                ls = uk_hostfd_listener(k, &sa);
+                if (ls) uk_sock_owner_notify(k, ls, 0);
+                if (s->type == 1) uk_sock_owner_notify(k, s, 0);
                 return 0;
             }
             if (errno == EINPROGRESS) {
+                uk_sock *ls = uk_hostfd_listener(k, &sa);
+                if (ls) uk_sock_owner_notify(k, ls, 0);
                 s->conn_pending = 1;
                 if (nonblock) return -UK_EINPROGRESS;
-                k->block_req.kind = 9; k->block_req.obj = k->fds[a0].obj;
+                k->block_req.kind = 9; k->block_req.options = 0; k->block_req.obj = k->fds[a0].obj;
                 k->block_req.timeout_ms = -1;
                 return -UK_EAGAIN;             /* 重放进 conn_pending */
             }
             return uk_host_err();
         }
+        { uint16_t fam = 0xffff;      /* phase32: AF_UNSPEC 断开
+                                       * unix dgram (宿主实测 rc=0;
+                                       * parse fam!=1 EINVAL 曾误拒,
+                                       * phase31 回归红), stream EINVAL */
+          if (a1 && a2 >= 2 && !uk_mem_check(k, a1, 2, 1))
+              memcpy(&fam, k->mem + a1, 2);
+          if (fam == 0) {
+              if (s->type == 1) return -UK_EINVAL;
+              s->connected = 0; s->peer = -1; s->notify_peer = 0;
+              return 0;
+          } }
         e = uk_sock_addr_parse(k, a1, a2, path, sizeof(path), &abstract);
         if (e) return e;
         if (!abstract) uk_guest_hook_sock_path(k, path, "connect");
         if (strlen(path) >= 128) return -UK_ENAMETOOLONG;
         if (abstract == 2) {                  /* dgram 断开 */
             if (s->type == 1) return -UK_EINVAL;
-            s->connected = 0; s->peer = -1;
+            s->connected = 0; s->peer = -1; s->notify_peer = 0;
+            return 0;
+        }
+        if (uk_is_notify_addr(path, abstract)) {
+            /* phase28 NOTIFY_SOCKET: dgram connect 到 init
+             * 通知端点 (无 socket 文件/监听对象); stream 无
+             * 监听确定性拒绝。 */
+            if (s->type != 2) return -UK_ECONNREFUSED;
+            if (abstract == 1) { /* phase28 scoped abstract */
+                int le = uk_landlock_abstract_check(k, NULL);
+                if (le) return le;
+            }
+            s->connected = 1; s->peer = -1;
+            s->notify_peer = abstract == 1 ? 2 : 1; /* phase28 */
+            s->peer_pid = 1; s->peer_uid = 0; s->peer_gid = 0;
+            uk_sock_hook(k, s->family, s->type, "connectto", "connect", s->se_label);
             return 0;
         }
         if (s->type == 1 && s->connected) return -UK_EISCONN;
@@ -2392,20 +3324,40 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
         }
         srv = uk_sock_find_bound(k, path, abstract);
         if (!srv) return -UK_ECONNREFUSED;
+        { int le = uk_landlock_abstract_check(k, srv);
+          if (le) return le; } /* phase28 scoped abstract */
         if (s->type == 2) {                   /* dgram connect */
             s->peer = (int)(srv - k->socks);
             s->peer_gen = srv->gen;
-            s->connected = 1;
+            s->connected = 1; s->notify_peer = 0;
             s->peer_pid = srv->owner_pid;
             s->peer_uid = srv->owner_uid;
             s->peer_gid = srv->owner_gid;
-            uk_sock_hook(k, s->type, "connectto", "connect");
+            uk_sock_hook(k, s->family, s->type, "connectto", "connect", srv->se_label);
             return 0;
         }
         if (!srv->listening) return -UK_ECONNREFUSED;
-        if (srv->npending >= (srv->backlog ? srv->backlog : 16)) {
+        /* syscall_fail phase34: 待 accept 容量 = backlog+1
+         * (宿主 AF_UNIX 实测; backlog<=0 已钳 0 故容量 1,
+         * relisten 缩容后 pending 超容量新 connect 仍拒)。
+         * pending 数组 16 格, 容量钳 16 防溢出 (宿主
+         * somaxconn 更大, 模型上限登记)。旧面
+         * backlog?backlog:16 使 backlog<=0 误容量 16、
+         * backlog>=1 少一格。 */
+        if (srv->npending >= (srv->backlog + 1 > 16 ? 16
+                              : srv->backlog + 1)) {
             if (k->fds[a0].flags & 0x800u) return -UK_EAGAIN;
-            k->block_req.kind = 9; k->block_req.obj = (int32_t)a0;
+            /* syscall_fail phase35: 阻塞 connect waiter 快照
+             * (options=203; obj=client 对象号, 旧面误传 fd 号;
+             * iov[0]=srv 索引/gen, iov[1][0]=client gen)。
+             * sibling 线程面由 uk_service_waiters 完成入队
+             * 唤醒, 无 sibling 面宿主重放同口径。 */
+            k->block_req.kind = 9; k->block_req.options = 203;
+            k->block_req.obj = k->fds[a0].obj;
+            k->block_req.iov[0][0] = (uint64_t)(srv - k->socks);
+            k->block_req.iov[0][1] = srv->gen;
+            k->block_req.iov[1][0] = s->gen; k->block_req.iov[1][1] = 0;
+            k->block_req.iovcnt = 2;
             k->block_req.timeout_ms = -1;
             return -UK_EAGAIN;
         }
@@ -2421,8 +3373,12 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
           acc->owner_pid = srv->owner_pid;
           acc->owner_uid = srv->owner_uid;
           acc->owner_gid = srv->owner_gid;
+          snprintf(acc->se_label, sizeof(acc->se_label), "%s",
+                   srv->se_label); /* 本体 phase3: accept 继承监听标 */
           snprintf(acc->path, sizeof(acc->path), "%s", srv->path);
           acc->abstract = srv->abstract; acc->bound = 1;
+          acc->nll = srv->nll; /* phase29: accept 侧继承域快照 */
+          memcpy(acc->ll_dom, srv->ll_dom, sizeof(acc->ll_dom));
           s->peer = ao; s->peer_gen = acc->gen;
           s->connected = 1; s->peer_closed = 0;
           s->peer_pid = srv->owner_pid;
@@ -2431,9 +3387,11 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
           srv->pending[srv->npending] = ao;
           srv->pending_gen[srv->npending] = acc->gen;
           srv->npending++;
+          /* lk24: 连接到达发 FASYNC 给监听 owner */
+          uk_sock_owner_notify(k, srv, 0);
         }
         uk_service_waiters(k);
-        uk_sock_hook(k, s->type, "connectto", "connect");
+        uk_sock_hook(k, s->family, s->type, "connectto", "connect", srv->se_label);
         return 0;
     }
     case 202: case 242: { /* accept / accept4(fd, addr, addrlen*, flags) */
@@ -2446,7 +3404,13 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
         if (!s->listening) return -UK_EINVAL;
         if (s->hostfd >= 0) {
             struct sockaddr_storage sa; socklen_t sl = sizeof(sa);
-            int hfd = accept4(s->hostfd, (struct sockaddr *)&sa, &sl,
+            int hfd;
+            /* linux_kernel phase14/16: accept4 前查 ENFILE/EMFILE
+             * 不吞宿主待 accept 连接; addr 本体不前查 (phase16
+             * 宿主语义: accept 后查, 出错连接被吞) */
+            if (uk_file_max_reached(k)) return -UK_ENFILE;
+            if (!uk_fd_room(k, 1)) return -UK_EMFILE;
+            hfd = accept4(s->hostfd, (struct sockaddr *)&sa, &sl,
                               SOCK_NONBLOCK | SOCK_CLOEXEC);
             int ao, fd;
             if (hfd < 0)
@@ -2457,18 +3421,27 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
             k->socks[ao].family = s->family;
             k->socks[ao].hostfd = hfd;
             k->socks[ao].connected = 1;
+            snprintf(k->socks[ao].se_label,
+                     sizeof(k->socks[ao].se_label), "%s", s->se_label);
             fd = uk_sock_new_fd(k, ao, flags);
-            if (fd < 0) { uk_sock_obj_free(k, ao); return -UK_ENOSPC; }
-            if (a1 && a2) {
-                uint32_t cap;
-                if (uk_mem_check(k, a2, 4, 3)) return -UK_EFAULT;
-                memcpy(&cap, k->mem + a2, 4);
-                { uint32_t len = uk_host_addr_write(k, a1, cap, &sa, sl);
-                  memcpy(k->mem + a2, &len, 4); }
-            }
-            uk_sock_hook(k, s->type, "accept", "accept");
+            if (fd < 0) { uk_sock_obj_free(k, ao);
+                          return fd == -2 ? -UK_ENFILE : -UK_EMFILE; }
+            { int ae = uk_accept_addr(k, a1, a2,
+                                      (const uint8_t *)&sa, sl);
+              if (ae) { /* phase16: 关新 fd, 连接按宿主语义被吞 */
+                  uk_ofd_unref(k, k->fds[fd].ofd);
+                  k->fds[fd].used = 0; uk_sock_obj_free(k, ao);
+                  return ae; } }
+            uk_sock_hook(k, s->family, s->type, "accept", "accept", s->se_label);
+            uk_service_waiters(k); /* phase35: accept 释放阻塞 connect */
             return fd;
         }
+        if (s->npending > 0 && uk_file_max_reached(k))
+            return -UK_ENFILE; /* phase7: 不吞待 accept 连接 */
+        /* linux_kernel phase14/16: EMFILE 前查不吞连接;
+         * addr 本体不前查 (phase16 宿主语义, 出错连接被吞) */
+        if (s->npending > 0 && !uk_fd_room(k, 1))
+            return -UK_EMFILE;
         while (s->npending > 0) {
             int ao = s->pending[0];
             uint32_t agen = s->pending_gen[0];
@@ -2482,70 +3455,77 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
                 k->socks[ao].gen != agen)
                 continue;                      /* 已断开的待 accept */
             fd = uk_sock_new_fd(k, ao, flags);
-            if (fd < 0) return -UK_ENOSPC;
-            if (a1 && a2) {
-                uint32_t cap;
-                if (uk_mem_check(k, a2, 4, 3)) return -UK_EFAULT;
-                memcpy(&cap, k->mem + a2, 4);
-                { uk_sock *acc = &k->socks[ao];
-                  uk_sock *peer = uk_sock_peer(k, acc);
-                  uint32_t len = uk_sock_addr_write(
-                      k, a1, cap, peer && peer->bound ? peer->path : "",
-                      peer && peer->bound ? peer->abstract : 2);
-                  memcpy(k->mem + a2, &len, 4); }
+            if (fd < 0) {
+                /* phase14 安全网: 前查后仍失败则连接回队首 */
+                memmove(s->pending + 1, s->pending,
+                        sizeof(int) * (size_t)s->npending);
+                memmove(s->pending_gen + 1, s->pending_gen,
+                        sizeof(uint32_t) * (size_t)s->npending);
+                s->pending[0] = ao; s->pending_gen[0] = agen;
+                s->npending++;
+                return fd == -2 ? -UK_ENFILE : -UK_EMFILE;
             }
+            { uk_sock *acc = &k->socks[ao];
+              uk_sock *peer = uk_sock_peer(k, acc);
+              uint8_t abuf[112];
+              uint32_t alen = uk_sock_addr_buf(
+                  abuf, peer && peer->bound ? peer->path : "",
+                  peer && peer->bound ? peer->abstract : 2);
+              int ae = uk_accept_addr(k, a1, a2, abuf, alen);
+              if (ae) { /* phase16: 关新 fd, 连接按宿主语义被吞 */
+                  uk_ofd_unref(k, k->fds[fd].ofd);
+                  k->fds[fd].used = 0; uk_sock_obj_free(k, ao);
+                  return ae; } }
             (void)i;
-            uk_sock_hook(k, s->type, "accept", "accept");
+            uk_sock_hook(k, s->family, s->type, "accept", "accept", s->se_label);
             return fd;
         }
         if (k->fds[a0].flags & 0x800u) return -UK_EAGAIN;
-        k->block_req.kind = 9; k->block_req.obj = k->fds[a0].obj;
+        k->block_req.kind = 9; k->block_req.options = 0; k->block_req.obj = k->fds[a0].obj;
         k->block_req.timeout_ms = s->rcvtimeo_ms;
         return -UK_EAGAIN;
     }
     case 204: case 205: { /* getsockname / getpeername */
+        /* linux_kernel phase17: 先取址 (ENOTCONN 等本体错误
+         * 先于 addr 检查, 宿主实测), 再 uk_move_addr
+         * (null_ok=0): 坏本体 EFAULT 写回实际长度、cap<0
+         * EINVAL、addrlen 空/坏 EFAULT、cap0 成功。此前
+         * 前查 addr 且不写回长度、cap<0 当大 cap、未连接
+         * 时坏 addr 误报 EFAULT 盖 ENOTCONN。 */
         uk_sock *s;
-        uint32_t cap, len;
+        uint8_t abuf[128];
+        uint32_t len;
         if (a0 >= UK_NFD || !k->fds[a0].used) return -UK_EBADF;
         s = uk_sock_of(k, &k->fds[a0]);
         if (!s) return -UK_ENOTSOCK;
-        if (uk_mem_check(k, a2, 4, 3)) return -UK_EFAULT;
-        memcpy(&cap, k->mem + a2, 4);
         if (s->family == UK_AF_NETLINK) {
-            if (nr == 204)
-                len = uk_nl_addr_write(k, a1, cap,
-                                       s->bound ? s->nl_pid : 0,
-                                       s->nl_groups);
-            else {
-                if (!s->connected) return -UK_ENOTCONN;
-                len = uk_nl_addr_write(k, a1, cap, 0, 0); /* 内核端 */
-            }
-            memcpy(k->mem + a2, &len, 4);
-            return 0;
-        }
-        if (s->hostfd >= 0) {
+            if (nr == 205 && !s->connected) return -UK_ENOTCONN;
+            len = uk_nl_addr_buf(abuf,
+                                 nr == 204 && s->bound ? s->nl_pid : 0,
+                                 nr == 204 ? s->nl_groups : 0);
+        } else if (s->hostfd >= 0) {
             struct sockaddr_storage sa; socklen_t sl = sizeof(sa);
             int r = nr == 204
                 ? getsockname(s->hostfd, (struct sockaddr *)&sa, &sl)
                 : getpeername(s->hostfd, (struct sockaddr *)&sa, &sl);
             if (r) return uk_host_err();
-            len = uk_host_addr_write(k, a1, cap, &sa, sl);
-            memcpy(k->mem + a2, &len, 4);
-            return 0;
-        }
-        if (nr == 204)
-            len = uk_sock_addr_write(k, a1, cap,
-                                     s->bound ? s->path : "",
-                                     s->bound ? s->abstract : 2);
-        else {
+            len = sl < sizeof(abuf) ? sl : (uint32_t)sizeof(abuf);
+            memcpy(abuf, &sa, len);
+            len = sl;
+        } else if (nr == 204) {
+            len = uk_sock_addr_buf(abuf, s->bound ? s->path : "",
+                                   s->bound ? s->abstract : 2);
+        } else {
             uk_sock *peer = uk_sock_peer(k, s);
             if (!s->connected) return -UK_ENOTCONN;
-            len = uk_sock_addr_write(
-                k, a1, cap, peer && peer->bound ? peer->path : "",
-                peer && peer->bound ? peer->abstract : 2);
+            if (s->notify_peer)
+                len = uk_sock_addr_buf(abuf, "/run/systemd/notify", 0);
+            else
+                len = uk_sock_addr_buf(
+                    abuf, peer && peer->bound ? peer->path : "",
+                    peer && peer->bound ? peer->abstract : 2);
         }
-        memcpy(k->mem + a2, &len, 4);
-        return 0;
+        return uk_move_addr(k, a1, a2, abuf, len, 0);
     }
     case 206: { /* sendto(fd, buf, len, flags, addr, addrlen) */
         int has_dst = a4 != 0;
@@ -2569,6 +3549,14 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
             if (has_dst) {
                 e = uk_host_addr_read(k, hs, a4, a5, &sa, &sl);
                 if (e) return e;
+            }
+            /* 本体 phase16: INET sendto 对端面评估
+             * (stub/loopback/宿主三路同评, 只放行)。 */
+            if (hs->family == 2 || hs->family == 10)
+                uk_sock_hook_addr(k, hs->family, hs->type, "sendto",
+                             "sendto", hs->se_label,
+                             has_dst ? &sa : NULL);
+            if (has_dst) {
                 if (uk_dns_is_stub(&sa))
                     return uk_dns_stub_query(k, hs, k->mem + a1, a2);
             } else if (hs->peer_addrlen &&
@@ -2595,6 +3583,10 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
                     uk_sig_send(k, uk_cur_proc(k), 13);
                 return uk_host_block(k, &k->fds[a0], hs, e2,
                                      hs->sndtimeo_ms);
+            }
+            if (r > 0) { /* lk25: 已连接 hostfd 到达发对端 */
+                uk_sock *hp = uk_hostfd_peer(k, hs);
+                if (hp) uk_sock_owner_notify(k, hp, !!(a3 & 1u));
             }
             return (int32_t)r;
         }
@@ -2626,30 +3618,30 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
             if (hr < 0)
                 return uk_host_block(k, &k->fds[a0], hs, uk_host_err(),
                                      hs->rcvtimeo_ms);
-            if (a4 && a5) {
-                uint32_t cap, len;
-                if (uk_mem_check(k, a5, 4, 3)) return -UK_EFAULT;
-                memcpy(&cap, k->mem + a5, 4);
-                len = uk_host_addr_write(k, a4, cap, &sa, sl);
-                memcpy(k->mem + a5, &len, 4);
-            }
+            /* 本体 phase16: INET recvfrom 对端面评估。 */
+            if (hs->family == 2 || hs->family == 10)
+                uk_sock_hook_addr(k, hs->family, hs->type, "recvfrom",
+                             "recvfrom", hs->se_label, &sa);
+            /* phase17: 数据已消费后 move_addr (null_ok=1):
+             * addr 非空 addrlen 空 EFAULT、cap<0 EINVAL、
+             * 坏本体 EFAULT 写回实际长度; 此前 a4&&a5 才查
+             * 且坏本体假成功回 0 长度。 */
+            { int ae = uk_move_addr(k, a4, a5,
+                                    (const uint8_t *)&sa, sl, 1);
+              if (ae) return ae; }
             return (int32_t)hr;
         }
         r = uk_sock_recv_core(k, a0, iov, 1, a3, 0, 0, NULL, NULL,
                               src, &src_abs, NULL, NULL, NULL);
-        if (r >= 0 && a4 && a5) {
-            uint32_t cap, len;
-            if (uk_mem_check(k, a5, 4, 3)) return -UK_EFAULT;
-            memcpy(&cap, k->mem + a5, 4);
-            if (hs && hs->family == UK_AF_NETLINK)
-                len = uk_nl_addr_write(k, a4, cap, 0, 0); /* 内核源 */
-            else if (src_abs == 3)
-                len = uk_dns_addr_write(k, a4, cap);      /* stub 源 */
-            else if (src_abs == 4)
-                len = uk_inet_src_write(k, a4, cap, src); /* UDP loopback 源 */
-            else
-                len = uk_sock_addr_write(k, a4, cap, src, src_abs);
-            memcpy(k->mem + a5, &len, 4);
+        /* 本体 phase16/19: loopback 队列面 recvfrom 同评,
+         * 带源地址评 node 类 (phase19)。 */
+        if (r >= 0 && hs && (hs->family == 2 || hs->family == 10))
+            uk_sock_hook_recv_src(k, hs, "recvfrom", src, src_abs);
+        if (r >= 0) {
+            uint8_t abuf[112];
+            uint32_t len = uk_src_addr_buf(hs, src, src_abs, abuf);
+            int ae = uk_move_addr(k, a4, a5, abuf, len, 1);
+            if (ae) return ae;      /* phase17: 数据已消费 */
         }
         return r;
     }
@@ -2671,16 +3663,64 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
                     (unsigned long long)m.iov, (unsigned long long)m.iovlen,
                     (unsigned long long)m.control,
                     (unsigned long long)m.controllen, a2);
-        iovcnt = uk_iov_snapshot(k, m.iov, m.iovlen, snap, 1);
+        /* phase20 宿主时序: iov 数组快照 (坏指针 EFAULT) ->
+         * name (namelen=0 忽略成功, <0 EINVAL, 坏指针
+         * EFAULT, 错家族 EINVAL) -> control 解析 (坏 fd
+         * EBADF 先于 iov 缓冲) -> MSG_OOB 非 stream
+         * EOPNOTSUPP -> iov 缓冲 EFAULT。此前缓冲前查、
+         * namelen=0 EINVAL、OOB 静默。 */
+        iovcnt = uk_iov_snapshot(k, m.iov, m.iovlen, snap, 2);
         if (iovcnt < 0) return iovcnt;
-        if (m.name) {
+        if (m.name && (int32_t)m.namelen < 0) return -UK_EINVAL;
+        if (m.name && m.namelen) {
+            uk_sock *hs0 = uk_sock_of(k, &k->fds[a0]);
+            if (hs0 && hs0->family == UK_AF_NETLINK) {
+                uint32_t pid, groups;
+                e = uk_nl_addr_parse(k, (uint32_t)m.name, m.namelen,
+                                     &pid, &groups);
+                if (e) return e;
+            } else if (hs0 && hs0->hostfd >= 0) {
+                struct sockaddr_storage sa; socklen_t sl;
+                e = uk_host_addr_read(k, hs0, (uint32_t)m.name,
+                                      m.namelen, &sa, &sl);
+                if (e) return e;
+            } else {
+                e = uk_sock_addr_parse(k, (uint32_t)m.name,
+                                       m.namelen, path,
+                                       sizeof(path), &abstract);
+                if (e) return e;
+            }
+        }
+        npass = uk_cmsg_parse_rights(k, m.control, m.controllen, pass);
+        if (npass < 0) return npass;
+        { uk_sock *hs0 = uk_sock_of(k, &k->fds[a0]);
+          if (hs0 && hs0->hostfd >= 0 && npass > 0) {
+              uk_pass_release(k, pass, npass);
+              return -UK_EPERM;   /* INET SCM_RIGHTS 宿主 EPERM */
+          }
+          if (hs0 && (a2 & 1u) && hs0->type != 1) {
+              uk_pass_release(k, pass, npass);
+              return -UK_EOPNOTSUPP;      /* MSG_OOB 非 stream */
+          } }
+        for (i = 0; i < iovcnt; i++) {
+            uint64_t base = snap[i * 2], len = snap[i * 2 + 1];
+            if (len && (base > UK_MEM || len > UK_MEM ||
+                        base + len > UK_MEM ||
+                        uk_mem_check(k, (uint32_t)base,
+                                     (uint32_t)len, 1))) {
+                uk_pass_release(k, pass, npass);
+                return -UK_EFAULT;
+            }
+        }
+        if (m.name && m.namelen) {
             uk_sock *hs = uk_sock_of(k, &k->fds[a0]);
             if (hs && hs->family == UK_AF_NETLINK) {
                 uint32_t pid, groups;
                 e = uk_nl_addr_parse(k, (uint32_t)m.name, m.namelen,
                                      &pid, &groups);
-                if (e) return e;
-                if (pid != 0) return -UK_ECONNREFUSED;
+                if (e) { uk_pass_release(k, pass, npass); return e; }
+                if (pid != 0) { uk_pass_release(k, pass, npass);
+                                return -UK_ECONNREFUSED; }
                 has_dst = 0;
                 goto sendmsg_data;
             } else if (hs && hs->hostfd >= 0) {
@@ -2691,6 +3731,11 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
                 e = uk_host_addr_read(k, hs, (uint32_t)m.name,
                                       m.namelen, &sa, &sl);
                 if (e) return e;
+                /* 本体 phase17: INET sendmsg 显式目标对端面
+                 * 评估 (stub/loopback/宿主三路同评, 只放行)。 */
+                if (hs->family == 2 || hs->family == 10)
+                    uk_sock_hook_addr(k, hs->family, hs->type, "sendto",
+                                 "sendmsg", hs->se_label, &sa);
                 for (j = 0; j < iovcnt; j++) tot2 += (uint32_t)snap[j*2+1];
                 data2 = (uint8_t *)malloc(tot2 ? tot2 : 1);
                 if (!data2) return -UK_ENOMEM;
@@ -2724,6 +3769,10 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
                     return uk_host_block(k, &k->fds[a0], hs,
                                          e2, hs->sndtimeo_ms);
                 }
+                if (hr > 0) { /* lk25: 同 sendto 到达面 */
+                    uk_sock *hp = uk_hostfd_peer(k, hs);
+                    if (hp) uk_sock_owner_notify(k, hp, !!(a2 & 1u));
+                }
                 return (int32_t)hr;
             }
             e = uk_sock_addr_parse(k, (uint32_t)m.name, m.namelen,
@@ -2733,8 +3782,14 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
             has_dst = 1;
         }
     sendmsg_data:
-        npass = uk_cmsg_parse_rights(k, m.control, m.controllen, pass);
-        if (npass < 0) return npass;
+        /* 本体 phase17: INET sendmsg 无名 (已连接) 对端面
+         * 同评; 显式目标宿主面已在上方评估返回不双记,
+         * netlink/unix 面 family 不命中。只放行。 */
+        { uk_sock *hs = uk_sock_of(k, &k->fds[a0]);
+          if (hs && hs->hostfd >= 0 &&
+              (hs->family == 2 || hs->family == 10))
+              uk_sock_hook(k, hs->family, hs->type, "sendto",
+                           "sendmsg", hs->se_label); }
         for (i = 0; i < iovcnt; i++) total += (uint32_t)snap[i * 2 + 1];
         data = (uint8_t *)malloc(total ? total : 1);
         if (!data) { uk_pass_release(k, pass, npass); return -UK_ENOMEM; }
@@ -2760,51 +3815,85 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
         if (a0 >= UK_NFD || !k->fds[a0].used) return -UK_EBADF;
         e = uk_msghdr_read(k, a1, &m);
         if (e) return e;
-        iovcnt = uk_iov_snapshot(k, m.iov, m.iovlen, snap, 0);
+        /* linux_kernel phase17: msg_name 非空 namelen<0
+         * EINVAL 前查, 数据不消费 (宿主实测); name 空
+         * namelen 任意值不动。 */
+        if (m.name && (int32_t)m.namelen < 0) return -UK_EINVAL;
+        { uk_sock *hs = uk_sock_of(k, &k->fds[a0]);
+          /* phase19: 队列面 iov 不前查 (copy 时序), 宿主
+           * 转发面 (hostfd 且无队列段) 仍前查。 */
+          iovcnt = uk_iov_snapshot(k, m.iov, m.iovlen, snap,
+                      hs && hs->hostfd >= 0 && !hs->head ? 0 : 2); }
         if (iovcnt < 0) return iovcnt;
-        if (m.control && m.controllen &&
-            (m.control > UK_MEM || m.controllen > UK_MEM - m.control ||
-             uk_mem_check(k, (uint32_t)m.control,
-                          (uint32_t)m.controllen, 2)))
-            return -UK_EFAULT;
+        /* phase19: 坏 control 不前查 EFAULT, 核心按 CTRUNC
+         * 口径处理 (宿主实测成功消费 controllen=0)。 */
         r = uk_sock_recv_core(k, a0, snap, iovcnt, a2,
                               (uint32_t)m.control,
-                              (uint32_t)m.controllen,
+                              m.controllen > (1u << 20)
+                                  ? (1u << 20)
+                                  : (uint32_t)m.controllen,
                               &ctrl_len, &msg_flags,
                               src, &src_abs, &spid, &suid, &sgid);
         if (r < 0) return r;
-        /* SO_PASSCRED: 无 SCM_RIGHTS 时附 SCM_CREDENTIALS */
-        { uk_sock *s = uk_sock_of(k, &k->fds[a0]);
-          if (s && s->passcred && !ctrl_len && m.control &&
-              m.controllen >= 16 + 12) {
-              uint8_t cbuf[28];
-              memset(cbuf, 0, sizeof(cbuf));
-              uk_put64(cbuf, 0, 28);
-              uk_put32(cbuf, 8, 1);
-              uk_put32(cbuf, 12, 2);           /* SCM_CREDENTIALS */
-              uk_put32(cbuf, 16, spid);
-              uk_put32(cbuf, 20, suid);
-              uk_put32(cbuf, 24, sgid);
-              if (vm_write(k, (uint32_t)m.control, cbuf, 28))
+        /* 本体 phase17/19: INET recvmsg 对端面评估 (宿主转发
+         * 与 loopback 队列两面同评, 队列面带源地址评
+         * node 类 phase19, 只放行)。 */
+        { uk_sock *hs = uk_sock_of(k, &k->fds[a0]);
+          if (hs && (hs->family == 2 || hs->family == 10))
+              uk_sock_hook_recv_src(k, hs, "recvmsg", src, src_abs); }
+        /* linux_kernel phase17: 源地址 move 先于 msghdr
+         * 写回: 坏 msg_name (namelen>0) EFAULT、namelen
+         * 写回实际长度、controllen/flags 不动、数据已
+         * 消费 (宿主实测); 此前假成功 namelen=0。 */
+        { uint32_t alen = 0;
+          if (m.name) {
+              uint8_t abuf[112];
+              alen = uk_src_addr_buf(uk_sock_of(k, &k->fds[a0]),
+                                     src, src_abs, abuf);
+              if (m.namelen &&
+                  vm_write(k, (uint32_t)m.name, abuf,
+                           m.namelen < alen ? m.namelen : alen)) {
+                  if (!uk_mem_check(k, a1 + 8, 4, 2))
+                      memcpy(k->mem + a1 + 8, &alen, 4);
                   return -UK_EFAULT;
-              ctrl_len = 32;
+              }
+          }
+          m.namelen = alen; }
+        /* SO_PASSCRED: 无 SCM_RIGHTS 时附 SCM_CREDENTIALS。
+         * linux_kernel phase19 宿主逐形: cap<16 controllen=0
+         * +CTRUNC 不写; cap16..27 截断 cmsg (cmsg_len=cap)
+         * controllen=cap+CTRUNC; cap28..32 controllen=cap;
+         * cap>=33 controllen=32; 坏 control 成功
+         * controllen=0 flags 不加 CTRUNC。此前 cap<28 不附、
+         * ctrl_len 恒 32、坏 control EFAULT。 */
+        { uk_sock *s = uk_sock_of(k, &k->fds[a0]);
+          if (s && s->passcred && !ctrl_len && !(msg_flags & 8)) {
+              uint32_t cap = !m.control ? 0
+                             : m.controllen > 64 ? 64
+                                                 : (uint32_t)m.controllen;
+              if (cap < 16) {
+                  msg_flags |= 8;
+              } else if (!uk_mem_check(k, (uint32_t)m.control,
+                                       cap < 28 ? cap : 28, 2)) {
+                  uint8_t cbuf[28];
+                  uint32_t wlen = cap < 28 ? cap : 28;
+                  memset(cbuf, 0, sizeof(cbuf));
+                  uk_put64(cbuf, 0, wlen);
+                  uk_put32(cbuf, 8, 1);
+                  uk_put32(cbuf, 12, 2);       /* SCM_CREDENTIALS */
+                  uk_put32(cbuf, 16, uk_pid_for_viewer(k, p, spid));
+                  uk_put32(cbuf, 20, suid);
+                  uk_put32(cbuf, 24, sgid);
+                  vm_write(k, (uint32_t)m.control, cbuf, wlen);
+                  ctrl_len = cap < 32 ? cap : 32;
+                  if (cap < 28) msg_flags |= 8;
+              }
           } }
         /* 写回 msghdr: namelen/controllen/flags */
         { uint8_t b[56];
           if (uk_mem_check(k, a1, 56, 3)) return -UK_EFAULT;
           memcpy(b, k->mem + a1, 56);
-          if (m.name) {
-              uk_sock *s2 = uk_sock_of(k, &k->fds[a0]);
-              uint32_t len = s2 && s2->family == UK_AF_NETLINK
-                  ? uk_nl_addr_write(k, (uint32_t)m.name, m.namelen, 0, 0)
-                  : src_abs == 3
-                  ? uk_dns_addr_write(k, (uint32_t)m.name, m.namelen)
-                  : src_abs == 4
-                  ? uk_inet_src_write(k, (uint32_t)m.name, m.namelen, src)
-                  : uk_sock_addr_write(k, (uint32_t)m.name,
-                                       m.namelen, src, src_abs);
-              uk_put32(b, 8, len);
-          }
+          if (m.name) uk_put32(b, 8, m.namelen); /* phase17 已 move */
           uk_put64(b, 40, ctrl_len);
           uk_put32(b, 48, (uint32_t)msg_flags);
           memcpy(k->mem + a1, b, 56); }
@@ -2839,16 +3928,30 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
         if (!s) return -UK_ENOTSOCK;
         if (a1 > 2) return -UK_EINVAL;
         if (s->hostfd >= 0) {
+            int first_wr = (a1 == 1 || a1 == 2) && !s->shutdown_wr;
             if (shutdown(s->hostfd, (int)a1)) return uk_host_err();
             if (a1 == 0 || a1 == 2) s->shutdown_rd = 1;
             if (a1 == 1 || a1 == 2) s->shutdown_wr = 1;
+            /* lk25: hostfd 对端 shutdown_wr 发 FASYNC,
+             * SHUT_RD 不发 (宿主实测, 同 unix lk24) */
+            if (first_wr) {
+                uk_sock *hp = uk_hostfd_peer(k, s);
+                if (hp) uk_sock_owner_notify(k, hp, 0);
+            }
             uk_service_waiters(k);
             return 0;
         }
         if (s->type == 1 && !s->connected && !s->listening)
             return -UK_ENOTCONN;
         if (a1 == 0 || a1 == 2) s->shutdown_rd = 1;
-        if (a1 == 1 || a1 == 2) s->shutdown_wr = 1;
+        if ((a1 == 1 || a1 == 2) && !s->shutdown_wr) {
+            uk_sock *peer;
+            s->shutdown_wr = 1;
+            /* lk24: 对端 shutdown_wr 发 FASYNC (SHUT_RD
+             * 不发, 宿主实测) */
+            peer = uk_sock_peer(k, s);
+            if (peer) uk_sock_owner_notify(k, peer, 0);
+        }
         uk_service_waiters(k);
         return 0;
     }
@@ -2857,11 +3960,50 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
         if (a0 >= UK_NFD || !k->fds[a0].used) return -UK_EBADF;
         s = uk_sock_of(k, &k->fds[a0]);
         if (!s) return -UK_ENOTSOCK;
+        /* phase18: setsockopt optlen<0 入口 EINVAL (先于 level/
+         * opt/本体, 宿主逐形); getsockopt cap<0 在 level 分发
+         * 后判 (坏 level 先回家族码)。 */
+        if (nr == 208 && (int32_t)a4 < 0) return -UK_EINVAL;
+        if (nr == 209 && a1 == 1 && a2 == 31) {
+            /* SO_PEERSEC (本体 phase3): 对端标, 无对端回本端标
+             * (sockcreate 落标/创建者域); 不透传宿主。 */
+            const char *lab = s->se_label;
+            uint32_t cap, ll;
+            if (s->peer >= 0 && s->peer < UK_NSOCK &&
+                k->socks[s->peer].used &&
+                k->socks[s->peer].gen == s->peer_gen &&
+                k->socks[s->peer].se_label[0])
+                lab = k->socks[s->peer].se_label;
+            if (!lab[0]) lab = "u:object_r:unlabeled:s0";
+            if (uk_mem_check(k, a4, 4, 3)) return -UK_EFAULT;
+            memcpy(&cap, k->mem + a4, 4);
+            if ((int32_t)cap < 0) return -UK_EINVAL; /* phase18 */
+            ll = (uint32_t)strlen(lab) + 1;
+            if (cap && vm_write(k, a3, (const uint8_t *)lab,
+                                cap < ll ? cap : ll))
+                return -UK_EFAULT;
+            memcpy(k->mem + a4, &ll, 4);
+            return 0;
+        }
         if (s->hostfd >= 0) {                  /* 全 level 透传宿主 */
             if (nr == 208) {
-                if (a4 && uk_mem_check(k, a3, a4, 1)) return -UK_EFAULT;
+                if (a4 && uk_mem_check(k, a3, a4, 1)) {
+                    /* phase18: 本体坏时 level 分发先于 copy 的
+                     * 家族 (inet/netlink 坏 level 92, unix 95)
+                     * 不误报 EFAULT; 合理 level 维持 copy 先
+                     * EFAULT (SOL/TCP 宿主逐形)。 */
+                    int plausible = a1 == 1 ||
+                        ((s->family == 2 || s->family == 10) &&
+                         (a1 == 0 || a1 == 6 || a1 == 17 ||
+                          a1 == 41 || a1 == 132)) ||
+                        (s->family == UK_AF_NETLINK && a1 == 270);
+                    if (!plausible)
+                        return -(s->family == 1 ? UK_EOPNOTSUPP
+                                                : UK_ENOPROTOOPT);
+                    return -UK_EFAULT;
+                }
                 if (setsockopt(s->hostfd, (int)a1, (int)a2,
-                               k->mem + a3, a4))
+                               a4 ? k->mem + a3 : NULL, a4))
                     return uk_host_err();
                 if (a1 == 1 && a2 == 20 && a4 >= 16) {
                     int64_t sec, usec;
@@ -2875,7 +4017,40 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
             { uint32_t cap; socklen_t sl;
               if (uk_mem_check(k, a4, 4, 3)) return -UK_EFAULT;
               memcpy(&cap, k->mem + a4, 4);
-              if (cap && uk_mem_check(k, a3, cap, 2)) return -UK_EFAULT;
+              if ((int32_t)cap < 0) {
+                  /* phase18: level 分发先判, 宿主临时缓冲取
+                   * 真 errno (坏 level 95/92, SOL EINVAL),
+                   * 长度不动。 */
+                  uint8_t tmp[4];
+                  sl = (socklen_t)-1;
+                  if (getsockopt(s->hostfd, (int)a1, (int)a2,
+                                 tmp, &sl))
+                      return uk_host_err();
+                  return -UK_EINVAL;
+              }
+              if (!cap) {                      /* cap0 宿主语义 */
+                  sl = 0;
+                  if (getsockopt(s->hostfd, (int)a1, (int)a2,
+                                 NULL, &sl))
+                      return uk_host_err();
+                  memcpy(k->mem + a4, &sl, 4);
+                  return 0;
+              }
+              if (cap <= 8192 || uk_mem_check(k, a3, cap, 2)) {
+                  /* phase18: 临时缓冲先取宿主结果, 未知 opt/
+                   * 坏 level 先于本体 copy 回 92/95 且长度
+                   * 不动; 本体坏成功面回 EFAULT 长度不动
+                   * (SO_ERROR 清除副作用同宿主)。 */
+                  uint8_t tmp[8192];
+                  sl = cap < 8192 ? (socklen_t)cap : 8192;
+                  if (getsockopt(s->hostfd, (int)a1, (int)a2,
+                                 tmp, &sl))
+                      return uk_host_err();
+                  if (vm_write(k, a3, tmp, (uint32_t)sl))
+                      return -UK_EFAULT;
+                  memcpy(k->mem + a4, &sl, 4);
+                  return 0;
+              }
               sl = cap;
               if (getsockopt(s->hostfd, (int)a1, (int)a2,
                              k->mem + a3, &sl))
@@ -2917,29 +4092,49 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
                 v = 0; break;
             default: return -UK_ENOPROTOOPT;
             }
+            /* phase18: netlink 已知 opt cap<4 EINVAL (未知 opt
+             * 先 92, 宿主逐形), 长度不动。 */
+            if ((int32_t)cap < 4) return -UK_EINVAL;
             if (cap && vm_write(k, a3, (const uint8_t *)&v,
                                 cap < 4 ? cap : 4))
                 return -UK_EFAULT;
             { uint32_t outlen = 4; memcpy(k->mem + a4, &outlen, 4); }
             return 0;
         }
-        if (a1 != 1) return -UK_ENOPROTOOPT;   /* 仅 SOL_SOCKET */
+        /* phase18: 坏 level 家族码 (unix 95, netlink 92),
+         * 先于 optlen<4 与本体 copy, 宿主逐形。 */
+        if (a1 != 1)
+            return -(s->family == UK_AF_NETLINK ? UK_ENOPROTOOPT
+                                                : UK_EOPNOTSUPP);
         if (nr == 208) {
             uint32_t v = 0;
-            if (a4 >= 4) {
-                if (uk_mem_check(k, a3, 4, 1)) return -UK_EFAULT;
-                memcpy(&v, k->mem + a3, 4);
-            }
+            /* phase18: SOL_SOCKET optlen<4 EINVAL 不生效
+             * (未知 opt 同), 此前当 v=0 假成功。 */
+            if (a4 < 4) return -UK_EINVAL;
+            if (uk_mem_check(k, a3, 4, 1)) return -UK_EFAULT;
+            memcpy(&v, k->mem + a3, 4);
             switch (a2) {
             case 2: s->reuseaddr = v != 0; return 0;      /* REUSEADDR */
             case 7: s->sndbuf = v < 4096 ? 4096 : v; return 0;
             case 8: s->rcvbuf = v < 4096 ? 4096 : v; return 0;
-            case 9: case 10: case 12: return 0;  /* KEEPALIVE/DONTROUTE/BROADCAST 接受登记 */
-            case 13: return 0;                    /* LINGER 接受登记 */
+            case 9: case 12: return 0;  /* KEEPALIVE/PRIORITY 接受登记 */
+            case 10: {                 /* SO_OOBINLINE phase21 真开关 */
+                s->oob_inline = v != 0;
+                if (s->oob_inline) {
+                    /* 排队 urgent 转普通 (宿主实测) */
+                    uk_sockseg *g = uk_sock_oob_seg(s);
+                    if (g) g->oob = 0;
+                    s->mark_valid = 0; s->mark_off = 0;
+                }
+                return 0; }
+            case 13:                              /* LINGER 接受登记 */
+                if (a4 < 8) return -UK_EINVAL;    /* phase18 */
+                return 0;
             case 16: s->passcred = v != 0; return 0;
             case 20: case 21: {                   /* RCVTIMEO/SNDTIMEO */
                 int64_t sec, usec;
-                if (a4 < 16 || uk_mem_check(k, a3, 16, 1))
+                if (a4 < 16) return -UK_EINVAL;   /* phase18 */
+                if (uk_mem_check(k, a3, 16, 1))
                     return -UK_EFAULT;
                 memcpy(&sec, k->mem + a3, 8);
                 memcpy(&usec, k->mem + a3 + 8, 8);
@@ -2958,6 +4153,9 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
             uint8_t buf[16];
             if (uk_mem_check(k, a4, 4, 3)) return -UK_EFAULT;
             memcpy(&cap, k->mem + a4, 4);
+            /* phase18: SOL 内 cap<0 EINVAL 先于 opt 分发
+             * (未知 opt 同), 长度不动。 */
+            if ((int32_t)cap < 0) return -UK_EINVAL;
             memset(buf, 0, sizeof(buf));
             switch (a2) {
             case 2: v = (uint32_t)s->reuseaddr; break;
@@ -2966,7 +4164,8 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
                     s->so_error = 0; break;
             case 7: v = s->sndbuf; break;
             case 8: v = s->rcvbuf; break;
-            case 9: case 10: case 12: v = 0; break;
+            case 9: case 12: v = 0; break;
+            case 10: v = (uint32_t)s->oob_inline; break;
             case 16: v = (uint32_t)s->passcred; break;
             case 30: v = (uint32_t)s->listening; break;   /* SO_ACCEPTCONN */
             case 38: v = (uint32_t)s->protocol; break;    /* SO_PROTOCOL */
@@ -2977,7 +4176,8 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
                     uk_put32(buf, 4, 0);
                     uk_put32(buf, 8, 0);
                 } else {
-                    uk_put32(buf, 0, s->peer_pid);
+                    /* phase13 peer pid 观察者视图 */
+                    uk_put32(buf, 0, uk_pid_for_viewer(k, p, s->peer_pid));
                     uk_put32(buf, 4, s->peer_uid);
                     uk_put32(buf, 8, s->peer_gid);
                 }
@@ -2995,20 +4195,25 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
             }
             uk_put32(buf, 0, v);
         write_opt:
-            if (cap && vm_write(k, a3, buf, cap < outlen ? cap : outlen))
-                return -UK_EFAULT;
-            memcpy(k->mem + a4, &outlen, 4);
+            /* phase18: 写回长度 min(cap,outlen) (cap0 成功
+             * 长度 0、cap2 部分写长度 2), 本体坏 EFAULT
+             * 长度不动; SO_ERROR 取清副作用同宿主。 */
+            { uint32_t n = cap < outlen ? cap : outlen;
+              if (n && vm_write(k, a3, buf, n))
+                  return -UK_EFAULT;
+              memcpy(k->mem + a4, &n, 4); }
             return 0;
         }
     }
     case 19: { /* eventfd2(initval, flags) */
         int i, fd;
         if (a1 & ~0x80801u) return -UK_EINVAL; /* SEMAPHORE|NONBLOCK|CLOEXEC */
+        if (uk_file_max_reached(k)) return -UK_ENFILE; /* phase7 */
         for (i = 0; i < UK_NEVENTFD; i++)
             if (!k->eventfds[i].used) break;
         if (i == UK_NEVENTFD) return -UK_ENOSPC;
         fd = uk_alloc_fd(k);
-        if (fd < 0) return -UK_ENOSPC;
+        if (fd < 0) return -UK_EMFILE;
         memset(&k->eventfds[i], 0, sizeof(uk_eventfd));
         k->eventfds[i].used = 1; k->eventfds[i].ref = 1;
         k->eventfds[i].counter = a0;
@@ -3017,7 +4222,7 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
         k->fds[fd].used = 1; k->fds[fd].kind = UK_FD_EVENTFD;
         k->fds[fd].obj = i;
         k->fds[fd].flags = 2u | (a1 & (0x800u | 0x80000u));
-        k->fds[fd].ofd = -1;
+        k->fds[fd].ofd = uk_ofd_new_host(k); /* phase7 计数 */
         k->fds[fd].ctx = uk_label_for_path(k->pol, "/dev/eventfd");
         k->fds[fd].gen = ++k->fd_gen_ctr;
         return fd;
@@ -3025,11 +4230,12 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
     case 20: { /* epoll_create1(flags): guest fd 对应宿主 epoll 实例 */
         int i, fd;
         if (a0 & ~0x80000u) return -UK_EINVAL;
+        if (uk_file_max_reached(k)) return -UK_ENFILE; /* phase7 */
         for (i = 0; i < UK_NEPOLL; i++)
             if (!k->epolls[i].used) break;
         if (i == UK_NEPOLL) return -UK_ENOSPC;
         fd = uk_alloc_fd(k);
-        if (fd < 0) return -UK_ENOSPC;
+        if (fd < 0) return -UK_EMFILE;
         memset(&k->epolls[i], 0, sizeof(uk_epoll));
         k->epolls[i].used = 1; k->epolls[i].ref = 1;
         k->epolls[i].hostfd = epoll_create1(EPOLL_CLOEXEC);
@@ -3038,7 +4244,7 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
         k->fds[fd].used = 1; k->fds[fd].kind = UK_FD_EPOLL;
         k->fds[fd].obj = i;
         k->fds[fd].flags = 2u | (a0 & 0x80000u);
-        k->fds[fd].ofd = -1;
+        k->fds[fd].ofd = uk_ofd_new_host(k); /* phase7 计数 */
         k->fds[fd].ctx = uk_label_for_path(k->pol, "/dev/epoll");
         k->fds[fd].gen = ++k->fd_gen_ctr;
         return fd;
@@ -3047,14 +4253,24 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
         uk_epoll *ep;
         uint32_t events = 0;
         uint64_t data = 0;
-        int found = -1;
+        int found = -1, is_vgpu = 0;
         if (a0 >= UK_NFD || !k->fds[a0].used ||
             k->fds[a0].kind != UK_FD_EPOLL) return -UK_EBADF;
         ep = &k->epolls[k->fds[a0].obj];
         if (!ep->used) return -UK_EBADF;
-        if (a2 >= UK_NFD || !k->fds[a2].used) return -UK_EBADF;
+        if (a2 >= UK_NFD || !k->fds[a2].used) {
+            /* phase70: 合成 DRM fd (fence/syncobj/lease/
+             * alias) 可 epoll, 同真 sync_file; 未知号
+             * 仍 -EBADF 零副作用 */
+            if (!k->vgpu || (int32_t)a2 < 0 ||
+                uk_vgpu_guest_fd_get_cloexec(k->vgpu,
+                                             (int32_t)a2) == -2)
+                return -UK_EBADF;
+            is_vgpu = 1;
+        }
         if (a2 == a0) return -UK_EINVAL;
-        if (k->fds[a2].kind == UK_FD_EPOLL) return -UK_EINVAL;
+        if (!is_vgpu && k->fds[a2].kind == UK_FD_EPOLL)
+            return -UK_EINVAL;
         if (a1 != 2) {                         /* ADD/MOD 读 event */
             uint8_t b[16];
             if (uk_mem_check(k, a3, 16, 1)) return -UK_EFAULT;
@@ -3066,19 +4282,34 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
                                          eventpoll.h EPOLL_PACKED),
                                          phase66 BH1 误套 x86 布局 */
         }
-        found = uk_epoll_find_ent(ep, (int)a2, k->fds[a2].gen);
+        found = uk_epoll_find_ent(ep, (int)a2,
+                                  is_vgpu ? 0 : k->fds[a2].gen,
+                                  is_vgpu);
         if (a1 == 1) {                         /* EPOLL_CTL_ADD */
             uk_epoll_ent *en;
             if (found >= 0) return -UK_EEXIST;
-            if (k->fds[a2].kind == UK_FD_FILE ||
-                k->fds[a2].kind == UK_FD_HOSTFILE ||
-                k->fds[a2].kind == UK_FD_DIR)
+            if (!is_vgpu &&
+                (k->fds[a2].kind == UK_FD_FILE ||
+                 k->fds[a2].kind == UK_FD_HOSTFILE ||
+                 k->fds[a2].kind == UK_FD_DIR))
                 return -UK_EPERM;              /* 普通文件不可 epoll */
-            if (ep->n >= 64) return -UK_ENOSPC;
+            if (!is_vgpu && k->fds[a2].kind == UK_FD_STDIO &&
+                k->stdio_host) {
+                /* DIRECT-EXEC-INIT4: 直通普通文件标准通道
+                 * 同普通文件不可 epoll (旧面桥扫描假成功+
+                 * 恒就绪); 管道/套接字通道可 epoll, 就绪
+                 * 经 uk_poll_rev 宿主真 poll。 */
+                struct stat hs;
+                if (fstat(k->fds[a2].obj, &hs) == 0 &&
+                    S_ISREG(hs.st_mode))
+                    return -UK_EPERM;
+            }
+            if (ep->n >= UK_EPOLL_ENT) return -UK_ENOSPC;
             en = &ep->ent[ep->n];
             memset(en, 0, sizeof(*en));
             en->fd = (int)a2;
-            en->gen = k->fds[a2].gen;
+            en->gen = is_vgpu ? 0 : k->fds[a2].gen;
+            en->vgpu = is_vgpu;
             en->events = events;
             en->data = data;
             en->hostfd = -1; en->obj = -1;
@@ -3112,8 +4343,8 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
         int i, ready = 0;
         uint64_t saved_mask = 0;
         int have_mask = 0;
-        int delivered_fd[64];
-        uint32_t delivered_gen[64];
+        int delivered_fd[UK_EPOLL_ENT];
+        uint32_t delivered_gen[UK_EPOLL_ENT];
         int ndelivered = 0;
         if (a0 >= UK_NFD || !k->fds[a0].used ||
             k->fds[a0].kind != UK_FD_EPOLL) return -UK_EBADF;
@@ -3153,9 +4384,17 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
             p->poll_mask_active = 1;
             p->blocked = saved_mask & ~((1ull << 8) | (1ull << 18));
         }
-        /* fd 已关条目摘除 (含宿主 DEL/桥关闭) */
+        /* fd 已关条目摘除 (含宿主 DEL/桥关闭); phase70
+         * 合成 DRM fd 以 poll 未知判定已关摘除, 未关保留 */
         for (i = 0; i < ep->n; i++) {
             int tfd = ep->ent[i].fd;
+            if (ep->ent[i].vgpu) {
+                if (uk_vgpu_epoll_rev(k, tfd, 1) < 0) {
+                    uk_epoll_ent_remove(k, ep, i);
+                    i--;
+                }
+                continue;
+            }
             if (tfd < 0 || tfd >= UK_NFD || !k->fds[tfd].used ||
                 k->fds[tfd].gen != ep->ent[i].gen) {
                 uk_epoll_ent_remove(k, ep, i);
@@ -3166,15 +4405,15 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
         if (ep->hostfd >= 0) {
             /* 宿主 epoll 就绪预言机: maxevents 与 guest 一致,
              * ET/ONESHOT 未投递条目由宿主保留/禁用语义决定 */
-            struct epoll_event hev[64];
+            struct epoll_event hev[UK_EPOLL_ENT];
             int hn = epoll_wait(ep->hostfd, hev,
-                                (int)a2 > 64 ? 64 : (int)a2, 0);
+                                (int)a2 > UK_EPOLL_ENT ? UK_EPOLL_ENT : (int)a2, 0);
             int j;
             if (hn < 0) hn = 0;                /* EINTR 等: 重放再查 */
             for (j = 0; j < hn && ready < (int)a2; j++) {
                 int tfd = (int)(hev[j].data.u64 & 0xffffffffu);
                 uint32_t tgen = (uint32_t)(hev[j].data.u64 >> 32);
-                int idx = uk_epoll_find_ent(ep, tfd, tgen);
+                int idx = uk_epoll_find_ent(ep, tfd, tgen, 0);
                 uk_epoll_ent *en;
                 uint32_t rev;
                 if (idx < 0) continue;         /* 已摘除的宿主事件 */
@@ -3197,7 +4436,7 @@ static int32_t uk_sock_sys(uk_kernel *k, uint32_t nr) {
                   uk_put64(b, 8, en->data);
                   memcpy(k->mem + a1 + (uint32_t)ready * 16, b, 16); }
                 if (en->events & UK_EPOLLONESHOT) en->disabled = 1;
-                if (ndelivered < 64) {
+                if (ndelivered < UK_EPOLL_ENT) {
                     delivered_fd[ndelivered] = tfd;
                     delivered_gen[ndelivered] = tgen;
                     ndelivered++;

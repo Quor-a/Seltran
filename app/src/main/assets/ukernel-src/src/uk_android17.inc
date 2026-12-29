@@ -2165,6 +2165,8 @@ static UK_A17_UNUSED int uk_a17_try_dispatch(uk_kernel *k, uint32_t fd, uint8_t 
                             memset(&k->mounts[slot], 0,
                                    sizeof(k->mounts[slot]));
                             k->mounts[slot].used = 1;
+                            k->mounts[slot].seq =
+                                ++k->mount_gen_ctr; /* guest18 */
                             k->mounts[slot].is_tmpfs = 1;
                             snprintf(k->mounts[slot].guest,
                                      sizeof(k->mounts[slot].guest),

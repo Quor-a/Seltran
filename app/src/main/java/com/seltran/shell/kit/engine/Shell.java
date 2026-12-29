@@ -93,6 +93,12 @@ public class Shell {
     /** 上一条命令的输出，save 命令要用 */
     private String mLastOutput = "";
 
+    /** 上一条命令的进程退出码（供引擎桥透传给 anbash 的 $?，默认 0）。 */
+    private int mLastExitCode = 0;
+
+    public int getLastExitCode() { return mLastExitCode; }
+    public void setLastExitCode(int code) { mLastExitCode = code; }
+
     public Shell(Context ctx) {
         this(ctx, false);
     }
@@ -158,6 +164,13 @@ public class Shell {
         // 与 ukernel 五能力面一一对应的只读补丁对照，AI 经 SeltranShell API `run` 可直接
         // 查询/检索/阅读原始 diff/SHA-256 校验，与 ubuntu / ukernel 同属一等公民。
         CmdSecPatch.register(this);
+        // bootchain（Android 12–17 真内核 / bootloader / AVB·模块签名 / AIDL Binder / 完整 root /
+        // init-boot 引导 / 分区 / 模块加载 / 构建系统）：与 ukernel/secpatch 并列的一等公民，
+        // 经特权通道真机执行、原样回显，执行+权限+身份/请求/证明+读写删+随包真 AOSP 源码。
+        CmdBootChain.register(this);
+        // selinux（Android 12–17 SELinux 可执行机制）：门+执行+身份+请求+证明+读写删+随包真源码，
+        // 经特权通道真机执行，与 bootchain 共用同一通道与随包真 AOSP 资产。
+        CmdSelinux.register(this);
     }
 
     /**
@@ -438,6 +451,7 @@ public class Shell {
         if (line == null) return "";
         String trimmed = line.trim();
         if (trimmed.isEmpty()) return "";
+        mLastExitCode = 0;
 
         // 执行新命令前，先把可能正在跑的 watch 停掉。
         // 但 watch 自身会回调 exec，所以要排除掉，否则会把自己停掉。

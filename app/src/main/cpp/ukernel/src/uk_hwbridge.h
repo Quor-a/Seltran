@@ -60,6 +60,33 @@
 
 /* ---------------- 双通道选择 ---------------- */
 enum { UK_CHAN_INTERP = 0, UK_CHAN_NATIVE = 1, UK_CHAN_AUTO = 2 };
+/* intercept-coverage phase4 分级优先路由 (岡田 2026-12-29
+ * 16:51 定版): SELinux 策略不是所有都拦截——真机/宿主允许
+ * 的直接直通, 不拦下来模拟; 通道选择是统一试全部通道、
+ * 然后走最好的那个 (岡田 16:57 纠正: 不是一个一个串行试
+ * 降级); 多个通道都支持时直接走最好的那个。SELinux 只放行
+ * 记 FINDING 不变 (would-deny granted=1), 路由不产生拒绝。
+ * 档位数值越小越优先, supported_mask 位 = 1u<<档位:
+ *   0 PASSTHROUGH 真机/宿主直通 (宿主允许, 不拦截模拟)
+ *   1 NATIVE      机器码直调真 CPU/GPU
+ *   2 TRANSLATE   翻译机器码执行 (x86-64->arm64-v8a 等)
+ *   3 INTERP      解释器/解释模拟通道
+ *   4 SIMULATE    拦截模拟 (SELinux 策略模拟等, 最后兜底)
+ * uk_route_pick 输入 supported_mask 是全部通道统一试完
+ * 的支持集, 一次取其中最好一档走; 无支持返回 -1 响亮
+ * 不假成功。不是串行逐个试、失败再降一级。 */
+enum { UK_ROUTE_PASSTHROUGH = 0, UK_ROUTE_NATIVE = 1,
+       UK_ROUTE_TRANSLATE = 2, UK_ROUTE_INTERP = 3,
+       UK_ROUTE_SIMULATE = 4, UK_ROUTE_COUNT = 5 };
+#define UK_ROUTE_BIT(tier) (1u << (tier))
+int uk_route_pick(uint32_t supported_mask);
+/* channel-routing 专项: 域内子分级 (如 GPU Vulkan>GLES>软件)
+ * 同最好优先算法, count 档位位掩码; 无支持 -1。 */
+int uk_route_pick_mask(uint32_t supported_mask, int count);
+/* SELinux 决策面路由: 真机/宿主允许直通不拦截模拟; 策略本身
+ * 放行亦直通; 仅 would-deny 且无直通面才落 SIMULATE 档记
+ * FINDING granted=1。永不产生拒绝。 */
+int uk_route_selinux_tier(int host_allowed, int policy_ok);
 /* uk_hw_channel_pick 的 reason 出参 */
 enum { UK_CHAN_WHY_REQUESTED = 0,      /* 按 guest 请求 */
        UK_CHAN_WHY_NO_NATIVE = 1,      /* 宿主非 aarch64 / 无原生能力 */
@@ -67,8 +94,10 @@ enum { UK_CHAN_WHY_REQUESTED = 0,      /* 按 guest 请求 */
        UK_CHAN_WHY_PLAN_BLOCKED = 3,   /* 代码块含不可原生指令 (特权等) */
        UK_CHAN_WHY_VL_MISMATCH = 4,    /* 宿主 SVE VL != 解释器画像 VL, 差分不一致 */
        UK_CHAN_WHY_SME_BLOCKED = 5,    /* SME ZA/流式态原生未保存, 回落解释模拟 */
-       UK_CHAN_WHY_DC_ZVA_BLOCKED = 6 };/* 块含 DC ZVA 但宿主 DCZID.DZP=1 (禁用),
+       UK_CHAN_WHY_DC_ZVA_BLOCKED = 6, /* 块含 DC ZVA 但宿主 DCZID.DZP=1 (禁用),
                                           直调必陷, 回落解释模拟 (phase19) */
+       UK_CHAN_WHY_EXECMEM = 7,        /* execmem 被 SELinux 拦 (mmap/mprotect RX 失败) */
+       UK_CHAN_WHY_FIRST_FAULT = 8 };  /* 原生块首次进入即异常 (无快照可续跑) */
 /* Linux asm/hwcap.h 位 (计划需求派生与画像一致性共用) */
 #define UK_HWCAP_FP        (1ull << 0)
 #define UK_HWCAP_ASIMD     (1ull << 1)
@@ -91,6 +120,7 @@ enum { UK_CHAN_WHY_REQUESTED = 0,      /* 按 guest 请求 */
 #define UK_HWCAP_FCMA      (1ull << 14)  /* FEAT_FCMA (第十七阶段解释器落地) */
 #define UK_HWCAP_ASIMDDP   (1ull << 20)  /* FEAT_DotProd */
 #define UK_HWCAP_ASIMDFHM  (1ull << 23)  /* FEAT_FHM (FMLAL/FMLSL) */
+#define UK_HWCAP2_LRCPC3   (1ull << 46) /* FEAT_LRCPC3 LDIAPP/STILP (phase101, Linux elf_hwcaps 位序) */
 #define UK_HWCAP2_SVE2     (1ull << 1)
 #define UK_HWCAP2_I8MM     (1ull << 13)  /* FEAT_I8MM AdvSIMD 形 */
 #define UK_HWCAP2_BF16     (1ull << 14)  /* FEAT_BF16 AdvSIMD 形 */
@@ -122,12 +152,61 @@ enum { UK_CHAN_WHY_REQUESTED = 0,      /* 按 guest 请求 */
 #define UK_HWCAP_PACA      (1ull << 30)  /* FEAT_PAuth 地址密钥 (phase20 auxv 同步) */
 #define UK_HWCAP_PACG      (1ull << 31)  /* FEAT_PAuth 通用密钥 (PACGA) */
 #define UK_HWCAP2_BTI      (1ull << 17)  /* FEAT_BTI */
+#define UK_HWCAP2_WFXT     (1ull << 31)  /* FEAT_WFxT WFET/WFIT (phase47, Linux 位序) */
 #define UK_HWCAP2_MTE      (1ull << 18)  /* FEAT_MTE2 (phase29) */
 #define UK_HWCAP2_MTE3     (1ull << 22)  /* FEAT_MTE3 asymm 模式 (phase30 登记, 无新指令不派生) */
 #define UK_HWCAP2_SVE2P1   (1ull << 36)  /* FEAT_SVE2p1 (phase20) */
 #define UK_HWCAP2_SME2     (1ull << 37)  /* FEAT_SME2 (phase20) */
+#define UK_HWCAP2_SME2P1   (1ull << 38)  /* FEAT_SME2p1 (phase58, Linux 位序) */
 #define UK_HWCAP2_SME_B16B16 (1ull << 41) /* FEAT_SME_B16B16 (phase32 登记, 位号见 CHIP-PROFILES) */
 #define UK_HWCAP2_SME_F16F16 (1ull << 42) /* FEAT_SME_F16F16 (phase31, 位号见 CHIP-PROFILES) */
+#define UK_HWCAP2_SME_F8F16 (1ull << 58) /* FEAT_SME_F8F16 (phase60 钉版:
+                                             Linux elf_hwcaps 位序锚点计数
+                                             37/38/41/42/45/46 核对) */
+#define UK_HWCAP2_SME_F8F32 (1ull << 59) /* FEAT_SME_F8F32 (phase60) */
+#define UK_HWCAP_SME_STMOP (1ull << 46) /* FEAT_SME_STMOP (phase64 钉版:
+                                           AT_HWCAP 非 HWCAP2, SMFR0.STMOP[16];
+                                           Linux elf_hwcaps 位序 GCS32..
+                                           SFEXPA45/STMOP46/SMOP4 47) */
+#define UK_HWCAP_SME_SMOP4 (1ull << 47) /* FEAT_SME_SMOP4 (phase64, SMFR0.SMOP4[0]) */
+#define UK_HWCAP_SVE_F16MM (1ull << 37) /* FEAT_SVE_F16F32MM (phase98: Linux elf_hwcaps SVE+ZFR0.F16MM[51:48]=1, SVE FMMLA z.s,z.h,z.h 加宽面; 位序 SVE_F16MM37/SVE_ELTPERM38/SVE_AES2 39; 与 HWCAP3_F16MM bit8 非加宽面/HWCAP3_F16F32MM bit10 AdvSIMD FHM 面均不同特性不互推) */
+#define UK_HWCAP_SVE_ELTPERM (1ull << 38) /* SVE EltPerm (phase96: Linux elf_hwcaps SVE+ZFR0.EltPerm[15:12]>=1; SVE2p2 必备 COMPACT .b/.h + EXPAND 全宽, 位序 SVE_F16MM37/SVE_ELTPERM38/SVE_AES2 39) */
+#define UK_HWCAP_SVE_AES2  (1ull << 39)  /* FEAT_SVE_AES2 (phase95: Linux elf_hwcaps SVE+ZFR0.AES=3; 位序 SVE_F16MM37/SVE_ELTPERM38/SVE_AES2 39/BFSCALE40) */
+#define UK_HWCAP_SVE_BFSCALE (1ull << 40) /* FEAT_SVE_BFSCALE (phase83: Linux elf_hwcaps SVE+ZFR0.B16B16=2; 位序 BFSCALE40/SVE2P2 41) */
+#define UK_HWCAP_SVE2P2    (1ull << 41) /* FEAT_SVE2p2 (phase82 钉版: Linux elf_hwcaps AT_HWCAP 位序 SVE_BFSCALE40/SVE2P2 41/SME2P2 42 锚点核对; SVE+ZFR0.SVEver>=3) */
+#define UK_HWCAP_SME2P2    (1ull << 42) /* FEAT_SME2p2 (phase65, AT_HWCAP 非 HWCAP2; SMFR0.SMEver=3) */
+#define UK_HWCAP_SME_SBITPERM (1ull << 43) /* FEAT_SME_SBITPERM (phase76, AT_HWCAP; SMFR0.SBitPerm[25]) */
+#define UK_HWCAP_SME_AES   (1ull << 44) /* FEAT_SME_AES (phase76, AT_HWCAP; SMFR0.AES[24]) */
+#define UK_HWCAP_SME_SFEXPA (1ull << 45) /* FEAT_SME_SFEXPA (phase76, AT_HWCAP; SMFR0.SFEXPA[23]) */
+/* phase79 HWCAP3 位号钉版 (Linux elf_hwcaps 文档位序 +
+ * glibc bits/hwcap.h 同步补丁核对 F16F32DOT9/F16F32MM10/
+ * SVE_LUT6 11): AT_HWCAP3 (auxv 29) 位 0..11。
+ * 仅 SME2P3 随现有画像派生 (SMFR0.SMEver=4 同源);
+ * 其余位对应特性本模型未声明, 只钉位号不置位少报。
+ * LS64_ACCDATA bit12 仅见未合并补丁, 不钉版。 */
+#define UK_HWCAP3_MTE_FAR       (1ull << 0)  /* PFR2.MTEFAR=1 */
+#define UK_HWCAP3_MTE_STORE_ONLY (1ull << 1) /* PFR2.MTESTOREONLY=1 */
+#define UK_HWCAP3_LSFE          (1ull << 2)  /* ISAR3.LSFE=1 (phase85 基线派生) */
+#define UK_HWCAP3_LS64          (1ull << 3)  /* ISAR1.LS64>=1 (phase89 基线派生; phase94 LS64=3 ST64BV0) */
+#define UK_HWCAP3_SVE_B16MM     (1ull << 4)  /* SVE+ZFR0.B16B16=3 (phase84 派生) */
+#define UK_HWCAP3_SVE2P3        (1ull << 5)  /* SVE+ZFR0.SVEver=4 (phase81 派生) */
+#define UK_HWCAP3_SME_LUT6      (1ull << 6)  /* SMFR0.LUT6[61]=1 (phase80 派生) */
+#define UK_HWCAP3_SME2P3        (1ull << 7)  /* SMFR0.SMEver=4 (phase79 派生) */
+#define UK_HWCAP3_F16MM         (1ull << 8)  /* FPFR0.F16MM2[15]=1 (phase91 基线派生) */
+#define UK_HWCAP3_F16F32DOT     (1ull << 9)  /* ISAR0.FHM>=2 (phase86 基线派生) */
+#define UK_HWCAP3_F16F32MM      (1ull << 10) /* ISAR0.FHM>=3 (phase87 基线派生) */
+#define UK_HWCAP3_SVE_LUT6      (1ull << 11) /* SVE+ISAR2.LUT=2 (phase81 派生) */
+/* phase90 HWCAP2 SVE 矩阵/BF16 位号钉版 (Linux elf_hwcaps:
+ * SVEI8MM9/SVEF32MM10/SVEF64MM11/SVEBF16 12, 与解释器
+ * uk_arm64_sve_hwcap 置位同源; 此前 hwbridge 无定义,
+ * caps 面无法核对 ZFR0 对应字段)。phase98 纠正:
+ * FEAT_SVE_F16F32MM 有 AT_HWCAP 位 SVE_F16MM bit37
+ * (Linux elf_hwcaps: SVE+ZFR0.F16MM[51:48]=1), 此前
+ * "无 hwcap 位" 登记错误, 现同源派生。 */
+#define UK_HWCAP2_SVE_I8MM  (1ull << 9)  /* ZFR0.I8MM[47:44]=1 */
+#define UK_HWCAP2_SVE_F32MM (1ull << 10) /* ZFR0.F32MM[55:52]=1 */
+#define UK_HWCAP2_SVE_F64MM (1ull << 11) /* ZFR0.F64MM[59:56]=1 */
+#define UK_HWCAP2_SVE_BF16  (1ull << 12) /* ZFR0.BF16[23:20]=1 */
 #define UK_HWCAP2_SVE_B16B16 (1ull << 45) /* FEAT_SVE_B16B16 (phase41 钉版:
                                              Linux hwcap2 43 MOPS/44 HBC/
                                              45 SVE_B16B16, 与解释器
@@ -162,6 +241,10 @@ typedef struct {
     uint32_t sve_vl_bits;         /* RDVL 实测 SVE VL (bit), 0=无 SVE */
     uint32_t sme_svl_bits;        /* RDSVL 实测 SME SVL (bit), 0=无 SME */
     uint64_t hwcap3;              /* phase20: AT_HWCAP3 (auxv 29), 0=无/未读 */
+    uint64_t id_isar3;            /* phase85: ID_AA64ISAR3_EL1 (追加字段,
+                                     旧偏移不变), 0=未读到 */
+    uint64_t id_fpfr0;            /* phase91: ID_AA64FPFR0_EL1 (追加字段,
+                                     旧偏移不变), 0=未读到 */
 } uk_hw_cpu_caps;
 /* phase20 异构簇交集: guest 可见 hwcap/2/3 = 各簇 auxv 按位 AND
  * (只许少报); native_present 须全簇有; VL/SVL 取各簇最小非零
@@ -204,12 +287,31 @@ int uk_hw_sve2p1_need(uint32_t w);
 int uk_hw_bfclamp_need(uint32_t w);
 int uk_hw_psel_need(uint32_t w);
 int uk_hw_sme2_selpn_need(uint32_t w); /* phase55 SEL pn */
+int uk_hw_sve_ldpn_need(uint32_t w);   /* phase56 LD/ST pn */
 /* phase23 SME2 多寄存器组 clamp 形态判定: FCLAMP/SCLAMP/UCLAMP
  * {Zd1-Zd2}/{Zd1-Zd4} 属 FEAT_SME2 独占 (clang 差分: sve2p1
  * 拒绝报 requires sme2, sme2 接受), 计划派生 SME|SME2 并计
  * n_sme (流式态/ZA 保存面门同 SME)。单向量 clamp 仍走
  * SVE2P1 派生, 不混入。锚点 GNU as armv9.2-a+sme2。 */
 int uk_hw_sme2_multireg_need(uint32_t w);
+/* phase51 SME2 多向量 FAMAX/FAMIN (FEAT_SME2+FAMINMAX):
+ * 计划派生 SME|SME2 并计 n_sme/n_sme2_multi; HWCAP2
+ * FAMINMAX 位未钉版不置 (宿主缺失靠 SIGILL 回落)。 */
+int uk_hw_sme2_famax_need(uint32_t w);
+/* phase52 SME2 多-多 min/max (整数/FP/BF, op0/1/8/9):
+ * 计划派生 SME|SME2 并计 n_sme/n_sme2_multi; BF 形
+ * (sz=00 op8/9) B16B16 位口径同多-单未派生, 靠 SIGILL
+ * 回落。邻域 op12/17/32 不派生。 */
+int uk_hw_sme2_mvminmax_need(uint32_t w);
+/* phase53 SME2 多-多余族 fscale/srshl/urshl/sqdmulh
+ * (op12/17/32): 计划派生 SME|SME2 并计
+ * n_sme/n_sme2_multi; fscale FP8 位未派生靠 SIGILL
+ * 回落。保留形不派生。 */
+int uk_hw_sme2_mvrest_need(uint32_t w);
+/* phase54 SME2 多-单全族 (mid0/4/6/8/12/16 合法子集):
+ * 计划派生 SME|SME2 并计 n_sme/n_sme2_multi; BF/BFSCALE/
+ * FP8 位未派生靠 SIGILL 回落。保留形/对齐外不派生。 */
+int uk_hw_sme2_mvsingle_need(uint32_t w);
 /* phase24 SME2 LUTI2/LUTI4 形态判定 (清单 6 续: clamp 外多
  * 向量族): 单向量 (bit22=1) 与多寄存器组 (bit22=0,
  * bits15:14!=00) 均 FEAT_SME2 独占 (clang 差分: sme/sve2p1
@@ -217,6 +319,12 @@ int uk_hw_sme2_multireg_need(uint32_t w);
  * C0 空间不在 SME 粗分类内, 计划无需求派生靠 SIGILL 兜底。
  * 返回 0=非 LUTI, 1=单向量, 2=多寄存器组。 */
 int uk_hw_sme2_luti_need(uint32_t w);
+/* phase56 SME2p3 LUTI6 三形: vector .h 四组 (连续/跨步),
+ * table .b 四组 (连续/跨步) 与单组。计划派生 SME|SME2
+ * 并计 n_sme/n_sme2_luti6, 四组另计 n_sme2_multi;
+ * HWCAP3_SME2P3/SME_LUT6 未建模少报, 靠 SIGILL 回落。
+ * 返回 0=非本族/保留形, 1=table 单组, 2=四组。 */
+int uk_hw_sme2_luti6_need(uint32_t w);
 /* phase25 SME2 ZT0 形态判定 (清单 6 续): ZERO {ZT0} C0480001 /
  * LDR ZT0,[Xn] E11F8000 / STR ZT0,[Xn] E13F8000 (Rn bits9:5)
  * 属 FEAT_SME2 独占 (clang 差分: sme 拒绝 / sme2 接受)。
@@ -258,7 +366,9 @@ int uk_hw_sme2_zipuzp_need(uint32_t w);
  * phase31: fcvt 宽化 hi=0xA0 ({Zd.s-Zd+1.s},Zn.h, Zd 偶)
  * 属 FEAT_SME_F16F16 (clang sme2 拒绝 requires sme-f16f16,
  * 窄化 fcvt/bfcvt hi=0x20/0x60 仅 sme2), 返回 2, 计划另
- * 派生 UK_HWCAP2_SME_F16F16; Zd 奇保留形不派生 (与解释器
+ * 派生 UK_HWCAP2_SME_F16F16。phase55: hi A0 Zd 奇=fcvtl
+ * 同返 2; FP8 转换族 hi24/26/34/64/66/a6/e6 返回 3
+ * (HWCAP2 FP8 位未钉版少报, SIGILL 回落; 与解释器
  * a64_sme_mvconv_decode 对齐)。 */
 int uk_hw_sme2_multivec_need(uint32_t w);
 /* phase52 SME2 ZA array vector 累加 (ADD/SUB/FADD/FSUB/
@@ -269,9 +379,40 @@ int uk_hw_sme2_multivec_need(uint32_t w);
  * 空间不在 SME 粗分类内, 计划无需求派生靠 SIGILL 兜底;
  * 现派生 SME|SME2 并计 n_sme/n_sme2_multi。返回 0=非本
  * 族, 1=SME2 基线形, 2=另须 I16I64, 3=另须 F64F64,
- * 4=另须 F16F16, 5=另须 B16B16 (保留形不派生, 与解释器
+ * 4=另须 F16F16, 5=另须 B16B16, 6=另须 F8F16, 7=另须
+ * F8F32 (phase59 形, phase60 位钉版计划派生; 保留形不派生, 与解释器
  * a64_sme_zaacc/zamov_decode 对齐)。 */
 int uk_hw_sme2_zaarray_need(uint32_t w);
+/* phase58 SME2p1 MOVAZ (单片/多组 slice/vgx) 与 ZERO
+ * double-vector 形态判定: FEAT_SME2p1 独占 (clang sme2
+ * 拒绝/sme2p1 接受)。此前单片落 MOVA 粗分类只派生 SME,
+ * 多组落 zaarray 只派生 SME2, 直调 SME2 宿主必 SIGILL;
+ * 现派生 SME|SME2|SME2P1 并计 n_sme2p1。返回 1=本族
+ * (保留形不派生, 与解释器 movaz/zerodv_decode 对齐)。 */
+int uk_hw_sme2p1_need(uint32_t w);
+/* phase60 MOPA SME2 子特性形: FP8 FMOPA op5 (tile<4 za.s
+ * F8F32 / tile 8/9 za.h F8F16, 无减法形) 与非宽化 .h
+ * 外积 op12 tile8/9 FMOPA.h (F16F16) / op13 tile8/9
+ * BFMOPA.h (B16B16)。此前落 is_sme 粗分类只派生 SME,
+ * 直调缺子位宿主必 SIGILL。返回 0=非本族/保留形,
+ * 4=F16F16, 5=B16B16, 6=F8F16, 7=F8F32 (同 zaarray
+ * 编号), 计划派生 SME|SME2+对应子位。 */
+int uk_hw_sme_mopa_need(uint32_t w);
+/* phase61 TMOP 结构稀疏外积: op2/3/10/11 bit15=整数族
+ * (与解释器 a64_sme_tmop_decode 对齐, 保留形不派生)。
+ * 此前不在 is_sme 粗分类 (bit23=0) 计划无需求。返回
+ * 0=非本族/保留, 1=TMOP 基线, 4=F16F16, 5=B16B16,
+ * 6=F8F16, 7=F8F32; TMOP 本身 HWCAP_SME_STMOP 位 phase64 钉版, 计划
+ * 派生 SME|SME2(+子位)+need_hwcap 并计 n_sme_tmop。 */
+int uk_hw_sme_tmop_need(uint32_t w);
+/* phase62/63 MOP4 quarter-tile 外积: 非 .d op0/1/8/9
+ * bit15=整数族, .d op6/7/14/15 tile>=8 (与解释器
+ * a64_sme_mop4_decode 对齐, 保留形/位不派生)。
+ * 返回: 0=非本族/保留, 1=MOP4 基线, 2=I16I64,
+ * 3=F64F64, 4=F16F16, 5=B16B16, 6=F8F16, 7=F8F32;
+ * MOP4 本身 HWCAP_SME_SMOP4 位 phase64 钉版, 计划
+ * 派生 SME|SME2(+子位)+need_hwcap 并计 n_sme_mop4。 */
+int uk_hw_sme_mop4_need(uint32_t w);
 /* phase28 PAuth/BTI 形态判定: 此前 PACIASP/BTI 等 hint 形在
  * 系统指令组被当普通 hint 放行、寄存器形 PACIA/PACGA 落
  * 基线面、BRAAZ/RETAA 当普通间接分支、BRAA/BLRAA (kind
@@ -340,6 +481,10 @@ int uk_hw_probe_cpu(uk_hw_cpu_caps *out);
  * ID 寄存器不编造: 全 0, 差分面只有 hwcap/hwcap2。 */
 void uk_hw_caps_interpreter(uint64_t sve_hwcap, uint64_t sve_hwcap2,
                             uk_hw_cpu_caps *out);
+/* phase79: 同上 + AT_HWCAP3 面 (SME2P3 bit7 在则
+ * SMFR0.SMEver 同源升 4); 旧入口 hwcap3 恒 0 不变。 */
+void uk_hw_caps_interpreter3(uint64_t sve_hwcap, uint64_t sve_hwcap2,
+                             uint64_t hwcap3, uk_hw_cpu_caps *out);
 #define UK_HW_DIFF_NO_NATIVE       1u  /* 无原生通道 */
 #define UK_HW_DIFF_NATIVE_MISSING  2u  /* 解释器有而真 CPU 缺: 直调 SIGILL */
 #define UK_HW_DIFF_NATIVE_EXTRA    4u  /* 真 CPU 有而解释器画像无 */
@@ -357,44 +502,85 @@ int uk_hw_channel_pick(int requested, const uk_hw_cpu_caps *native_caps,
  * SVE2 位<->ZFR0.SVEver、SME 位<->PFR1.SME、FP/ASIMD 基线、
  * VL/SVL 与扩展位同在同缺。返回不一致项位掩码 (0=一致),
  * bad 出参同值。ID 全 0 的旧画像按不一致如实报, 不放行冒充。 */
-#define UK_CAPS_BAD_FP_ASIMD  (1u << 0)
-#define UK_CAPS_BAD_SVE_ID    (1u << 1)
-#define UK_CAPS_BAD_SVE2_ID   (1u << 2)
-#define UK_CAPS_BAD_SME_ID    (1u << 3)
-#define UK_CAPS_BAD_VL        (1u << 4)
-#define UK_CAPS_BAD_SVL       (1u << 5)
+#define UK_CAPS_BAD_FP_ASIMD  (1ull << 0)
+#define UK_CAPS_BAD_SVE_ID    (1ull << 1)
+#define UK_CAPS_BAD_SVE2_ID   (1ull << 2)
+#define UK_CAPS_BAD_SME_ID    (1ull << 3)
+#define UK_CAPS_BAD_VL        (1ull << 4)
+#define UK_CAPS_BAD_SVL       (1ull << 5)
 /* phase19: ISAR0 字段 <-> HWCAP 同源 (仅 id_isar0 非 0 时判定;
  * AES[7:4] 1=AES 2=+PMULL, SHA1[11:8], SHA2[15:12] 1=SHA256
  * 2=+SHA512, CRC32[19:16], Atomic[23:20] 2=LSE)。双向不一致都报:
  * hwcap 有而 ID 无 = 虚报风险, ID 有而 hwcap 无 = 少报 (auxv 是
  * 唯一可信来源, 少报只丢性能不丢正确性, 但须登记可见)。 */
-#define UK_CAPS_BAD_ISAR0_AES    (1u << 6)
-#define UK_CAPS_BAD_ISAR0_SHA    (1u << 7)
-#define UK_CAPS_BAD_ISAR0_CRC    (1u << 8)
-#define UK_CAPS_BAD_ISAR0_ATOMIC (1u << 9)
-#define UK_CAPS_BAD_SVE2P1_ID (1u << 11) /* phase22 SVE2P1<->ZFR0.SVEver>=2 */
-#define UK_CAPS_BAD_SME2_ID   (1u << 12) /* phase23 SME2<->SMFR0.SMEver>=1 */
-#define UK_CAPS_BAD_MTE_ID    (1u << 13) /* phase30 MTE 位->PFR1.MTE>=2 */
-#define UK_CAPS_BAD_MTE3_ID   (1u << 14) /* phase30 MTE3 位->MTE 位+PFR1.MTE>=3 */
-#define UK_CAPS_BAD_SME_B16B16 (1u << 15) /* phase32 SME_B16B16 位->SME+SME2 位同在;
+#define UK_CAPS_BAD_ISAR0_AES    (1ull << 6)
+#define UK_CAPS_BAD_ISAR0_SHA    (1ull << 7)
+#define UK_CAPS_BAD_ISAR0_CRC    (1ull << 8)
+#define UK_CAPS_BAD_ISAR0_ATOMIC (1ull << 9)
+#define UK_CAPS_BAD_SVE2P1_ID (1ull << 11) /* phase22 SVE2P1<->ZFR0.SVEver>=2 */
+#define UK_CAPS_BAD_SME2_ID   (1ull << 12) /* phase23 SME2<->SMFR0.SMEver>=1 */
+#define UK_CAPS_BAD_MTE_ID    (1ull << 13) /* phase30 MTE 位->PFR1.MTE>=2 */
+#define UK_CAPS_BAD_MTE3_ID   (1ull << 14) /* phase30 MTE3 位->MTE 位+PFR1.MTE>=3 */
+#define UK_CAPS_BAD_SME_B16B16 (1ull << 15) /* phase32 SME_B16B16 位->SME+SME2 位同在;
                                              phase41 扩: 位在则 SMFR0.B16B16[43]=1,
                                              且 SVE+SME 同在时与 ZFR0.B16B16 同级 */
-#define UK_CAPS_BAD_SME_F16F16 (1u << 16) /* phase32 SME_F16F16 位->SME+SME2 位同在;
+#define UK_CAPS_BAD_SME_F16F16 (1ull << 16) /* phase32 SME_F16F16 位->SME+SME2 位同在;
                                              phase41 扩: 位在则 SMFR0.F16F16[42]=1 */
-#define UK_CAPS_BAD_SVE_B16B16 (1u << 17) /* phase41 SVE_B16B16 位->ZFR0.B16B16[27:24]>=1 */
+#define UK_CAPS_BAD_SVE_B16B16 (1ull << 17) /* phase41 SVE_B16B16 位->ZFR0.B16B16[27:24]>=1 */
 /* phase42 SME MOPA 子位单向核对 (与解释器 SMFR0 合成
  * a64_sme_id_smfr0 同源): 位在则 SME 位同在且 SMFR0
  * 对应字段非 0 (I16I64[55:52]/F64F64[51:48]/
  * I8I32[39:36]/B16F32[34]/F32F32[32]); 反向少报合法。 */
-#define UK_CAPS_BAD_SME_I16I64 (1u << 18)
-#define UK_CAPS_BAD_SME_F64F64 (1u << 19)
-#define UK_CAPS_BAD_SME_I8I32  (1u << 20)
-#define UK_CAPS_BAD_SME_B16F32 (1u << 21)
-#define UK_CAPS_BAD_SME_F32F32 (1u << 22)
-#define UK_CAPS_BAD_SME_FA64   (1u << 23) /* phase43 FA64 位->SME 位+SMFR0[63] */
-#define UK_CAPS_BAD_SME_F16F32 (1u << 24) /* phase44 F16F32 位->SME 位+SMFR0[35] */
-/* (1u<<10) 保留: CTR.DminLine 与 DCZID.BS 本可不同值 (DC ZVA
- * 块长异于缓存行合法, QEMU 实测), 不作不一致判定。 */
+#define UK_CAPS_BAD_SME_I16I64 (1ull << 18)
+#define UK_CAPS_BAD_SME_F64F64 (1ull << 19)
+#define UK_CAPS_BAD_SME_I8I32  (1ull << 20)
+#define UK_CAPS_BAD_SME_B16F32 (1ull << 21)
+#define UK_CAPS_BAD_SME_F32F32 (1ull << 22)
+#define UK_CAPS_BAD_SME_FA64   (1ull << 23) /* phase43 FA64 位->SME 位+SMFR0[63] */
+#define UK_CAPS_BAD_SME_F16F32 (1ull << 24) /* phase44 F16F32 位->SME 位+SMFR0[35] */
+#define UK_CAPS_BAD_SME2P1_ID (1ull << 25) /* phase58 SME2P1 位->SME+SME2 位+SMFR0.SMEver>=2 */
+#define UK_CAPS_BAD_SME_F8F16 (1ull << 26) /* phase60 SME_F8F16 位->SME+SME2 位+SMFR0[41] */
+#define UK_CAPS_BAD_SME_F8F32 (1ull << 27) /* phase60 SME_F8F32 位->SME+SME2 位+SMFR0[40] */
+#define UK_CAPS_BAD_SME_STMOP (1ull << 28) /* phase64 HWCAP_SME_STMOP 位->SME+SME2 位+SMFR0.STMOP[16] */
+#define UK_CAPS_BAD_SME_SMOP4 (1ull << 29) /* phase64 HWCAP_SME_SMOP4 位->SME+SME2 位+SMFR0.SMOP4[0] */
+#define UK_CAPS_BAD_SME2P2_ID (1ull << 30) /* phase65 HWCAP_SME2P2 位->SME+SME2+SME2P1 位+SMFR0.SMEver>=3 */
+/* phase77 bad 面扩宽 uint64: phase76 三子位共用末位拆独立位
+ * SBITPERM31/AES32/SFEXPA33 (位->SME+SME2 位+SMFR0[25]/[24]/[23]);
+ * STREAM_SUB 保留为三位并集掩码 (旧 & 判定口径不变)。
+ * 下一新核对位自 34 起分配; (1ull<<10) 仍保留不复用:
+ * CTR.DminLine 与 DCZID.BS 本可不同值 (DC ZVA 块长异于
+ * 缓存行合法, QEMU 实测), 不作不一致判定。 */
+#define UK_CAPS_BAD_SME_SBITPERM (1ull << 31)
+#define UK_CAPS_BAD_SME_AES      (1ull << 32)
+#define UK_CAPS_BAD_SME_SFEXPA   (1ull << 33)
+#define UK_CAPS_BAD_SME_STREAM_SUB (UK_CAPS_BAD_SME_SBITPERM | \
+                                    UK_CAPS_BAD_SME_AES | \
+                                    UK_CAPS_BAD_SME_SFEXPA)
+#define UK_CAPS_BAD_SME2P3_ID (1ull << 34) /* phase79 HWCAP3_SME2P3 位->SME+SME2+SME2P1+SME2P2 位+SMFR0.SMEver>=4 */
+#define UK_CAPS_BAD_SME_LUT6  (1ull << 35) /* phase80 HWCAP3_SME_LUT6 位->SME+SME2+SME2P1+SME2P2+SME2P3 位+SMFR0.LUT6[61]+SMEver>=4 */
+#define UK_CAPS_BAD_SVE2P3_ID (1ull << 36) /* phase81 HWCAP3_SVE2P3 位->SVE+SVE2+SVE2P1+SVE2P2 位+ZFR0.SVEver>=4 (phase82 补 SVE2P2 核) */
+#define UK_CAPS_BAD_SVE_LUT6  (1ull << 37) /* phase81 HWCAP3_SVE_LUT6 位->SVE+SVE2+SVE2P1+SVE2P2+SVE2P3 位+SVEver>=4+ISAR2.LUT=2 (phase82 补 SVE2P2 核) */
+#define UK_CAPS_BAD_SVE2P2_ID (1ull << 38) /* phase82 HWCAP_SVE2P2 位->SVE+SVE2+SVE2P1 位+ZFR0.SVEver>=3 */
+#define UK_CAPS_BAD_SVE_BFSCALE (1ull << 39) /* phase83 HWCAP_SVE_BFSCALE 位->SVE 位+ZFR0.B16B16>=2 */
+#define UK_CAPS_BAD_SVE_B16MM   (1ull << 40) /* phase84 HWCAP3_SVE_B16MM 位->SVE+SVE_BFSCALE+SVE_B16B16 位+ZFR0.B16B16>=3 */
+#define UK_CAPS_BAD_LSFE        (1ull << 41) /* phase85 HWCAP3_LSFE 位->ISAR3.LSFE[19:16]=1 (ISAR3 未读=0 不判定) */
+#define UK_CAPS_BAD_F16F32DOT   (1ull << 42) /* phase86 HWCAP3_F16F32DOT 位->ISAR0.FHM[51:48]>=2 (ISAR0 未读=0 不判定) */
+#define UK_CAPS_BAD_F16F32MM    (1ull << 43) /* phase86 HWCAP3_F16F32MM 位->ISAR0.FHM>=3 (未派生, 仅核对) */
+#define UK_CAPS_BAD_LS64        (1ull << 44) /* phase89 HWCAP3_LS64 位->ISAR1.LS64[63:60]>=1 (ISAR1 未读=0 不判定) */
+#define UK_CAPS_BAD_SVE_F16MM   (1ull << 45) /* phase90/98 HWCAP_SVE_F16MM bit37->SVE 位+ZFR0.F16MM[51:48]>=1; 字段>=1 无 SVE 位亦孤报 */
+#define UK_CAPS_BAD_SVE_F32MM   (1ull << 46) /* phase90 HWCAP2_SVE_F32MM 位->SVE 位+ZFR0.F32MM[55:52]>=1 */
+#define UK_CAPS_BAD_SVE_F64MM   (1ull << 47) /* phase90 HWCAP2_SVE_F64MM 位->SVE 位+ZFR0.F64MM[59:56]>=1 */
+#define UK_CAPS_BAD_SVE_I8MM    (1ull << 48) /* phase90 HWCAP2_SVE_I8MM 位->SVE 位+ZFR0.I8MM[47:44]>=1 */
+#define UK_CAPS_BAD_SVE_BF16    (1ull << 49) /* phase90 HWCAP2_SVE_BF16 位->SVE 位+ZFR0.BF16[23:20]>=1 */
+#define UK_CAPS_BAD_SVE_AES2    (1ull << 51) /* phase95 HWCAP_SVE_AES2 位->SVE 位+ZFR0.AES[7:4]>=3 */
+#define UK_CAPS_BAD_SVE_ELTPERM (1ull << 52) /* phase96 HWCAP_SVE_ELTPERM 位->SVE 位+ZFR0.EltPerm[15:12]>=1 */
+#define UK_CAPS_BAD_F16MM       (1ull << 50) /* phase91 HWCAP3_F16MM 位->FPFR0.F16MM2[15]=1 (FPFR0 未读=0 不判定) */
+/* phase77: 64 位核心 (bad 全面); caps 空返回全 1 (~0ull)。
+ * 旧 32 位口径保留为低 32 位截断包装 (caps 空 0xffffffff,
+ * 既有调用方/门禁数值不变), 但 bit>=32 的不一致在旧口径
+ * 不可见, 新核对须用 64 位口径。 */
+uint64_t uk_hw_caps_id_consistent64(const uk_hw_cpu_caps *caps,
+                                    uint64_t *bad);
 uint32_t uk_hw_caps_id_consistent(const uk_hw_cpu_caps *caps,
                                   uint32_t *bad);
 
@@ -468,6 +654,22 @@ typedef struct {
                               子集, need SME|SME2) */
     uint32_t n_sme2_selpn; /* phase55: SME2 SEL 多向量条数
                               (n_sme/n_sme2_multi 子集) */
+    uint32_t n_sve_ldpn;   /* phase56: LD/ST pn 多向量条数
+                              (n_sve/n_sve2p1 子集) */
+    uint32_t n_sme2p1;     /* phase58: SME2p1 MOVAZ/ZERO DV
+                              条数 (n_sme 子集, need SME2P1) */
+    uint32_t n_sme2_zaf8;  /* phase59/60: ZA FP8 形条数
+                              (三源四形 n_sme2_multi 子集 +
+                              FP8 FMOPA; need SME_F8F16/F32) */
+    uint32_t n_sme_tmop;   /* phase61: TMOP 稀疏外积条数
+                              (n_sme 子集, need SME|SME2+子位;
+                              phase64 need_hwcap SME_STMOP) */
+    uint32_t n_sme_mop4;   /* phase62: MOP4 quarter-tile 条数
+                              (n_sme 子集, need SME|SME2+子位;
+                              phase64 need_hwcap SME_SMOP4) */
+    uint32_t n_sme2_luti6; /* phase56: SME2p3 LUTI6 条数
+                              (n_sme 子集, 四组另计
+                              n_sme2_multi; HWCAP3 未建模) */
 } uk_hw_block_plan_info;
 int uk_hw_block_plan(const uint32_t *words, uint32_t nwords,
                      uk_hw_block_plan_info *info);

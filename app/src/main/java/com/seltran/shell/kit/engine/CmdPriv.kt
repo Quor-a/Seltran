@@ -232,8 +232,8 @@ object CmdPriv {
                 if (!r.granted && r.note.isNotBlank()) append(" — ").append(r.note)
                 append('\n')
             }
-            append("\n「不可补授」是纯 signature 级权限，任何通道都 grant 不了；")
-            append("需要那种能力时改用 exec 以 shell 身份执行等效命令。")
+            append("\n以上为宿主 App 清单声明的全部权限（普通 + 特殊），权限面全部交给 SeltranShell API 执行通道；")
+            append("`priv grant` 经特权通道逐条补授，纯 signature 被 ROM 拒绝时如实回传，此时改用 exec 以 shell 身份执行等效命令。")
         }.trimEnd()
     }
 

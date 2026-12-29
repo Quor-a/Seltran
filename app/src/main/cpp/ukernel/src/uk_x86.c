@@ -3,8 +3,8 @@
  * 解码/发射均为自研; 指令语义按 Intel SDM 公开语义实现,
  * 差分裁判为宿主原生 x86-64 执行与 QEMU aarch64 执行翻译码。
  */
+#include "uk_selinux.h"
 #include "uk_x86.h"
-#include "uk_selinux.h"   /* 拦截面全覆盖决策面 (allow-only) */
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -428,7 +428,9 @@ enum {
     /* 第十九阶段: SHA/MMX/EVEX-AVX512 子集/k 寄存器 */
     OP_SHA, OP_MMX, OP_EVEX, OP_KOP,
     /* decode phase20: IN/OUT (无端口设备: 读全 1, 写丢弃, 登记边界) */
-    OP_IO, OP_SYSREG
+    OP_IO, OP_SYSREG,
+    /* 第四十七阶段: ADX (ADCX/ADOX) */
+    OP_ADX
 };
 enum { FLOW_FALL, FLOW_BRANCH, FLOW_JUMP, FLOW_INDIRECT, FLOW_NONE,
        FLOW_CALL_I };  /* 间接 call: 目标未知, 但返回点须解码 */
@@ -445,6 +447,8 @@ typedef struct {
     uint64_t target;
     uint32_t a64va;
     int fall_trap;   /* 落穿出可执行段: 发射 BRK 而非拒绝 (exit 后数据) */
+    int target_trap; /* 直接分支/调用目标出可执行段 (弱符号 call 0
+                      * 守卫面): 取分支时运行时陷阱, 不拒整程序/整链 */
 } XInsn;
 
 struct ExecSeg { uint64_t lo, hi; };
@@ -596,7 +600,10 @@ enum {
     SSE_EXTRQ, SSE_INSERTQ,
     /* 第三十二阶段: VEX GFNI (cc 0=mul 1=affine 2=affineinv,
      * size=8; 发射复用 EVEX GFNI 标量引擎) */
-    SSE_GFNI
+    SSE_GFNI,
+    /* x86 phase46: SSE4.2 字符串四形 (cc 0=PCMPESTRM
+     * 1=PCMPESTRI 2=PCMPISTRM 3=PCMPISTRI, imm8 同 SDM) */
+    SSE_PCMPSTR
 };
 /* x87 子操作 (OP_X87 aux); pfx=操作数型 0 浮点 1 整数 2 st(i) 3 m80,
  * size=操作数位宽, cc=形式, c.imm=st(i) 索引/常数编号 */
@@ -611,7 +618,10 @@ enum {
     X87_FRSTOR,
     /* decode phase23: FBLD/FBSTP (m80 BCD), FPREM cc=0/FPREM1 cc=1,
      * FXTRACT */
-    X87_FBLD, X87_FBSTP, X87_FPREM, X87_FXTRACT
+    X87_FBLD, X87_FBSTP, X87_FPREM, X87_FXTRACT,
+    /* x86 phase45: 超越函数 cc 0 F2XM1 1 FYL2X 2 FPTAN
+     * 3 FPATAN 4 FYL2XP1 5 FSINCOS 6 FSIN 7 FCOS */
+    X87_FTRAN
 };
 /* X87_ARITH cc: 0 st0=st0 op src; 1 st(i)=st(i) op st0;
  * 2 st(i)=st(i) op st0 后 pop。aux 运算另存 in->rep:
@@ -730,12 +740,22 @@ enum { EVEX_MOV_LD=1, EVEX_MOV_ST, EVEX_INT3, EVEX_LOGIC, EVEX_FP,
         * BCAST_K: VPBROADCASTMB2Q (size64) / MW2D
         * (size32) a=目的向量 b=k 源, 无写掩码。 */
        EVEX_PEXTR, EVEX_PINSR, EVEX_MOVDQ, EVEX_MOVHL,
-       EVEX_BCAST_K };
+       EVEX_BCAST_K,
+       /* 第四十四阶段: F/DQ/BW/CD/VL 盘点余项四族。
+        * PALIGNR size=8 (掩码字节, imm8 字节移位, 无广播);
+        * DBPSADBW size=16 (掩码字, imm8 窗口选择, 无广播);
+        * DUP rep 0=SLDUP 1=SHDUP (size32) 2=DDUP (size64),
+        * 无广播。VPCMPU 形走 EVEX_CMPK cc=3 (无符号谓词)。 */
+       EVEX_PALIGNR, EVEX_DBPSAD, EVEX_DUP };
 /* k 寄存器子操作 (OP_KOP aux); a=dst k/GPR, b=src1, c=src2/imm,
  * size=k 位宽 8/16/32/64 */
 enum { KOP_MOV_TO_K=1, KOP_MOV_TO_GPR, KOP_MOV_K_K, KOP_AND, KOP_OR,
        KOP_XOR, KOP_XNOR, KOP_ADD, KOP_NOT, KOP_TEST, KOP_ORTEST,
-       KOP_SHIFTL, KOP_SHIFTR };
+       KOP_SHIFTL, KOP_SHIFTR,
+       /* 第三十六阶段: KANDN (42, dest=(~src1)&src2) 与
+        * KUNPCK (4B, size=目的宽 16/32/64, 低半=src2 低半
+        * 高半=src1 低半, 上部清零, 原生探针定版) */
+       KOP_ANDN, KOP_UNPCK };
 /* SSE_INT3 cc: NEON three-same 表索引 */
 enum { I3_ADD, I3_SUB, I3_ADDS, I3_ADDUS, I3_SUBS, I3_SUBUS, I3_MULL,
        I3_CMPEQ, I3_CMPGT, I3_MAXS, I3_MAXU, I3_MINS, I3_MINU };
@@ -1348,6 +1368,18 @@ static int decode_0f38(Dec *d, Cur *c, XInsn *in, int op2) {
         }
         return dec_fail(d, in->addr, "0F38 F0/F1 前缀子集外");
     }
+    if (!in->vex && op2 == 0x38 && op3 == 0xF6) {
+        /* ADX (第四十七阶段): 66=ADCX 只读写 CF, F3=ADOX 只
+         * 读写 OF, 其余标志保留; 无前缀/F2 不存在。66 为强制
+         * 前缀非操作数宽, 位宽只由 REX.W 定 (32/64)。 */
+        if (in->pfx != 1 && in->pfx != 3)
+            return dec_fail(d, in->addr, "0F38 F6 须 66/F3 (ADCX/ADOX)");
+        in->op = OP_ADX; in->aux = in->pfx == 3;
+        in->size = c->rex_w ? 64 : 32;
+        c->size = in->size;
+        if (parse_modrm(c, &in->a, &in->b) < 0) goto trunc;
+        return 1;
+    }
     if (!in->vex && in->pfx == 0 && op2 == 0x38 &&
         op3 >= 0xC8 && op3 <= 0xCD) {       /* SHA (无前缀形) */
         static const int8_t sha_aux[6] = {SHA_NEXTE, SHA_MSG1, SHA_MSG2,
@@ -1472,6 +1504,8 @@ static int decode_0f38(Dec *d, Cur *c, XInsn *in, int op2) {
     case 0x41: in->aux = SSE_DP; in->size = 64; break;     /* DPPD */
     case 0x42: in->aux = SSE_MPSADBW; break;
     case 0x44: in->aux = SSE_PCLMUL; break;                /* PCLMULQDQ */
+    case 0x60: case 0x61: case 0x62: case 0x63:
+        in->aux = SSE_PCMPSTR; in->cc = op3 - 0x60; break;
     case 0xDF: in->aux = SSE_AESKEYGEN; break;
     default: return 0;
     }
@@ -1641,9 +1675,15 @@ static int decode_evex(Dec *d, Cur *c, XInsn *in) {
         /* VPCMPGTQ -> k (同上修正) */
         if (!W) return dec_fail(d, in->addr, "VPCMPGTQ 需 W=1");
         in->aux = EVEX_CMPK; in->cc = 2; in->size = 64;
-    } else if (mm == 3 && pp == 1 && (op == 0x3F || op == 0x1F)) {
-        in->aux = EVEX_CMPK; in->cc = 1; is_imm = 1;
-        if (op == 0x1F) in->size = W ? 64 : 32;
+    } else if (mm == 3 && pp == 1 &&
+               (op == 0x3F || op == 0x1F || op == 0x3E || op == 0x1E)) {
+        /* VPCMPB/W/D/Q (3F/1F, cc=1 有符号谓词) 与
+         * VPCMPU B/W/D/Q (3E/1E, cc=3 无符号谓词, 第四十四
+         * 阶段补; 此前无符号形误拒)。B/W 无广播 (汇编器
+         * oracle), D/Q 广播有。 */
+        in->aux = EVEX_CMPK;
+        in->cc = (op == 0x3E || op == 0x1E) ? 3 : 1; is_imm = 1;
+        if (op == 0x1F || op == 0x1E) in->size = W ? 64 : 32;
         else in->size = W ? 16 : 8;         /* VPCMPB W0 / VPCMPW W1 */
     } else if (mm == 1 && pp == 1 &&
                (op == 0xD8 || op == 0xD9 || op == 0xDA || op == 0xDC ||
@@ -1870,12 +1910,17 @@ static int decode_evex(Dec *d, Cur *c, XInsn *in) {
         in->size = op == 0x28 ? (W ? 16 : 8) : (W ? 64 : 32);
     } else if (mm == 2 && pp == 1 &&
                (op == 0x1A || op == 0x5A ||
-                ((op == 0x19 || op == 0x59) && !W))) {
+                ((op == 0x19 || op == 0x59) && !W) ||
+                ((op == 0x1B || op == 0x5B) && W))) {
         /* 块广播 (第三十三阶段): VBROADCASTF32x4/
          * F64x2 (1A W0/W1) I32x4/I64x2 (5A) 128 位块
          * 重复; F32x2 (19 W0) I32x2 (59 W0) 64 位块
-         * 每 128 位 lane 内重复两次。仅内存源, 目的
-         * ymm/zmm (汇编器 oracle), 无广播位。 */
+         * 每 128 位 lane 内重复两次。F64x4/I64x4
+         * (1B/5B W1, 第四十四阶段补) 256 位块重复,
+         * 仅 zmm 目的。仅内存源, 无广播位。 */
+        if ((op == 0x1B || op == 0x5B) && LL != 2)
+            return dec_fail(d, in->addr,
+                            "VBROADCAST 256 块形需 LL=2 (#UD)");
         if (LL == 0)
             return dec_fail(d, in->addr,
                             "VBROADCAST 块形 xmm 目的不存在 (#UD)");
@@ -1883,8 +1928,10 @@ static int decode_evex(Dec *d, Cur *c, XInsn *in) {
             return dec_fail(d, in->addr,
                             "VBROADCAST 块形广播位不存在 (#UD)");
         in->aux = EVEX_BCAST_CHUNK; need_vvvv = 0;
-        in->rep = (op == 0x1A || op == 0x5A) ? 16 : 8;
-        in->size = (op == 0x1A || op == 0x5A) && W ? 64 : 32;
+        in->rep = (op == 0x1B || op == 0x5B) ? 32 :
+                  (op == 0x1A || op == 0x5A) ? 16 : 8;
+        in->size = ((op == 0x1A || op == 0x5A) && W) ||
+                   op == 0x1B || op == 0x5B ? 64 : 32;
         disp_scale_override = in->rep;
     } else if (mm == 2 && pp == 1 &&
                (op == 0x18 || op == 0x19 || op == 0x78 || op == 0x79 ||
@@ -1904,14 +1951,17 @@ static int decode_evex(Dec *d, Cur *c, XInsn *in) {
             return dec_fail(d, in->addr, "VPBROADCASTQ 需 W=1");
     } else if (mm == 3 && (pp == 0 || pp == 1) &&
                (op == 0x38 || op == 0x39 ||
+                (pp == 1 && (op == 0x18 || op == 0x19)) ||
                 op == 0x1A || op == 0x1B ||
                 op == 0x3A || op == 0x3B)) {
-        /* VINSERTF/I32x4/64x2 (38) VEXTRACT.. (39);
+        /* VINSERTF32x4/64x2 (18 pp1, 第四十四阶段补)
+         * VEXTRACTF.. (19); VINSERTI32x4/64x2 (38) VEXTRACTI.. (39);
          * VINSERTF/I32x8/64x4 (1A/3A) VEXTRACT.. (1B/3B,
          * 第三十三阶段, rep=1 256 位块, 仅 zmm/ymm,
          * imm[0] 选半高位忽略原生实测)。pp0=F pp1=I
          * 位搬运同, W=掩码元素宽。无广播/SAE。 */
-        int is256 = op != 0x38 && op != 0x39;
+        int is256 = op != 0x38 && op != 0x39 &&
+                    op != 0x18 && op != 0x19;
         if (is256 && LL != 2)
             return dec_fail(d, in->addr,
                             "VINSERT/EXTRACT 256 形需 LL=2 (#UD)");
@@ -1921,7 +1971,8 @@ static int decode_evex(Dec *d, Cur *c, XInsn *in) {
         if (in->bbit)
             return dec_fail(d, in->addr,
                             "VINSERT/EXTRACT 广播/SAE 不存在 (#UD)");
-        in->aux = (op == 0x38 || op == 0x1A || op == 0x3A)
+        in->aux = (op == 0x38 || op == 0x18 || op == 0x1A ||
+                   op == 0x3A)
                       ? EVEX_INSERT128 : EVEX_EXTRACT128;
         in->rep = is256;
         in->size = W ? 64 : 32;
@@ -2437,6 +2488,31 @@ static int decode_evex(Dec *d, Cur *c, XInsn *in) {
         in->aux = EVEX_BCAST_K;
         in->size = W ? 64 : 32;
         need_vvvv = 0;
+    } else if (mm == 3 && pp == 1 && (op == 0x0F || op == 0x42)) {
+        /* VPALIGNR (0F, BW/VL) / VDBPSADBW (42, BW):
+         * W 恒 0, imm8, 无广播/SAE (汇编器 oracle);
+         * 掩码元素 PALIGNR=字节 DBPSADBW=字。 */
+        if (W)
+            return dec_fail(d, in->addr,
+                            "VPALIGNR/VDBPSADBW W=1 不存在 (#UD)");
+        if (in->bbit)
+            return dec_fail(d, in->addr,
+                            "VPALIGNR/VDBPSADBW 广播不存在 (#UD)");
+        in->aux = op == 0x0F ? EVEX_PALIGNR : EVEX_DBPSAD;
+        in->size = op == 0x0F ? 8 : 16;
+        is_imm = 1;
+    } else if (mm == 1 && ((pp == 2 && !W && (op == 0x12 || op == 0x16)) ||
+                            (pp == 3 && W && op == 0x12))) {
+        /* VMOVSLDUP (F3 12) / VMOVSHDUP (F3 16) /
+         * VMOVDDUP (F2 W1 12) EVEX 形 (F/VL): vvvv 保留,
+         * 无广播 (汇编器 oracle), 掩码元素 32/32/64。 */
+        if (in->bbit)
+            return dec_fail(d, in->addr,
+                            "VMOVSLDUP/SHDUP/DDUP 广播不存在 (#UD)");
+        in->aux = EVEX_DUP;
+        in->rep = pp == 3 ? 2 : op == 0x16 ? 1 : 0;
+        in->size = pp == 3 ? 64 : 32;
+        need_vvvv = 0;
     } else {
         return dec_fail(d, in->addr, "EVEX opcode 子集外 (AVX-512 子集外)");
     }
@@ -2892,17 +2968,21 @@ static int decode_vex(Dec *d, Cur *c, XInsn *in, int op) {
         return 1;
     }
     /* k 寄存器指令 (第十九阶段): KMOV/KAND/KOR/KXOR/KXNOR/KADD/
-     * KNOT/KTEST/KORTEST/KSHIFTL/KSHIFTR, 宽 8/16/32/64。
+     * KNOT/KTEST/KORTEST/KSHIFTL/KSHIFTR, 宽 8/16/32/64;
+     * 第三十六阶段补 KANDN (42) 与 KUNPCKBW/WD/DQ (4B,
+     * pp1W0=bw pp0W0=wd pp0W1=dq, pp1W1 不存在原生 SIGILL)。
      * 宽编码: KMOV pp0=w pp1=b pp3=W? q:d; 其余 pp0=W? q:w,
      * pp1=W? d:b; KSHIFT m3 pp1 op30/32=W? w:b op31/33=W? q:d。 */
     if ((m == 1 && (op2 == 0x90 || op2 == 0x91 || op2 == 0x92 ||
-                    op2 == 0x93 || op2 == 0x41 || op2 == 0x45 ||
-                    op2 == 0x46 || op2 == 0x47 || op2 == 0x4A ||
+                    op2 == 0x93 || op2 == 0x41 || op2 == 0x42 ||
+                    op2 == 0x45 || op2 == 0x46 || op2 == 0x47 ||
+                    op2 == 0x4A || op2 == 0x4B ||
                     op2 == 0x44 || op2 == 0x98 || op2 == 0x99)) ||
         (m == 3 && pp == 1 && op2 >= 0x30 && op2 <= 0x33)) {
         int width, rr = c->rex_r, rb = c->rex_b;
-        int three_op = m == 1 && (op2 == 0x41 || op2 == 0x45 ||
-                       op2 == 0x46 || op2 == 0x47 || op2 == 0x4A);
+        int three_op = m == 1 && (op2 == 0x41 || op2 == 0x42 ||
+                       op2 == 0x45 || op2 == 0x46 || op2 == 0x47 ||
+                       op2 == 0x4A || op2 == 0x4B);
         if (three_op ? !L : L)
             return dec_fail(d, in->addr, "k 指令 L 位保留值不符");
         in->op = OP_KOP;
@@ -2964,7 +3044,14 @@ static int decode_vex(Dec *d, Cur *c, XInsn *in, int op) {
             return 1;
         }
         /* 三/二操作数 k 运算 */
-        if (pp == 0) width = W ? 64 : 16;
+        if (op2 == 0x4B) {                          /* KUNPCK */
+            if (pp == 1 && !W) width = 16;          /* BW */
+            else if (pp == 0 && !W) width = 32;     /* WD */
+            else if (pp == 0 && W) width = 64;      /* DQ */
+            else return dec_fail(d, in->addr,
+                                 "KUNPCK pp/W 组合不存在");
+        }
+        else if (pp == 0) width = W ? 64 : 16;
         else if (pp == 1) width = W ? 32 : 8;
         else return dec_fail(d, in->addr, "k 运算 pp 组合不存在");
         in->size = width; c->size = 32;
@@ -2982,9 +3069,10 @@ static int decode_vex(Dec *d, Cur *c, XInsn *in, int op) {
             in->a.reg &= 7; in->b.reg &= 7;
             return 1;
         }
-        in->aux = op2 == 0x41 ? KOP_AND : op2 == 0x45 ? KOP_OR :
+        in->aux = op2 == 0x41 ? KOP_AND : op2 == 0x42 ? KOP_ANDN :
+                  op2 == 0x45 ? KOP_OR :
                   op2 == 0x46 ? KOP_XNOR : op2 == 0x47 ? KOP_XOR :
-                  KOP_ADD;
+                  op2 == 0x4B ? KOP_UNPCK : KOP_ADD;
         if (parse_modrm(c, &in->a, &in->c) < 0) goto trunc;
         if (in->c.kind != 1)
             return dec_fail(d, in->addr, "k 源须 k 寄存器");
@@ -3120,7 +3208,8 @@ static int decode_vex(Dec *d, Cur *c, XInsn *in, int op) {
         if (r == 0)
             return dec_fail(d, in->addr, "VEX 形式子集外 (AVX 子集外)");
         if (in->op == OP_CRC32 || in->op == OP_MOVBE ||
-            in->op == OP_NOP || in->op == OP_MMX || in->op == OP_SHA)
+            in->op == OP_NOP || in->op == OP_MMX || in->op == OP_SHA ||
+            in->op == OP_ADX)
             return dec_fail(d, in->addr, "该指令无 VEX 形式");
         /* decode phase24: VMOVHLPS/VMOVLHPS (VEX.128.0F12/16 mod=3)
          * 三操作数真形: vvvv 为合并源 (vex_src1_valid 预拷贝),
@@ -3131,6 +3220,8 @@ static int decode_vex(Dec *d, Cur *c, XInsn *in, int op) {
          * 执行复用 legacy MASKMOVDQU 发射, 无寄存器目的。 */
         if (in->op == OP_SSE && in->aux == SSE_MASKMOV && in->vvvv != 0)
             return dec_fail(d, in->addr, "VMASKMOVDQU vvvv 保留须 1111");
+        if (in->op == OP_SSE && in->aux == SSE_PCMPSTR)
+            return dec_fail(d, in->addr, "SSE4.2 字符串无 VEX 形式");
         if (L && in->op == OP_SSE && !vex256_supported(in->aux))
             return dec_fail(d, in->addr, "AVX 256 位形式子集外");
         if (L && in->op != OP_SSE)
@@ -3142,8 +3233,8 @@ trunc:
 }
 
 /* ---- x87 解码 (第十七阶段 A): FPU 栈常用面, 内部 double 存储。
- * 超越函数 (FSIN/FCOS/FPTAN/FPATAN/FYL2X/F2XM1/FYL2XP1/FSINCOS)
- * 显式拒绝; FPREM/FPREM1/FXTRACT/FBLD/FBSTP decode phase23 落地。 */
+ * 超越函数 phase45 落地 (double 多项式近似, 见发射处登记);
+ * FPREM/FPREM1/FXTRACT/FBLD/FBSTP decode phase23 落地。 */
 static int decode_x87(Dec *d, Cur *c, XInsn *in, int op) {
     int m = cur_peek(c), mod, regf, i;
     if (m < 0) return dec_fail(d, in->addr, "x87 指令截断");
@@ -3190,8 +3281,16 @@ static int decode_x87(Dec *d, Cur *c, XInsn *in, int op) {
             if (m == 0xFA) { in->aux = X87_FSQRT; return 1; }
             if (m == 0xFC) { in->aux = X87_FRNDINT; return 1; }
             if (m == 0xFD) { in->aux = X87_FSCALE; return 1; }
-            return dec_fail(d, in->addr,
-                "x87 超越函数子集外 (FSIN/FCOS/FPTAN/FYL2X/F2XM1 等)");
+            if (m >= 0xF0 && m <= 0xFF) {
+                static const int8_t tmap[16] = {
+                    0, 1, 2, 3, -1, -1, -1, -1,
+                    -1, 4, -1, 5, -1, -1, 6, 7 };
+                if (tmap[m - 0xF0] >= 0) {
+                    in->aux = X87_FTRAN; in->cc = tmap[m - 0xF0];
+                    return 1;
+                }
+            }
+            return dec_fail(d, in->addr, "x87 D9 寄存器形子集外");
         case 0xDA:
             if (m == 0xE9) { in->aux = X87_FCOMPP; in->cc = 1; return 1; }
             if (regf <= 3) {
@@ -3588,6 +3687,12 @@ static int decode_one(Dec *d, uint64_t addr, XInsn *in) {
             if ((regf & 7) == 1 && in->a.kind == 2) {
                 in->op = OP_CMPXCHG8B;
                 in->size = c.rex_w ? 128 : 64;
+                goto done;
+            }
+            if (in->a.kind == 2 && (regf & 7) >= 3 && (regf & 7) <= 5) {
+                /* XSAVEC /4, XSAVES /5, XRSTORS /3 (phase48) */
+                if ((regf & 7) == 3) { in->op = OP_XRSTOR; in->aux = 1; }
+                else { in->op = OP_XSAVE; in->aux = (regf & 7) - 2; }
                 goto done;
             }
             if (((regf & 7) == 6 || (regf & 7) == 7) && in->a.kind == 1) {
@@ -4018,7 +4123,7 @@ int uk_x86_decode_one(const uint8_t *code, size_t n, uint64_t addr,
         "stc","cmc","syscall","cpuid","loop","brk","fence","enter","xlat",
         "string","crc32","movbe","rdtsc","int80","cmpxchg8b","rdrand",
         "fsgsbase","sse","fxsave","fxrstor","ldmxcsr","stmxcsr","cldstd",
-        "vzero","x87","xsave","xrstor","xgetbv","xsetbv","bmi","sha","mmx","evex","kop","io","sysreg"
+        "vzero","x87","xsave","xrstor","xgetbv","xsetbv","bmi","sha","mmx","evex","kop","io","sysreg","adx"
     };
     Dec d; XInsn in; char ebuf[512];
     if (len) *len = 0;
@@ -4096,6 +4201,7 @@ typedef struct {
     Emit *e;
     uint32_t mailbox;          /* 陷阱消息/sigtab/TSC 单元 VA */
     int dispatch_label;
+    int fall_trap_label;       /* 落穿陷阱桩 (T0=落穿目标地址) */
     uint64_t next_addr;        /* 下一条已排序指令 x86 地址 (0=无) */
     int addr32;                /* 当前指令 67 前缀 */
     uint32_t sigret_va;        /* 信号 sigreturn 桩 VA */
@@ -4228,6 +4334,69 @@ static void emit_trap(EmitCtx *x, int kind) {
     e_mov_imm64(e, 8, 94);
     emit_w(e, 0xD4000001u);
     emit_brk(e, 0x100 + kind);
+}
+/* dispatch 未命中陷阱: 附带目标地址 (T0) 十六进制, 便于定位
+ * 未发现的间接目标 (函数指针/跳转表/返回地址)。消息拼到
+ * mailbox+0x1800 暂存 (状态块 0x800..0x1240 与 S-box
+ * 0x1400..0x1500 之外), 写 stderr 后 exit_group(126)。 */
+static void emit_trap_addr(EmitCtx *x, const char *pre, int brk_imm) {
+    Emit *e = x->e;
+    size_t i, off = 0, prelen = strlen(pre);
+    int nib;
+    e_mov_reg(e, T4, T0);                       /* 保存目标 */
+    e_mov_imm64(e, T1, x->mailbox + 0x1800);    /* 拼装区 */
+    for (i = 0; i < prelen; i += 8) {
+        uint64_t v = 0;
+        size_t j;
+        for (j = 0; j < 8 && i + j < prelen; j++)
+            v |= (uint64_t)(uint8_t)pre[i + j] << (j * 8);
+        e_mov_imm64(e, T3, v);
+        if (off) e_add_imm(e, T2, T1, (uint32_t)off);
+        else e_mov_reg(e, T2, T1);
+        e_store(e, T3, T2, 64);
+        off += 8;
+    }
+    off = prelen;
+    for (nib = 15; nib >= 0; nib--) {
+        int digit = emit_new_label(e);
+        e_lsr_imm(e, T3, T4, nib * 4);
+        e_mov_imm64(e, T2, 15);
+        E_AND(e, T3, T3, T2);
+        e_cmp_imm(e, T3, 10);
+        e_bcond_label(e, CC_LO, digit);
+        e_add_imm(e, T3, T3, 'a' - 10);
+        { int done = emit_new_label(e);
+          e_b_label(e, done);
+          emit_label(e, digit);
+          e_add_imm(e, T3, T3, '0');
+          emit_label(e, done); }
+        e_add_imm(e, T2, T1, (uint32_t)off);
+        e_store(e, T3, T2, 8);
+        off++;
+    }
+    e_mov_imm64(e, T3, '\n');
+    e_add_imm(e, T2, T1, (uint32_t)off);
+    e_store(e, T3, T2, 8);
+    off++;
+    e_mov_imm64(e, 0, 2);
+    e_mov_reg(e, 1, T1);
+    e_mov_imm64(e, 2, off);
+    e_mov_imm64(e, 8, 64);
+    emit_w(e, 0xD4000001u);
+    e_mov_imm64(e, 0, 126);
+    e_mov_imm64(e, 8, 94);
+    emit_w(e, 0xD4000001u);
+    emit_brk(e, brk_imm);
+}
+static void emit_trap_dispatch(EmitCtx *x) {
+    emit_trap_addr(x,
+        "ukernel x86: trap indirect target not translated 0x", 0x103);
+}
+/* 落穿陷阱桩: T0=落穿目标 x86 地址, 附地址便于定位未并入后继
+ * (X86-TRANSLATOR-FIX5: 旧消息无地址, sh 落穿无从定位) */
+static void emit_trap_fall(EmitCtx *x) {
+    emit_trap_addr(x,
+        "ukernel x86: trap fallthrough out of exec segment 0x", 0x104);
 }
 /* 条件成立布尔 -> dst (T3/T4/T5); 临时 F0/F1/F2 */
 static void emit_cc_bool(Emit *e, int dst, int cc) {
@@ -4362,7 +4531,10 @@ static void emit_insn(EmitCtx *x, const XInsn *in) {
     case OP_CALL_D:
         e_mov_imm64(e, T0, in->addr + (uint64_t)in->len);
         push_val(e, T0);
-        e_b_x86(e, in->target);
+        if (in->target_trap) {
+            e_mov_imm64(e, T0, in->target);
+            emit_trap_dispatch(x);
+        } else e_b_x86(e, in->target);
         break;
     case OP_CALL_I:
         load_op(x, T0, &in->a, 64);
@@ -4372,7 +4544,10 @@ static void emit_insn(EmitCtx *x, const XInsn *in) {
         e_b_label(e, x->dispatch_label);
         break;
     case OP_JMP_D:
-        e_b_x86(e, in->target);
+        if (in->target_trap) {
+            e_mov_imm64(e, T0, in->target);
+            emit_trap_dispatch(x);
+        } else e_b_x86(e, in->target);
         break;
     case OP_JMP_I:
         load_op(x, T0, &in->a, 64);
@@ -4390,7 +4565,10 @@ static void emit_insn(EmitCtx *x, const XInsn *in) {
             e_set_nzcv(e);
             e_bcond_label(e, x86_cc_to_a64(in->cc) ^ 1, skip);
         }
-        e_b_x86(e, in->target);
+        if (in->target_trap) {
+            e_mov_imm64(e, T0, in->target);
+            emit_trap_dispatch(x);
+        } else e_b_x86(e, in->target);
         emit_label(e, skip);
         break; }
     case OP_RET:
@@ -5008,17 +5186,27 @@ static void emit_insn(EmitCtx *x, const XInsn *in) {
          * insert/extract 与 VPBROADCASTM 补齐后扩宣称;
          * VL 位在 EBX31, 此前误置 ECX31 本轮修正)。
          * AES/PMULL/F16C 按 host AT_HWCAP 分开门控
-         * (batch-001 §2); SSE4.2 字符串指令未实现不宣称。 */
+         * (batch-001 §2); SSE4.2 (CRC32+字符串四形,
+         * phase46) 已实现宣称 leaf1 ECX20; ADX (ADCX/ADOX,
+         * phase47) 宣称 leaf7 EBX19; FSGSBASE/RDSEED/
+         * CLFLUSHOPT/CLWB/RDPID 已实现补宣称 EBX0/18/23/24
+         * ECX22, XSAVEC/XSAVES/XRSTORS 落地 leaf D 子叶1
+         * EAX bit1/3 (phase48); ERMS 块拷贝快路落地宣称
+         * EBX9, PREFETCHWT1 (0F0D /2 hint) 宣称 ECX0
+         * (phase49); FSRM 小计数快路 (phase50: DF=0 全部
+         * 计数走块/级联尾, 不再逐元素) 宣称 EDX4。 */
         int done = emit_new_label(e);
         struct { uint32_t leaf, a, b, c, d; } tab[5] = {
             {0, 13, 0x72656b75u, 0x20363878u, 0x2d6c656eu}, /* ukernel-x86 */
             {1, 0x663, 0x00010800u,
-             (1u<<0)|(1u<<9)|(1u<<12)|(1u<<13)|(1u<<19)|(1u<<22)|
-             (1u<<23)|(1u<<26)|(1u<<27)|(1u<<28)|(1u<<30),
+             (1u<<0)|(1u<<9)|(1u<<12)|(1u<<13)|(1u<<19)|(1u<<20)|
+             (1u<<22)|(1u<<23)|(1u<<26)|(1u<<27)|(1u<<28)|(1u<<30),
              (1u<<0)|(1u<<4)|(1u<<8)|(1u<<15)|(1u<<19)|(1u<<23)|
              (1u<<24)|(1u<<25)|(1u<<26)},
-            {7, 0, (1u<<3)|(1u<<5)|(1u<<8)|(1u<<16)|(1u<<17)|
-                   (1u<<28)|(1u<<29)|(1u<<30)|(1u<<31), (1u<<8), 0},
+            {7, 0, (1u<<0)|(1u<<3)|(1u<<5)|(1u<<8)|(1u<<9)|(1u<<16)|
+                   (1u<<17)|(1u<<18)|(1u<<19)|(1u<<23)|(1u<<24)|
+                   (1u<<28)|(1u<<29)|(1u<<30)|(1u<<31),
+             (1u<<0)|(1u<<8)|(1u<<22), (1u<<4)},
             {0x80000000u, 0x80000001u, 0, 0, 0},
             {0x80000001u, 0, 0, (1u<<0)|(1u<<5)|(1u<<8),
              (1u<<0)|(1u<<11)|(1u<<27)|(1u<<29)}
@@ -5052,7 +5240,7 @@ static void emit_insn(EmitCtx *x, const XInsn *in) {
           write_reg(e, R_RAX, 32, 0, T3); write_reg(e, R_RBX, 32, 0, T3);
           write_reg(e, R_RCX, 32, 0, T3); write_reg(e, R_RDX, 32, 0, T3);
           { static const struct { uint32_t sub, a, b, c; } dt[7] = {
-                {0, 2432, 2432, 2432}, {1, 1, 2432, 0},
+                {0, 2432, 2432, 2432}, {1, 0xB, 2432, 0},
                 {2, 256, 576, 0}, {5, 64, 832, 0}, {6, 512, 896, 0},
                 {7, 1024, 1408, 0}, {0xFFFFFFFFu, 0, 0, 0} };
             int di;
@@ -5110,7 +5298,10 @@ static void emit_insn(EmitCtx *x, const XInsn *in) {
                           (6u << 19) | A_FLAGS);
             }
         }
-        e_b_x86(e, in->target);
+        if (in->target_trap) {
+            e_mov_imm64(e, T0, in->target);
+            emit_trap_dispatch(x);
+        } else e_b_x86(e, in->target);
         emit_label(e, skip);
         break; }
     case OP_SYSCALL:
@@ -5159,6 +5350,462 @@ static void emit_insn(EmitCtx *x, const XInsn *in) {
         e_mov_imm64(e, T3, (uint64_t)esz);
         e_mov_imm64(e, F0, (uint64_t)-(int64_t)esz);
         e_csel(e, T4, T3, F0, CC_EQ);               /* step */
+        if (in->addr32 && in->rep) {
+            /* REP 计数 0 addr32 原生全保留 (phase54 五形
+             * lods/movs/stos/cmps/scas 探针: RSI/RDI/RCX 高位
+             * 均不动), 更正 phase50「计数 0 亦清」口径
+             * (当时只核 RCX 且期望写反)。整指令无操作。 */
+            e_mov_wreg(e, T5, REGMAP[R_RCX]);
+            e_cbz_label(e, T5, done);
+        }
+        if (in->addr32) {
+            /* addr32 字符串指令 (phase50 宿主原生实测): 所用
+             * 索引寄存器 RSI/RDI 高 32 位清零 (非 REP 形与
+             * REP 计数非零形), RCX 高位仅 REP 时清零;
+             * 此前 bfi 保留高位与原生分歧。 */
+            if (upd_si) e_mov_wreg(e, REGMAP[R_RSI], REGMAP[R_RSI]);
+            if (upd_di) e_mov_wreg(e, REGMAP[R_RDI], REGMAP[R_RDI]);
+            if (in->rep) e_mov_wreg(e, REGMAP[R_RCX], REGMAP[R_RCX]);
+        }
+        if (in->rep && (in->aux == 0 || in->aux == 1 ||
+                        in->aux == 5)) {
+            /* ERMS+FSRM 快路 (phase49/50/51, phase56 INS
+             * 并入 STOS 面: 无端口模型读全 1, 图案恒 ~0,
+             * RAX/DX/RSI 不动): 全部计数
+             * 32B/轮块拷贝 (4x8B 先全载后全存), 小计数
+             * (<32B) 直接进 8B 循环 + 4/2/1 级联尾, 不再
+             * 逐元素 (FSRM)。DF=0: MOVS 重叠 dst 在
+             * (src, src+total) 内须逐字节前向语义, 回退
+             * 慢路; dst<=src 或不重叠块拷贝安全。
+             * DF=1 (phase51): 指针先折到区间低端
+             * (ptr-total+esz) 复用同一块拷贝, fin 再折回
+             * ptr-total-esz; 低端下溢 (含 addr32 回绕)
+             * 回退慢路。MOVS 重叠 (dst!=src) 一律回退:
+             * dst<src 须逐字节后向语义; dst>src 后向
+             * 字节拷贝虽等价 memmove, 但复用的前向分块
+             * 拷贝块间会覆盖未读源 (门禁 n=7/31/33 实测
+             * 分歧), 宽元素另有元素序分歧。dst==src 与
+             * 不重叠可快。STOS 两方向恒可快。
+             * 级联尾只访存 total 范围内 (不越界预读,
+             * 页尾安全)。标志不变, RCX 清零, RSI/RDI
+             * 按 DF 前进/后退 total (addr32 只写低 32 位)。
+             * total 溢出走原逐元素路。T5 保存 total 供
+             * DF=1 fin 折回 (块拷贝不踩 T5/T4)。 */
+            int slow = emit_new_label(e), ok = emit_new_label(e);
+            int bulk = emit_new_label(e), tail8 = emit_new_label(e);
+            int tail4 = emit_new_label(e), tail2 = emit_new_label(e);
+            int tail1 = emit_new_label(e), fin = emit_new_label(e);
+            int df0 = emit_new_label(e), df1lt = emit_new_label(e);
+            int finstore = emit_new_label(e);
+            int lg = esz == 1 ? 0 : esz == 2 ? 1 : esz == 4 ? 2 : 3;
+            int i;
+            read_reg(e, T5, R_RCX, in->addr32 ? 32 : 64, 0);
+            e_cbz_label(e, T5, done);
+            if (lg) {
+                e_lsr_imm(e, F0, T5, 64 - lg);
+                e_cbnz_label(e, F0, slow);          /* total 溢出 */
+                e_lsl_imm(e, F3, T5, lg);
+            } else e_mov_reg(e, F3, T5);           /* F3=total */
+            e_mov_reg(e, T5, F3);                  /* T5=total 保存 */
+            e_mov_reg(e, T0, REGMAP[R_RSI]);
+            if (in->addr32) e_mov_wreg(e, T0, T0);
+            e_mov_reg(e, F2, REGMAP[R_RDI]);
+            if (in->addr32) e_mov_wreg(e, F2, F2);
+            e_cmp_imm(e, T4, 0);                   /* T4=step */
+            e_bcond_label(e, CC_GE, df0);
+            /* DF=1: 折低端, 下溢回退 */
+            e_sub_imm(e, F0, F3, esz);             /* total-esz */
+            if (in->aux == 0) {
+                e_cmp_reg(e, T0, F0);
+                e_bcond_label(e, CC_LO, slow);
+            }
+            e_cmp_reg(e, F2, F0);
+            e_bcond_label(e, CC_LO, slow);
+            if (in->aux == 0) E_SUB(e, T0, T0, F0);
+            E_SUB(e, F2, F2, F0);
+            if (in->aux == 0) {
+                e_cmp_reg(e, F2, T0);
+                e_bcond_label(e, CC_EQ, ok);       /* dst==src */
+                e_bcond_label(e, CC_LO, df1lt);    /* dst<src */
+                E_SUB(e, F0, F2, T0);
+                e_cmp_reg(e, F0, F3);
+                e_bcond_label(e, CC_LO, slow);     /* 重叠 */
+                e_b_label(e, ok);
+                emit_label(e, df1lt);
+                E_SUB(e, F0, T0, F2);
+                e_cmp_reg(e, F0, F3);
+                e_bcond_label(e, CC_LO, slow);     /* 重叠 */
+            }
+            e_b_label(e, ok);
+            emit_label(e, df0);
+            if (in->aux == 0) {
+                e_cmp_reg(e, F2, T0);
+                e_bcond_label(e, CC_LS, ok);       /* dst<=src */
+                E_SUB(e, F0, F2, T0);
+                e_cmp_reg(e, F0, F3);
+                e_bcond_label(e, CC_HS, ok);       /* 不重叠 */
+                e_b_label(e, slow);
+            }
+            emit_label(e, ok);
+            if (in->aux == 5)                       /* INS 全 1 图案 */
+                e_mov_imm64(e, T1, ~(uint64_t)0);
+            else if (in->aux == 1) {                /* STOS 图案复制 */
+                read_reg(e, T1, R_RAX, size, 0);
+                if (size == 8) {
+                    e_lsl_imm(e, F0, T1, 8); E_ORR(e, T1, T1, F0);
+                    e_lsl_imm(e, F0, T1, 16); E_ORR(e, T1, T1, F0);
+                    e_lsl_imm(e, F0, T1, 32); E_ORR(e, T1, T1, F0);
+                } else if (size == 16) {
+                    e_lsl_imm(e, F0, T1, 16); E_ORR(e, T1, T1, F0);
+                    e_lsl_imm(e, F0, T1, 32); E_ORR(e, T1, T1, F0);
+                } else if (size == 32) {
+                    e_lsl_imm(e, F0, T1, 32); E_ORR(e, T1, T1, F0);
+                }
+            }
+            emit_label(e, bulk);
+            e_cmp_imm(e, F3, 32);
+            e_bcond_label(e, CC_LO, tail8);
+            if (in->aux == 0) {
+                static const int tr[4] = { T1, F0, F1, T3 };
+                for (i = 0; i < 4; i++) {
+                    emit_w(e, 0xF9400000u | ((uint32_t)i << 10) |
+                              ((uint32_t)T0 << 5) | (uint32_t)tr[i]);
+                    e_tso_dmb(e);
+                }
+                for (i = 0; i < 4; i++) {
+                    emit_w(e, 0xF9000000u | ((uint32_t)i << 10) |
+                              ((uint32_t)F2 << 5) | (uint32_t)tr[i]);
+                    e_tso_dmb(e);
+                }
+                e_add_imm(e, T0, T0, 32);
+            } else {
+                for (i = 0; i < 4; i++) {
+                    emit_w(e, 0xF9000000u | ((uint32_t)i << 10) |
+                              ((uint32_t)F2 << 5) | (uint32_t)T1);
+                    e_tso_dmb(e);
+                }
+            }
+            e_add_imm(e, F2, F2, 32);
+            e_sub_imm(e, F3, F3, 32);
+            e_b_label(e, bulk);
+            emit_label(e, tail8);
+            e_cmp_imm(e, F3, 8);
+            e_bcond_label(e, CC_LO, tail4);
+            if (in->aux == 0) {
+                e_load(e, F0, T0, 64);
+                e_store(e, F0, F2, 64);
+                e_add_imm(e, T0, T0, 8);
+            } else e_store(e, T1, F2, 64);
+            e_add_imm(e, F2, F2, 8);
+            e_sub_imm(e, F3, F3, 8);
+            e_b_label(e, tail8);
+            /* 级联尾 (phase50): 余数 <8 时 4/2/1 各至多一次,
+             * 小计数访存次数 O(log) 级, 不越 total 边界。 */
+            emit_label(e, tail4);
+            e_cmp_imm(e, F3, 4);
+            e_bcond_label(e, CC_LO, tail2);
+            if (in->aux == 0) {
+                e_load(e, F0, T0, 32);
+                e_store(e, F0, F2, 32);
+                e_add_imm(e, T0, T0, 4);
+            } else e_store(e, T1, F2, 32);
+            e_add_imm(e, F2, F2, 4);
+            e_sub_imm(e, F3, F3, 4);
+            emit_label(e, tail2);
+            e_cmp_imm(e, F3, 2);
+            e_bcond_label(e, CC_LO, tail1);
+            if (in->aux == 0) {
+                e_load(e, F0, T0, 16);
+                e_store(e, F0, F2, 16);
+                e_add_imm(e, T0, T0, 2);
+            } else e_store(e, T1, F2, 16);
+            e_add_imm(e, F2, F2, 2);
+            e_sub_imm(e, F3, F3, 2);
+            emit_label(e, tail1);
+            e_cbz_label(e, F3, fin);
+            if (in->aux == 0) {
+                e_load(e, F0, T0, 8);
+                e_store(e, F0, F2, 8);
+                e_add_imm(e, T0, T0, 1);
+            } else e_store(e, T1, F2, 8);
+            e_add_imm(e, F2, F2, 1);
+            e_sub_imm(e, F3, F3, 1);
+            e_b_label(e, tail1);
+            emit_label(e, fin);
+            e_ubfx(e, F0, A_FLAGS, 10, 1);
+            e_cbz_label(e, F0, finstore);          /* DF=0 */
+            /* DF=1: T0/F2 已前进到低端+total, 折回
+             * 低端-esz = 现值-total-esz (T5=total) */
+            if (in->aux == 0) {
+                E_SUB(e, T0, T0, T5);
+                e_sub_imm(e, T0, T0, esz);
+            }
+            E_SUB(e, F2, F2, T5);
+            e_sub_imm(e, F2, F2, esz);
+            emit_label(e, finstore);
+            if (in->aux == 0) {
+                if (in->addr32) e_bfi(e, REGMAP[R_RSI], T0, 0, 32);
+                else e_mov_reg(e, REGMAP[R_RSI], T0);
+            }
+            if (in->addr32) {
+                e_bfi(e, REGMAP[R_RDI], F2, 0, 32);
+                e_bfi(e, REGMAP[R_RCX], XZR, 0, 32);
+            } else {
+                e_mov_reg(e, REGMAP[R_RDI], F2);
+                e_mov_reg(e, REGMAP[R_RCX], XZR);
+            }
+            e_b_label(e, done);
+            emit_label(e, slow);
+        }
+        if (in->rep && (in->aux == 3 || in->aux == 4) && size <= 32) {
+            /* REP CMPS/SCAS 快路 (phase52 DF=0, phase53
+             * DF=1, phase55 宽元素 16/32 位): 8B 一块
+             * (k=8/esz 个元素) 整块判一致性——REPE 块内
+             * 全等 (diff==0) / REPNE 块内全不等 (diff 无
+             * 零元素 lane, haszero 按 lane 宽判; lane 间
+             * 借位假阳性只在更低 lane 已为零时出现, 存在
+             * 性判定仍精确) 才整块消费; 非一致块、跨
+             * 4KiB 页块 (防早期停止本不访存的后段触发
+             * 故障)、addr32 回绕/下溢块一律回写指针/计数
+             * 后回逐元素慢路, 停止点与标志由慢路精确给出。
+             * 整块恰耗尽计数时按末元素算标志 (DF=0 最高
+             * lane, DF=1 最低 lane), 同慢路末轮。DF=1 块
+             * 为 [ptr-(8-esz), ptr+esz), 消费后 ptr-=8。
+             * 64 位元素 k=1 无块收益维持慢路。
+             * T2=RSI F2=RDI F3=剩余计数, T0/T1=末块双源
+             * (SCAS T0=AX/EAX/AL 广播), T4=step 全程保留。 */
+            int k = 8 / esz;
+            int fast = emit_new_label(e), wbslow = emit_new_label(e);
+            int flagdone = emit_new_label(e), chunk = emit_new_label(e);
+            int df1chk = emit_new_label(e), loadblk = emit_new_label(e);
+            int df1cons = emit_new_label(e), consumed = emit_new_label(e);
+            int flagdf1 = emit_new_label(e), flagcalc = emit_new_label(e);
+            read_reg(e, F3, R_RCX, in->addr32 ? 32 : 64, 0);
+            e_cmp_imm(e, F3, k);
+            e_bcond_label(e, CC_LO, loop);         /* 含计数 0 */
+            if (in->aux == 3) {
+                e_mov_reg(e, T2, REGMAP[R_RSI]);
+                if (in->addr32) e_mov_wreg(e, T2, T2);
+            }
+            e_mov_reg(e, F2, REGMAP[R_RDI]);
+            if (in->addr32) e_mov_wreg(e, F2, F2);
+            emit_label(e, fast);
+            e_cmp_imm(e, F3, k);
+            e_bcond_label(e, CC_HS, chunk);
+            e_cbz_label(e, F3, flagdone);
+            e_b_label(e, wbslow);
+            emit_label(e, chunk);
+            e_cmp_imm(e, T4, 0);
+            e_bcond_label(e, CC_LT, df1chk);
+            if (in->aux == 3) {
+                e_ubfx(e, T3, T2, 0, 12);
+                e_cmp_imm(e, T3, 0xFF8);
+                e_bcond_label(e, CC_HI, wbslow);
+                if (in->addr32) {
+                    e_cmp_imm(e, T2, 0xFFFFFFF8u);
+                    e_bcond_label(e, CC_HI, wbslow);
+                }
+            }
+            e_ubfx(e, T3, F2, 0, 12);
+            e_cmp_imm(e, T3, 0xFF8);
+            e_bcond_label(e, CC_HI, wbslow);
+            if (in->addr32) {
+                e_cmp_imm(e, F2, 0xFFFFFFF8u);
+                e_bcond_label(e, CC_HI, wbslow);
+            }
+            if (in->aux == 3) e_load(e, T0, T2, 64);
+            else {
+                read_reg(e, T0, R_RAX, size, 0);
+                if (size == 8) {
+                    e_lsl_imm(e, F0, T0, 8); E_ORR(e, T0, T0, F0);
+                    e_lsl_imm(e, F0, T0, 16); E_ORR(e, T0, T0, F0);
+                } else if (size == 16) {
+                    e_lsl_imm(e, F0, T0, 16); E_ORR(e, T0, T0, F0);
+                }
+                if (size < 64) {
+                    e_lsl_imm(e, F0, T0, 32); E_ORR(e, T0, T0, F0);
+                }
+            }
+            e_load(e, T1, F2, 64);
+            e_b_label(e, loadblk);
+            emit_label(e, df1chk);
+            /* DF=1: 块 [ptr-(8-esz),ptr+esz); ptr 下溢、
+             * 低 12 位使块首跨入前页或块尾跨入后页, 回慢路 */
+            if (in->aux == 3) {
+                e_cmp_imm(e, T2, 8 - esz);
+                e_bcond_label(e, CC_LO, wbslow);
+                e_ubfx(e, T3, T2, 0, 12);
+                e_cmp_imm(e, T3, 8 - esz);
+                e_bcond_label(e, CC_LO, wbslow);
+                e_cmp_imm(e, T3, 4096 - esz);
+                e_bcond_label(e, CC_HI, wbslow);
+            }
+            e_cmp_imm(e, F2, 8 - esz);
+            e_bcond_label(e, CC_LO, wbslow);
+            e_ubfx(e, T3, F2, 0, 12);
+            e_cmp_imm(e, T3, 8 - esz);
+            e_bcond_label(e, CC_LO, wbslow);
+            e_cmp_imm(e, T3, 4096 - esz);
+            e_bcond_label(e, CC_HI, wbslow);
+            if (in->aux == 3) {
+                e_sub_imm(e, T5, T2, 8 - esz);
+                e_load(e, T0, T5, 64);
+            } else {
+                read_reg(e, T0, R_RAX, size, 0);
+                if (size == 8) {
+                    e_lsl_imm(e, F0, T0, 8); E_ORR(e, T0, T0, F0);
+                    e_lsl_imm(e, F0, T0, 16); E_ORR(e, T0, T0, F0);
+                } else if (size == 16) {
+                    e_lsl_imm(e, F0, T0, 16); E_ORR(e, T0, T0, F0);
+                }
+                if (size < 64) {
+                    e_lsl_imm(e, F0, T0, 32); E_ORR(e, T0, T0, F0);
+                }
+            }
+            e_sub_imm(e, T5, F2, 8 - esz);
+            e_load(e, T1, T5, 64);
+            emit_label(e, loadblk);
+            E_EOR(e, T3, T0, T1);
+            if (in->rep == 3) {                    /* REPE 全等 */
+                e_cbnz_label(e, T3, wbslow);
+            } else {                               /* REPNE 全不等 */
+                e_mov_imm64(e, F0, size == 8 ? 0x0101010101010101ull :
+                            size == 16 ? 0x0001000100010001ull :
+                                         0x0000000100000001ull);
+                E_SUB(e, F0, T3, F0);
+                E_BIC(e, F1, F0, T3);
+                e_mov_imm64(e, F0, size == 8 ? 0x8080808080808080ull :
+                            size == 16 ? 0x8000800080008000ull :
+                                         0x8000000080000000ull);
+                E_AND(e, F1, F1, F0);
+                e_cbnz_label(e, F1, wbslow);
+            }
+            e_cmp_imm(e, T4, 0);
+            e_bcond_label(e, CC_LT, df1cons);
+            if (in->aux == 3) e_add_imm(e, T2, T2, 8);
+            e_add_imm(e, F2, F2, 8);
+            e_b_label(e, consumed);
+            emit_label(e, df1cons);
+            if (in->aux == 3) e_sub_imm(e, T2, T2, 8);
+            e_sub_imm(e, F2, F2, 8);
+            emit_label(e, consumed);
+            e_sub_imm(e, F3, F3, k);
+            e_b_label(e, fast);
+            emit_label(e, wbslow);
+            if (in->aux == 3) {
+                if (in->addr32) e_bfi(e, REGMAP[R_RSI], T2, 0, 32);
+                else e_mov_reg(e, REGMAP[R_RSI], T2);
+            }
+            if (in->addr32) {
+                e_bfi(e, REGMAP[R_RDI], F2, 0, 32);
+                e_bfi(e, REGMAP[R_RCX], F3, 0, 32);
+            } else {
+                e_mov_reg(e, REGMAP[R_RDI], F2);
+                e_mov_reg(e, REGMAP[R_RCX], F3);
+            }
+            e_b_label(e, loop);
+            emit_label(e, flagdone);
+            /* 计数整块耗尽: 先回写 (flags 计算踩 F2/F3),
+             * 再按末元素 (最高/最低 lane) 算标志 */
+            if (in->aux == 3) {
+                if (in->addr32) e_bfi(e, REGMAP[R_RSI], T2, 0, 32);
+                else e_mov_reg(e, REGMAP[R_RSI], T2);
+            }
+            if (in->addr32) {
+                e_bfi(e, REGMAP[R_RDI], F2, 0, 32);
+                e_bfi(e, REGMAP[R_RCX], XZR, 0, 32);
+            } else {
+                e_mov_reg(e, REGMAP[R_RDI], F2);
+                e_mov_reg(e, REGMAP[R_RCX], XZR);
+            }
+            e_cmp_imm(e, T4, 0);
+            e_bcond_label(e, CC_LT, flagdf1);
+            e_ubfx(e, T0, T0, 64 - size, size);
+            e_ubfx(e, T1, T1, 64 - size, size);
+            e_b_label(e, flagcalc);
+            emit_label(e, flagdf1);
+            e_ubfx(e, T0, T0, 0, size);
+            e_ubfx(e, T1, T1, 0, size);
+            emit_label(e, flagcalc);
+            E_SUB(e, F3, T0, T1);
+            e_mask(e, F3, F3, size);
+            e_flags_alu(e, 1, size, T0, T1, F3, F3);
+            e_b_label(e, done);
+        }
+        if (in->rep && (in->aux == 2 || in->aux == 6)) {
+            /* REP LODS 快路 (phase54, phase56 OUTS 并入:
+             * 载入丢弃, 不写 RAX, DX/RDI 不动): 中间元素
+             * 值不可观测,
+             * 只取末元素 (DF=0 在 RSI+total-esz, DF=1 在
+             * RSI-(total-esz)), RSI 前进/后退 total, RCX
+             * 清零, 标志不变, RAX 按 size 写 (8/16 保高位,
+             * 32 零扩展)。故障面不丢: 逐 4KiB 页探针一字节
+             * 覆盖 [low, low+total) 每页, 中间页未映射仍
+             * 故障同逐元素路。total 溢出、DF=0 final 回绕、
+             * addr32 跨 4GiB、DF=1 末元素下溢/首元素顶溢
+             * 一律回逐元素慢路 (回绕语义由慢路承接)。
+             * F2=total T2=RSI 起点 T5=末元素 T0=RSI 终值
+             * T1=探针 F3=探针剩余, T4=step 保留判向。 */
+            int df1 = emit_new_label(e), probe = emit_new_label(e);
+            int probeloop = emit_new_label(e);
+            int probedone = emit_new_label(e);
+            int lg = esz == 1 ? 0 : esz == 2 ? 1 : esz == 4 ? 2 : 3;
+            read_reg(e, F3, R_RCX, in->addr32 ? 32 : 64, 0);
+            e_cbz_label(e, F3, done);              /* 计数 0 无操作 */
+            if (lg) {
+                e_lsr_imm(e, F0, F3, 64 - lg);
+                e_cbnz_label(e, F0, loop);         /* total 溢出 */
+                e_lsl_imm(e, F2, F3, lg);
+            } else e_mov_reg(e, F2, F3);           /* F2=total */
+            e_mov_reg(e, T2, REGMAP[R_RSI]);
+            if (in->addr32) e_mov_wreg(e, T2, T2);
+            e_cmp_imm(e, T4, 0);
+            e_bcond_label(e, CC_LT, df1);
+            E_ADD(e, T0, T2, F2);                  /* final */
+            e_cmp_reg(e, T0, T2);
+            e_bcond_label(e, CC_LO, loop);         /* final 回绕 */
+            if (in->addr32) {
+                e_mov_imm64(e, F0, 0x100000000ull);
+                e_cmp_reg(e, T0, F0);
+                e_bcond_label(e, CC_HI, loop);     /* 跨 4GiB 回绕 */
+            }
+            e_sub_imm(e, T5, T0, esz);             /* 末元素 */
+            e_mov_reg(e, T1, T2);                  /* 探针低端 */
+            e_b_label(e, probe);
+            emit_label(e, df1);
+            e_sub_imm(e, F0, F2, esz);             /* total-esz */
+            e_cmp_reg(e, T2, F0);
+            e_bcond_label(e, CC_LO, loop);         /* 末元素下溢 */
+            E_SUB(e, T5, T2, F0);                  /* 末元素 */
+            E_SUB(e, T0, T2, F2);                  /* final (可下溢 esz) */
+            e_mov_imm64(e, F0, ~(uint64_t)0 - (uint64_t)esz + 1);
+            e_cmp_reg(e, T2, F0);
+            e_bcond_label(e, CC_HI, loop);         /* 首元素顶溢 */
+            e_mov_reg(e, T1, T5);                  /* 探针低端 */
+            emit_label(e, probe);
+            e_mov_reg(e, F3, F2);                  /* 剩余字节 */
+            emit_label(e, probeloop);
+            e_load(e, F1, T1, 8);
+            e_ubfx(e, F0, T1, 0, 12);
+            e_mov_imm64(e, T3, 4096);
+            E_SUB(e, F0, T3, F0);                  /* 本页剩余 */
+            e_cmp_reg(e, F0, F3);
+            e_bcond_label(e, CC_HS, probedone);
+            E_ADD(e, T1, T1, F0);
+            E_SUB(e, F3, F3, F0);
+            e_b_label(e, probeloop);
+            emit_label(e, probedone);
+            e_load(e, T1, T5, size);
+            if (in->aux == 2) write_reg(e, R_RAX, size, 0, T1);
+            if (in->addr32) {
+                e_bfi(e, REGMAP[R_RSI], T0, 0, 32);
+                e_bfi(e, REGMAP[R_RCX], XZR, 0, 32);
+            } else {
+                e_mov_reg(e, REGMAP[R_RSI], T0);
+                e_mov_reg(e, REGMAP[R_RCX], XZR);
+            }
+            e_b_label(e, done);
+        }
         emit_label(e, loop);
         if (in->rep) {
             read_reg(e, T5, R_RCX, in->addr32 ? 32 : 64, 0);
@@ -5222,6 +5869,27 @@ static void emit_insn(EmitCtx *x, const XInsn *in) {
             e_b_label(e, loop);
         }
         emit_label(e, done);
+        break; }
+    case OP_ADX: {                     /* aux 0 ADCX(CF) 1 ADOX(OF) */
+        int bit = in->aux ? 11 : 0;
+        load_op(x, T0, &in->a, size);
+        load_op(x, T1, &in->b, size);
+        e_ubfx(e, F3, A_FLAGS, bit, 1);          /* 进位入 */
+        E_ADD(e, T3, T0, T1);
+        E_ADD(e, T3, T3, F3);
+        e_mask(e, T4, T3, size);
+        if (size < 64) e_ubfx(e, F1, T3, size, 1);
+        else {
+            e_cmp_reg(e, T4, T0); e_cset(e, F1, CC_LO);
+            e_cmp_reg(e, T4, T0); e_cset(e, F2, CC_EQ);
+            E_AND(e, F2, F2, F3); E_ORR(e, F1, F1, F2);
+        }
+        /* 只写目标进位位, 其余标志 (含对方进位位) 保留 */
+        e_mov_imm64(e, F2, ~(uint64_t)(1u << bit));
+        E_AND(e, A_FLAGS, A_FLAGS, F2);
+        if (bit) e_lsl_imm(e, F1, F1, bit);
+        E_ORR(e, A_FLAGS, A_FLAGS, F1);
+        store_op(x, &in->a, size, T4, 0);
         break; }
     case OP_CRC32: {
         int byteloop = emit_new_label(e), bitloop = emit_new_label(e);
@@ -5454,7 +6122,10 @@ static void emit_insn(EmitCtx *x, const XInsn *in) {
         break;
     }
     /* 落穿: 出可执行段 -> BRK 陷阱; 下一条排序指令不是物理后继时显式跳 */
-    if (in->fall_trap) emit_trap(x, 4);
+    if (in->fall_trap) {
+        e_mov_imm64(e, T0, in->addr + (uint64_t)in->len);
+        e_b_label(e, x->fall_trap_label);
+    }
     else if ((in->flow == FLOW_FALL || in->flow == FLOW_BRANCH ||
          in->flow == FLOW_CALL_I) &&
         x->next_addr != in->addr + (uint64_t)in->len)
@@ -5730,6 +6401,441 @@ static void e_sqrt_nan_fix(Emit *e, int dst, int src, int elem,
         emit_label(e, next);
     }
 }
+
+/* 第三十七阶段 FMA NaN 修正 (宿主原生探针定版): x86 FMA
+ * NaN 结果取优先源 NaN 静默化 (符号/载荷原样, 不随
+ * FNMA/FMSUB/ADDSUB 的符号翻转), 优先级 a(第一乘数) >
+ * b(第二乘数) > c(加数); 无源 NaN 的无效运算 (inf*0
+ * 含 DAZ 冲零的 denorm、乘积 inf 与加数异号 inf) 给
+ * 不定 -QNaN。A64 FMLA 给 +QNaN 且优先级/符号不同。
+ * a/b/c 为翻号前原操作数寄存器, dst 为 FMLA 结果 vreg。
+ * 踩 F0-F3/T0/T1/T3/T4/T5。IE 由 FPSR IOC 收割
+ * (sNaN/无效), qNaN 不置, 与原生一致。 */
+static void e_fma_nan_fix(Emit *e, int dst, int a, int b, int c,
+                          int elem, int lanes, int negp, int nega,
+                          int addsub, int subadd) {
+    int i, mant = elem == 64 ? 52 : 23;
+    uint64_t mag_mask = elem == 64 ? 0x7FFFFFFFFFFFFFFFull
+                                   : 0x7FFFFFFFull;
+    uint64_t infbits = (uint64_t)((1 << (elem == 64 ? 11 : 8)) - 1)
+                       << mant;
+    uint64_t quiet = 1ull << (mant - 1);
+    uint64_t indef = (1ull << (elem - 1)) | infbits | quiet;
+    /* T4 = DAZ */
+    emit_w(e, 0x9E660000u | (29u << 5) | (uint32_t)T4);
+    e_ubfx(e, T4, T4, MXCSR_DAZ_BIT, 1);
+    for (i = 0; i < lanes; i++) {
+        int next = emit_new_label(e), sela = emit_new_label(e);
+        int selb = emit_new_label(e), selc = emit_new_label(e);
+        int indefl = emit_new_label(e);
+        int regs[3] = {a, b, c}, sels[3] = {sela, selb, selc}, k;
+        int cflip = addsub ? !(i & 1) : subadd ? (i & 1) : nega;
+        for (k = 0; k < 3; k++) {
+            e_umov(e, F0 + k, regs[k], i, elem);
+            e_mov_imm64(e, T0, mag_mask);
+            E_AND(e, T0, F0 + k, T0);
+            e_mov_imm64(e, T1, infbits);
+            e_cmp_reg(e, T0, T1);
+            e_bcond_label(e, CC_HI, sels[k]);   /* NaN */
+        }
+        /* 无源 NaN: 无效判定。T5=a_inf F3=b_inf T3=a_zeroeff
+         * T1=b_zeroeff T0=invalid1, 后 F3=prod_inf。 */
+        e_mov_imm64(e, T0, mag_mask); E_AND(e, T0, F0, T0);
+        e_mov_imm64(e, T1, infbits); e_cmp_reg(e, T0, T1);
+        e_cset(e, T5, CC_EQ);                   /* a_inf */
+        e_cmp_imm(e, T0, 0); e_cset(e, T3, CC_EQ);
+        e_mov_imm64(e, T1, 1ull << mant); e_cmp_reg(e, T0, T1);
+        e_cset(e, T1, CC_LO); E_AND(e, T1, T1, T4);
+        E_ORR(e, T3, T3, T1);                   /* a_zeroeff */
+        e_mov_imm64(e, T0, mag_mask); E_AND(e, T0, F1, T0);
+        e_mov_imm64(e, T1, infbits); e_cmp_reg(e, T0, T1);
+        e_cset(e, F3, CC_EQ);                   /* b_inf */
+        e_cmp_imm(e, T0, 0); e_cset(e, T1, CC_EQ);
+        /* b_zeroeff 入 T1: denorm 面入 F3 再合并 (b_inf 后重算) */
+        e_mov_imm64(e, T0, mag_mask); E_AND(e, T0, F1, T0);
+        e_mov_imm64(e, F3, 1ull << mant); e_cmp_reg(e, T0, F3);
+        e_cset(e, F3, CC_LO); E_AND(e, F3, F3, T4);
+        E_ORR(e, T1, T1, F3);                   /* b_zeroeff */
+        e_mov_imm64(e, T0, mag_mask); E_AND(e, T0, F1, T0);
+        e_mov_imm64(e, F3, infbits); e_cmp_reg(e, T0, F3);
+        e_cset(e, F3, CC_EQ);                   /* b_inf 重算 */
+        E_AND(e, T0, T5, T1);                   /* a_inf & b_zero */
+        E_AND(e, F3, F3, T3);                   /* b_inf & a_zero */
+        E_ORR(e, T0, T0, F3);                   /* invalid1 */
+        /* prod_inf = (a_inf|b_inf) & !a_zero & !b_zero */
+        e_mov_imm64(e, T0, mag_mask); E_AND(e, T0, F1, T0);
+        e_mov_imm64(e, F3, infbits); e_cmp_reg(e, T0, F3);
+        e_cset(e, F3, CC_EQ); E_ORR(e, F3, F3, T5);
+        e_cmp_imm(e, T3, 0); e_cset(e, T3, CC_EQ);
+        e_cmp_imm(e, T1, 0); e_cset(e, T1, CC_EQ);
+        E_AND(e, F3, F3, T3); E_AND(e, F3, F3, T1);
+        /* invalid1 重算入 T0 (prod_inf 计算冲了 T0, T3/T1
+         * 现为 !a_zeroeff/!b_zeroeff 先取反还原; 无源 NaN
+         * 时 exp 全 1 即 inf, ubfx 判定不冲 T1/T3) */
+        e_cmp_imm(e, T3, 0); e_cset(e, T3, CC_EQ);  /* a_zero */
+        e_cmp_imm(e, T1, 0); e_cset(e, T1, CC_EQ);  /* b_zero */
+        e_ubfx(e, T0, F0, mant, elem == 64 ? 11 : 8);
+        e_cmp_imm(e, T0, (uint32_t)((1 << (elem == 64 ? 11 : 8)) - 1));
+        e_cset(e, T5, CC_EQ);                   /* a_inf */
+        E_AND(e, T0, T5, T1);
+        e_ubfx(e, T5, F1, mant, elem == 64 ? 11 : 8);
+        e_cmp_imm(e, T5, (uint32_t)((1 << (elem == 64 ? 11 : 8)) - 1));
+        e_cset(e, T5, CC_EQ);                   /* b_inf */
+        E_AND(e, T5, T5, T3); E_ORR(e, T0, T0, T5);
+        /* c_inf 入 T3, 符号差入 T1 */
+        e_mov_imm64(e, T3, mag_mask); E_AND(e, T3, F2, T3);
+        e_mov_imm64(e, T1, infbits); e_cmp_reg(e, T3, T1);
+        e_cset(e, T3, CC_EQ);
+        e_ubfx(e, T1, F0, elem - 1, 1);
+        e_ubfx(e, T5, F1, elem - 1, 1); E_EOR(e, T1, T1, T5);
+        if (negp) { e_mov_imm64(e, T5, 1); E_EOR(e, T1, T1, T5); }
+        e_ubfx(e, T5, F2, elem - 1, 1); E_EOR(e, T1, T1, T5);
+        if (cflip) { e_mov_imm64(e, T5, 1); E_EOR(e, T1, T1, T5); }
+        E_AND(e, F3, F3, T3); E_AND(e, F3, F3, T1);
+        E_ORR(e, T0, T0, F3);
+        e_cbnz_label(e, T0, indefl);
+        e_b_label(e, next);
+        for (k = 0; k < 3; k++) {
+            emit_label(e, sels[k]);
+            e_mov_imm64(e, T0, quiet);
+            E_ORR(e, T0, F0 + k, T0);
+            e_ins_gpr(e, dst, i, T0, elem);
+            e_b_label(e, next);
+        }
+        emit_label(e, indefl);
+        e_mov_imm64(e, T0, indef);
+        e_ins_gpr(e, dst, i, T0, elem);
+        emit_label(e, next);
+    }
+}
+/* 第三十七阶段 MIN/MAX NaN 置 IE (宿主原生探针: qNaN
+ * 亦置, A64 FCMGT 仅 sNaN 置 IOC)。任一源 lane 为 NaN
+ * 手工置 IE; SAE 时 e_mxcsr_setbits 自行抑制。掩码关闭
+ * lane 已由 EVEX safe-lane 换 1.0 不误置。 */
+static void e_minmax_nan_ie(Emit *e, int va, int vb, int elem,
+                            int lanes) {
+    int i, k, mant = elem == 64 ? 52 : 23;
+    uint64_t mag_mask = elem == 64 ? 0x7FFFFFFFFFFFFFFFull
+                                   : 0x7FFFFFFFull;
+    uint64_t infbits = (uint64_t)((1 << (elem == 64 ? 11 : 8)) - 1)
+                       << mant;
+    int found = emit_new_label(e), done = emit_new_label(e);
+    for (i = 0; i < lanes; i++)
+        for (k = 0; k < 2; k++) {
+            e_umov(e, T0, k ? vb : va, i, elem);
+            e_mov_imm64(e, T1, mag_mask);
+            E_AND(e, T0, T0, T1);
+            e_mov_imm64(e, T1, infbits);
+            e_cmp_reg(e, T0, T1);
+            e_bcond_label(e, CC_HI, found);
+        }
+    e_b_label(e, done);
+    emit_label(e, found);
+    e_mxcsr_setbits(e, 0x01);                   /* IE */
+    emit_label(e, done);
+}
+/* 第三十八阶段算术 NaN 修正 (宿主原生探针定版): ADD/SUB/
+ * MUL/DIV NaN 结果取 src1 NaN 静默化原样 (符号/载荷保留),
+ * 其次 src2; 无源 NaN 无效运算 (inf-inf/inf*0/0/0/inf/inf)
+ * 给不定 -QNaN。A64 FADD 等给 src2 优先且 +QNaN, 全差。
+ * cc 同 FP 表: 0 add 1 mul 2 sub 4 div。a/b 为 DAZ 冲刷后
+ * 拷贝。DIV 的 ZE 手工判定 (有限非零/零才置; inf/0 原生
+ * 不置而 A64 FDIV 置 DZC, 调用方先收割 FPSR 再清 DZC)。
+ * 踩 F0-F5/T0/T1/T3-T5。IE 由 FPSR IOC 收割 (sNaN/无效
+ * 置、qNaN 不置, 与原生一致)。 */
+static void e_fpsr_clear_dzc(Emit *e) {
+    if (g_mxcsr_suppress) return;   /* SAE: FPSR 由 rnd_end 丢弃 */
+    emit_w(e, 0xD53B4420u | (uint32_t)T0);  /* MRS FPSR */
+    e_mov_imm64(e, T1, 2);
+    E_BIC(e, T0, T0, T1);
+    emit_w(e, 0xD51B4420u | (uint32_t)T0);  /* MSR FPSR */
+}
+static void e_arith_nan_fix_off(Emit *e, int dst, int a, int b,
+                                int elem, int lanes, int cc,
+                                int off) {
+    int i, mant = elem == 64 ? 52 : 23;
+    uint64_t mag_mask = elem == 64 ? 0x7FFFFFFFFFFFFFFFull
+                                   : 0x7FFFFFFFull;
+    uint64_t infbits = (uint64_t)((1 << (elem == 64 ? 11 : 8)) - 1)
+                       << mant;
+    uint64_t quiet = 1ull << (mant - 1);
+    uint64_t indef = (1ull << (elem - 1)) | infbits | quiet;
+    for (i = off; i < off + lanes; i++) {
+        int next = emit_new_label(e), sela = emit_new_label(e);
+        int selb = emit_new_label(e), indefl = emit_new_label(e);
+        int ze_skip = emit_new_label(e);
+        e_umov(e, F0, a, i, elem);
+        e_umov(e, F1, b, i, elem);
+        e_mov_imm64(e, T0, mag_mask); E_AND(e, F2, F0, T0);
+        e_mov_imm64(e, T0, mag_mask); E_AND(e, F3, F1, T0);
+        if (cc == 4) {                      /* DIV ZE 手工判定 */
+            e_cbnz_label(e, F3, ze_skip);   /* 除数非零 */
+            e_cbz_label(e, F2, ze_skip);    /* 0/0 无效非 ZE */
+            e_mov_imm64(e, T0, infbits);
+            e_cmp_reg(e, F2, T0);
+            e_bcond_label(e, CC_HS, ze_skip); /* inf/NaN 非 ZE */
+            e_mxcsr_setbits(e, 0x04);       /* ZE */
+            emit_label(e, ze_skip);
+        }
+        e_mov_imm64(e, T0, infbits);
+        e_cmp_reg(e, F2, T0);
+        e_bcond_label(e, CC_HI, sela);      /* a NaN 优先 */
+        e_cmp_reg(e, F3, T0);
+        e_bcond_label(e, CC_HI, selb);      /* b NaN */
+        /* 无源 NaN 无效判定: 6=a_inf 7=b_inf T3=a_zero
+         * T4=b_zero T5=signdiff, 结果入 T0 */
+        e_cmp_reg(e, F2, T0); e_cset(e, 6, CC_EQ);
+        e_cmp_reg(e, F3, T0); e_cset(e, 7, CC_EQ);
+        e_cmp_imm(e, F2, 0); e_cset(e, T3, CC_EQ);
+        e_cmp_imm(e, F3, 0); e_cset(e, T4, CC_EQ);
+        e_ubfx(e, T5, F0, elem - 1, 1);
+        e_ubfx(e, T1, F1, elem - 1, 1);
+        E_EOR(e, T5, T5, T1);
+        if (cc == 0 || cc == 2) {           /* add/sub inf 面 */
+            E_AND(e, T0, 6, 7);
+            if (cc == 2) {                  /* sub: 同号无效 */
+                e_mov_imm64(e, T1, 1);
+                E_EOR(e, T5, T5, T1);
+            }
+            E_AND(e, T0, T0, T5);
+        } else if (cc == 1) {               /* mul inf*0 */
+            E_AND(e, T0, 6, T4);
+            E_AND(e, 6, 7, T3);
+            E_ORR(e, T0, T0, 6);
+        } else {                            /* div 0/0 inf/inf */
+            E_AND(e, T0, T3, T4);
+            E_AND(e, 6, 6, 7);
+            E_ORR(e, T0, T0, 6);
+        }
+        e_cbnz_label(e, T0, indefl);
+        e_b_label(e, next);
+        emit_label(e, sela);
+        e_mov_imm64(e, T0, quiet); E_ORR(e, T0, F0, T0);
+        e_ins_gpr(e, dst, i, T0, elem);
+        e_b_label(e, next);
+        emit_label(e, selb);
+        e_mov_imm64(e, T0, quiet); E_ORR(e, T0, F1, T0);
+        e_ins_gpr(e, dst, i, T0, elem);
+        e_b_label(e, next);
+        emit_label(e, indefl);
+        e_mov_imm64(e, T0, indef);
+        e_ins_gpr(e, dst, i, T0, elem);
+        emit_label(e, next);
+    }
+}
+
+static void e_arith_nan_fix(Emit *e, int dst, int a, int b,
+                            int elem, int lanes, int cc) {
+    e_arith_nan_fix_off(e, dst, a, b, elem, lanes, cc, 0);
+}
+/* 第三十九阶段 DE 配对判定 (宿主原生探针定版): 非规格操作数
+ * 与 NaN 配对时不置 DE (ADD/SUB/MUL/DIV/HADD/ADDSUB/DP
+ * 选中道均然), 与有限/inf/零配对置 DE。DAZ=1 时操作数已
+ * 被 e_mxcsr_flush 冲零, 本扫描自然不置。调用方须先以
+ * g_mxcsr_suppress 抑制 flush 的无条件 DE, 再以 DAZ 后
+ * 操作数调用本扫描。踩 F0/T0/T1/T3-T5。 */
+static void e_de_pair_scan_off(Emit *e, int a, int b, int elem,
+                               int lanes, int off, int isdiv) {
+    int i, k, mant = elem == 64 ? 52 : 23;
+    uint64_t mag_mask = elem == 64 ? 0x7FFFFFFFFFFFFFFFull
+                                   : 0x7FFFFFFFull;
+    uint64_t infbits = (uint64_t)((1 << (elem == 64 ? 11 : 8)) - 1)
+                       << mant;
+    uint64_t mant_mask = (1ull << mant) - 1;
+    if (g_mxcsr_suppress) return;   /* SAE: 不置任何标志 */
+    for (i = off; i < off + lanes; i++) {
+        int regs[2], den[2], nan[2];
+        regs[0] = a; regs[1] = b; den[0] = T3; den[1] = T4;
+        nan[0] = T5; nan[1] = F0;
+        for (k = 0; k < 2; k++) {
+            e_umov(e, T0, regs[k], i, elem);
+            e_mov_imm64(e, T1, mag_mask); E_AND(e, T1, T0, T1);
+            e_mov_imm64(e, T0, infbits);
+            e_cmp_reg(e, T1, T0); e_cset(e, nan[k], CC_HI);
+            e_ubfx(e, T0, T1, mant, elem == 64 ? 11 : 8);
+            e_cmp_imm(e, T0, 0); e_cset(e, den[k], CC_EQ);
+            e_mov_imm64(e, T0, mant_mask); E_AND(e, T0, T1, T0);
+            e_cmp_imm(e, T0, 0);
+            { int ok = emit_new_label(e);
+              e_bcond_label(e, CC_NE, ok);
+              e_mov_imm64(e, den[k], 0);   /* 零非非规格 */
+              emit_label(e, ok); }
+        }
+        if (isdiv) {
+            /* a 非规格 / b 零: 原生只置 ZE 不置 DE (p39);
+             * b 非规格面不受影响 */
+            e_umov(e, T0, b, i, elem);
+            e_mov_imm64(e, T1, mag_mask); E_AND(e, T0, T0, T1);
+            e_cmp_imm(e, T0, 0);
+            { int ok = emit_new_label(e);
+              e_bcond_label(e, CC_NE, ok);
+              e_mov_imm64(e, T3, 0);
+              emit_label(e, ok); }
+        }
+        E_ORR(e, T3, T3, T4);              /* 任一非规格 */
+        E_ORR(e, T5, T5, F0);              /* 任一 NaN */
+        e_mov_imm64(e, T0, 1); E_EOR(e, T5, T5, T0);
+        E_AND(e, T3, T3, T5);
+        { int ok = emit_new_label(e);
+          e_cbz_label(e, T3, ok);
+          e_mxcsr_setbits(e, 0x02);        /* DE */
+          emit_label(e, ok); }
+    }
+}
+static void e_de_pair_scan(Emit *e, int a, int b, int elem,
+                           int lanes, int isdiv) {
+    e_de_pair_scan_off(e, a, b, elem, lanes, 0, isdiv);
+}
+/* 第四十阶段 DE 配对判定扩面 (宿主原生探针定版): MIN/MAX、
+ * CMP/COMI 与算术同律 (非规格与 NaN 配对不置 DE); FMA 三
+ * 操作数任一非规格且结果非 NaN 才置 DE (NaN 操作数与
+ * 无效运算 inf*0/乘积 inf+异号 inf 均抑制, 溢出 inf 结果
+ * 不抑制)。调用方须先抑制 flush 无条件 DE, 以 DAZ 后
+ * 操作数与最终结果调用。踩 T0/T1/T3-T5/F0-F2。 */
+static void e_de_triple_scan(Emit *e, int a, int b, int c,
+                             int result, int elem, int lanes) {
+    int i, k, mant = elem == 64 ? 52 : 23;
+    uint64_t mag_mask = elem == 64 ? 0x7FFFFFFFFFFFFFFFull
+                                   : 0x7FFFFFFFull;
+    uint64_t infbits = (uint64_t)((1 << (elem == 64 ? 11 : 8)) - 1)
+                       << mant;
+    uint64_t mant_mask = (1ull << mant) - 1;
+    if (g_mxcsr_suppress) return;   /* SAE: 不置任何标志 */
+    for (i = 0; i < lanes; i++) {
+        int regs[3], den[3], nan[3];
+        regs[0] = a; regs[1] = b; regs[2] = c;
+        den[0] = T3; den[1] = T4; den[2] = T5;
+        nan[0] = F0; nan[1] = F1; nan[2] = F2;
+        for (k = 0; k < 3; k++) {
+            e_umov(e, T0, regs[k], i, elem);
+            e_mov_imm64(e, T1, mag_mask); E_AND(e, T1, T0, T1);
+            e_mov_imm64(e, T0, infbits);
+            e_cmp_reg(e, T1, T0); e_cset(e, nan[k], CC_HI);
+            e_ubfx(e, T0, T1, mant, elem == 64 ? 11 : 8);
+            e_cmp_imm(e, T0, 0); e_cset(e, den[k], CC_EQ);
+            e_mov_imm64(e, T0, mant_mask); E_AND(e, T0, T1, T0);
+            e_cmp_imm(e, T0, 0);
+            { int ok = emit_new_label(e);
+              e_bcond_label(e, CC_NE, ok);
+              e_mov_imm64(e, den[k], 0);   /* 零非非规格 */
+              emit_label(e, ok); }
+        }
+        E_ORR(e, T3, T3, T4); E_ORR(e, T3, T3, T5);
+        /* 结果 NaN 抑制 (含 NaN 操作数与无效运算) */
+        e_umov(e, T0, result, i, elem);
+        e_mov_imm64(e, T1, mag_mask); E_AND(e, T0, T0, T1);
+        e_mov_imm64(e, T1, infbits);
+        e_cmp_reg(e, T0, T1); e_cset(e, F0, CC_HI);
+        e_mov_imm64(e, T0, 1); E_EOR(e, F0, F0, T0);
+        E_AND(e, T3, T3, F0);
+        { int ok = emit_new_label(e);
+          e_cbz_label(e, T3, ok);
+          e_mxcsr_setbits(e, 0x02);        /* DE */
+          emit_label(e, ok); }
+    }
+}
+/* 第四十阶段 UE 舍入后判定 (宿主原生探针定版): x86 UE 只在
+ * 舍入后结果仍 tiny (非规格/零) 且不精确时置; 精确值 tiny
+ * 舍入到最小正规数 (eps1*maxden、f64 tiny->f32 minn) 只置
+ * PE 不置 UE。A64 FPSR UFC 按舍入前 tiny 置, 收割直映多置
+ * UE。调用方须在运算前 e_mxcsr_harvest 清 FPSR (既往粘性
+ * 位先入 v29), 运算后以结果调用本修正: 全部 lane 指数
+ * 非零 (正规/inf/NaN) 时清 FPSR UFC。任一 lane 结果
+ * 非规格/零则保留 (混合 lane 精确非规格与 tiny->正规
+ * 并存的假 UE 为登记边界)。SAE 时 FPSR 由 rnd_end 丢弃。
+ * 踩 T0/T1。 */
+static void e_ue_fix(Emit *e, int result, int elem, int lanes) {
+    int i, mant = elem == 64 ? 52 : elem == 32 ? 23 : 10;
+    int exp_w = elem == 64 ? 11 : elem == 32 ? 8 : 5;
+    int keep = emit_new_label(e);
+    if (g_mxcsr_suppress) return;
+    for (i = 0; i < lanes; i++) {
+        e_umov(e, T0, result, i, elem);
+        e_ubfx(e, T0, T0, mant, exp_w);
+        e_cbz_label(e, T0, keep);   /* tiny/零结果保留 UFC */
+    }
+    emit_w(e, 0xD53B4420u | (uint32_t)T0);  /* MRS FPSR */
+    e_mov_imm64(e, T1, 8);                  /* UFC bit3 */
+    E_BIC(e, T0, T0, T1);
+    emit_w(e, 0xD51B4420u | (uint32_t)T0);  /* MSR FPSR */
+    emit_label(e, keep);
+}
+/* 第四十阶段 DP 中间非规格 (宿主原生探针定版): DPPS/DPPD
+ * 乘积与部分和为非规格时置 DE (输入正规亦然, 如
+ * minn*half; 与普通 MUL 精确非规格结果不置 DE 不同),
+ * DAZ 时中间非规格冲同号零不置 DE (FTZ 已先冲并置
+ * UE|PE), 最终结果 NaN 时中间 DE 抑制 (输入 DE 不受
+ * 影响)。故中间标志暂存 ST_WORK+280, DP 结束时结果
+ * 非 NaN 才置 DE。vreg lane0 为中间值。踩 T0/T1/T3。 */
+#define UK_DP_DENORM_FLAG_OFF 280
+static void e_state_ptr(Emit *e, int tmp);
+static void e_dp_denorm_flag_ptr(Emit *e, int rd) {
+    e_state_ptr(e, rd);
+    e_add_imm(e, rd, rd, 0x840 + UK_DP_DENORM_FLAG_OFF);
+}
+static void e_dp_step_denorm(Emit *e, int vreg, int elem) {
+    int mant = elem == 64 ? 52 : 23;
+    int exp_w = elem == 64 ? 11 : 8;
+    int done = emit_new_label(e), flush = emit_new_label(e);
+    e_umov(e, T0, vreg, 0, elem);
+    e_ubfx(e, T1, T0, mant, exp_w);
+    e_cbnz_label(e, T1, done);              /* 正规/inf/NaN */
+    e_mov_imm64(e, T1, (1ull << mant) - 1);
+    E_AND(e, T1, T0, T1);
+    e_cbz_label(e, T1, done);               /* 零 */
+    emit_w(e, 0x9E660000u | (29u << 5) | (uint32_t)T1);
+    e_ubfx(e, T1, T1, MXCSR_DAZ_BIT, 1);
+    e_cbnz_label(e, T1, flush);
+    if (!g_mxcsr_suppress) {
+        e_dp_denorm_flag_ptr(e, T3);
+        e_mov_imm64(e, T1, 1);
+        e_store(e, T1, T3, 64);
+    }
+    e_b_label(e, done);
+    emit_label(e, flush);                   /* DAZ: 冲同号零 */
+    e_mov_imm64(e, T1, 1ull << (elem - 1));
+    E_AND(e, T0, T0, T1);
+    e_ins_gpr(e, vreg, 0, T0, elem);
+    emit_label(e, done);
+}
+/* DPPS 宽累加 (p40 原生探针: 中间部分和不逐 f32 舍入,
+ * 4*maxden 中间不精确而最终精确时不置 PE; 乘积仍逐
+ * f32 舍入并保留其 PE/UE)。f64 累加器部分和落入 f32
+ * 非规格范围时同中间非规格律: FTZ 冲零置 UE|PE, DAZ
+ * 冲同号零, 否则暂存 DE 标志。踩 T0/T1/T3。 */
+static void e_dp_acc64_denorm(Emit *e, int vreg) {
+    int done = emit_new_label(e), flush = emit_new_label(e);
+    int ftz = emit_new_label(e);
+    e_umov(e, T0, vreg, 0, 64);
+    e_mov_imm64(e, T1, 0x7FFFFFFFFFFFFFFFull);
+    E_AND(e, T1, T0, T1);
+    e_cbz_label(e, T1, done);               /* 零 */
+    e_mov_imm64(e, T1, 0x3810000000000000ull);  /* f32 minn */
+    e_mov_imm64(e, T3, 0x7FFFFFFFFFFFFFFFull);
+    E_AND(e, T3, T0, T3);
+    e_cmp_reg(e, T3, T1);
+    e_bcond_label(e, CC_HS, done);          /* >= minn/NaN/inf */
+    emit_w(e, 0x9E660000u | (29u << 5) | (uint32_t)T1);
+    e_ubfx(e, T1, T1, MXCSR_FTZ_BIT, 1);
+    e_cbnz_label(e, T1, ftz);
+    emit_w(e, 0x9E660000u | (29u << 5) | (uint32_t)T1);
+    e_ubfx(e, T1, T1, MXCSR_DAZ_BIT, 1);
+    e_cbnz_label(e, T1, flush);
+    if (!g_mxcsr_suppress) {
+        e_dp_denorm_flag_ptr(e, T3);
+        e_mov_imm64(e, T1, 1);
+        e_store(e, T1, T3, 64);
+    }
+    e_b_label(e, done);
+    emit_label(e, ftz);
+    e_mxcsr_setbits(e, 0x30);               /* UE|PE */
+    emit_label(e, flush);                   /* 累加器冲 +0 (p40
+                                             * 原生: 负非规格
+                                             * 部分和 DAZ 给 +0) */
+    e_mov_imm64(e, T0, 0);
+    e_ins_gpr(e, vreg, 0, T0, 64);
+    emit_label(e, done);
+}
 /* 近似倒数/倒数平方根: 硬件表近似不受 MXCSR RC 影响,
  * 精确 FDIV/FSQRT 实现时临时 FPCR=RN, 后按 MXCSR 恢复。 */
 static void e_approx_rn_begin(Emit *e) {
@@ -5888,6 +6994,21 @@ static void e_x87_de_check(Emit *e, int vd) {
     e_cbz_label(e, T0, ok);
     e_x87_exc(e, 0x02);                     /* DE */
     emit_label(e, ok);
+}
+static void e_x87_load_exact(Emit *e, int i);
+/* st(i) 精确值是否 inf -> T0 (0/1); 踩 F0/F1/T1-T5。
+ * 区分真 inf 与超 double 范围有限大数 (p39 溢出判定)。 */
+static void e_x87_exact_isinf(Emit *e, int i) {
+    e_x87_load_exact(e, i);             /* F0 尾数 F1 符号/指数 */
+    e_ubfx(e, T1, F1, 0, 15);
+    e_mov_imm64(e, T0, 0x7FFF);
+    e_cmp_reg(e, T1, T0);
+    e_cset(e, T1, CC_EQ);
+    e_mov_imm64(e, T0, 1ull << 63);
+    e_cmp_reg(e, F0, T0);
+    e_cset(e, T0, CC_EQ);
+    E_AND(e, T0, T0, T1);
+    E_AND(e, T0, T0, T5);               /* 有效位 */
 }
 /* vd(double) 是否 NaN -> T0 (0/1); 用 T1 */
 static void e_x87_isnan(Emit *e, int vd) {
@@ -6474,9 +7595,14 @@ static void emit_sse(EmitCtx *x, const XInsn *in) {
         int lanes = in->aux == SSE_FP_PACK ? 128 / size : 1;
         e_vmov(e, V_FTZ, src);                  /* DAZ 不污染源 */
         src = V_FTZ;
-        e_mxcsr_flush(e, src, size, lanes, MXCSR_DAZ_BIT);
-        e_mxcsr_flush(e, dst, size, lanes, MXCSR_DAZ_BIT);
+        {   int sv = g_mxcsr_suppress;
+            g_mxcsr_suppress = 1;   /* DE 改配对判定 (p39/p40) */
+            e_mxcsr_flush(e, src, size, lanes, MXCSR_DAZ_BIT);
+            e_mxcsr_flush(e, dst, size, lanes, MXCSR_DAZ_BIT);
+            g_mxcsr_suppress = sv; }
         if (in->cc == 3 || in->cc == 5) {
+            e_de_pair_scan(e, dst, src, size, lanes, 0);
+            e_minmax_nan_ie(e, dst, src, size, lanes);
             /* MIN/MAX 精确 x86 语义: 无序/相等取源操作数 */
             if (in->cc == 3)    /* mask = src>dst */
                 emit_w(e, (size == 64 ? 0x6EE0E400u : 0x6EA0E400u) |
@@ -6491,11 +7617,25 @@ static void emit_sse(EmitCtx *x, const XInsn *in) {
             if (in->aux == SSE_FP_PACK) e_vmov(e, dst, VT2);
             else e_ins_lane(e, dst, 0, VT2, 0, size);
         } else if (in->aux == SSE_FP_PACK) {
+            e_vmov(e, VT4, dst);            /* src1 拷贝供 NaN 修正 */
+            e_de_pair_scan(e, VT4, src, size, lanes, in->cc == 4);
+            if (!g_mxcsr_suppress)
+                e_mxcsr_harvest(e); /* 运算前收割: UE 修正 (p40);
+                                     * DIV 亦须先收割后清 DZC */
             e_fp3(e, in->cc, size, dst, dst, src);
             e_mxcsr_flush(e, dst, size, lanes, MXCSR_FTZ_BIT);
+            if (in->cc == 4) e_fpsr_clear_dzc(e);
+            e_arith_nan_fix(e, dst, VT4, src, size, lanes, in->cc);
+            e_ue_fix(e, dst, size, lanes);
         } else {
+            e_de_pair_scan(e, dst, src, size, 1, in->cc == 4);
+            if (!g_mxcsr_suppress)
+                e_mxcsr_harvest(e);
             e_fp_scalar(e, in->cc, size, VT0, dst, src);
             e_mxcsr_flush(e, VT0, size, 1, MXCSR_FTZ_BIT);
+            if (in->cc == 4) e_fpsr_clear_dzc(e);
+            e_arith_nan_fix(e, VT0, dst, src, size, 1, in->cc);
+            e_ue_fix(e, VT0, size, 1);
             e_ins_lane(e, dst, 0, VT0, 0, size);
         }
         break; }
@@ -6563,8 +7703,12 @@ static void emit_sse(EmitCtx *x, const XInsn *in) {
         uint32_t fcmeq = size == 64 ? 0x4E60E400u : 0x4E20E400u;
         e_vmov(e, V_FTZ, src);
         src = V_FTZ;
-        e_mxcsr_flush(e, src, size, lanes, MXCSR_DAZ_BIT);
-        e_mxcsr_flush(e, dst, size, lanes, MXCSR_DAZ_BIT);
+        {   int sv = g_mxcsr_suppress;
+            g_mxcsr_suppress = 1;   /* DE 改配对判定 (p40) */
+            e_mxcsr_flush(e, src, size, lanes, MXCSR_DAZ_BIT);
+            e_mxcsr_flush(e, dst, size, lanes, MXCSR_DAZ_BIT);
+            g_mxcsr_suppress = sv; }
+        e_de_pair_scan(e, dst, src, size, lanes, 0);
         if (pred == 1 || pred == 2 || pred == 5 || pred == 6) {
             /* LT/LE/NLT/NLE 为 signaling 谓词: qNaN 亦置 IE
              * (原生探针; A64 向量比较仅 sNaN 置 IOC) */
@@ -6618,8 +7762,12 @@ static void emit_sse(EmitCtx *x, const XInsn *in) {
         int src = sse_src_bytes(x, &in->b, size / 8);
         e_vmov(e, VT0, dst);                    /* DAZ 不污染操作数 */
         e_vmov(e, V_FTZ, src);
-        e_mxcsr_flush(e, VT0, size, 1, MXCSR_DAZ_BIT);
-        e_mxcsr_flush(e, V_FTZ, size, 1, MXCSR_DAZ_BIT);
+        {   int sv = g_mxcsr_suppress;
+            g_mxcsr_suppress = 1;   /* DE 改配对判定 (p40) */
+            e_mxcsr_flush(e, VT0, size, 1, MXCSR_DAZ_BIT);
+            e_mxcsr_flush(e, V_FTZ, size, 1, MXCSR_DAZ_BIT);
+            g_mxcsr_suppress = sv; }
+        e_de_pair_scan(e, VT0, V_FTZ, size, 1, 0);
         emit_w(e, 0x1E202000u | (size == 64 ? 0x400000u : 0) |
                   ((uint32_t)V_FTZ << 16) | ((uint32_t)VT0 << 5));
         if (in->cc) {                   /* COMI signaling: 无序置 IE */
@@ -6701,8 +7849,10 @@ static void emit_sse(EmitCtx *x, const XInsn *in) {
             e_mxcsr_flush(e, VT0, 64, 1, MXCSR_FTZ_BIT);
             e_ins_lane(e, dst, 0, VT0, 0, 64);
         } else {                                        /* SD->SS */
+            if (!g_mxcsr_suppress) e_mxcsr_harvest(e);
             e_v2(e, 0x1E624000u, VT0, src);
             e_mxcsr_flush(e, VT0, 32, 1, MXCSR_FTZ_BIT);
+            e_ue_fix(e, VT0, 32, 1);    /* UE 舍入后判定 (p40) */
             e_ins_lane(e, dst, 0, VT0, 0, 32);
         }
         break; }
@@ -6717,8 +7867,10 @@ static void emit_sse(EmitCtx *x, const XInsn *in) {
         int src = sse_src128(x, &in->b);
         e_vmov(e, V_FTZ, src);
         e_mxcsr_flush(e, V_FTZ, 64, 2, MXCSR_DAZ_BIT);
+        if (!g_mxcsr_suppress) e_mxcsr_harvest(e);
         e_v2(e, 0x0E616800u, dst, V_FTZ);               /* FCVTN */
-        e_mxcsr_flush(e, dst, 32, 4, MXCSR_FTZ_BIT);
+        e_mxcsr_flush(e, dst, 32, 2, MXCSR_FTZ_BIT);
+        e_ue_fix(e, dst, 32, 2);        /* UE 舍入后判定 (p40) */
         break; }
     case SSE_CVTDQ2PS: {
         int src = sse_src128(x, &in->b);
@@ -6789,7 +7941,12 @@ static void emit_sse(EmitCtx *x, const XInsn *in) {
         if (src != VT1) e_vmov(e, VT1, src);
         for (i = 0; i < lanes; i++) {
             int from_src = size == 32 ? i >= 2 : i >= 1;
-            int lane = (int)(in->c.imm >> (2 * i)) & (size == 32 ? 3 : 1);
+            /* SHUFPD imm[0]/imm[1] 选低/高 qword (第四十四
+             * 阶段修正: 此前高 qword 误取 imm[3:2]);
+             * SHUFPS 每 dword 2 位。 */
+            int lane = size == 32
+                ? (int)(in->c.imm >> (2 * i)) & 3
+                : (int)(in->c.imm >> i) & 1;
             e_umov(e, T0, from_src ? VT1 : VT0, lane, size);
             e_ins_gpr(e, VT2, i, T0, size);
         }
@@ -7146,6 +8303,174 @@ static void emit_sse(EmitCtx *x, const XInsn *in) {
         e_preserve_df(e, T3);
         e_mov_reg(e, A_FLAGS, T3);
         break; }
+    case SSE_PCMPSTR: {
+        /* x86 phase46: SSE4.2 字符串四形。语义按 SDM +
+         * 宿主原生探针定版: SRC1=目的操作数, SRC2=源;
+         * 有效性 implicit=首零前元素, explicit=|len|
+         * 钳元素数 (INT_MIN 亦钳); 聚合 equal-any/ranges/
+         * equal-each (双无效=1)/equal-ordered (空模式全 1);
+         * 极性 pos/neg/pos-masked(=pos, 原生实测)/
+         * neg-masked=IntRes1^Valid2 (有效位取反/无效保留,
+         * 原生实测); CF=IntRes2!=0,
+         * ZF=SRC2 有无效, SF=SRC1 有无效, OF=IntRes2[0],
+         * AF=PF=0。F0=Valid1 F1=Valid2 F2=IntRes1 F3=IntRes2。 */
+        int imm = (int)in->c.imm, fmt = imm & 3, agg = (imm >> 2) & 3;
+        int pol = (imm >> 4) & 3, elem = (fmt & 1) ? 16 : 8;
+        int n = 128 / elem, sgn = fmt & 2;
+        int expl = in->cc < 2, mform = !(in->cc & 1), i, j;
+        uint64_t all = (1ull << n) - 1;
+        int src = sse_src128(x, &in->b);
+        e_vmov(e, VT3, dst);                    /* SRC1 拷贝 */
+        e_vmov(e, VT4, src);                    /* SRC2 拷贝 */
+        for (i = 0; i < 2; i++) {
+            int vf = i ? F1 : F0, vv = i ? VT4 : VT3;
+            if (expl) {
+                read_reg(e, T0, i ? R_RDX : R_RAX, 32, 0);
+                e_sext(e, T0, T0, 32);
+                E_SUB(e, T1, XZR, T0);
+                e_cmp_imm(e, T0, 0);
+                e_csel(e, T0, T1, T0, CC_LT);   /* |len| */
+                e_mov_imm64(e, T1, (uint64_t)n);
+                e_cmp_reg(e, T0, T1);
+                e_csel(e, T0, T1, T0, CC_HI);   /* 钳 n */
+                e_mov_imm64(e, T1, 1);
+                E_LSLV(e, T1, T1, T0);
+                e_sub_imm(e, vf, T1, 1);
+            } else {
+                e_mov_imm64(e, T4, 1);          /* 累计非零 */
+                e_mov_imm64(e, vf, 0);
+                for (j = 0; j < n; j++) {
+                    e_umov(e, T0, vv, j, elem);
+                    e_cmp_imm(e, T0, 0);
+                    e_cset(e, T1, CC_NE);
+                    E_AND(e, T4, T4, T1);
+                    e_lsl_imm(e, T1, T4, j);
+                    E_ORR(e, vf, vf, T1);
+                }
+            }
+        }
+        e_mov_imm64(e, F2, 0);
+        for (i = 0; i < n; i++) {
+            if (agg == 0) {                     /* equal any */
+                e_umov(e, T3, VT4, i, elem);
+                e_mov_imm64(e, T5, 0);
+                for (j = 0; j < n; j++) {
+                    e_umov(e, T0, VT3, j, elem);
+                    e_cmp_reg(e, T0, T3);
+                    e_cset(e, T1, CC_EQ);
+                    e_ubfx(e, T0, F0, j, 1);
+                    E_AND(e, T1, T1, T0);
+                    E_ORR(e, T5, T5, T1);
+                }
+                e_ubfx(e, T0, F1, i, 1);
+                E_AND(e, T5, T5, T0);
+            } else if (agg == 1) {              /* ranges */
+                e_umov(e, T3, VT4, i, elem);
+                if (sgn) e_sext(e, T3, T3, elem);
+                e_mov_imm64(e, T5, 0);
+                for (j = 0; j + 1 < n; j += 2) {
+                    e_umov(e, T0, VT3, j, elem);
+                    if (sgn) e_sext(e, T0, T0, elem);
+                    e_cmp_reg(e, T3, T0);
+                    e_cset(e, T4, sgn ? CC_GE : CC_HS);
+                    e_umov(e, T0, VT3, j + 1, elem);
+                    if (sgn) e_sext(e, T0, T0, elem);
+                    e_cmp_reg(e, T3, T0);
+                    e_cset(e, T1, sgn ? CC_LE : CC_LS);
+                    E_AND(e, T4, T4, T1);
+                    e_ubfx(e, T0, F0, j, 1);
+                    E_AND(e, T4, T4, T0);
+                    e_ubfx(e, T0, F0, j + 1, 1);
+                    E_AND(e, T4, T4, T0);
+                    E_ORR(e, T5, T5, T4);
+                }
+                e_ubfx(e, T0, F1, i, 1);
+                E_AND(e, T5, T5, T0);
+            } else if (agg == 2) {              /* equal each */
+                e_ubfx(e, T4, F0, i, 1);
+                e_ubfx(e, T5, F1, i, 1);
+                e_cmp_reg(e, T4, T5);
+                e_cset(e, T5, CC_EQ);
+                e_umov(e, T0, VT3, i, elem);
+                e_umov(e, T3, VT4, i, elem);
+                e_cmp_reg(e, T0, T3);
+                e_cset(e, T1, CC_EQ);
+                e_cmp_imm(e, T4, 0);
+                e_cset(e, T4, CC_EQ);           /* !Valid1 */
+                E_ORR(e, T1, T1, T4);
+                E_AND(e, T5, T5, T1);
+            } else {                            /* equal ordered */
+                e_mov_imm64(e, T5, 1);
+                for (j = 0; j < n; j++) {
+                    e_ubfx(e, T4, F0, j, 1);
+                    e_cmp_imm(e, T4, 0);
+                    e_cset(e, T4, CC_EQ);       /* !Valid1[j] */
+                    if (i + j < n) {
+                        e_umov(e, T0, VT3, j, elem);
+                        e_umov(e, T3, VT4, i + j, elem);
+                        e_cmp_reg(e, T0, T3);
+                        e_cset(e, T1, CC_EQ);
+                        e_ubfx(e, T0, F1, i + j, 1);
+                        E_AND(e, T1, T1, T0);
+                        E_ORR(e, T4, T4, T1);
+                    } else
+                        e_mov_imm64(e, T4, 1);  /* 物理末尾外不 care
+                                                 * (原生实测) */
+                    E_AND(e, T5, T5, T4);
+                }
+            }
+            e_lsl_imm(e, T5, T5, i);
+            E_ORR(e, F2, F2, T5);
+        }
+        if (pol == 1) {
+            e_mov_imm64(e, T0, all);
+            E_EOR(e, F3, F2, T0);
+        } else if (pol == 3) {
+            E_EOR(e, F3, F2, F1);
+        } else
+            e_mov_reg(e, F3, F2);
+        /* 标志: CF/ZF/SF/OF, AF=PF=0, IF/DF 保留 */
+        e_mov_imm64(e, T3, 2);
+        e_cmp_imm(e, F3, 0);
+        e_cset(e, T0, CC_NE);
+        E_ORR(e, T3, T3, T0);
+        e_mov_imm64(e, T0, all);
+        e_cmp_reg(e, F1, T0);
+        e_cset(e, T0, CC_NE);
+        e_lsl_imm(e, T0, T0, 6);
+        E_ORR(e, T3, T3, T0);
+        e_mov_imm64(e, T0, all);
+        e_cmp_reg(e, F0, T0);
+        e_cset(e, T0, CC_NE);
+        e_lsl_imm(e, T0, T0, 7);
+        E_ORR(e, T3, T3, T0);
+        e_ubfx(e, T0, F3, 0, 1);
+        e_lsl_imm(e, T0, T0, 11);
+        E_ORR(e, T3, T3, T0);
+        e_preserve_df(e, T3);
+        e_mov_reg(e, A_FLAGS, T3);
+        if (mform) {
+            e_vzero(e, VT2);
+            if (imm & 64) {
+                for (i = 0; i < n; i++) {
+                    e_ubfx(e, T0, F3, i, 1);
+                    E_SUB(e, T0, XZR, T0);
+                    e_ins_gpr(e, VT2, i, T0, elem);
+                }
+            } else
+                e_ins_gpr(e, VT2, 0, F3, 32);
+            e_vmov(e, 0, VT2);                  /* xmm0 */
+        } else {
+            e_mov_imm64(e, T0, (uint64_t)n);
+            for (i = n - 1; i >= 0; i--) {
+                e_ubfx(e, T1, F3, i, 1);
+                e_cmp_imm(e, T1, 1);
+                e_mov_imm64(e, T4, (uint64_t)i);
+                e_csel(e, T0, T4, T0, CC_EQ);
+            }
+            write_reg(e, R_RCX, 32, 0, T0);
+        }
+        break; }
     case SSE_BLEND_IMM: {
         int src = sse_src128(x, &in->b);
         int i, lanes = 128 / size;
@@ -7221,11 +8546,23 @@ static void emit_sse(EmitCtx *x, const XInsn *in) {
         break; }
     case SSE_HADD: {
         int src = sse_src128(x, &in->b);
-        int dreg, sreg;
+        int dreg, sreg, lanes = 128 / size, i;
         e_vmov(e, V_FTZ, src);
         src = V_FTZ;
-        e_mxcsr_flush(e, src, size, 128 / size, MXCSR_DAZ_BIT);
-        e_mxcsr_flush(e, dst, size, 128 / size, MXCSR_DAZ_BIT);
+        {   int sv = g_mxcsr_suppress;
+            g_mxcsr_suppress = 1;       /* DE 改配对判定 (p39) */
+            e_mxcsr_flush(e, src, size, lanes, MXCSR_DAZ_BIT);
+            e_mxcsr_flush(e, dst, size, lanes, MXCSR_DAZ_BIT);
+            g_mxcsr_suppress = sv; }
+        /* 配对操作数向量: VT0=偶道 VT1=奇道 (dst 对在前) */
+        for (i = 0; i < lanes / 2; i++) {
+            e_ins_lane(e, VT0, i, dst, 2 * i, size);
+            e_ins_lane(e, VT1, i, dst, 2 * i + 1, size);
+            e_ins_lane(e, VT0, lanes / 2 + i, src, 2 * i, size);
+            e_ins_lane(e, VT1, lanes / 2 + i, src, 2 * i + 1,
+                       size);
+        }
+        e_de_pair_scan(e, VT0, VT1, size, lanes, 0);
         dreg = dst; sreg = src;
         if (in->cc) {
             /* 奇道翻符号: ps 每 qword 高道, pd 仅高 qword */
@@ -7242,15 +8579,25 @@ static void emit_sse(EmitCtx *x, const XInsn *in) {
         }
         emit_w(e, (size == 64 ? 0x6E60D400u : 0x6E20D400u) |
                ((uint32_t)sreg << 16) | ((uint32_t)dreg << 5) | VT2);
-        e_mxcsr_flush(e, VT2, size, 128 / size, MXCSR_FTZ_BIT);
+        e_mxcsr_flush(e, VT2, size, lanes, MXCSR_FTZ_BIT);
+        /* NaN 优先/符号/不定修正 (p39): FADDP 翻号形给
+         * 奇道 NaN 翻号、不定 +QNaN, 与原生不符 */
+        e_arith_nan_fix(e, VT2, VT0, VT1, size, lanes,
+                        in->cc ? 2 : 0);
         e_vmov(e, dst, VT2);
         break; }
     case SSE_ADDSUB: {
         int src = sse_src128(x, &in->b);
+        int lanes = 128 / size, i;
         e_vmov(e, V_FTZ, src);
         src = V_FTZ;
-        e_mxcsr_flush(e, src, size, 128 / size, MXCSR_DAZ_BIT);
-        e_mxcsr_flush(e, dst, size, 128 / size, MXCSR_DAZ_BIT);
+        {   int sv = g_mxcsr_suppress;
+            g_mxcsr_suppress = 1;       /* DE 改配对判定 (p39) */
+            e_mxcsr_flush(e, src, size, lanes, MXCSR_DAZ_BIT);
+            e_mxcsr_flush(e, dst, size, lanes, MXCSR_DAZ_BIT);
+            g_mxcsr_suppress = sv; }
+        e_vmov(e, VT3, dst);            /* src1 拷贝供修正 */
+        e_de_pair_scan(e, VT3, src, size, lanes, 0);
         /* ADDSUB: 偶道减奇道加 -> 翻转 src 偶道符号后相加 */
         if (size == 32) {
             e_mov_imm64(e, T0, 0x0000000080000000ull);
@@ -7261,7 +8608,12 @@ static void emit_sse(EmitCtx *x, const XInsn *in) {
         }
         e_v3(e, 0x6E201C00u, 8, VT2, src, VT2);
         e_fp3(e, 0, size, dst, dst, VT2);
-        e_mxcsr_flush(e, dst, size, 128 / size, MXCSR_FTZ_BIT);
+        e_mxcsr_flush(e, dst, size, lanes, MXCSR_FTZ_BIT);
+        /* 偶道减奇道加 NaN 修正 (p39): 翻号形给偶道
+         * src NaN 翻号、不定 +QNaN */
+        for (i = 0; i < lanes; i++)
+            e_arith_nan_fix_off(e, dst, VT3, src, size, 1,
+                                (i & 1) ? 0 : 2, i);
         break; }
     case SSE_MASKMOV: {         /* reg=数据 rm=掩码 */
         int i;
@@ -7365,19 +8717,78 @@ static void emit_sse(EmitCtx *x, const XInsn *in) {
         int lanes = 128 / size, i;
         e_vmov(e, V_FTZ, src);
         src = V_FTZ;
-        e_mxcsr_flush(e, src, size, lanes, MXCSR_DAZ_BIT);
-        e_mxcsr_flush(e, dst, size, lanes, MXCSR_DAZ_BIT);
+        {   int sv = g_mxcsr_suppress;
+            g_mxcsr_suppress = 1;       /* DE 改选中道配对 (p39) */
+            e_mxcsr_flush(e, src, size, lanes, MXCSR_DAZ_BIT);
+            e_mxcsr_flush(e, dst, size, lanes, MXCSR_DAZ_BIT);
+            g_mxcsr_suppress = sv; }
+        for (i = 0; i < lanes; i++)
+            if ((in->c.imm >> (4 + i)) & 1)
+                e_de_pair_scan_off(e, dst, src, size, 1, i, 0);
+        /* 中间非规格标志清零 (p40, 见 e_dp_step_denorm) */
+        e_dp_denorm_flag_ptr(e, T3);
+        e_mov_imm64(e, T0, 0);
+        e_store(e, T0, T3, 64);
         e_vzero(e, VT2);
+        e_vzero(e, VT4);                /* DPPS f64 累加器 */
         for (i = 0; i < lanes; i++) {
             if (!((in->c.imm >> (4 + i)) & 1)) continue;
+            if (!g_mxcsr_suppress) e_mxcsr_harvest(e);
             e_umov(e, T0, dst, i, size);
             e_ins_gpr(e, VT0, 0, T0, size);
             e_umov(e, T0, src, i, size);
             e_ins_gpr(e, VT1, 0, T0, size);
             e_fp_scalar(e, 1, size, VT3, VT0, VT1);     /* mul */
             e_mxcsr_flush(e, VT3, size, 1, MXCSR_FTZ_BIT);
-            e_fp_scalar(e, 0, size, VT2, VT2, VT3);     /* add */
-            e_mxcsr_flush(e, VT2, size, 1, MXCSR_FTZ_BIT);
+            /* 乘积 NaN: a 优先/无效不定 -QNaN (p39) */
+            e_arith_nan_fix(e, VT3, VT0, VT1, size, 1, 1);
+            e_ue_fix(e, VT3, size, 1);  /* UE 舍入后判定 (p40) */
+            e_dp_step_denorm(e, VT3, size);
+            if (!g_mxcsr_suppress) e_mxcsr_harvest(e);
+            if (size == 32) {
+                /* 宽累加: 乘积拓宽 f64 精确累加, 终局单次
+                 * 舍入 f32 (p40); NaN 载荷经拓宽/窄化保留 */
+                e_v2(e, 0x1E22C000u, VT1, VT3); /* FCVT s->d */
+                e_vmov(e, VT0, VT4);    /* 累加器拷贝 */
+                e_fp_scalar(e, 0, 64, VT4, VT4, VT1);
+                /* 累加 NaN: 累加器优先 (p39) */
+                e_arith_nan_fix(e, VT4, VT0, VT1, 64, 1, 0);
+                e_dp_acc64_denorm(e, VT4);
+            } else {
+                e_vmov(e, VT4, VT2);    /* 累加器拷贝 */
+                e_fp_scalar(e, 0, size, VT2, VT2, VT3);
+                e_mxcsr_flush(e, VT2, size, 1, MXCSR_FTZ_BIT);
+                e_arith_nan_fix(e, VT2, VT4, VT3, size, 1, 0);
+                e_ue_fix(e, VT2, size, 1);
+                /* DPPD 部分和非规格不置 DE/DAZ 不冲 (p40
+                 * 原生探针; FTZ 冲刷 UE|PE 同上; 与 DPPS
+                 * 宽累加中间非规格律不同) */
+            }
+        }
+        if (size == 32) {
+            if (!g_mxcsr_suppress) e_mxcsr_harvest(e);
+            e_v2(e, 0x1E624000u, VT2, VT4);     /* FCVT d->s */
+            e_mxcsr_flush(e, VT2, 32, 1, MXCSR_FTZ_BIT);
+            e_ue_fix(e, VT2, 32, 1);
+        }
+        /* 中间非规格 DE: 最终结果 NaN 时抑制 (p40) */
+        if (!g_mxcsr_suppress) {
+            int node = emit_new_label(e);
+            int mant = size == 64 ? 52 : 23;
+            uint64_t mag_mask = size == 64 ?
+                0x7FFFFFFFFFFFFFFFull : 0x7FFFFFFFull;
+            uint64_t infbits = (uint64_t)
+                ((1 << (size == 64 ? 11 : 8)) - 1) << mant;
+            e_dp_denorm_flag_ptr(e, T3);
+            e_load(e, T0, T3, 64);
+            e_cbz_label(e, T0, node);
+            e_umov(e, T0, VT2, 0, size);
+            e_mov_imm64(e, T1, mag_mask); E_AND(e, T0, T0, T1);
+            e_mov_imm64(e, T1, infbits);
+            e_cmp_reg(e, T0, T1);
+            e_bcond_label(e, CC_HI, node);          /* NaN */
+            e_mxcsr_setbits(e, 0x02);               /* DE */
+            emit_label(e, node);
         }
         e_vzero(e, VT3);
         for (i = 0; i < lanes; i++)
@@ -7437,6 +8848,10 @@ static int vex_src1_valid(int aux) {
     case SSE_PINSRB: case SSE_PINSRD: case SSE_INSERTPS:
     case SSE_AES: case SSE_PCLMUL: case SSE_DP: case SSE_MPSADBW:
     case SSE_APPROX_SCAL:
+    /* 第三十八阶段: 标量一元形 vvvv 为合并源 (dest 上部取
+     * src1), 此前漏列致上部保留旧目的。 */
+    case SSE_SQRT_SCAL: case SSE_CVT_SCAL: case SSE_ROUND_SCAL:
+    case SSE_CVTSI2FP:
         return 1;
     default:
         return 0;
@@ -7708,6 +9123,7 @@ static int emit_vex_special(EmitCtx *x, const XInsn *in) {
             int a = form == 0 ? dst : in->vvvv;
             int b = form == 0 ? s2lo : form == 1 ? dst : s2lo;
             int c = form == 0 ? in->vvvv : form == 1 ? s2lo : dst;
+            int a0 = a, b0 = b, c0 = c, zr;
             e_vmov(e, VT2, c);
             if (nega) e_v2(e, fneg, VT2, VT2);
             if (negp) e_v2(e, fneg, VT3, a);
@@ -7715,12 +9131,29 @@ static int emit_vex_special(EmitCtx *x, const XInsn *in) {
             a = VT3;
             e_vmov(e, V_FTZ, b);
             b = V_FTZ;
-            e_mxcsr_flush(e, VT2, size, 1, MXCSR_DAZ_BIT);
-            e_mxcsr_flush(e, a, size, 1, MXCSR_DAZ_BIT);
-            e_mxcsr_flush(e, b, size, 1, MXCSR_DAZ_BIT);
+            /* 第三十七阶段: 向量 FMLA 上道清零, 防上道垃圾
+             * sNaN/无效/denorm 误置 MXCSR (标量只 lane0) */
+            for (zr = 0; zr < 3; zr++) {
+                int vr = zr == 0 ? VT2 : zr == 1 ? VT3 : V_FTZ;
+                e_vzero(e, VT4);
+                e_ins_lane(e, VT4, 0, vr, 0, size);
+                e_vmov(e, vr, VT4);
+            }
+            {   int sv = g_mxcsr_suppress;
+                g_mxcsr_suppress = 1;   /* DE 改三配对判定 (p40) */
+                e_mxcsr_flush(e, VT2, size, 1, MXCSR_DAZ_BIT);
+                e_mxcsr_flush(e, a, size, 1, MXCSR_DAZ_BIT);
+                e_mxcsr_flush(e, b, size, 1, MXCSR_DAZ_BIT);
+                g_mxcsr_suppress = sv; }
+            e_vmov(e, VT4, VT2);        /* DAZ 后加数拷贝供 DE */
+            if (!g_mxcsr_suppress) e_mxcsr_harvest(e);
             emit_w(e, fmla | ((uint32_t)b << 16) |
                       ((uint32_t)a << 5) | VT2);
+            e_fma_nan_fix(e, VT2, a0, b0, c0, size, 1,
+                          negp, nega, 0, 0);
             e_mxcsr_flush(e, VT2, size, 1, MXCSR_FTZ_BIT);
+            e_de_triple_scan(e, a, b, VT4, VT2, size, 1);
+            e_ue_fix(e, VT2, size, 1);  /* UE 舍入后判定 (p40) */
             e_vmov(e, VT3, dst);                /* 上道保留 dest (原生核对) */
             e_ins_lane(e, VT3, 0, VT2, 0, size);
             e_vmov(e, dst, VT3);
@@ -7740,6 +9173,7 @@ static int emit_vex_special(EmitCtx *x, const XInsn *in) {
             int a = form == 0 ? dd : s1;
             int b = form == 0 ? s2 : form == 1 ? dd : s2;
             int c = form == 0 ? s1 : form == 1 ? s2 : dd;
+            int a0 = a, b0 = b, c0 = c;
             e_vmov(e, VT2, c);
             if (addsub || subadd) {
                 /* 偶道/奇道翻 c 符号 */
@@ -7762,12 +9196,24 @@ static int emit_vex_special(EmitCtx *x, const XInsn *in) {
             a = VT3;
             e_vmov(e, V_FTZ, b);
             b = V_FTZ;
-            e_mxcsr_flush(e, VT2, size, 128 / size, MXCSR_DAZ_BIT);
-            e_mxcsr_flush(e, a, size, 128 / size, MXCSR_DAZ_BIT);
-            e_mxcsr_flush(e, b, size, 128 / size, MXCSR_DAZ_BIT);
+            {   int sv = g_mxcsr_suppress;
+                g_mxcsr_suppress = 1;   /* DE 改三配对判定 (p40) */
+                e_mxcsr_flush(e, VT2, size, 128 / size,
+                              MXCSR_DAZ_BIT);
+                e_mxcsr_flush(e, a, size, 128 / size,
+                              MXCSR_DAZ_BIT);
+                e_mxcsr_flush(e, b, size, 128 / size,
+                              MXCSR_DAZ_BIT);
+                g_mxcsr_suppress = sv; }
+            e_vmov(e, VT4, VT2);        /* DAZ 后加数拷贝供 DE */
+            if (!g_mxcsr_suppress) e_mxcsr_harvest(e);
             emit_w(e, fmla | ((uint32_t)b << 16) |
                       ((uint32_t)a << 5) | VT2);
+            e_fma_nan_fix(e, VT2, a0, b0, c0, size, 128 / size,
+                          negp, nega, addsub, subadd);
             e_mxcsr_flush(e, VT2, size, 128 / size, MXCSR_FTZ_BIT);
+            e_de_triple_scan(e, a, b, VT4, VT2, size, 128 / size);
+            e_ue_fix(e, VT2, size, 128 / size);
             if (lane) e_upper_store(e, VT2, dst, T3);
             else {
                 e_vmov(e, dst, VT2);
@@ -8072,10 +9518,12 @@ static void emit_vex(EmitCtx *x, const XInsn *in) {
         if (in->aux == SSE_CVTPD2PS) {
             e_vmov(e, V_FTZ, s2lo);
             e_mxcsr_flush(e, V_FTZ, 64, 2, MXCSR_DAZ_BIT);
+            if (!g_mxcsr_suppress) e_mxcsr_harvest(e);
             e_v2(e, 0x0E616800u, VT2, V_FTZ);   /* FCVTN */
             e_mxcsr_flush(e, 23, 64, 2, MXCSR_DAZ_BIT);
             e_v2(e, 0x4E616800u, VT2, 23);      /* FCVTN2 源高半 */
             e_mxcsr_flush(e, VT2, 32, 4, MXCSR_FTZ_BIT);
+            e_ue_fix(e, VT2, 32, 4);    /* UE 舍入后判定 (p40) */
             e_vmov(e, dst, VT2);
         } else {
             fake.vex = 0;
@@ -8141,6 +9589,7 @@ static void emit_vex(EmitCtx *x, const XInsn *in) {
         fake.mask_reg = in->aux == SSE_PBLENDVB ? 26 : 0;
         if (binary) e_vmov(e, 24, 22);
         if (in->aux == SSE_MPSADBW) fake.c.imm = (in->c.imm >> 3) & 7;
+        if (in->aux == SSE_SHUFPD) fake.c.imm = (in->c.imm >> 2) & 3;
         emit_sse(x, &fake);
         e_upper_store(e, 24, dst, T3);
         fake.c.imm = in->c.imm;
@@ -8173,45 +9622,19 @@ static void e_x87_operand(EmitCtx *x, int vd, const XInsn *in) {
     emit_ea(x, T2, &in->a);
     if (in->size == 32) {
         e_vload(e, VT1, T2, 4);
+        /* m32 非规格源置 DE (p39: 转 double 后已是正规数,
+         * e_x87_de_check 查不到) */
+        e_umov(e, T0, VT1, 0, 32);
+        e_ubfx(e, T1, T0, 23, 8);
+        { int ok = emit_new_label(e);
+          e_cbnz_label(e, T1, ok);
+          e_mov_imm64(e, T1, 0x007FFFFFull);
+          E_AND(e, T0, T0, T1);
+          e_cbz_label(e, T0, ok);
+          e_x87_exc(e, 0x02);           /* DE */
+          emit_label(e, ok); }
         e_v2(e, 0x1E22C000u, vd, VT1);          /* FCVT D,S */
     } else e_vload(e, vd, T2, 8);
-}
-/* PC 精度控制: PC=0 (24 位) 时运算结果舍入到 float 精度;
- * PC=2 (53 位) 与内部 double 一致; PC=3 (64 位) 内部 double
- * 只有 53 位尾数, 为已知偏差 (文档注明)。 */
-static void e_x87_pc_round(Emit *e, int vd) {
-    int done = emit_new_label(e);
-    e_add_imm(e, T3, F3, ST_FCW);
-    e_load(e, T0, T3, 64);
-    e_ubfx(e, T0, T0, 8, 2);
-    e_cmp_imm(e, T0, 0);
-    e_bcond_label(e, CC_NE, done);
-    e_v2(e, 0x1E624000u, VT1, vd);              /* FCVT S,D */
-    e_v2(e, 0x1E22C000u, vd, VT1);              /* FCVT D,S */
-    emit_label(e, done);
-}
-/* 比较 VT0 vs vs, 写 FSW 条件码 C3/C2/C0 (清后置) */
-static void e_x87_compare(Emit *e, int vs) {
-    emit_w(e, 0x1E602000u | ((uint32_t)vs << 16) | (VT0 << 5));
-    emit_w(e, 0xD53B4200u | T0);                /* MRS NZCV */
-    e_ubfx(e, F0, T0, 28, 1);                   /* V 无序 */
-    e_ubfx(e, F1, T0, 30, 1);                   /* Z 相等 */
-    e_ubfx(e, F2, T0, 29, 1);                   /* C */
-    e_mov_imm64(e, T1, 1);
-    E_EOR(e, F2, F2, T1);                       /* ~C */
-    E_ORR(e, F2, F2, F0);                       /* C0 = ~C|V */
-    E_ORR(e, F1, F1, F0);                       /* C3 = Z|V */
-    e_lsl_imm(e, F2, F2, 8);
-    e_lsl_imm(e, F0, F0, 10);                   /* C2 = V */
-    e_lsl_imm(e, F1, F1, 14);
-    E_ORR(e, T1, F2, F0);
-    E_ORR(e, T1, T1, F1);
-    e_add_imm(e, T3, F3, ST_FSW);
-    e_load(e, T0, T3, 64);
-    e_mov_imm64(e, T2, ~(uint64_t)0x4500);
-    E_AND(e, T0, T0, T2);
-    E_ORR(e, T0, T0, T1);
-    e_store(e, T0, T3, 64);
 }
 /* 精确 80 位 -> 整数幅度舍入 (FIST/FRNDINT 共用, 第十八阶段)。
  * 输入 F0=尾数 F1=符号/指数 (exp != 0x7FFF, 有效); 输出
@@ -8341,6 +9764,507 @@ static void e_x87_round_flags(Emit *e) {
     emit_label(e, l2);
 }
 
+/* ---- 第四十二阶段: FST m32/m64 精确转换 + FSCALE 精确指数 ----
+ * 此前 FST 经 double 快路径: 精确值超 double 范围时 m32
+ * 溢出 OE/PE/C1 全丢, 且舍入用 MXCSR.RC 而非 FCW.RC
+ * (定向溢出应给最大有限数却给 inf); FSCALE 把 scale
+ * 钳到 ±1023 走 double 乘法: 80 位范围内的大指数缩放
+ * 误置 OE/UE, 真溢出/下溢反而不置, sc=inf/NaN 误置 IE。
+ * 以下 helper 全程精确 80 位, FCW.RC 舍入 (宿主探针
+ * 定版: 溢出响应同 SSE, 下溢 tiny+inexact 置 UE|PE,
+ * 精确次正规无标志, FSCALE 不置 C1, FST C1=进位/溢出 inf)。 */
+static void e_x87_set_c1(Emit *e) {
+    e_add_imm(e, T3, F3, ST_FSW);
+    e_load(e, T1, T3, 64);
+    e_mov_imm64(e, T2, 0x200);
+    E_ORR(e, T1, T1, T2);
+    e_store(e, T1, T3, 64);
+}
+static void e_x87_rc_to(Emit *e, int rd) {      /* FCW.RC -> rd, 踩 T3 */
+    e_add_imm(e, T3, F3, ST_FCW);
+    e_load(e, rd, T3, 64);
+    e_ubfx(e, rd, rd, 10, 2);
+}
+/* kept/rem/half: F0 sig (顶位 1), shift 在 T0 (可 >=64)
+ * -> scratch+0/+8/+16。踩 T1/T3/T4/T5, 保 F0/F1/F2/T0。 */
+static void e_x87_fp_split(Emit *e) {
+    int lbig = emit_new_label(e), ldone = emit_new_label(e);
+    e_cmp_imm(e, T0, 64);
+    e_bcond_label(e, CC_HS, lbig);
+    E_LSRV(e, T4, F0, T0);
+    e_add_imm(e, T3, F3, ST_SCRATCH);
+    e_store(e, T4, T3, 64);
+    e_mov_imm64(e, T5, 1);
+    E_LSLV(e, T5, T5, T0);
+    e_sub_imm(e, T5, T5, 1);
+    E_AND(e, T5, F0, T5);
+    e_add_imm(e, T3, F3, ST_SCRATCH + 8);
+    e_store(e, T5, T3, 64);
+    e_sub_imm(e, T4, T0, 1);
+    e_mov_imm64(e, T5, 1);
+    E_LSLV(e, T5, T5, T4);
+    e_add_imm(e, T3, F3, ST_SCRATCH + 16);
+    e_store(e, T5, T3, 64);
+    e_b_label(e, ldone);
+    emit_label(e, lbig);
+    e_add_imm(e, T3, F3, ST_SCRATCH);
+    e_store(e, XZR, T3, 64);
+    e_add_imm(e, T3, F3, ST_SCRATCH + 8);
+    e_store(e, F0, T3, 64);
+    e_cmp_imm(e, T0, 64);
+    e_mov_imm64(e, T5, 1ull << 63);
+    e_mov_imm64(e, T4, ~0ull);
+    e_csel(e, T5, T5, T4, CC_EQ);
+    e_add_imm(e, T3, F3, ST_SCRATCH + 16);
+    e_store(e, T5, T3, 64);
+    emit_label(e, ldone);
+}
+/* 舍入进位: scratch+0 kept +8 rem +16 half, F2 sign
+ * -> scratch+40 inc。踩 T0/T1/T3/T4/T5, 保 F0/F1/F2。 */
+static void e_x87_fp_inc(Emit *e) {
+    int ldone = emit_new_label(e), lset = emit_new_label(e);
+    int lrc1 = emit_new_label(e), lrc2 = emit_new_label(e);
+    e_add_imm(e, T3, F3, ST_SCRATCH + 40);
+    e_store(e, XZR, T3, 64);
+    e_add_imm(e, T3, F3, ST_SCRATCH + 8);
+    e_load(e, T4, T3, 64);
+    e_cbz_label(e, T4, ldone);
+    e_x87_rc_to(e, T0);
+    e_cmp_imm(e, T0, 1);
+    e_bcond_label(e, CC_EQ, lrc1);
+    e_cmp_imm(e, T0, 2);
+    e_bcond_label(e, CC_EQ, lrc2);
+    e_cmp_imm(e, T0, 3);
+    e_bcond_label(e, CC_EQ, ldone);
+    e_add_imm(e, T3, F3, ST_SCRATCH + 16);
+    e_load(e, T5, T3, 64);
+    e_cmp_reg(e, T4, T5);
+    e_bcond_label(e, CC_HI, lset);
+    e_bcond_label(e, CC_LO, ldone);
+    e_add_imm(e, T3, F3, ST_SCRATCH);
+    e_load(e, T5, T3, 64);
+    e_ubfx(e, T5, T5, 0, 1);
+    e_cbnz_label(e, T5, lset);
+    e_b_label(e, ldone);
+    emit_label(e, lrc1);
+    e_cbnz_label(e, F2, lset);
+    e_b_label(e, ldone);
+    emit_label(e, lrc2);
+    e_cbz_label(e, F2, lset);
+    e_b_label(e, ldone);
+    emit_label(e, lset);
+    e_add_imm(e, T3, F3, ST_SCRATCH + 40);
+    e_mov_imm64(e, T5, 1);
+    e_store(e, T5, T3, 64);
+    emit_label(e, ldone);
+}
+/* 溢出响应: F2 sign -> T0=1 inf / 0 最大有限。踩 T1/T3。 */
+static void e_x87_ovf_inf(Emit *e) {
+    int ldone = emit_new_label(e);
+    int lrc1 = emit_new_label(e), lrc2 = emit_new_label(e);
+    e_x87_rc_to(e, T0);
+    e_cmp_imm(e, T0, 1);
+    e_bcond_label(e, CC_EQ, lrc1);
+    e_cmp_imm(e, T0, 2);
+    e_bcond_label(e, CC_EQ, lrc2);
+    e_cmp_imm(e, T0, 3);
+    e_mov_imm64(e, T1, 0);
+    e_mov_imm64(e, T0, 1);
+    e_csel(e, T0, T1, T0, CC_EQ);
+    e_b_label(e, ldone);
+    emit_label(e, lrc1);
+    e_mov_reg(e, T0, F2);
+    e_b_label(e, ldone);
+    emit_label(e, lrc2);
+    e_mov_imm64(e, T0, 1);
+    E_SUB(e, T0, T0, F2);
+    emit_label(e, ldone);
+}
+/* FST/FSTP m32/m64 精确转换: F0/F1/T5 = load_exact 结果
+ * -> T0 目标位模式 (含符号), 置 OE/UE/PE/DE/IE 与 C1。 */
+static void e_x87_fst_exact(Emit *e, int size) {
+    int P = size == 64 ? 53 : 24;
+    int bias = size == 64 ? 1023 : 127;
+    int emax = size == 64 ? 2046 : 254;
+    uint64_t expall = (uint64_t)(size == 64 ? 0x7FF : 0xFF) << (P - 1);
+    uint64_t quiet = 1ull << (P - 2);
+    int lempty = emit_new_label(e), lspec = emit_new_label(e);
+    int lzero = emit_new_label(e), lnorm = emit_new_label(e);
+    int lcalc = emit_new_label(e), lovf = emit_new_label(e);
+    int linf = emit_new_label(e), lmax = emit_new_label(e);
+    int lencode = emit_new_label(e), lsign = emit_new_label(e);
+    e_ubfx(e, F2, F1, 15, 1);
+    e_cbz_label(e, T5, lempty);
+    e_ubfx(e, T0, F1, 0, 15);
+    e_cmp_imm(e, T0, 0x7FFF);
+    e_bcond_label(e, CC_EQ, lspec);
+    e_cbz_label(e, F0, lzero);
+    e_cmp_imm(e, T0, 0);
+    e_bcond_label(e, CC_NE, lnorm);
+    /* 精确次正规存储不置 DE (p42 探针: DE 只属算术操作数,
+     * 存储 tiny 置 UE|PE) */
+    emit_w(e, 0xDAC01000u | ((uint32_t)F0 << 5) | T1);
+    E_LSLV(e, F0, F0, T1);
+    e_mov_imm64(e, T0, (uint64_t)(bias - 16382));
+    E_SUB(e, T0, T0, T1);
+    e_b_label(e, lcalc);
+    emit_label(e, lnorm);
+    e_mov_imm64(e, T1, (uint64_t)(16383 - bias));
+    E_SUB(e, T0, T0, T1);
+    emit_label(e, lcalc);
+    e_add_imm(e, T3, F3, ST_SCRATCH + 32);
+    e_store(e, T0, T3, 64);
+    e_cmp_imm(e, T0, 1);
+    e_cset(e, T1, CC_LT);
+    e_add_imm(e, T3, F3, ST_SCRATCH + 24);
+    e_store(e, T1, T3, 64);                     /* tiny */
+    e_mov_imm64(e, T1, 1);
+    E_SUB(e, T1, T1, T0);
+    e_cmp_imm(e, T1, 0);
+    e_csel(e, T1, T1, XZR, CC_GT);
+    e_add_imm(e, T0, T1, (uint32_t)(64 - P));
+    e_x87_fp_split(e);
+    e_x87_fp_inc(e);
+    e_add_imm(e, T3, F3, ST_SCRATCH);
+    e_load(e, T4, T3, 64);
+    e_add_imm(e, T3, F3, ST_SCRATCH + 40);
+    e_load(e, T1, T3, 64);
+    E_ADD(e, T4, T4, T1);                       /* kept+inc */
+    e_add_imm(e, T3, F3, ST_SCRATCH + 32);
+    e_load(e, T0, T3, 64);
+    { int l1 = emit_new_label(e), l2 = emit_new_label(e);
+      e_mov_imm64(e, T1, 1ull << P);
+      e_cmp_reg(e, T4, T1);
+      e_bcond_label(e, CC_NE, l1);
+      e_lsr_imm(e, T4, T4, 1);
+      e_add_imm(e, T0, T0, 1);
+      e_b_label(e, l2);
+      emit_label(e, l1);
+      e_cmp_imm(e, T0, 1);
+      e_bcond_label(e, CC_GE, l2);
+      e_mov_imm64(e, T1, 1ull << (P - 1));
+      e_cmp_reg(e, T4, T1);
+      e_bcond_label(e, CC_LO, l2);
+      e_mov_imm64(e, T0, 1);
+      emit_label(e, l2); }
+    e_add_imm(e, T3, F3, ST_SCRATCH + 32);
+    e_store(e, T0, T3, 64);
+    e_add_imm(e, T3, F3, ST_SCRATCH + 8);
+    e_load(e, T5, T3, 64);
+    { int lpe = emit_new_label(e), lpe2 = emit_new_label(e);
+      int lnope = emit_new_label(e);
+      e_cbz_label(e, T5, lnope);
+      e_add_imm(e, T3, F3, ST_SCRATCH + 24);
+      e_load(e, T1, T3, 64);
+      e_cbz_label(e, T1, lpe);
+      e_x87_exc(e, 0x30);
+      e_b_label(e, lpe2);
+      emit_label(e, lpe);
+      e_x87_exc(e, 0x20);
+      emit_label(e, lpe2);
+      emit_label(e, lnope); }
+    e_add_imm(e, T3, F3, ST_SCRATCH + 32);
+    e_load(e, T0, T3, 64);
+    e_cmp_imm(e, T0, (uint32_t)emax);
+    e_bcond_label(e, CC_GT, lovf);
+    emit_label(e, lencode);
+    e_add_imm(e, T3, F3, ST_SCRATCH + 40);
+    e_load(e, T1, T3, 64);
+    { int lnc1 = emit_new_label(e);
+      e_cbz_label(e, T1, lnc1);
+      e_x87_set_c1(e);
+      emit_label(e, lnc1); }
+    e_add_imm(e, T3, F3, ST_SCRATCH + 32);
+    e_load(e, T0, T3, 64);
+    e_cmp_imm(e, T0, 1);
+    { int lden = emit_new_label(e);
+      e_bcond_label(e, CC_LT, lden);
+      e_lsl_imm(e, T0, T0, P - 1);
+      e_mov_imm64(e, T1, 1ull << (P - 1));
+      E_SUB(e, T1, T4, T1);
+      E_ORR(e, T0, T0, T1);
+      e_b_label(e, lsign);
+      emit_label(e, lden);
+      e_mov_reg(e, T0, T4);
+      e_b_label(e, lsign); }
+    emit_label(e, lovf);
+    e_x87_exc(e, 0x28);
+    e_x87_ovf_inf(e);
+    e_cbnz_label(e, T0, linf);
+    emit_label(e, lmax);
+    e_mov_imm64(e, T0, ((uint64_t)emax << (P - 1)) |
+                       ((1ull << (P - 1)) - 1));
+    e_b_label(e, lsign);
+    emit_label(e, linf);
+    e_x87_set_c1(e);
+    e_mov_imm64(e, T0, expall);
+    e_b_label(e, lsign);
+    emit_label(e, lzero);
+    e_mov_imm64(e, T0, 0);
+    e_b_label(e, lsign);
+    emit_label(e, lspec);
+    e_mov_imm64(e, T1, 1ull << 63);
+    e_cmp_reg(e, F0, T1);
+    { int lnan = emit_new_label(e), lnan2 = emit_new_label(e);
+      e_bcond_label(e, CC_NE, lnan);
+      e_mov_imm64(e, T0, expall);
+      e_b_label(e, lsign);
+      emit_label(e, lnan);
+      e_ubfx(e, T1, F0, 62, 1);
+      e_cbnz_label(e, T1, lnan2);
+      e_x87_exc(e, 0x01);
+      emit_label(e, lnan2);
+      e_lsr_imm(e, T0, F0, 64 - P);
+      e_mask(e, T0, T0, P - 1);
+      e_mov_imm64(e, T1, expall | quiet);
+      E_ORR(e, T0, T0, T1);
+      e_b_label(e, lsign); }
+    emit_label(e, lempty);
+    e_x87_exc(e, 0x41);
+    e_mov_imm64(e, T0, expall | quiet);
+    e_mov_imm64(e, F2, 1);
+    emit_label(e, lsign);
+    e_lsl_imm(e, T1, F2, size - 1);
+    E_ORR(e, T0, T0, T1);
+}
+/* FSCALE 精确: ST0 *= 2^trunc(ST1), 结果回 ST0 精确槽。 */
+static void e_x87_fscale_exact(Emit *e) {
+    int lempty = emit_new_label(e), lstore = emit_new_label(e);
+    int lscnan = emit_new_label(e), lanan = emit_new_label(e);
+    int lscinf = emit_new_label(e), lindef = emit_new_label(e);
+    int lfinite = emit_new_label(e), lovf = emit_new_label(e);
+    int lunder = emit_new_label(e), lnormres = emit_new_label(e);
+    e_x87_load_exact(e, 1);                     /* sc */
+    e_cbz_label(e, T5, lempty);
+    e_add_imm(e, T3, F3, ST_SCRATCH);
+    e_store(e, F0, T3, 64);
+    e_add_imm(e, T3, T3, 8);
+    e_store(e, F1, T3, 64);
+    e_x87_load_exact(e, 0);                     /* a: F0/F1/T5 */
+    e_cbz_label(e, T5, lempty);
+    e_ubfx(e, F2, F1, 15, 1);                   /* a sign */
+    /* DE: a 或 sc 次正规 (exp0 且 mant 非零) */
+    { int lde = emit_new_label(e), lnde = emit_new_label(e);
+      int lnode = emit_new_label(e);
+      e_ubfx(e, T0, F1, 0, 15);
+      e_cbnz_label(e, T0, lnde);
+      e_cbnz_label(e, F0, lde);
+      emit_label(e, lnde);
+      e_add_imm(e, T3, F3, ST_SCRATCH + 8);
+      e_load(e, T0, T3, 64);
+      e_ubfx(e, T0, T0, 0, 15);
+      e_cbnz_label(e, T0, lnode);
+      e_add_imm(e, T3, F3, ST_SCRATCH);
+      e_load(e, T0, T3, 64);
+      e_cbz_label(e, T0, lnode);
+      emit_label(e, lde);
+      e_x87_exc(e, 0x02);
+      emit_label(e, lnode); }
+    /* sc 分类 */
+    e_add_imm(e, T3, F3, ST_SCRATCH + 8);
+    e_load(e, T0, T3, 64);
+    e_ubfx(e, T1, T0, 0, 15);
+    e_cmp_imm(e, T1, 0x7FFF);
+    { int lscfin = emit_new_label(e);
+      e_bcond_label(e, CC_NE, lscfin);
+      e_add_imm(e, T3, F3, ST_SCRATCH);
+      e_load(e, T1, T3, 64);
+      e_mov_imm64(e, T0, 1ull << 63);
+      e_cmp_reg(e, T1, T0);
+      e_bcond_label(e, CC_EQ, lscinf);
+      e_b_label(e, lscnan);
+      emit_label(e, lscfin); }
+    /* a 分类 (sc 有限) */
+    e_ubfx(e, T0, F1, 0, 15);
+    e_cmp_imm(e, T0, 0x7FFF);
+    { int lafin = emit_new_label(e);
+      e_bcond_label(e, CC_NE, lafin);
+      e_mov_imm64(e, T1, 1ull << 63);
+      e_cmp_reg(e, F0, T1);
+      e_bcond_label(e, CC_EQ, lstore);          /* a inf 不变 */
+      e_b_label(e, lanan);
+      emit_label(e, lafin); }
+    e_cbz_label(e, F0, lstore);                 /* a zero 不变 */
+    e_b_label(e, lfinite);
+    emit_label(e, lscnan);
+    /* IE: sc 或 a 为 sNaN */
+    { int lie = emit_new_label(e), lnie = emit_new_label(e);
+      e_add_imm(e, T3, F3, ST_SCRATCH);
+      e_load(e, T0, T3, 64);
+      e_ubfx(e, T1, T0, 62, 1);
+      e_cbz_label(e, T1, lie);
+      e_ubfx(e, T1, F1, 0, 15);
+      e_cmp_imm(e, T1, 0x7FFF);
+      e_bcond_label(e, CC_NE, lnie);
+      e_mov_imm64(e, T1, 1ull << 63);
+      e_cmp_reg(e, F0, T1);
+      e_bcond_label(e, CC_EQ, lnie);
+      e_ubfx(e, T1, F0, 62, 1);
+      e_cbnz_label(e, T1, lnie);
+      emit_label(e, lie);
+      e_x87_exc(e, 0x01);
+      emit_label(e, lnie); }
+    e_add_imm(e, T3, F3, ST_SCRATCH);
+    e_load(e, F0, T3, 64);
+    e_mov_imm64(e, T1, 1ull << 62);
+    E_ORR(e, F0, F0, T1);                       /* sc quieted */
+    e_add_imm(e, T3, F3, ST_SCRATCH + 8);
+    e_load(e, F1, T3, 64);
+    e_b_label(e, lstore);
+    emit_label(e, lanan);
+    e_ubfx(e, T1, F0, 62, 1);
+    { int lnie = emit_new_label(e);
+      e_cbnz_label(e, T1, lnie);
+      e_x87_exc(e, 0x01);
+      emit_label(e, lnie); }
+    e_mov_imm64(e, T1, 1ull << 62);
+    E_ORR(e, F0, F0, T1);
+    e_b_label(e, lstore);
+    emit_label(e, lscinf);
+    /* a NaN -> a quieted (IE 若 sNaN); a zero 或 a inf 且
+     * sc=-inf -> 不定 IE; a inf sc=+inf -> a; 有限 sc 符号 */
+    e_ubfx(e, T0, F1, 0, 15);
+    e_cmp_imm(e, T0, 0x7FFF);
+    { int lafin = emit_new_label(e);
+      e_bcond_label(e, CC_NE, lafin);
+      e_mov_imm64(e, T1, 1ull << 63);
+      e_cmp_reg(e, F0, T1);
+      e_bcond_label(e, CC_NE, lanan);           /* a NaN */
+      e_add_imm(e, T3, F3, ST_SCRATCH + 8);
+      e_load(e, T0, T3, 64);
+      e_ubfx(e, T0, T0, 15, 1);
+      e_cbnz_label(e, T0, lindef);              /* inf * 2^-inf */
+      e_b_label(e, lstore);
+      emit_label(e, lafin); }
+    { int lazero = emit_new_label(e);
+      e_cbnz_label(e, F0, lazero);
+      e_add_imm(e, T3, F3, ST_SCRATCH + 8);
+      e_load(e, T0, T3, 64);
+      e_ubfx(e, T0, T0, 15, 1);
+      e_cbz_label(e, T0, lindef);               /* 0 * 2^+inf */
+      e_b_label(e, lstore);                     /* 0 * 2^-inf = 0 */
+      emit_label(e, lazero); }
+    e_add_imm(e, T3, F3, ST_SCRATCH + 8);
+    e_load(e, T0, T3, 64);
+    e_ubfx(e, T0, T0, 15, 1);
+    { int lzero = emit_new_label(e);
+      e_cbnz_label(e, T0, lzero);
+      e_mov_imm64(e, F0, 1ull << 63);           /* inf sign a */
+      e_mov_imm64(e, F1, 0x7FFF);
+      e_lsl_imm(e, T1, F2, 15);
+      E_ORR(e, F1, F1, T1);
+      e_b_label(e, lstore);
+      emit_label(e, lzero);
+      e_mov_imm64(e, F0, 0);
+      e_lsl_imm(e, F1, F2, 15);
+      e_b_label(e, lstore); }
+    emit_label(e, lindef);
+    e_x87_exc(e, 0x01);
+    e_x87_indef(e);
+    e_b_label(e, lstore);
+    emit_label(e, lfinite);
+    /* scale = trunc(sc) 钳 ±40000 -> scratch+32 */
+    e_add_imm(e, T3, F3, ST_SCRATCH + 8);
+    e_load(e, T0, T3, 64);
+    e_ubfx(e, T1, T0, 0, 15);
+    e_ubfx(e, T4, T0, 15, 1);
+    e_mov_imm64(e, T5, 0);
+    { int lbig = emit_new_label(e), lsign2 = emit_new_label(e);
+      int lmag = emit_new_label(e);
+      e_cmp_imm(e, T1, 16383);
+      e_bcond_label(e, CC_LT, lsign2);
+      e_mov_imm64(e, T0, 16383);
+      E_SUB(e, T1, T1, T0);
+      e_cmp_imm(e, T1, 63);
+      e_bcond_label(e, CC_HS, lbig);
+      e_add_imm(e, T3, F3, ST_SCRATCH);
+      e_load(e, T5, T3, 64);
+      e_mov_imm64(e, T0, 63);
+      E_SUB(e, T0, T0, T1);
+      E_LSRV(e, T5, T5, T0);
+      e_b_label(e, lmag);
+      emit_label(e, lbig);
+      e_mov_imm64(e, T5, 40000);
+      emit_label(e, lmag);
+      e_cbz_label(e, T4, lsign2);
+      e_mov_imm64(e, T0, 0);
+      E_SUB(e, T5, T0, T5);
+      emit_label(e, lsign2); }
+    e_add_imm(e, T3, F3, ST_SCRATCH + 32);
+    e_store(e, T5, T3, 64);
+    /* a sig/exp_eff: 次正规规范化 exp_eff=p-62 */
+    e_ubfx(e, T0, F1, 0, 15);
+    e_cbnz_label(e, T0, lnormres);
+    emit_w(e, 0xDAC01000u | ((uint32_t)F0 << 5) | T1);
+    E_LSLV(e, F0, F0, T1);
+    e_mov_imm64(e, T0, 1);
+    E_SUB(e, T0, T0, T1);                       /* exp_eff=1-clz */
+    e_b_label(e, lnormres);
+    emit_label(e, lnormres);
+    e_add_imm(e, T3, F3, ST_SCRATCH + 32);
+    e_load(e, T1, T3, 64);
+    E_ADD(e, T0, T0, T1);                       /* newexp */
+    e_add_imm(e, T3, F3, ST_SCRATCH + 24);
+    e_store(e, T0, T3, 64);
+    e_cmp_imm(e, T0, 0x7FFF);
+    e_bcond_label(e, CC_GE, lovf);
+    e_cmp_imm(e, T0, 1);
+    e_bcond_label(e, CC_LT, lunder);
+    e_lsl_imm(e, F1, F2, 15);
+    E_ORR(e, F1, F1, T0);
+    e_b_label(e, lstore);
+    emit_label(e, lovf);
+    e_x87_exc(e, 0x28);
+    e_x87_ovf_inf(e);
+    { int linf = emit_new_label(e);
+      e_cbnz_label(e, T0, linf);
+      e_mov_imm64(e, F0, ~0ull);
+      e_mov_imm64(e, F1, 0x7FFE);
+      e_lsl_imm(e, T1, F2, 15);
+      E_ORR(e, F1, F1, T1);
+      e_b_label(e, lstore);
+      emit_label(e, linf);
+      e_mov_imm64(e, F0, 1ull << 63);
+      e_mov_imm64(e, F1, 0x7FFF);
+      e_lsl_imm(e, T1, F2, 15);
+      E_ORR(e, F1, F1, T1);
+      e_b_label(e, lstore); }
+    emit_label(e, lunder);
+    e_add_imm(e, T3, F3, ST_SCRATCH + 24);
+    e_load(e, T0, T3, 64);
+    e_mov_imm64(e, T1, 1);
+    E_SUB(e, T0, T1, T0);                       /* shift */
+    e_x87_fp_split(e);
+    e_x87_fp_inc(e);
+    e_add_imm(e, T3, F3, ST_SCRATCH);
+    e_load(e, T4, T3, 64);
+    e_add_imm(e, T3, F3, ST_SCRATCH + 40);
+    e_load(e, T1, T3, 64);
+    E_ADD(e, T4, T4, T1);
+    e_add_imm(e, T3, F3, ST_SCRATCH + 8);
+    e_load(e, T5, T3, 64);
+    { int lnope = emit_new_label(e);
+      e_cbz_label(e, T5, lnope);
+      e_x87_exc(e, 0x30);
+      emit_label(e, lnope); }
+    e_mov_reg(e, F0, T4);
+    e_lsl_imm(e, F1, F2, 15);
+    e_mov_imm64(e, T1, 1ull << 63);
+    e_cmp_reg(e, F0, T1);
+    { int lden = emit_new_label(e);
+      e_bcond_label(e, CC_LO, lden);
+      e_add_imm(e, F1, F1, 1);                  /* 最小正规 */
+      emit_label(e, lden); }
+    e_b_label(e, lstore);
+    emit_label(e, lempty);
+    e_x87_exc(e, 0x41);
+    e_x87_indef(e);
+    emit_label(e, lstore);
+    e_x87_phys(e, T4, 0);
+    e_x87_store_exact(e);
+}
+
+
 /* ---- x87 环境保存 (FNSTENV/FLDENV/FNSAVE/FRSTOR) ----
  * 64 位布局宿主原生实测: 28B 形 FCW/FFFF/FSW/FFFF/FTW/FFFF/
  * FIP32/FCS(0x33)/FOP/FDP32/FDS(0)/FFFF; 66 前缀 14B 形
@@ -8410,6 +10334,2168 @@ static void e_x87_env_load(Emit *e, int wordform) {
     e_add_imm(e, T3, F3, ST_VALID);
     e_store(e, T1, T3, 64);
 }
+/* ---- x87 精确 80 位算术引擎 (phase43) ----
+ * FADD/FSUB/FMUL/FDIV (+reverse/pop/内存形)、FCOM/FUCOM/
+ * FCOMI/FTST、FSQRT、FPREM/FPREM1 全程精确整数运算:
+ * 操作数归一化 (64 位尾数 + 无偏指数), 中间 128 位尾数
+ * + sticky, 按 FCW PC (24/53/64, PC=01 按 64) 与 RC 单次
+ * 舍入; OE/UE/PE/ZE/IE/DE 与 C1 (幅值进位/溢出 inf)
+ * 按宿主原生探针口径。变量暂存 ST_WORK (单指令内有效):
+ * A 槽 +0 mant +8 se +16 cls +24 sgn +32 E +248 den
+ * B 槽 +40 mant +48 se +56 cls +64 sgn +72 E +256 den
+ * +80 exc 累计 +88 C1 +96 R mant +104 R se
+ * 舍入输入 +112 HI +120 LO +128 sticky +136 sgn +144 E
+ * +264 P override (0=按 PC) ; 临时 +152..+240
+ * cls: 0 零 1 有限 2 inf 3 qNaN 4 sNaN 5 无效
+ * (unnormal/pseudo-NaN/pseudo-inf -> IE 不定 QNaN)。
+ * 有限归一化: value = mant * 2^(E-63), mant 整数位=1;
+ * 次正规/伪次正规规范化并记 den (DE 待运算面判定:
+ * qNaN 传播时不置 DE, 宿主探针)。 */
+#define XW_A_M 0
+#define XW_A_SE 8
+#define XW_A_CLS 16
+#define XW_A_SGN 24
+#define XW_A_E 32
+#define XW_B_M 40
+#define XW_B_SE 48
+#define XW_B_CLS 56
+#define XW_B_SGN 64
+#define XW_B_E 72
+#define XW_EXC 80
+#define XW_C1 88
+#define XW_R_M 96
+#define XW_R_SE 104
+#define XW_HI 112
+#define XW_LO 120
+#define XW_STKY 128
+#define XW_SGN 136
+#define XW_E 144
+#define XW_T(i) (152 + 8 * (i))
+#define XW_A_DEN 248
+#define XW_B_DEN 256
+#define XW_POVR 264
+static void xw_load(Emit *e, int rd, int off) {
+    e_add_imm(e, T3, F3, ST_WORK + (uint32_t)off);
+    e_load(e, rd, T3, 64);
+}
+static void xw_store(Emit *e, int rs, int off) {
+    e_add_imm(e, T3, F3, ST_WORK + (uint32_t)off);
+    e_store(e, rs, T3, 64);
+}
+static void xw_set(Emit *e, int off, uint64_t v) {
+    e_mov_imm64(e, 18, v);                      /* x18 专用, 不踩 T0-T2 */
+    xw_store(e, 18, off);
+}
+static void xw_exc_or(Emit *e, int bits) {
+    xw_load(e, T0, XW_EXC);
+    e_mov_imm64(e, T1, (uint64_t)bits);
+    E_ORR(e, T0, T0, T1);
+    xw_store(e, T0, XW_EXC);
+}
+/* EXC 累计 -> FSW 粘性位 + ES (未屏蔽); C1F -> FSW C1 */
+static void e_x87_exc_dyn(Emit *e) {
+    xw_load(e, T0, XW_EXC);
+    e_add_imm(e, T3, F3, ST_FCW);
+    e_load(e, T1, T3, 64);
+    E_BIC(e, T2, T0, T1);
+    e_mov_imm64(e, T1, 0x3F);
+    E_AND(e, T2, T2, T1);
+    e_cmp_imm(e, T2, 0);
+    e_mov_imm64(e, T2, 0x80);
+    e_csel(e, T2, T2, XZR, CC_NE);
+    E_ORR(e, T0, T0, T2);
+    xw_load(e, T1, XW_C1);
+    e_lsl_imm(e, T1, T1, 9);
+    E_ORR(e, T0, T0, T1);
+    e_add_imm(e, T3, F3, ST_FSW);
+    e_load(e, T1, T3, 64);
+    E_ORR(e, T1, T1, T0);
+    e_store(e, T1, T3, 64);
+}
+static void e_adc(Emit *e, int rd, int rn, int rm, int s) {
+    emit_w(e, (s ? 0xBA000000u : 0x9A000000u) |
+           ((uint32_t)rm << 16) | ((uint32_t)rn << 5) | (uint32_t)rd);
+}
+static void e_sbc(Emit *e, int rd, int rn, int rm, int s) {
+    emit_w(e, (s ? 0xFA000000u : 0xDA000000u) |
+           ((uint32_t)rm << 16) | ((uint32_t)rn << 5) | (uint32_t)rd);
+}
+static void e_umulh(Emit *e, int rd, int rn, int rm) {
+    emit_w(e, 0x9BC07C00u | ((uint32_t)rm << 16) |
+           ((uint32_t)rn << 5) | (uint32_t)rd);
+}
+static void e_clz(Emit *e, int rd, int rn) {
+    emit_w(e, 0xDAC01000u | ((uint32_t)rn << 5) | (uint32_t)rd);
+}
+/* 分类槽 base (0=A,40=B): mant/se -> cls/sgn/E/den, 有限归一化 */
+static void e_x87_classify_op(Emit *e, int base, int denoff) {
+    int lspec = emit_new_label(e), lzeroexp = emit_new_label(e),
+        ldone = emit_new_label(e);
+    xw_set(e, denoff, 0);
+    xw_load(e, F1, base + 8);                   /* se */
+    e_ubfx(e, T0, F1, 15, 1);
+    xw_store(e, T0, base + 24);                 /* sgn */
+    e_ubfx(e, T1, F1, 0, 15);                   /* exp */
+    e_mov_imm64(e, T2, 0x7FFF);
+    e_cmp_reg(e, T1, T2);
+    e_bcond_label(e, CC_EQ, lspec);
+    e_cbz_label(e, T1, lzeroexp);
+    /* exp>0: unnormal (整数位 0) 无效 */
+    xw_load(e, F0, base);
+    e_ubfx(e, T0, F0, 63, 1);
+    { int lok = emit_new_label(e);
+      e_cbnz_label(e, T0, lok);
+      xw_set(e, base + 16, 5);
+      e_b_label(e, ldone);
+      emit_label(e, lok); }
+    xw_set(e, base + 16, 1);
+    xw_load(e, T1, base + 8);
+    e_ubfx(e, T1, T1, 0, 15);
+    e_mov_imm64(e, T2, 16383);
+    E_SUB(e, T1, T1, T2);
+    xw_store(e, T1, base + 32);                 /* E */
+    e_b_label(e, ldone);
+    emit_label(e, lzeroexp);
+    xw_load(e, F0, base);
+    { int lnz = emit_new_label(e);
+      e_cbnz_label(e, F0, lnz);
+      xw_set(e, base + 16, 0);                  /* 零 */
+      xw_set(e, base + 32, 0);
+      e_b_label(e, ldone);
+      emit_label(e, lnz); }
+    xw_set(e, base + 16, 1);
+    xw_set(e, denoff, 1);                       /* 次正规 */
+    e_clz(e, T1, F0);
+    E_LSLV(e, F0, F0, T1);
+    xw_store(e, F0, base);                      /* 归一化 mant */
+    e_mov_imm64(e, T2, (uint64_t)-16382);
+    E_SUB(e, T2, T2, T1);
+    xw_store(e, T2, base + 32);                 /* E=-16382-clz */
+    e_b_label(e, ldone);
+    emit_label(e, lspec);
+    xw_load(e, F0, base);
+    e_mov_imm64(e, T2, 1ull << 63);
+    e_cmp_reg(e, F0, T2);
+    { int linf = emit_new_label(e), lnan = emit_new_label(e);
+      e_bcond_label(e, CC_EQ, linf);
+      e_bcond_label(e, CC_HI, lnan);
+      xw_set(e, base + 16, 5);                  /* pseudo */
+      e_b_label(e, ldone);
+      emit_label(e, linf);
+      xw_set(e, base + 16, 2);
+      e_b_label(e, ldone);
+      emit_label(e, lnan);
+      e_ubfx(e, T0, F0, 62, 1);                 /* quiet 位 */
+      e_add_imm(e, T0, T0, 3);                  /* q=3 s=4 */
+      e_mov_imm64(e, T2, 7);
+      E_EOR(e, T0, T0, T2);                     /* quiet1->3, 0->4 */
+      xw_store(e, T0, base + 16);
+    }
+    emit_label(e, ldone);
+}
+/* st(i) 精确 -> 槽; 空寄存器 EXC|=IE|SF 且槽=不定 QNaN */
+static void e_x87_op_st(Emit *e, int base, int denoff, int i) {
+    int ok = emit_new_label(e);
+    e_x87_load_exact(e, i);                     /* F0/F1/T5 */
+    e_cbnz_label(e, T5, ok);
+    xw_exc_or(e, 0x41);
+    e_x87_indef(e);
+    emit_label(e, ok);
+    xw_store(e, F0, base);
+    xw_store(e, F1, base + 8);
+    e_x87_classify_op(e, base, denoff);
+}
+/* 内存操作数 (pfx 0 浮点/1 整数/3 m80) 精确 -> 槽 */
+static void e_x87_op_mem(EmitCtx *x, int base, int denoff,
+                         const XInsn *in) {
+    Emit *e = x->e;
+    if (in->pfx == 3) {
+        emit_ea(x, T2, &in->a);
+        e_load(e, F0, T2, 64);
+        e_add_imm(e, T3, T2, 8);
+        e_load(e, F1, T3, 16);
+        xw_store(e, F0, base);
+        xw_store(e, F1, base + 8);
+        e_x87_classify_op(e, base, denoff);
+        return;
+    }
+    if (in->pfx == 1) {
+        int lzero = emit_new_label(e), ldone = emit_new_label(e);
+        load_op(x, T0, &in->a, in->size);
+        if (in->size < 64) e_sext(e, T0, T0, in->size);
+        e_cbz_label(e, T0, lzero);
+        e_ubfx(e, F1, T0, 63, 1);
+        e_lsl_imm(e, F1, F1, 15);
+        e_cmp_imm(e, T0, 0);
+        e_mov_imm64(e, T1, 0);
+        E_SUB(e, T1, T1, T0);
+        e_csel(e, F0, T1, T0, CC_LT);
+        e_clz(e, T1, F0);
+        E_LSLV(e, F0, F0, T1);
+        e_mov_imm64(e, T2, 16383 + 63);
+        E_SUB(e, T2, T2, T1);
+        E_ORR(e, F1, F1, T2);
+        e_b_label(e, ldone);
+        emit_label(e, lzero);
+        e_mov_imm64(e, F0, 0);
+        e_mov_imm64(e, F1, 0);
+        emit_label(e, ldone);
+        xw_store(e, F0, base);
+        xw_store(e, F1, base + 8);
+        e_x87_classify_op(e, base, denoff);
+        return;
+    }
+    /* 浮点 m32/m64 精确转 80 位原始形, 分类面统一 */
+    { int eb = in->size == 32 ? 8 : 11;
+      int mb = in->size == 32 ? 23 : 52;
+      int bias = in->size == 32 ? 127 : 1023;
+      int lspec = emit_new_label(e), lzero = emit_new_label(e),
+          ldone = emit_new_label(e), lskip = emit_new_label(e);
+      emit_ea(x, T2, &in->a);
+      e_load(e, T0, T2, in->size);
+      e_ubfx(e, F1, T0, eb + mb, 1);            /* sign */
+      e_lsl_imm(e, F1, F1, 15);
+      e_ubfx(e, T1, T0, mb, eb);                /* exp */
+      e_mask(e, F0, T0, mb);                    /* mant */
+      e_mov_imm64(e, T2, (uint64_t)((1 << eb) - 1));
+      e_cmp_reg(e, T1, T2);
+      e_bcond_label(e, CC_EQ, lspec);
+      e_cbz_label(e, T1, lzero);
+      e_lsl_imm(e, F0, F0, 63 - mb);
+      e_mov_imm64(e, T2, 1ull << 63);
+      E_ORR(e, F0, F0, T2);
+      e_mov_imm64(e, T2, (uint64_t)(16383 - bias));
+      E_ADD(e, T1, T1, T2);
+      E_ORR(e, F1, F1, T1);
+      e_b_label(e, ldone);
+      emit_label(e, lzero);
+      { int lden = emit_new_label(e);
+        e_cbnz_label(e, F0, lden);
+        e_b_label(e, ldone);                    /* 真零 exp0 mant0 */
+        emit_label(e, lden);
+        /* 次正规浮点归一化: value=mant*2^(-bias+1-mb),
+         * F0=mant<<clz, E=64-bias-mb-clz; 直写槽 den=1 */
+        e_clz(e, T1, F0);
+        E_LSLV(e, F0, F0, T1);
+        e_mov_imm64(e, T2, (uint64_t)(64 - bias - mb));
+        E_SUB(e, T2, T2, T1);                   /* E */
+        xw_store(e, F0, base);
+        xw_store(e, T2, base + 32);
+        e_mov_imm64(e, T2, 16383);
+        xw_load(e, T1, base + 32);
+        E_ADD(e, T1, T1, T2);
+        E_ORR(e, F1, F1, T1);                   /* se */
+        xw_store(e, F1, base + 8);
+        xw_set(e, base + 16, 1);                /* cls 有限 */
+        e_ubfx(e, T0, F1, 15, 1);
+        xw_store(e, T0, base + 24);             /* sgn */
+        xw_set(e, denoff, 1);
+        e_b_label(e, lskip); }
+      emit_label(e, lspec);
+      e_lsl_imm(e, F0, F0, 63 - mb);
+      e_mov_imm64(e, T2, 1ull << 63);
+      E_ORR(e, F0, F0, T2);
+      e_mov_imm64(e, T2, 0x7FFF);
+      E_ORR(e, F1, F1, T2);
+      emit_label(e, ldone);
+      xw_store(e, F0, base);
+      xw_store(e, F1, base + 8);
+      e_x87_classify_op(e, base, denoff);
+      emit_label(e, lskip);
+    }
+}
+/* 舍入核心: HI/LO/STKY/SGN/E -> R_M/R_SE, EXC/C1 累计。
+ * HI 整数位=1 (归一化) 或 HI=LO=0 (零, SGN 定符号)。 */
+static void e_x87_round128(Emit *e) {
+    int lzero = emit_new_label(e), ldone = emit_new_label(e),
+        lovf = emit_new_label(e), lsub = emit_new_label(e),
+        lpeffpos = emit_new_label(e), linc = emit_new_label(e),
+        lnoinc = emit_new_label(e);
+    /* T(0)=p T(1)=peff T(2)=K T(3)=guard T(4)=sticky T(5)=inexact
+     * T(6)=inc T(7)=rc */
+    xw_load(e, T0, XW_HI);
+    xw_load(e, T1, XW_LO);
+    E_ORR(e, T0, T0, T1);
+    e_cbz_label(e, T0, lzero);
+    xw_load(e, T0, XW_POVR);
+    { int lok = emit_new_label(e);
+      e_cbnz_label(e, T0, lok);
+      e_add_imm(e, T3, F3, ST_FCW);
+      e_load(e, T0, T3, 64);
+      e_ubfx(e, T1, T0, 8, 2);                  /* PC */
+      e_cmp_imm(e, T1, 0);
+      e_mov_imm64(e, T0, 24);
+      e_mov_imm64(e, T2, 64);
+      e_csel(e, T0, T0, T2, CC_EQ);
+      e_cmp_imm(e, T1, 2);
+      e_mov_imm64(e, T2, 53);
+      e_csel(e, T0, T2, T0, CC_EQ);
+      emit_label(e, lok); }
+    xw_store(e, T0, XW_T(0));                   /* p */
+    e_add_imm(e, T3, F3, ST_FCW);
+    e_load(e, T0, T3, 64);
+    e_ubfx(e, T0, T0, 10, 2);
+    xw_store(e, T0, XW_T(7));                   /* rc */
+    /* peff = p - max(0, -16382-E) */
+    xw_load(e, T0, XW_T(0));
+    xw_load(e, T1, XW_E);
+    e_mov_imm64(e, T2, (uint64_t)-16382);
+    E_SUB(e, T2, T2, T1);                       /* -16382-E */
+    e_cmp_imm(e, T2, 0);
+    e_csel(e, T2, T2, XZR, CC_GT);
+    E_SUB(e, T0, T0, T2);
+    xw_store(e, T0, XW_T(1));                   /* peff */
+    e_cmp_imm(e, T0, 0);
+    e_bcond_label(e, CC_GT, lpeffpos);
+    /* peff<=0: K=0, guard=(peff==0), sticky=M>2^127|STKY, inexact=1 */
+    xw_set(e, XW_T(2), 0);
+    e_cmp_imm(e, T0, 0);
+    e_cset(e, T1, CC_EQ);
+    xw_store(e, T1, XW_T(3));
+    xw_load(e, T0, XW_HI);
+    e_mov_imm64(e, T1, 1ull << 63);
+    e_cmp_reg(e, T0, T1);
+    e_cset(e, T0, CC_HI);
+    xw_load(e, T1, XW_LO);
+    e_cmp_imm(e, T1, 0);
+    e_cset(e, T1, CC_NE);
+    E_ORR(e, T0, T0, T1);
+    xw_load(e, T1, XW_STKY);
+    E_ORR(e, T0, T0, T1);
+    xw_store(e, T0, XW_T(4));
+    xw_set(e, XW_T(5), 1);
+    e_b_label(e, linc);
+    emit_label(e, lpeffpos);
+    /* K = HI >> (64-peff) (peff=64 时移 0) */
+    xw_load(e, T0, XW_HI);
+    e_mov_imm64(e, T1, 64);
+    xw_load(e, T2, XW_T(1));
+    E_SUB(e, T1, T1, T2);
+    E_LSRV(e, T0, T0, T1);
+    xw_store(e, T0, XW_T(2));
+    /* guard/sticky */
+    xw_load(e, T2, XW_T(1));
+    e_cmp_imm(e, T2, 64);
+    { int l64 = emit_new_label(e), lg = emit_new_label(e);
+      e_bcond_label(e, CC_EQ, l64);
+      /* peff<64: guard=HI>>(63-peff)&1,
+       * sticky=(HI & ((1<<(63-peff))-1))|LO|STKY */
+      e_mov_imm64(e, T1, 63);
+      E_SUB(e, T1, T1, T2);                     /* 63-peff */
+      xw_load(e, T0, XW_HI);
+      E_LSRV(e, T4, T0, T1);
+      e_mov_imm64(e, T5, 1);
+      E_AND(e, T4, T4, T5);
+      xw_store(e, T4, XW_T(3));
+      e_mov_imm64(e, T4, 1);
+      E_LSLV(e, T4, T4, T1);
+      e_sub_imm(e, T4, T4, 1);                  /* mask */
+      E_AND(e, T0, T0, T4);
+      e_cmp_imm(e, T0, 0);
+      e_cset(e, T0, CC_NE);
+      xw_load(e, T1, XW_LO);
+      e_cmp_imm(e, T1, 0);
+      e_cset(e, T1, CC_NE);
+      E_ORR(e, T0, T0, T1);
+      xw_load(e, T1, XW_STKY);
+      E_ORR(e, T0, T0, T1);
+      xw_store(e, T0, XW_T(4));
+      e_b_label(e, lg);
+      emit_label(e, l64);
+      xw_load(e, T0, XW_LO);
+      e_ubfx(e, T1, T0, 63, 1);
+      xw_store(e, T1, XW_T(3));
+      e_mov_imm64(e, T1, 0x7FFFFFFFFFFFFFFFull);
+      E_AND(e, T0, T0, T1);
+      e_cmp_imm(e, T0, 0);
+      e_cset(e, T0, CC_NE);
+      xw_load(e, T1, XW_STKY);
+      E_ORR(e, T0, T0, T1);
+      xw_store(e, T0, XW_T(4));
+      emit_label(e, lg); }
+    xw_load(e, T0, XW_T(3));
+    xw_load(e, T1, XW_T(4));
+    E_ORR(e, T0, T0, T1);
+    xw_store(e, T0, XW_T(5));                   /* inexact */
+    emit_label(e, linc);
+    /* inc 判定 */
+    xw_set(e, XW_T(6), 0);
+    xw_load(e, T0, XW_T(5));
+    e_cbz_label(e, T0, lnoinc);
+    xw_load(e, T0, XW_T(7));                    /* rc */
+    e_cmp_imm(e, T0, 3);
+    e_bcond_label(e, CC_EQ, lnoinc);            /* RZ */
+    e_cmp_imm(e, T0, 0);
+    { int lrn = emit_new_label(e), ldir = emit_new_label(e);
+      e_bcond_label(e, CC_EQ, lrn);
+      /* 定向: RD(1) sign=1 inc; RU(2) sign=0 inc */
+      xw_load(e, T1, XW_SGN);
+      e_cmp_imm(e, T0, 1);
+      e_cset(e, T2, CC_EQ);                     /* isRD */
+      E_EOR(e, T1, T1, T2);                     /* inc = sgn^isRD? */
+      /* RD: sgn1->0? 修正: inc = (rc==1)==(sgn==1) */
+      e_mov_imm64(e, T2, 1);
+      E_EOR(e, T1, T1, T2);
+      xw_store(e, T1, XW_T(6));
+      e_b_label(e, ldir);
+      emit_label(e, lrn);
+      xw_load(e, T0, XW_T(3));                  /* guard */
+      xw_load(e, T1, XW_T(4));                  /* sticky */
+      xw_load(e, T2, XW_T(2));
+      e_mov_imm64(e, T4, 1);
+      E_AND(e, T2, T2, T4);                     /* lsb */
+      E_ORR(e, T1, T1, T2);
+      E_AND(e, T0, T0, T1);
+      xw_store(e, T0, XW_T(6));
+      emit_label(e, ldir); }
+    emit_label(e, lnoinc);
+    /* K += inc; 进位 K=2^peff -> K>>=1, E++ (peff>0);
+     * peff<=0 时 K=inc (0/1) 不进位处理 */
+    xw_load(e, T0, XW_T(2));
+    xw_load(e, T1, XW_T(6));
+    E_ADD(e, T0, T0, T1);
+    xw_store(e, T0, XW_T(2));
+    xw_load(e, T2, XW_T(1));                    /* peff */
+    e_cmp_imm(e, T2, 0);
+    { int lnc = emit_new_label(e);
+      e_bcond_label(e, CC_LE, lnc);
+      e_mov_imm64(e, T1, 1);
+      E_LSLV(e, T1, T1, T2);                    /* 1<<peff (peff64=0) */
+      e_cmp_imm(e, T2, 64);
+      { int l64 = emit_new_label(e);
+        e_bcond_label(e, CC_NE, l64);
+        e_cmp_imm(e, T0, 0);                    /* peff64 进位 K=0 */
+        e_bcond_label(e, CC_NE, lnc);
+        e_mov_imm64(e, T0, 1ull << 63);
+        xw_store(e, T0, XW_T(2));
+        xw_load(e, T0, XW_E);
+        e_add_imm(e, T0, T0, 1);
+        xw_store(e, T0, XW_E);
+        e_b_label(e, lnc);
+        emit_label(e, l64); }
+      e_cmp_reg(e, T0, T1);
+      e_bcond_label(e, CC_NE, lnc);
+      E_LSRV(e, T0, T0, XZR);
+      e_lsr_imm(e, T0, T0, 1);
+      xw_store(e, T0, XW_T(2));
+      xw_load(e, T0, XW_E);
+      e_add_imm(e, T0, T0, 1);
+      xw_store(e, T0, XW_E);
+      emit_label(e, lnc); }
+    /* 标志: PE inexact; UE tiny(E<-16382 原始? 用当前 E:
+     * 进位后 E 可达 -16382, tiny 判定须用舍入前 E。
+     * 注: E 已可能被进位改; tiny 用 T(1) peff<p 判定:
+     * peff<p <=> 舍入前 E<-16382) */
+    xw_load(e, T0, XW_T(5));
+    { int lok = emit_new_label(e);
+      e_cbz_label(e, T0, lok);
+      xw_exc_or(e, 0x20);                       /* PE */
+      xw_load(e, T0, XW_T(1));
+      xw_load(e, T1, XW_T(0));
+      e_cmp_reg(e, T0, T1);
+      e_bcond_label(e, CC_GE, lok);
+      xw_exc_or(e, 0x10);                       /* UE */
+      emit_label(e, lok); }
+    /* C1 = inc (溢出 inf 另置) */
+    xw_load(e, T0, XW_T(6));
+    xw_load(e, T1, XW_C1);
+    E_ORR(e, T0, T0, T1);
+    xw_store(e, T0, XW_C1);
+    /* 编码 */
+    xw_load(e, T0, XW_E);
+    e_mov_imm64(e, T1, 16383);
+    e_cmp_reg(e, T0, T1);
+    e_bcond_label(e, CC_GT, lovf);
+    e_mov_imm64(e, T1, (uint64_t)-16382);
+    e_cmp_reg(e, T0, T1);
+    e_bcond_label(e, CC_LT, lsub);
+    /* 正常: mant=K<<(64-peff) (次正规进位时 peff=p-1),
+     * se=sgn<<15|(E+16383) */
+    xw_load(e, T0, XW_T(2));
+    e_mov_imm64(e, T1, 64);
+    xw_load(e, T2, XW_T(1));
+    E_SUB(e, T1, T1, T2);
+    E_LSLV(e, T0, T0, T1);
+    xw_store(e, T0, XW_R_M);
+    xw_load(e, T0, XW_SGN);
+    e_lsl_imm(e, T0, T0, 15);
+    xw_load(e, T1, XW_E);
+    e_mov_imm64(e, T2, 16383);
+    E_ADD(e, T1, T1, T2);
+    E_ORR(e, T0, T0, T1);
+    xw_store(e, T0, XW_R_SE);
+    e_b_label(e, ldone);
+    emit_label(e, lsub);
+    /* 次正规: mant=K<<(64-p), se=sgn<<15 */
+    xw_load(e, T0, XW_T(2));
+    e_mov_imm64(e, T1, 64);
+    xw_load(e, T2, XW_T(0));
+    E_SUB(e, T1, T1, T2);
+    E_LSLV(e, T0, T0, T1);
+    xw_store(e, T0, XW_R_M);
+    xw_load(e, T0, XW_SGN);
+    e_lsl_imm(e, T0, T0, 15);
+    xw_store(e, T0, XW_R_SE);
+    e_b_label(e, ldone);
+    emit_label(e, lovf);
+    xw_exc_or(e, 0x28);                         /* OE|PE */
+    /* inf 条件: RN 或 RU 正 或 RD 负 */
+    xw_load(e, T0, XW_T(7));                    /* rc */
+    xw_load(e, T1, XW_SGN);
+    e_cmp_imm(e, T0, 0);
+    e_cset(e, T2, CC_EQ);                       /* RN */
+    e_cmp_imm(e, T0, 2);
+    e_cset(e, T4, CC_EQ);
+    e_mov_imm64(e, T5, 1);
+    E_EOR(e, T5, T5, T1);                       /* !sgn */
+    E_AND(e, T4, T4, T5);
+    E_ORR(e, T2, T2, T4);
+    e_cmp_imm(e, T0, 1);
+    e_cset(e, T4, CC_EQ);
+    E_AND(e, T4, T4, T1);
+    E_ORR(e, T2, T2, T4);                       /* T2=inf? */
+    { int lmax = emit_new_label(e);
+      e_cbz_label(e, T2, lmax);
+      xw_set(e, XW_R_M, 1ull << 63);
+      xw_load(e, T0, XW_SGN);
+      e_lsl_imm(e, T0, T0, 15);
+      e_mov_imm64(e, T1, 0x7FFF);
+      E_ORR(e, T0, T0, T1);
+      xw_store(e, T0, XW_R_SE);
+      xw_set(e, XW_C1, 1);
+      e_b_label(e, ldone);
+      emit_label(e, lmax); }
+    /* 最大有限 (p 位全 1) */
+    xw_load(e, T2, XW_T(0));                    /* p */
+    e_mov_imm64(e, T0, ~0ull);
+    e_mov_imm64(e, T1, 64);
+    E_SUB(e, T1, T1, T2);
+    E_LSLV(e, T0, T0, T1);
+    xw_store(e, T0, XW_R_M);
+    xw_load(e, T0, XW_SGN);
+    e_lsl_imm(e, T0, T0, 15);
+    e_mov_imm64(e, T1, 0x7FFE);
+    E_ORR(e, T0, T0, T1);
+    xw_store(e, T0, XW_R_SE);
+    e_b_label(e, ldone);
+    emit_label(e, lzero);
+    xw_set(e, XW_R_M, 0);
+    xw_load(e, T0, XW_SGN);
+    e_lsl_imm(e, T0, T0, 15);
+    xw_store(e, T0, XW_R_SE);
+    emit_label(e, ldone);
+}
+/* 结果 R_M/R_SE 存 st(idx) */
+static void e_x87_store_result(Emit *e, int idx) {
+    xw_load(e, F0, XW_R_M);
+    xw_load(e, F1, XW_R_SE);
+    e_x87_phys(e, T4, idx);
+    e_x87_store_exact(e);
+}
+static void e_x87_result_indef(Emit *e) {
+    xw_set(e, XW_R_M, 0xC000000000000000ull);
+    xw_set(e, XW_R_SE, 0xFFFF);
+}
+static void e_x87_result_inf(Emit *e, int sgn_off) {
+    xw_set(e, XW_R_M, 1ull << 63);
+    xw_load(e, T0, sgn_off);
+    e_lsl_imm(e, T0, T0, 15);
+    e_mov_imm64(e, T1, 0x7FFF);
+    E_ORR(e, T0, T0, T1);
+    xw_store(e, T0, XW_R_SE);
+}
+static void e_x87_result_zero(Emit *e, int sgn_off) {
+    xw_set(e, XW_R_M, 0);
+    xw_load(e, T0, sgn_off);
+    e_lsl_imm(e, T0, T0, 15);
+    xw_store(e, T0, XW_R_SE);
+}
+/* 加减核心: 槽1 (base1) +/- 槽2 (base2, flip2 翻符号),
+ * 有限/零 -> HI/LO/STKY/SGN/E (待 round128) */
+static void e_x87_addsub_core(Emit *e, int base1, int base2, int flip2) {
+    int ladd = emit_new_label(e), lsub = emit_new_label(e),
+        lalign = emit_new_label(e), lzero = emit_new_label(e),
+        ldone = emit_new_label(e);
+    /* T0=m1 T1=E1 T2=s1 T3=m2 T4=E2 T5=s2eff T6=submag
+     * T7=d T8=HIb T9=LOb T10=sticky T11=tmp */
+    xw_load(e, T0, base1); xw_store(e, T0, XW_T(0));
+    xw_load(e, T0, base1 + 32); xw_store(e, T0, XW_T(1));
+    xw_load(e, T0, base1 + 24); xw_store(e, T0, XW_T(2));
+    xw_load(e, T0, base2); xw_store(e, T0, XW_T(3));
+    xw_load(e, T0, base2 + 32); xw_store(e, T0, XW_T(4));
+    xw_load(e, T0, base2 + 24);
+    if (flip2) { e_mov_imm64(e, T1, 1); E_EOR(e, T0, T0, T1); }
+    xw_store(e, T0, XW_T(5));
+    xw_load(e, T0, XW_T(2));
+    xw_load(e, T1, XW_T(5));
+    e_cmp_reg(e, T0, T1);
+    e_bcond_label(e, CC_EQ, ladd);
+    /* 异号减幅值: 比较幅值, 大者为 L (槽1 位) */
+    xw_set(e, XW_T(6), 1);
+    { int lswap = emit_new_label(e), lnoswap = emit_new_label(e);
+      xw_load(e, T0, XW_T(0));                  /* m1 */
+      xw_load(e, T1, XW_T(3));                  /* m2 */
+      e_cbz_label(e, T0, lswap);                /* m1=0 <= m2 */
+      e_cbz_label(e, T1, lnoswap);
+      xw_load(e, T0, XW_T(1));
+      xw_load(e, T1, XW_T(4));
+      e_cmp_reg(e, T0, T1);
+      e_bcond_label(e, CC_LT, lswap);
+      e_bcond_label(e, CC_GT, lnoswap);
+      xw_load(e, T0, XW_T(0));
+      xw_load(e, T1, XW_T(3));
+      e_cmp_reg(e, T0, T1);
+      e_bcond_label(e, CC_LO, lswap);
+      e_bcond_label(e, CC_HI, lnoswap);
+      /* 幅值相等 -> 零 (RD 给 -0) */
+      xw_set(e, XW_HI, 0); xw_set(e, XW_LO, 0);
+      xw_set(e, XW_STKY, 0); xw_set(e, XW_E, 0);
+      e_add_imm(e, T3, F3, ST_FCW);
+      e_load(e, T0, T3, 64);
+      e_ubfx(e, T0, T0, 10, 2);
+      e_cmp_imm(e, T0, 1);
+      e_cset(e, T0, CC_EQ);
+      xw_store(e, T0, XW_SGN);
+      e_b_label(e, ldone);
+      emit_label(e, lswap);
+      /* 交换 (m,E,s) 对 */
+      { int i; for (i = 0; i < 3; i++) {
+          xw_load(e, T0, XW_T(i));
+          xw_load(e, T1, XW_T(i + 3));
+          xw_store(e, T1, XW_T(i));
+          xw_store(e, T0, XW_T(i + 3));
+      } }
+      emit_label(e, lnoswap); }
+    xw_load(e, T0, XW_T(2));
+    xw_store(e, T0, XW_SGN);
+    e_b_label(e, lalign);
+    emit_label(e, ladd);
+    xw_set(e, XW_T(6), 0);
+    xw_load(e, T0, XW_T(2));
+    xw_store(e, T0, XW_SGN);
+    { int lnoswap = emit_new_label(e);
+      xw_load(e, T0, XW_T(0));
+      e_cbnz_label(e, T0, lnoswap);
+      /* m1=0: 交换使 L=槽2 (或双零) */
+      { int i; for (i = 0; i < 2; i++) {
+          xw_load(e, T0, XW_T(i));
+          xw_load(e, T1, XW_T(i + 3));
+          xw_store(e, T1, XW_T(i));
+          xw_store(e, T0, XW_T(i + 3));
+      } }
+      e_b_label(e, lalign);
+      emit_label(e, lnoswap);
+      xw_load(e, T0, XW_T(3));                  /* m2=0 不交换 */
+      e_cbz_label(e, T0, lalign);
+      xw_load(e, T0, XW_T(1));
+      xw_load(e, T1, XW_T(4));
+      e_cmp_reg(e, T0, T1);
+      e_bcond_label(e, CC_GE, lalign);
+      { int i; for (i = 0; i < 2; i++) {
+          xw_load(e, T0, XW_T(i));
+          xw_load(e, T1, XW_T(i + 3));
+          xw_store(e, T1, XW_T(i));
+          xw_store(e, T0, XW_T(i + 3));
+      } } }
+    emit_label(e, lalign);
+    /* 双零 */
+    xw_load(e, T0, XW_T(0));
+    e_cbz_label(e, T0, lzero);
+    /* d = EL-ES (mS=0 时直接 L) */
+    xw_load(e, T0, XW_T(3));
+    { int lnz = emit_new_label(e);
+      e_cbnz_label(e, T0, lnz);
+      xw_load(e, T0, XW_T(0)); xw_store(e, T0, XW_HI);
+      xw_set(e, XW_LO, 0); xw_set(e, XW_STKY, 0);
+      xw_load(e, T0, XW_T(1)); xw_store(e, T0, XW_E);
+      e_b_label(e, ldone);
+      emit_label(e, lnz); }
+    xw_load(e, T0, XW_T(1));
+    xw_load(e, T1, XW_T(4));
+    E_SUB(e, T0, T0, T1);
+    xw_store(e, T0, XW_T(7));                   /* d */
+    /* 对齐 S: HIb/LOb/sticky */
+    xw_set(e, XW_T(10), 0);
+    e_cmp_imm(e, T0, 0);
+    { int ld0 = emit_new_label(e), ld64 = emit_new_label(e),
+          ld128 = emit_new_label(e), ldbig = emit_new_label(e),
+          lddone = emit_new_label(e);
+      e_bcond_label(e, CC_EQ, ld0);
+      e_cmp_imm(e, T0, 64);
+      e_bcond_label(e, CC_LT, ld64);
+      e_cmp_imm(e, T0, 128);
+      e_bcond_label(e, CC_LT, ld128);
+      /* d>=128 */
+      xw_set(e, XW_T(8), 0); xw_set(e, XW_T(9), 0);
+      xw_set(e, XW_T(10), 1);
+      e_b_label(e, lddone);
+      emit_label(e, ld0);
+      xw_load(e, T0, XW_T(3)); xw_store(e, T0, XW_T(8));
+      xw_set(e, XW_T(9), 0);
+      e_b_label(e, lddone);
+      emit_label(e, ld64);
+      /* 0<d<64: HIb=mS>>d LOb=mS<<(64-d) */
+      xw_load(e, T1, XW_T(7));
+      xw_load(e, T0, XW_T(3));
+      E_LSRV(e, T2, T0, T1);
+      xw_store(e, T2, XW_T(8));
+      e_mov_imm64(e, T2, 64);
+      E_SUB(e, T2, T2, T1);
+      E_LSLV(e, T0, T0, T2);
+      xw_store(e, T0, XW_T(9));
+      e_b_label(e, lddone);
+      emit_label(e, ld128);
+      /* 64<=d<128: HIb=0 LOb=mS>>(d-64) sticky=低位 */
+      xw_set(e, XW_T(8), 0);
+      xw_load(e, T1, XW_T(7));
+      e_sub_imm(e, T1, T1, 64);                 /* d-64 */
+      xw_load(e, T0, XW_T(3));
+      E_LSRV(e, T2, T0, T1);
+      xw_store(e, T2, XW_T(9));
+      e_cbz_label(e, T1, lddone);
+      e_mov_imm64(e, T2, 1);
+      E_LSLV(e, T2, T2, T1);
+      e_sub_imm(e, T2, T2, 1);
+      E_AND(e, T0, T0, T2);
+      e_cmp_imm(e, T0, 0);
+      e_cset(e, T0, CC_NE);
+      xw_store(e, T0, XW_T(10));
+      emit_label(e, lddone);
+      (void)ldbig; }
+    xw_load(e, T0, XW_T(6));
+    e_cbnz_label(e, T0, lsub);
+    /* 加幅值: HI=mL+HIb (进位右移), LO=LOb */
+    xw_load(e, T0, XW_T(0));
+    xw_load(e, T1, XW_T(8));
+    emit_w(e, 0xAB000000u | (T1 << 16) | (T0 << 5) | T2); /* ADDS */
+    xw_store(e, T2, XW_HI);
+    xw_load(e, T0, XW_T(9));
+    xw_store(e, T0, XW_LO);
+    xw_load(e, T0, XW_T(1));
+    xw_store(e, T0, XW_E);
+    { int lnc = emit_new_label(e);
+      e_bcond_label(e, CC_LO, lnc);             /* 无进位 (C=0) */
+      /* 右移 1: LO=(HI<<63)|(LO>>1), sticky|=LO&1, HI=(1<<63)|(HI>>1) */
+      xw_load(e, T0, XW_LO);
+      e_mov_imm64(e, T1, 1);
+      E_AND(e, T1, T0, T1);
+      xw_load(e, T2, XW_T(10));
+      E_ORR(e, T1, T1, T2);
+      xw_store(e, T1, XW_T(10));
+      e_lsr_imm(e, T0, T0, 1);
+      xw_load(e, T1, XW_HI);
+      e_lsl_imm(e, T2, T1, 63);
+      E_ORR(e, T0, T0, T2);
+      xw_store(e, T0, XW_LO);
+      e_lsr_imm(e, T1, T1, 1);
+      e_mov_imm64(e, T2, 1ull << 63);
+      E_ORR(e, T1, T1, T2);
+      xw_store(e, T1, XW_HI);
+      xw_load(e, T0, XW_E);
+      e_add_imm(e, T0, T0, 1);
+      xw_store(e, T0, XW_E);
+      emit_label(e, lnc); }
+    xw_load(e, T0, XW_T(10));
+    xw_store(e, T0, XW_STKY);
+    e_b_label(e, ldone);
+    emit_label(e, lsub);
+    /* 减幅值: diff128 = (mL:0)-(HIb:LOb), sticky 时再 -1 */
+    xw_load(e, T1, XW_T(9));                    /* LOb */
+    emit_w(e, 0xEB000000u | (T1 << 16) | (XZR << 5) | T0); /* SUBS LO */
+    xw_store(e, T0, XW_LO);
+    xw_load(e, T0, XW_T(0));
+    xw_load(e, T1, XW_T(8));
+    e_sbc(e, T2, T0, T1, 0);
+    xw_store(e, T2, XW_HI);
+    xw_load(e, T0, XW_T(10));
+    { int lok = emit_new_label(e);
+      e_cbz_label(e, T0, lok);
+      xw_load(e, T0, XW_LO);
+      e_mov_imm64(e, T1, 1);
+      emit_w(e, 0xEB000000u | (T1 << 16) | (T0 << 5) | T0); /* SUBS */
+      xw_store(e, T0, XW_LO);
+      xw_load(e, T0, XW_HI);
+      e_sbc(e, T0, T0, XZR, 0);
+      xw_store(e, T0, XW_HI);
+      emit_label(e, lok); }
+    /* 规范化左移 k */
+    xw_load(e, T0, XW_HI);
+    { int lhi = emit_new_label(e), lk = emit_new_label(e);
+      e_cbnz_label(e, T0, lhi);
+      xw_load(e, T0, XW_LO);
+      e_clz(e, T1, T0);
+      e_add_imm(e, T1, T1, 64);
+      xw_store(e, T1, XW_T(11));                /* k>=64 */
+      e_b_label(e, lk);
+      emit_label(e, lhi);
+      e_clz(e, T1, T0);
+      xw_store(e, T1, XW_T(11));
+      emit_label(e, lk); }
+    xw_load(e, T1, XW_T(11));                   /* k */
+    { int lk0 = emit_new_label(e), lk64 = emit_new_label(e),
+          lkdone = emit_new_label(e);
+      e_cbz_label(e, T1, lk0);
+      e_cmp_imm(e, T1, 64);
+      e_bcond_label(e, CC_GE, lk64);
+      /* 0<k<64: HI=(HI<<k)|(LO>>(64-k)), LO<<=k */
+      xw_load(e, T0, XW_HI);
+      E_LSLV(e, T0, T0, T1);
+      e_mov_imm64(e, T2, 64);
+      E_SUB(e, T2, T2, T1);
+      xw_load(e, T4, XW_LO);
+      E_LSRV(e, T4, T4, T2);
+      E_ORR(e, T0, T0, T4);
+      xw_store(e, T0, XW_HI);
+      xw_load(e, T0, XW_LO);
+      E_LSLV(e, T0, T0, T1);
+      xw_store(e, T0, XW_LO);
+      e_b_label(e, lkdone);
+      emit_label(e, lk64);
+      e_sub_imm(e, T1, T1, 64);
+      xw_load(e, T0, XW_LO);
+      E_LSLV(e, T0, T0, T1);
+      xw_store(e, T0, XW_HI);
+      xw_set(e, XW_LO, 0);
+      e_b_label(e, lkdone);
+      emit_label(e, lk0);
+      emit_label(e, lkdone); }
+    xw_load(e, T0, XW_T(1));
+    xw_load(e, T1, XW_T(11));
+    E_SUB(e, T0, T0, T1);
+    xw_store(e, T0, XW_E);
+    xw_load(e, T0, XW_T(10));
+    xw_store(e, T0, XW_STKY);
+    e_b_label(e, ldone);
+    emit_label(e, lzero);
+    xw_set(e, XW_HI, 0); xw_set(e, XW_LO, 0);
+    xw_set(e, XW_STKY, 0); xw_set(e, XW_E, 0);
+    /* 减幅值精确零符号: RD 给 -0 其余 +0 (加同号零保 SGN) */
+    xw_load(e, T0, XW_T(6));
+    { int lkeep = emit_new_label(e);
+      e_cbz_label(e, T0, lkeep);
+      e_add_imm(e, T3, F3, ST_FCW);
+      e_load(e, T0, T3, 64);
+      e_ubfx(e, T0, T0, 10, 2);
+      e_cmp_imm(e, T0, 1);
+      e_cset(e, T0, CC_EQ);
+      xw_store(e, T0, XW_SGN);
+      emit_label(e, lkeep); }
+    emit_label(e, ldone);
+}
+/* 乘核心: 槽1*槽2 有限/零 */
+static void e_x87_mul_core(Emit *e, int base1, int base2) {
+    int lzero = emit_new_label(e), ldone = emit_new_label(e);
+    xw_load(e, T0, base1 + 24);
+    xw_load(e, T1, base2 + 24);
+    E_EOR(e, T0, T0, T1);
+    xw_store(e, T0, XW_SGN);
+    xw_load(e, T0, base1);
+    xw_load(e, T1, base2);
+    e_cbz_label(e, T0, lzero);
+    e_cbz_label(e, T1, lzero);
+    e_umulh(e, T2, T0, T1);
+    xw_store(e, T2, XW_HI);
+    e_mul(e, T2, T0, T1);
+    xw_store(e, T2, XW_LO);
+    xw_load(e, T0, base1 + 32);
+    xw_load(e, T1, base2 + 32);
+    E_ADD(e, T0, T0, T1);
+    e_add_imm(e, T0, T0, 1);
+    xw_store(e, T0, XW_E);
+    xw_set(e, XW_STKY, 0);
+    xw_load(e, T0, XW_HI);
+    e_ubfx(e, T0, T0, 63, 1);
+    { int lok = emit_new_label(e);
+      e_cbnz_label(e, T0, lok);
+      /* 左移 1, E-- */
+      xw_load(e, T0, XW_HI);
+      e_lsl_imm(e, T0, T0, 1);
+      xw_load(e, T1, XW_LO);
+      e_ubfx(e, T1, T1, 63, 1);
+      E_ORR(e, T0, T0, T1);
+      xw_store(e, T0, XW_HI);
+      xw_load(e, T0, XW_LO);
+      e_lsl_imm(e, T0, T0, 1);
+      xw_store(e, T0, XW_LO);
+      xw_load(e, T0, XW_E);
+      e_sub_imm(e, T0, T0, 1);
+      xw_store(e, T0, XW_E);
+      emit_label(e, lok); }
+    e_b_label(e, ldone);
+    emit_label(e, lzero);
+    xw_set(e, XW_HI, 0); xw_set(e, XW_LO, 0);
+    xw_set(e, XW_STKY, 0); xw_set(e, XW_E, 0);
+    emit_label(e, ldone);
+}
+/* 除核心: 槽1/槽2 有限非零, 长除法 191/192 步 */
+static void e_x87_div_core(Emit *e, int base1, int base2) {
+    int lloop = emit_new_label(e);
+    /* T0=rem T1=qHI T2=qLO T3=i T4=bit T5=tmp
+     * T6=m1 T7=m2 T8=zeros */
+    xw_load(e, T0, base1 + 24);
+    xw_load(e, T1, base2 + 24);
+    E_EOR(e, T0, T0, T1);
+    xw_store(e, T0, XW_SGN);
+    xw_load(e, T0, base1); xw_store(e, T0, XW_T(6));
+    xw_load(e, T0, base2); xw_store(e, T0, XW_T(7));
+    xw_load(e, T0, XW_T(6));
+    xw_load(e, T1, XW_T(7));
+    e_cmp_reg(e, T0, T1);
+    { int lge = emit_new_label(e), lset = emit_new_label(e);
+      e_bcond_label(e, CC_HS, lge);
+      xw_set(e, XW_T(8), 128);
+      xw_load(e, T0, base1 + 32);
+      xw_load(e, T1, base2 + 32);
+      E_SUB(e, T0, T0, T1);
+      e_sub_imm(e, T0, T0, 1);
+      xw_store(e, T0, XW_E);
+      e_b_label(e, lset);
+      emit_label(e, lge);
+      xw_set(e, XW_T(8), 127);
+      xw_load(e, T0, base1 + 32);
+      xw_load(e, T1, base2 + 32);
+      E_SUB(e, T0, T0, T1);
+      xw_store(e, T0, XW_E);
+      emit_label(e, lset); }
+    xw_set(e, XW_T(0), 0);                      /* rem */
+    xw_set(e, XW_T(1), 0);                      /* qHI */
+    xw_set(e, XW_T(2), 0);                      /* qLO */
+    xw_load(e, T0, XW_T(8));
+    e_add_imm(e, T0, T0, 63);                   /* i=63+zeros */
+    xw_store(e, T0, XW_T(3));
+    emit_label(e, lloop);
+    /* bit = i>=zeros ? m1>>(i-zeros)&1 : 0 */
+    xw_load(e, T0, XW_T(3));
+    xw_load(e, T1, XW_T(8));
+    e_cmp_reg(e, T0, T1);
+    { int lbit = emit_new_label(e), lbitdone = emit_new_label(e);
+      e_bcond_label(e, CC_GE, lbit);
+      xw_set(e, XW_T(4), 0);
+      e_b_label(e, lbitdone);
+      emit_label(e, lbit);
+      E_SUB(e, T0, T0, T1);
+      xw_load(e, T1, XW_T(6));
+      E_LSRV(e, T1, T1, T0);
+      e_mov_imm64(e, T0, 1);
+      E_AND(e, T1, T1, T0);
+      xw_store(e, T1, XW_T(4));
+      emit_label(e, lbitdone); }
+    /* rem65 = rem<<1|bit; >=m2 则减, qbit=1 */
+    xw_load(e, T0, XW_T(0));
+    e_ubfx(e, T5, T0, 63, 1);                   /* carry */
+    e_lsl_imm(e, T0, T0, 1);
+    xw_load(e, T1, XW_T(4));
+    E_ORR(e, T0, T0, T1);
+    xw_load(e, T1, XW_T(7));                    /* m2 */
+    e_cmp_reg(e, T0, T1);
+    e_cset(e, T2, CC_HS);
+    E_ORR(e, T2, T2, T5);                       /* qbit */
+    { int lnosub = emit_new_label(e);
+      e_cbz_label(e, T2, lnosub);
+      E_SUB(e, T0, T0, T1);
+      emit_label(e, lnosub); }
+    xw_store(e, T0, XW_T(0));
+    xw_store(e, T2, XW_T(4));                   /* qbit */
+    /* Q128 <<=1 | qbit */
+    xw_load(e, T0, XW_T(1));
+    e_lsl_imm(e, T0, T0, 1);
+    xw_load(e, T1, XW_T(2));
+    e_ubfx(e, T1, T1, 63, 1);
+    E_ORR(e, T0, T0, T1);
+    xw_store(e, T0, XW_T(1));
+    xw_load(e, T0, XW_T(2));
+    e_lsl_imm(e, T0, T0, 1);
+    xw_load(e, T1, XW_T(4));
+    E_ORR(e, T0, T0, T1);
+    xw_store(e, T0, XW_T(2));
+    xw_load(e, T0, XW_T(3));
+    e_sub_imm(e, T0, T0, 1);
+    xw_store(e, T0, XW_T(3));
+    e_cmp_imm(e, T0, 0);
+    e_bcond_label(e, CC_GE, lloop);
+    xw_load(e, T0, XW_T(1)); xw_store(e, T0, XW_HI);
+    xw_load(e, T0, XW_T(2)); xw_store(e, T0, XW_LO);
+    xw_load(e, T0, XW_T(0));
+    e_cmp_imm(e, T0, 0);
+    e_cset(e, T0, CC_NE);
+    xw_store(e, T0, XW_STKY);
+}
+/* NaN 传播选择: 返回 chooseB 计算发射 (T0=0/1), IE 已累计 */
+static void e_x87_nan_choose(Emit *e) {
+    /* chooseB = clsB>=3 && !(clsA==3 && clsB==4) */
+    xw_load(e, T0, XW_B_CLS);
+    e_cmp_imm(e, T0, 3);
+    e_cset(e, T0, CC_GE);
+    xw_load(e, T1, XW_A_CLS);
+    e_cmp_imm(e, T1, 3);
+    e_cset(e, T1, CC_EQ);
+    xw_load(e, T2, XW_B_CLS);
+    e_cmp_imm(e, T2, 4);
+    e_cset(e, T2, CC_EQ);
+    E_AND(e, T1, T1, T2);
+    E_BIC(e, T0, T0, T1);
+}
+static void e_x87_nan_result(Emit *e) {
+    int lb = emit_new_label(e), ldone = emit_new_label(e);
+    /* IE if 任一 sNaN */
+    xw_load(e, T0, XW_A_CLS);
+    e_cmp_imm(e, T0, 4);
+    e_cset(e, T0, CC_EQ);
+    xw_load(e, T1, XW_B_CLS);
+    e_cmp_imm(e, T1, 4);
+    e_cset(e, T1, CC_EQ);
+    E_ORR(e, T0, T0, T1);
+    { int lok = emit_new_label(e);
+      e_cbz_label(e, T0, lok);
+      xw_exc_or(e, 0x01);
+      emit_label(e, lok); }
+    e_x87_nan_choose(e);
+    e_cbnz_label(e, T0, lb);
+    xw_load(e, T0, XW_A_M);
+    e_mov_imm64(e, T1, 1ull << 62);
+    E_ORR(e, T0, T0, T1);
+    xw_store(e, T0, XW_R_M);
+    xw_load(e, T0, XW_A_SE);
+    xw_store(e, T0, XW_R_SE);
+    e_b_label(e, ldone);
+    emit_label(e, lb);
+    xw_load(e, T0, XW_B_M);
+    e_mov_imm64(e, T1, 1ull << 62);
+    E_ORR(e, T0, T0, T1);
+    xw_store(e, T0, XW_R_M);
+    xw_load(e, T0, XW_B_SE);
+    xw_store(e, T0, XW_R_SE);
+    emit_label(e, ldone);
+}
+static void e_x87_init_exact(Emit *e) {
+    xw_set(e, XW_EXC, 0);
+    xw_set(e, XW_C1, 0);
+    xw_set(e, XW_POVR, 0);
+}
+/* DE 累计 (任一操作数次正规) */
+static void e_x87_de_accum(Emit *e) {
+    int lok = emit_new_label(e);
+    xw_load(e, T0, XW_A_DEN);
+    xw_load(e, T1, XW_B_DEN);
+    E_ORR(e, T0, T0, T1);
+    e_cbz_label(e, T0, lok);
+    xw_exc_or(e, 0x02);
+    emit_label(e, lok);
+}
+/* FADD/FSUB/FMUL/FDIV 精确 (rep 0/1/4/5/6/7) */
+static void e_x87_arith_exact(EmitCtx *x, const XInsn *in) {
+    Emit *e = x->e;
+    int rep = in->rep;
+    int dest = in->cc == 0 ? 0 : (int)in->c.imm;
+    /* DC dest 形 /4 /6 硬件为 st(i)=st0 op st(i) (原生探针),
+     * 与 st0 形命名反转; pop 形 decode 已反转 rep。 */
+    if (in->cc == 1 && rep >= 4) rep ^= 1;
+    int baseX = XW_A_M, baseY = XW_B_M;
+    int flipY = 0;
+    int ltail = emit_new_label(e), lfinite = emit_new_label(e),
+        linvalid = emit_new_label(e), lnan = emit_new_label(e);
+    if (rep == 5 || rep == 7) { baseX = XW_B_M; baseY = XW_A_M; }
+    if (rep == 4 || rep == 5) flipY = 1;
+    e_x87_init_exact(e);
+    e_x87_op_st(e, XW_A_M, XW_A_DEN, dest);
+    if (in->cc != 0) e_x87_op_st(e, XW_B_M, XW_B_DEN, 0);
+    else if (in->pfx == 2)
+        e_x87_op_st(e, XW_B_M, XW_B_DEN, (int)in->c.imm);
+    else e_x87_op_mem(x, XW_B_M, XW_B_DEN, in);
+    /* 无效类优先 */
+    xw_load(e, T0, XW_A_CLS);
+    e_cmp_imm(e, T0, 5);
+    e_bcond_label(e, CC_EQ, linvalid);
+    xw_load(e, T0, XW_B_CLS);
+    e_cmp_imm(e, T0, 5);
+    e_bcond_label(e, CC_EQ, linvalid);
+    /* NaN 传播 */
+    xw_load(e, T0, XW_A_CLS);
+    e_cmp_imm(e, T0, 3);
+    e_bcond_label(e, CC_GE, lnan);
+    xw_load(e, T0, XW_B_CLS);
+    e_cmp_imm(e, T0, 3);
+    e_bcond_label(e, CC_GE, lnan);
+    if (rep == 0 || rep == 4 || rep == 5) {
+        /* 加减: inf 面 */
+        int lxinf = emit_new_label(e), lyinf = emit_new_label(e);
+        xw_load(e, T0, baseX + 16);
+        e_cmp_imm(e, T0, 2);
+        e_bcond_label(e, CC_EQ, lxinf);
+        xw_load(e, T0, baseY + 16);
+        e_cmp_imm(e, T0, 2);
+        e_bcond_label(e, CC_EQ, lyinf);
+        e_b_label(e, lfinite);
+        emit_label(e, lxinf);
+        xw_load(e, T0, baseY + 16);
+        e_cmp_imm(e, T0, 2);
+        { int lok = emit_new_label(e);
+          e_bcond_label(e, CC_NE, lok);
+          /* 双 inf: 有效符号异 -> 无效 */
+          xw_load(e, T0, baseX + 24);
+          xw_load(e, T1, baseY + 24);
+          if (flipY) { e_mov_imm64(e, T2, 1); E_EOR(e, T1, T1, T2); }
+          e_cmp_reg(e, T0, T1);
+          e_bcond_label(e, CC_NE, linvalid);
+          emit_label(e, lok); }
+        e_x87_de_accum(e);
+        e_x87_result_inf(e, baseX + 24);
+        e_b_label(e, ltail);
+        emit_label(e, lyinf);
+        e_x87_de_accum(e);
+        /* inf 符号 = Y 有效符号: 暂存 T(0) */
+        xw_load(e, T0, baseY + 24);
+        if (flipY) { e_mov_imm64(e, T1, 1); E_EOR(e, T0, T0, T1); }
+        xw_store(e, T0, XW_T(0));
+        e_x87_result_inf(e, XW_T(0));
+        e_b_label(e, ltail);
+    } else if (rep == 1) {
+        int linf = emit_new_label(e);
+        xw_load(e, T0, XW_A_CLS);
+        e_cmp_imm(e, T0, 2);
+        e_bcond_label(e, CC_EQ, linf);
+        xw_load(e, T0, XW_B_CLS);
+        e_cmp_imm(e, T0, 2);
+        e_bcond_label(e, CC_EQ, linf);
+        e_b_label(e, lfinite);
+        emit_label(e, linf);
+        xw_load(e, T0, XW_A_CLS);
+        xw_load(e, T1, XW_B_CLS);
+        E_ADD(e, T0, T0, T1);                   /* inf+zero=2 */
+        e_cmp_imm(e, T0, 2);
+        e_bcond_label(e, CC_EQ, linvalid);
+        e_x87_de_accum(e);
+        xw_load(e, T0, XW_A_SGN);
+        xw_load(e, T1, XW_B_SGN);
+        E_EOR(e, T0, T0, T1);
+        xw_store(e, T0, XW_T(0));
+        e_x87_result_inf(e, XW_T(0));
+        e_b_label(e, ltail);
+    } else {
+        /* 除: X/Y */
+        int lxinf = emit_new_label(e), lyinf = emit_new_label(e),
+            lyzero = emit_new_label(e);
+        xw_load(e, T0, baseX + 16);
+        e_cmp_imm(e, T0, 2);
+        e_bcond_label(e, CC_EQ, lxinf);
+        xw_load(e, T0, baseY + 16);
+        e_cmp_imm(e, T0, 2);
+        e_bcond_label(e, CC_EQ, lyinf);
+        e_cmp_imm(e, T0, 0);
+        e_bcond_label(e, CC_EQ, lyzero);
+        e_b_label(e, lfinite);
+        emit_label(e, lxinf);
+        xw_load(e, T0, baseY + 16);
+        e_cmp_imm(e, T0, 2);
+        e_bcond_label(e, CC_EQ, linvalid);
+        e_x87_de_accum(e);
+        xw_load(e, T0, baseX + 24);
+        xw_load(e, T1, baseY + 24);
+        E_EOR(e, T0, T0, T1);
+        xw_store(e, T0, XW_T(0));
+        e_x87_result_inf(e, XW_T(0));
+        e_b_label(e, ltail);
+        emit_label(e, lyinf);
+        e_x87_de_accum(e);
+        xw_load(e, T0, baseX + 24);
+        xw_load(e, T1, baseY + 24);
+        E_EOR(e, T0, T0, T1);
+        xw_store(e, T0, XW_T(0));
+        e_x87_result_zero(e, XW_T(0));
+        e_b_label(e, ltail);
+        emit_label(e, lyzero);
+        xw_load(e, T0, baseX + 16);
+        e_cmp_imm(e, T0, 0);
+        e_bcond_label(e, CC_EQ, linvalid);
+        xw_exc_or(e, 0x04);                     /* ZE (DE 抑制, 探针) */
+        xw_load(e, T0, baseX + 24);
+        xw_load(e, T1, baseY + 24);
+        E_EOR(e, T0, T0, T1);
+        xw_store(e, T0, XW_T(0));
+        e_x87_result_inf(e, XW_T(0));
+        e_b_label(e, ltail);
+    }
+    emit_label(e, lfinite);
+    e_x87_de_accum(e);
+    if (rep == 0 || rep == 4 || rep == 5)
+        e_x87_addsub_core(e, baseX, baseY, flipY);
+    else if (rep == 1) e_x87_mul_core(e, baseX, baseY);
+    else e_x87_div_core(e, baseX, baseY);
+    e_x87_round128(e);
+    e_b_label(e, ltail);
+    emit_label(e, lnan);
+    e_x87_nan_result(e);
+    e_b_label(e, ltail);
+    emit_label(e, linvalid);
+    xw_exc_or(e, 0x01);
+    e_x87_result_indef(e);
+    emit_label(e, ltail);
+    e_x87_store_result(e, dest);
+    e_x87_exc_dyn(e);
+    if (in->cc == 2) e_x87_pop(e);
+}
+/* 精确比较: kind 0 FCOM 1 FUCOM 2 FCOMI 3 FUCOMI 4 FTST;
+ * pops 为比较后 pop 数。A=st0, B 按 kind 取。 */
+static void e_x87_compare_exact(EmitCtx *x, const XInsn *in,
+                                int kind, int pops) {
+    Emit *e = x->e;
+    int ie_qnan = (kind == 0 || kind == 2 || kind == 4);
+    int ldone = emit_new_label(e);
+    /* T0=unordered T1=less T2=equal */
+    e_x87_init_exact(e);
+    e_x87_op_st(e, XW_A_M, XW_A_DEN, 0);
+    if (kind == 4) {
+        xw_set(e, XW_B_M, 0); xw_set(e, XW_B_SE, 0);
+        e_x87_classify_op(e, XW_B_M, XW_B_DEN);
+    } else if (kind == 0 && in->cc == 0 && in->pfx != 2)
+        e_x87_op_mem(x, XW_B_M, XW_B_DEN, in);
+    else if (kind == 0 && in->aux == X87_FCOMPP)
+        e_x87_op_st(e, XW_B_M, XW_B_DEN, 1);
+    else e_x87_op_st(e, XW_B_M, XW_B_DEN, (int)in->c.imm);
+    /* IE: 无效/sNaN/(ie_qnan 且 qNaN) */
+    { int i; for (i = 0; i < 2; i++) {
+        int base = i ? XW_B_M : XW_A_M;
+        int lok = emit_new_label(e);
+        xw_load(e, T0, base + 16);
+        e_cmp_imm(e, T0, 4);
+        e_bcond_label(e, CC_EQ, lok);
+        e_cmp_imm(e, T0, 5);
+        e_bcond_label(e, CC_EQ, lok);
+        if (ie_qnan) {
+            e_cmp_imm(e, T0, 3);
+            e_bcond_label(e, CC_EQ, lok);
+        }
+        { int lskip = emit_new_label(e);
+          e_b_label(e, lskip);
+          emit_label(e, lok);
+          xw_exc_or(e, 0x01);
+          emit_label(e, lskip); }
+    } }
+    /* DE: 次正规且对方非 NaN/无效 (探针口径) */
+    { int lde = emit_new_label(e), lnode = emit_new_label(e);
+      xw_load(e, T0, XW_A_CLS);
+      e_cmp_imm(e, T0, 3);
+      e_bcond_label(e, CC_GE, lnode);
+      xw_load(e, T0, XW_B_CLS);
+      e_cmp_imm(e, T0, 3);
+      e_bcond_label(e, CC_GE, lnode);
+      xw_load(e, T0, XW_A_DEN);
+      xw_load(e, T1, XW_B_DEN);
+      E_ORR(e, T0, T0, T1);
+      e_cbnz_label(e, T0, lde);
+      e_b_label(e, lnode);
+      emit_label(e, lde);
+      xw_exc_or(e, 0x02);
+      emit_label(e, lnode); }
+    /* unordered */
+    xw_load(e, T0, XW_A_CLS);
+    e_cmp_imm(e, T0, 3);
+    e_cset(e, T0, CC_GE);
+    xw_load(e, T1, XW_B_CLS);
+    e_cmp_imm(e, T1, 3);
+    e_cset(e, T1, CC_GE);
+    E_ORR(e, T0, T0, T1);
+    xw_store(e, T0, XW_T(0));
+    xw_set(e, XW_T(1), 0);
+    xw_set(e, XW_T(2), 0);
+    { int lunord = emit_new_label(e);
+      e_cbnz_label(e, T0, lunord);
+      /* 双零相等 */
+      xw_load(e, T0, XW_A_CLS);
+      xw_load(e, T1, XW_B_CLS);
+      E_ADD(e, T0, T0, T1);
+      { int lnz = emit_new_label(e);
+        e_cbnz_label(e, T0, lnz);
+        xw_set(e, XW_T(2), 1);
+        e_b_label(e, ldone);
+        emit_label(e, lnz); }
+      /* 符号异: less = sA */
+      xw_load(e, T0, XW_A_SGN);
+      xw_load(e, T1, XW_B_SGN);
+      e_cmp_reg(e, T0, T1);
+      { int lsame = emit_new_label(e);
+        e_bcond_label(e, CC_EQ, lsame);
+        xw_store(e, T0, XW_T(1));
+        e_b_label(e, ldone);
+        emit_label(e, lsame); }
+      /* 同号幅值比较: rank cls (0<1<2), 有限 (E,mant) */
+      xw_load(e, T0, XW_A_CLS);
+      xw_load(e, T1, XW_B_CLS);
+      e_cmp_reg(e, T0, T1);
+      { int leqcls = emit_new_label(e);
+        e_bcond_label(e, CC_EQ, leqcls);
+        e_cset(e, T2, CC_LT);                   /* magLess */
+        xw_store(e, T2, XW_T(3));
+        { int lfin = emit_new_label(e);
+          e_b_label(e, lfin);
+          emit_label(e, leqcls);
+          xw_load(e, T0, XW_A_CLS);
+          e_cmp_imm(e, T0, 1);
+          { int lfin2 = emit_new_label(e), leqset = emit_new_label(e);
+            e_bcond_label(e, CC_NE, leqset);
+            xw_load(e, T0, XW_A_E);
+            xw_load(e, T1, XW_B_E);
+            e_cmp_reg(e, T0, T1);
+            { int leqe = emit_new_label(e);
+              e_bcond_label(e, CC_EQ, leqe);
+              e_cset(e, T2, CC_LT);
+              xw_store(e, T2, XW_T(3));
+              e_b_label(e, lfin2);
+              emit_label(e, leqe);
+              xw_load(e, T0, XW_A_M);
+              xw_load(e, T1, XW_B_M);
+              e_cmp_reg(e, T0, T1);
+              e_cset(e, T2, CC_LO);
+              xw_store(e, T2, XW_T(3));
+              e_cset(e, T2, CC_EQ);
+              xw_store(e, T2, XW_T(2));
+              emit_label(e, lfin2); }
+            e_b_label(e, lfin);
+            /* cls 相等非有限 (双 inf): 相等 */
+            emit_label(e, leqset);
+            xw_set(e, XW_T(2), 1);
+            xw_set(e, XW_T(3), 0);
+            emit_label(e, lfin); } } }
+      /* less = magLess ^ sA (相等时 magLess=0, 须清) */
+      xw_load(e, T0, XW_T(3));
+      xw_load(e, T1, XW_A_SGN);
+      E_EOR(e, T0, T0, T1);
+      xw_load(e, T1, XW_T(2));
+      e_mov_imm64(e, T2, 1);
+      E_EOR(e, T1, T1, T2);
+      E_AND(e, T0, T0, T1);
+      xw_store(e, T0, XW_T(1));
+      emit_label(e, lunord); }
+    emit_label(e, ldone);
+    if (kind == 2 || kind == 3) {
+        /* FCOMI: ZF=eq|unord PF=unord CF=less|unord */
+        xw_load(e, F0, XW_T(0));                /* unord */
+        xw_load(e, F1, XW_T(1));                /* less */
+        E_ORR(e, F1, F1, F0);                   /* CF */
+        xw_load(e, F2, XW_T(2));
+        E_ORR(e, F2, F2, F0);                   /* ZF */
+        e_mov_imm64(e, T3, 2);
+        E_ORR(e, T3, T3, F1);
+        e_lsl_imm(e, F0, F0, 2);
+        E_ORR(e, T3, T3, F0);
+        e_lsl_imm(e, F2, F2, 6);
+        E_ORR(e, T3, T3, F2);
+        e_preserve_df(e, T3);
+        e_mov_reg(e, A_FLAGS, T3);
+    } else {
+        /* FSW C3=eq|unord C2=unord C0=less|unord */
+        xw_load(e, T0, XW_T(0));
+        xw_load(e, T1, XW_T(2));
+        E_ORR(e, T1, T1, T0);
+        e_lsl_imm(e, T1, T1, 14);
+        e_lsl_imm(e, T2, T0, 10);
+        E_ORR(e, T1, T1, T2);
+        xw_load(e, T2, XW_T(1));
+        E_ORR(e, T2, T2, T0);
+        e_lsl_imm(e, T2, T2, 8);
+        E_ORR(e, T1, T1, T2);
+        e_add_imm(e, T3, F3, ST_FSW);
+        e_load(e, T2, T3, 64);
+        e_mov_imm64(e, T0, ~(uint64_t)0x4700);
+        E_AND(e, T2, T2, T0);
+        E_ORR(e, T2, T2, T1);
+        e_store(e, T2, T3, 64);
+    }
+    e_x87_exc_dyn(e);
+    while (pops-- > 0) e_x87_pop(e);
+}
+/* FSQRT 精确: 整数开方 65 位 + sticky, PC/RC 舍入 */
+static void e_x87_sqrt_exact(Emit *e) {
+    int ltail = emit_new_label(e), lfinite = emit_new_label(e),
+        linvalid = emit_new_label(e), lnan = emit_new_label(e),
+        lloop = emit_new_label(e);
+    /* T0=remHI T1=remLO T2=qHI T3=qLO T4=bitHI T5=bitLO
+     * T6=counter T7=ma T8=E T9/T10/T11=tmp */
+    e_x87_init_exact(e);
+    e_x87_op_st(e, XW_A_M, XW_A_DEN, 0);
+    xw_load(e, T0, XW_A_CLS);
+    e_cmp_imm(e, T0, 5);
+    e_bcond_label(e, CC_EQ, linvalid);
+    e_cmp_imm(e, T0, 3);
+    e_bcond_label(e, CC_GE, lnan);
+    e_cmp_imm(e, T0, 2);
+    { int lninf = emit_new_label(e);
+      e_bcond_label(e, CC_NE, lninf);
+      xw_load(e, T0, XW_A_SGN);
+      e_cbnz_label(e, T0, linvalid);
+      e_x87_result_inf(e, XW_A_SGN);
+      e_b_label(e, ltail);
+      emit_label(e, lninf); }
+    e_cmp_imm(e, T0, 0);
+    { int lnz = emit_new_label(e);
+      e_bcond_label(e, CC_NE, lnz);
+      e_x87_result_zero(e, XW_A_SGN);
+      e_b_label(e, ltail);
+      emit_label(e, lnz); }
+    xw_load(e, T0, XW_A_SGN);
+    e_cbnz_label(e, T0, linvalid);
+    emit_label(e, lfinite);
+    { int lok = emit_new_label(e);
+      xw_load(e, T0, XW_A_DEN);
+      e_cbz_label(e, T0, lok);
+      xw_exc_or(e, 0x02);
+      emit_label(e, lok); }
+    xw_load(e, T0, XW_A_M); xw_store(e, T0, XW_T(7));
+    xw_load(e, T0, XW_A_E); xw_store(e, T0, XW_T(8));
+    /* EXP = E>>1 (算术); M = ma<<(63|64) 按 E 奇偶 */
+    e_asr_imm(e, T0, T0, 1);
+    xw_store(e, T0, XW_E);
+    xw_set(e, XW_SGN, 0);
+    xw_load(e, T0, XW_T(8));
+    e_mov_imm64(e, T1, 1);
+    E_AND(e, T0, T0, T1);                       /* E odd */
+    { int lodd = emit_new_label(e), lset = emit_new_label(e);
+      e_cbnz_label(e, T0, lodd);
+      xw_load(e, T0, XW_T(7));
+      e_lsr_imm(e, T1, T0, 1);
+      xw_store(e, T1, XW_T(0));                 /* remHI=ma>>1 */
+      e_lsl_imm(e, T0, T0, 63);
+      xw_store(e, T0, XW_T(1));                 /* remLO */
+      e_b_label(e, lset);
+      emit_label(e, lodd);
+      xw_load(e, T0, XW_T(7));
+      xw_store(e, T0, XW_T(0));                 /* remHI=ma */
+      xw_set(e, XW_T(1), 0);
+      emit_label(e, lset); }
+    xw_set(e, XW_T(2), 0);                      /* qHI */
+    xw_set(e, XW_T(3), 0);                      /* qLO */
+    xw_set(e, XW_T(4), 1ull << 62);             /* bitHI (2^126) */
+    xw_set(e, XW_T(5), 0);                      /* bitLO */
+    xw_set(e, XW_T(6), 64);
+    emit_label(e, lloop);
+    /* tmp = q+bit (对) T9=tmpHI T10=tmpLO */
+    xw_load(e, T0, XW_T(3));
+    xw_load(e, T1, XW_T(5));
+    emit_w(e, 0xAB000000u | (T1 << 16) | (T0 << 5) | T2); /* ADDS */
+    xw_store(e, T2, XW_T(10));
+    xw_load(e, T0, XW_T(2));
+    xw_load(e, T1, XW_T(4));
+    e_adc(e, T2, T0, T1, 0);
+    xw_store(e, T2, XW_T(9));
+    /* rem >= tmp ? */
+    xw_load(e, T0, XW_T(0));
+    xw_load(e, T1, XW_T(9));
+    e_cmp_reg(e, T0, T1);
+    { int lge = emit_new_label(e), llt = emit_new_label(e),
+          ldec = emit_new_label(e);
+      e_bcond_label(e, CC_HI, lge);
+      e_bcond_label(e, CC_LO, llt);
+      xw_load(e, T0, XW_T(1));
+      xw_load(e, T1, XW_T(10));
+      e_cmp_reg(e, T0, T1);
+      e_bcond_label(e, CC_LO, llt);
+      emit_label(e, lge);
+      /* rem -= tmp */
+      xw_load(e, T0, XW_T(1));
+      xw_load(e, T1, XW_T(10));
+      emit_w(e, 0xEB000000u | (T1 << 16) | (T0 << 5) | T2); /* SUBS */
+      xw_store(e, T2, XW_T(1));
+      xw_load(e, T0, XW_T(0));
+      xw_load(e, T1, XW_T(9));
+      e_sbc(e, T2, T0, T1, 0);
+      xw_store(e, T2, XW_T(0));
+      /* q = (q>>1)+bit */
+      xw_load(e, T0, XW_T(2));
+      e_lsl_imm(e, T1, T0, 63);
+      xw_load(e, T2, XW_T(3));
+      e_lsr_imm(e, T2, T2, 1);
+      E_ORR(e, T2, T2, T1);
+      xw_load(e, T1, XW_T(5));
+      emit_w(e, 0xAB000000u | (T1 << 16) | (T2 << 5) | T2); /* ADDS */
+      xw_store(e, T2, XW_T(3));
+      xw_load(e, T0, XW_T(2));
+      e_lsr_imm(e, T0, T0, 1);
+      xw_load(e, T1, XW_T(4));
+      e_adc(e, T0, T0, T1, 0);
+      xw_store(e, T0, XW_T(2));
+      e_b_label(e, ldec);
+      emit_label(e, llt);
+      /* q >>= 1 */
+      xw_load(e, T0, XW_T(2));
+      e_lsl_imm(e, T1, T0, 63);
+      xw_load(e, T2, XW_T(3));
+      e_lsr_imm(e, T2, T2, 1);
+      E_ORR(e, T2, T2, T1);
+      xw_store(e, T2, XW_T(3));
+      xw_load(e, T0, XW_T(2));
+      e_lsr_imm(e, T0, T0, 1);
+      xw_store(e, T0, XW_T(2));
+      emit_label(e, ldec); }
+    /* bit >>= 2 */
+    xw_load(e, T0, XW_T(4));
+    e_lsl_imm(e, T1, T0, 62);
+    xw_load(e, T2, XW_T(5));
+    e_lsr_imm(e, T2, T2, 2);
+    E_ORR(e, T2, T2, T1);
+    xw_store(e, T2, XW_T(5));
+    xw_load(e, T0, XW_T(4));
+    e_lsr_imm(e, T0, T0, 2);
+    xw_store(e, T0, XW_T(4));
+    xw_load(e, T0, XW_T(6));
+    e_sub_imm(e, T0, T0, 1);
+    xw_store(e, T0, XW_T(6));
+    e_cbnz_label(e, T0, lloop);
+    /* q=qLO (64 位), rem=M-q^2 对; q65 修正:
+     * rem2=rem<<2 对, cmp 4q+1 对 */
+    xw_load(e, T0, XW_T(3));
+    xw_store(e, T0, XW_T(7));                   /* q */
+    xw_load(e, T0, XW_T(0));
+    e_lsl_imm(e, T1, T0, 2);
+    xw_load(e, T2, XW_T(1));
+    e_ubfx(e, T2, T2, 62, 2);
+    E_ORR(e, T1, T1, T2);
+    xw_store(e, T1, XW_T(9));                   /* rem2HI */
+    xw_load(e, T0, XW_T(1));
+    e_lsl_imm(e, T0, T0, 2);
+    xw_store(e, T0, XW_T(10));                  /* rem2LO */
+    xw_load(e, T0, XW_T(7));
+    e_ubfx(e, T1, T0, 62, 2);
+    xw_store(e, T1, XW_T(11));                  /* (4q+1)HI */
+    e_lsl_imm(e, T0, T0, 2);
+    e_add_imm(e, T0, T0, 1);
+    xw_store(e, T0, XW_T(8));                   /* (4q+1)LO */
+    /* adj = rem2 >= 4q+1; sticky = rem2 != (adj?4q+1:0) */
+    xw_load(e, T0, XW_T(9));
+    xw_load(e, T1, XW_T(11));
+    e_cmp_reg(e, T0, T1);
+    { int lge = emit_new_label(e), llt = emit_new_label(e),
+          lset = emit_new_label(e);
+      e_bcond_label(e, CC_HI, lge);
+      e_bcond_label(e, CC_LO, llt);
+      xw_load(e, T0, XW_T(10));
+      xw_load(e, T1, XW_T(8));
+      e_cmp_reg(e, T0, T1);
+      e_bcond_label(e, CC_LO, llt);
+      emit_label(e, lge);
+      xw_set(e, XW_T(6), 1);                    /* adj */
+      xw_load(e, T0, XW_T(9));
+      xw_load(e, T1, XW_T(11));
+      e_cmp_reg(e, T0, T1);
+      e_cset(e, T0, CC_NE);
+      xw_load(e, T1, XW_T(10));
+      xw_load(e, T2, XW_T(8));
+      e_cmp_reg(e, T1, T2);
+      e_cset(e, T1, CC_NE);
+      E_ORR(e, T0, T0, T1);
+      xw_store(e, T0, XW_STKY);
+      e_b_label(e, lset);
+      emit_label(e, llt);
+      xw_set(e, XW_T(6), 0);
+      xw_load(e, T0, XW_T(9));
+      xw_load(e, T1, XW_T(10));
+      E_ORR(e, T0, T0, T1);
+      e_cmp_imm(e, T0, 0);
+      e_cset(e, T0, CC_NE);
+      xw_store(e, T0, XW_STKY);
+      emit_label(e, lset); }
+    /* q65 = 2q+adj 对 -> HI=q65>>1 LO=(q65&1)<<63 */
+    xw_load(e, T0, XW_T(7));                    /* q */
+    e_ubfx(e, T1, T0, 63, 1);                   /* q65HI */
+    e_lsl_imm(e, T2, T0, 1);
+    xw_load(e, T4, XW_T(6));
+    E_ORR(e, T2, T2, T4);                       /* q65LO */
+    e_lsl_imm(e, T1, T1, 63);
+    e_ubfx(e, T4, T2, 1, 63);
+    E_ORR(e, T1, T1, T4);
+    xw_store(e, T1, XW_HI);
+    e_mov_imm64(e, T1, 1);
+    E_AND(e, T2, T2, T1);
+    e_lsl_imm(e, T2, T2, 63);
+    xw_store(e, T2, XW_LO);
+    e_x87_round128(e);
+    e_b_label(e, ltail);
+    emit_label(e, lnan);
+    /* 单操作数 NaN: 静默传播 */
+    xw_load(e, T0, XW_A_CLS);
+    e_cmp_imm(e, T0, 4);
+    { int lok = emit_new_label(e);
+      e_bcond_label(e, CC_NE, lok);
+      xw_exc_or(e, 0x01);
+      emit_label(e, lok); }
+    xw_load(e, T0, XW_A_M);
+    e_mov_imm64(e, T1, 1ull << 62);
+    E_ORR(e, T0, T0, T1);
+    xw_store(e, T0, XW_R_M);
+    xw_load(e, T0, XW_A_SE);
+    xw_store(e, T0, XW_R_SE);
+    e_b_label(e, ltail);
+    emit_label(e, linvalid);
+    xw_exc_or(e, 0x01);
+    e_x87_result_indef(e);
+    emit_label(e, ltail);
+    e_x87_store_result(e, 0);
+    e_x87_exc_dyn(e);
+}
+/* FPREM/FPREM1 精确: complete (指数差<64) 精确余数+商低3位;
+ * partial (差>=64) scaled 减法有效 partial (C2=1, 商位清零,
+ * 减去量商为 8 的倍数, 后续迭代商低3位不丢)。 */
+static void e_x87_fprem_exact(Emit *e, int prem1) {
+    int ltail = emit_new_label(e), lfinite = emit_new_label(e),
+        linvalid = emit_new_label(e), lnan = emit_new_label(e),
+        lloop = emit_new_label(e), ldone = emit_new_label(e),
+        lcclear = emit_new_label(e);
+    /* T0=rHI T1=rLO T2=rE T3=mb T4=Eb T5=qbits T6=partial
+     * T7=signA T8/T9/T10/T11=tmp */
+    e_x87_init_exact(e);
+    e_x87_op_st(e, XW_A_M, XW_A_DEN, 0);
+    e_x87_op_st(e, XW_B_M, XW_B_DEN, 1);
+    xw_load(e, T0, XW_A_CLS);
+    e_cmp_imm(e, T0, 5);
+    e_bcond_label(e, CC_EQ, linvalid);
+    xw_load(e, T0, XW_B_CLS);
+    e_cmp_imm(e, T0, 5);
+    e_bcond_label(e, CC_EQ, linvalid);
+    xw_load(e, T0, XW_A_CLS);
+    e_cmp_imm(e, T0, 3);
+    e_bcond_label(e, CC_GE, lnan);
+    xw_load(e, T0, XW_B_CLS);
+    e_cmp_imm(e, T0, 3);
+    e_bcond_label(e, CC_GE, lnan);
+    xw_load(e, T0, XW_A_CLS);
+    e_cmp_imm(e, T0, 2);
+    e_bcond_label(e, CC_EQ, linvalid);          /* A inf */
+    xw_load(e, T0, XW_B_CLS);
+    e_cmp_imm(e, T0, 0);
+    e_bcond_label(e, CC_EQ, linvalid);          /* B 零 */
+    e_cmp_imm(e, T0, 2);
+    { int lninf = emit_new_label(e);
+      e_bcond_label(e, CC_NE, lninf);
+      /* B inf: 结果 A 原样, DE 若 A 次正规 */
+      { int lok = emit_new_label(e);
+        xw_load(e, T0, XW_A_DEN);
+        e_cbz_label(e, T0, lok);
+        xw_exc_or(e, 0x02);
+        emit_label(e, lok); }
+      xw_load(e, T0, XW_A_M); xw_store(e, T0, XW_R_M);
+      xw_load(e, T0, XW_A_SE); xw_store(e, T0, XW_R_SE);
+      e_b_label(e, lcclear);
+      emit_label(e, lninf); }
+    xw_load(e, T0, XW_A_CLS);
+    e_cmp_imm(e, T0, 0);
+    { int lnz = emit_new_label(e);
+      e_bcond_label(e, CC_NE, lnz);
+      e_x87_de_accum(e);
+      e_x87_result_zero(e, XW_A_SGN);
+      e_b_label(e, lcclear);
+      emit_label(e, lnz); }
+    emit_label(e, lfinite);
+    e_x87_de_accum(e);
+    xw_load(e, T0, XW_A_M); xw_store(e, T0, XW_T(0));
+    xw_set(e, XW_T(1), 0);
+    xw_load(e, T0, XW_A_E); xw_store(e, T0, XW_T(2));
+    xw_load(e, T0, XW_B_M); xw_store(e, T0, XW_T(3));
+    xw_load(e, T0, XW_B_E); xw_store(e, T0, XW_T(4));
+    xw_set(e, XW_T(5), 0);
+    xw_load(e, T0, XW_A_SGN); xw_store(e, T0, XW_T(7));
+    xw_load(e, T0, XW_T(2));
+    xw_load(e, T1, XW_T(4));
+    E_SUB(e, T0, T0, T1);
+    e_cmp_imm(e, T0, 64);
+    e_cset(e, T0, CC_GE);
+    xw_store(e, T0, XW_T(6));                   /* partial (d>=64) */
+    emit_label(e, lloop);
+    /* R>=B? rE>Eb 或 rE==Eb 且 rHI>=mb */
+    xw_load(e, T0, XW_T(2));
+    xw_load(e, T1, XW_T(4));
+    e_cmp_reg(e, T0, T1);
+    { int lge = emit_new_label(e);
+      e_bcond_label(e, CC_GT, lge);
+      e_bcond_label(e, CC_LT, ldone);
+      xw_load(e, T0, XW_T(0));
+      xw_load(e, T1, XW_T(3));
+      e_cmp_reg(e, T0, T1);
+      e_bcond_label(e, CC_LO, ldone);
+      emit_label(e, lge); }
+    /* partial 且差<64 停 */
+    xw_load(e, T0, XW_T(6));
+    { int lgo = emit_new_label(e);
+      e_cbz_label(e, T0, lgo);
+      xw_load(e, T0, XW_T(2));
+      xw_load(e, T1, XW_T(4));
+      E_SUB(e, T0, T0, T1);
+      e_cmp_imm(e, T0, 64);
+      e_bcond_label(e, CC_LT, ldone);
+      emit_label(e, lgo); }
+    /* k=rE-Eb; rHI<mb 时 k--, scaled 对 (mb:0)/(mb>>1:(mb&1)<<63) */
+    xw_load(e, T0, XW_T(2));
+    xw_load(e, T1, XW_T(4));
+    E_SUB(e, T0, T0, T1);
+    xw_store(e, T0, XW_T(8));                   /* k */
+    xw_load(e, T0, XW_T(0));
+    xw_load(e, T1, XW_T(3));
+    e_cmp_reg(e, T0, T1);
+    { int lfull = emit_new_label(e), lsub = emit_new_label(e);
+      e_bcond_label(e, CC_HS, lfull);
+      xw_load(e, T0, XW_T(8));
+      e_sub_imm(e, T0, T0, 1);
+      xw_store(e, T0, XW_T(8));
+      xw_load(e, T0, XW_T(3));
+      e_lsr_imm(e, T1, T0, 1);
+      xw_store(e, T1, XW_T(9));                 /* subHI */
+      e_mov_imm64(e, T1, 1);
+      E_AND(e, T0, T0, T1);
+      e_lsl_imm(e, T0, T0, 63);
+      xw_store(e, T0, XW_T(10));                /* subLO */
+      e_b_label(e, lsub);
+      emit_label(e, lfull);
+      xw_load(e, T0, XW_T(3));
+      xw_store(e, T0, XW_T(9));
+      xw_set(e, XW_T(10), 0);
+      emit_label(e, lsub); }
+    /* qbits: k<3 置位 */
+    xw_load(e, T0, XW_T(8));
+    e_cmp_imm(e, T0, 3);
+    { int lok = emit_new_label(e);
+      e_bcond_label(e, CC_GE, lok);
+      e_cmp_imm(e, T0, 0);
+      e_bcond_label(e, CC_LT, lok);
+      e_mov_imm64(e, T1, 1);
+      E_LSLV(e, T1, T1, T0);
+      xw_load(e, T2, XW_T(5));
+      E_ORR(e, T2, T2, T1);
+      xw_store(e, T2, XW_T(5));
+      emit_label(e, lok); }
+    /* R -= scaled 对 */
+    xw_load(e, T0, XW_T(1));
+    xw_load(e, T1, XW_T(10));
+    emit_w(e, 0xEB000000u | (T1 << 16) | (T0 << 5) | T2); /* SUBS */
+    xw_store(e, T2, XW_T(1));
+    xw_load(e, T0, XW_T(0));
+    xw_load(e, T1, XW_T(9));
+    e_sbc(e, T2, T0, T1, 0);
+    xw_store(e, T2, XW_T(0));
+    /* 零则完 */
+    xw_load(e, T0, XW_T(0));
+    xw_load(e, T1, XW_T(1));
+    E_ORR(e, T0, T0, T1);
+    e_cbz_label(e, T0, ldone);
+    /* 规范化左移 */
+    xw_load(e, T0, XW_T(0));
+    { int lhi = emit_new_label(e), lk = emit_new_label(e);
+      e_cbnz_label(e, T0, lhi);
+      xw_load(e, T0, XW_T(1));
+      e_clz(e, T1, T0);
+      e_add_imm(e, T1, T1, 64);
+      xw_store(e, T1, XW_T(11));
+      e_b_label(e, lk);
+      emit_label(e, lhi);
+      e_clz(e, T1, T0);
+      xw_store(e, T1, XW_T(11));
+      emit_label(e, lk); }
+    xw_load(e, T1, XW_T(11));                   /* shift */
+    { int lk0 = emit_new_label(e), lk64 = emit_new_label(e),
+          lkdone = emit_new_label(e);
+      e_cbz_label(e, T1, lk0);
+      e_cmp_imm(e, T1, 64);
+      e_bcond_label(e, CC_GE, lk64);
+      xw_load(e, T0, XW_T(0));
+      E_LSLV(e, T0, T0, T1);
+      e_mov_imm64(e, T2, 64);
+      E_SUB(e, T2, T2, T1);
+      xw_load(e, T4, XW_T(1));
+      E_LSRV(e, T4, T4, T2);
+      E_ORR(e, T0, T0, T4);
+      xw_store(e, T0, XW_T(0));
+      xw_load(e, T0, XW_T(1));
+      E_LSLV(e, T0, T0, T1);
+      xw_store(e, T0, XW_T(1));
+      e_b_label(e, lkdone);
+      emit_label(e, lk64);
+      e_sub_imm(e, T1, T1, 64);
+      xw_load(e, T0, XW_T(1));
+      E_LSLV(e, T0, T0, T1);
+      xw_store(e, T0, XW_T(0));
+      xw_set(e, XW_T(1), 0);
+      e_b_label(e, lkdone);
+      emit_label(e, lk0);
+      emit_label(e, lkdone); }
+    xw_load(e, T0, XW_T(2));
+    xw_load(e, T1, XW_T(11));
+    E_SUB(e, T0, T0, T1);
+    xw_store(e, T0, XW_T(2));
+    e_b_label(e, lloop);
+    emit_label(e, ldone);
+    if (prem1) {
+        /* complete 时最近商调整; partial 不调整 */
+        int ladj = emit_new_label(e), lnoadj = emit_new_label(e);
+        xw_load(e, T0, XW_T(6));
+        e_cbnz_label(e, T0, lnoadj);
+        xw_load(e, T0, XW_T(0));
+        xw_load(e, T1, XW_T(1));
+        E_ORR(e, T0, T0, T1);
+        e_cbz_label(e, T0, lnoadj);
+        /* 2R vs B: (rE+1) vs Eb, 尾数对 vs mb */
+        xw_load(e, T0, XW_T(2));
+        e_add_imm(e, T0, T0, 1);
+        xw_load(e, T1, XW_T(4));
+        e_cmp_reg(e, T0, T1);
+        e_bcond_label(e, CC_GT, ladj);
+        e_bcond_label(e, CC_LT, lnoadj);
+        xw_load(e, T0, XW_T(0));
+        xw_load(e, T1, XW_T(3));
+        e_cmp_reg(e, T0, T1);
+        e_bcond_label(e, CC_HI, ladj);
+        e_bcond_label(e, CC_LO, lnoadj);
+        xw_load(e, T0, XW_T(1));
+        e_cbnz_label(e, T0, ladj);
+        /* 平局: 商奇调整 */
+        xw_load(e, T0, XW_T(5));
+        e_mov_imm64(e, T1, 1);
+        E_AND(e, T0, T0, T1);
+        e_cbz_label(e, T0, lnoadj);
+        emit_label(e, ladj);
+        /* D = B-R 对 (Eb 指数), 符号翻, qbits+1 */
+        xw_load(e, T0, XW_T(4));
+        xw_load(e, T1, XW_T(2));
+        E_SUB(e, T0, T0, T1);                   /* shift 0/1 */
+        { int lsh0 = emit_new_label(e), lshdone = emit_new_label(e);
+          e_cbz_label(e, T0, lsh0);
+          xw_load(e, T0, XW_T(0));
+          e_lsl_imm(e, T1, T0, 63);
+          xw_load(e, T2, XW_T(1));
+          e_lsr_imm(e, T2, T2, 1);
+          E_ORR(e, T1, T1, T2);
+          xw_store(e, T1, XW_T(10));            /* aligned LO */
+          e_lsr_imm(e, T0, T0, 1);
+          xw_store(e, T0, XW_T(9));             /* aligned HI */
+          e_b_label(e, lshdone);
+          emit_label(e, lsh0);
+          xw_load(e, T0, XW_T(0)); xw_store(e, T0, XW_T(9));
+          xw_load(e, T0, XW_T(1)); xw_store(e, T0, XW_T(10));
+          emit_label(e, lshdone); }
+        xw_load(e, T0, XW_T(10));
+        emit_w(e, 0xEB000000u | (T0 << 16) | (XZR << 5) | T2);
+        xw_store(e, T2, XW_T(1));
+        xw_load(e, T0, XW_T(3));
+        xw_load(e, T1, XW_T(9));
+        e_sbc(e, T2, T0, T1, 0);
+        xw_store(e, T2, XW_T(0));
+        xw_load(e, T0, XW_T(4));
+        xw_store(e, T0, XW_T(2));               /* rE=Eb */
+        /* 规范化 */
+        xw_load(e, T0, XW_T(0));
+        { int lhi = emit_new_label(e), lk = emit_new_label(e);
+          e_cbnz_label(e, T0, lhi);
+          xw_load(e, T0, XW_T(1));
+          e_clz(e, T1, T0);
+          e_add_imm(e, T1, T1, 64);
+          xw_store(e, T1, XW_T(11));
+          e_b_label(e, lk);
+          emit_label(e, lhi);
+          e_clz(e, T1, T0);
+          xw_store(e, T1, XW_T(11));
+          emit_label(e, lk); }
+        xw_load(e, T1, XW_T(11));
+        { int lk0 = emit_new_label(e), lk64 = emit_new_label(e),
+              lkdone = emit_new_label(e);
+          e_cbz_label(e, T1, lk0);
+          e_cmp_imm(e, T1, 64);
+          e_bcond_label(e, CC_GE, lk64);
+          xw_load(e, T0, XW_T(0));
+          E_LSLV(e, T0, T0, T1);
+          e_mov_imm64(e, T2, 64);
+          E_SUB(e, T2, T2, T1);
+          xw_load(e, T4, XW_T(1));
+          E_LSRV(e, T4, T4, T2);
+          E_ORR(e, T0, T0, T4);
+          xw_store(e, T0, XW_T(0));
+          xw_load(e, T0, XW_T(1));
+          E_LSLV(e, T0, T0, T1);
+          xw_store(e, T0, XW_T(1));
+          e_b_label(e, lkdone);
+          emit_label(e, lk64);
+          e_sub_imm(e, T1, T1, 64);
+          xw_load(e, T0, XW_T(1));
+          E_LSLV(e, T0, T0, T1);
+          xw_store(e, T0, XW_T(0));
+          xw_set(e, XW_T(1), 0);
+          e_b_label(e, lkdone);
+          emit_label(e, lk0);
+          emit_label(e, lkdone); }
+        xw_load(e, T0, XW_T(2));
+        xw_load(e, T1, XW_T(11));
+        E_SUB(e, T0, T0, T1);
+        xw_store(e, T0, XW_T(2));
+        xw_load(e, T0, XW_T(7));
+        e_mov_imm64(e, T1, 1);
+        E_EOR(e, T0, T0, T1);
+        xw_store(e, T0, XW_T(7));
+        xw_load(e, T0, XW_T(5));
+        e_add_imm(e, T0, T0, 1);
+        e_mov_imm64(e, T1, 7);
+        E_AND(e, T0, T0, T1);
+        xw_store(e, T0, XW_T(5));
+        emit_label(e, lnoadj);
+    }
+    /* 编码余数 (P=64 精确) */
+    xw_load(e, T0, XW_T(5)); xw_store(e, T0, XW_T(8));  /* qbits */
+    xw_load(e, T0, XW_T(6)); xw_store(e, T0, XW_T(9));  /* partial */
+    xw_set(e, XW_POVR, 64);
+    xw_load(e, T0, XW_T(0)); xw_store(e, T0, XW_HI);
+    xw_load(e, T0, XW_T(1)); xw_store(e, T0, XW_LO);
+    xw_set(e, XW_STKY, 0);
+    xw_load(e, T0, XW_T(7)); xw_store(e, T0, XW_SGN);
+    xw_load(e, T0, XW_T(2)); xw_store(e, T0, XW_E);
+    e_x87_round128(e);
+    e_x87_store_result(e, 0);
+    e_x87_exc_dyn(e);
+    /* C 码: C2=partial C1=q0 C3=q1 C0=q2 */
+    xw_load(e, T0, XW_T(8));
+    e_mov_imm64(e, T1, 1);
+    E_AND(e, T1, T0, T1);
+    e_lsl_imm(e, T1, T1, 9);
+    e_ubfx(e, T2, T0, 1, 1);
+    e_lsl_imm(e, T2, T2, 14);
+    E_ORR(e, T1, T1, T2);
+    e_ubfx(e, T2, T0, 2, 1);
+    e_lsl_imm(e, T2, T2, 8);
+    E_ORR(e, T1, T1, T2);
+    xw_load(e, T2, XW_T(9));                    /* partial */
+    e_lsl_imm(e, T2, T2, 10);
+    E_ORR(e, T1, T1, T2);
+    e_add_imm(e, T3, F3, ST_FSW);
+    e_load(e, T2, T3, 64);
+    e_mov_imm64(e, T0, ~(uint64_t)0x4700);
+    E_AND(e, T2, T2, T0);
+    E_ORR(e, T2, T2, T1);
+    e_store(e, T2, T3, 64);
+    e_b_label(e, ltail);
+    emit_label(e, lnan);
+    e_x87_nan_result(e);
+    e_b_label(e, lcclear);
+    emit_label(e, linvalid);
+    xw_exc_or(e, 0x01);
+    e_x87_result_indef(e);
+    emit_label(e, lcclear);
+    e_x87_store_result(e, 0);
+    e_x87_exc_dyn(e);
+    e_add_imm(e, T3, F3, ST_FSW);
+    e_load(e, T2, T3, 64);
+    e_mov_imm64(e, T0, ~(uint64_t)0x4700);
+    E_AND(e, T2, T2, T0);
+    e_store(e, T2, T3, 64);
+    emit_label(e, ltail);
+}
+/* ---- x87 超越函数 (x86 phase45): double 多项式近似发射。
+ * 此前 FSIN/FCOS/FPTAN/FSINCOS/FPATAN/FYL2X/FYL2XP1/F2XM1
+ * decode 显式拒绝, 用到即整程序失败。本轮落地: 特殊值
+ * (inf/NaN/零/符号)、C2 部分约化 (|x|>=2^63 不变不压栈)、
+ * 栈效应 (FPTAN/FSINCOS 压栈, FPATAN/FYL2X/FYL2XP1 弹栈)
+ * 按 Intel SDM + 宿主原生探针定版; 有限值走 double
+ * Cody-Waite 约化 + Taylor/级数多项式, 精度约 double
+ * 1 ulp 量级, 非 80 位正确舍入 (如实登记, 不冒充精确)。
+ * 大参数约化非 Payne-Hanek: |x| 很大时精度随 |x| 衰减。
+ * 域外 (F2XM1 |x|>1、FYL2XP1 x<-1 等) 给数学值/IE,
+ * 不仿硬件未定义垃圾值。超 double 范围有限操作数
+ * (FYL2X/FPATAN 大数) 按 double inf 面处理, 登记边界。
+ * 寄存器: VT0=x/结果 VT1=y VT2=u VT3=acc VT4=常数;
+ * GPR T0/T1 临时, F0 象限/k/标志, T4/T5 符号 (二元形)。 */
+static void e_dconst(Emit *e, int vd, double v) {
+    union { double d; uint64_t u; } c;
+    c.d = v;
+    e_mov_imm64(e, T0, c.u);
+    e_ins_gpr(e, vd, 0, T0, 64);
+}
+static void e_dop(Emit *e, int op, int vd, int vn, int vm) {
+    e_fp_scalar(e, op, 64, vd, vn, vm);   /* 0 add 1 mul 2 sub 4 div */
+}
+static void e_dfma(Emit *e, int vd, int vn, int vm, int va) {
+    emit_w(e, 0x1F400000u | ((uint32_t)vm << 16) |
+              ((uint32_t)va << 10) | ((uint32_t)vn << 5) | (uint32_t)vd);
+}
+static void e_dneg(Emit *e, int vd, int vn) { e_v2(e, 0x1E614000u, vd, vn); }
+static void e_dabs(Emit *e, int vd, int vn) { e_v2(e, 0x1E60C000u, vd, vn); }
+static void e_dcmp(Emit *e, int vn, int vm) {
+    emit_w(e, 0x1E602000u | ((uint32_t)vm << 16) | ((uint32_t)vn << 5));
+}
+/* acc VT3 = Horner(coef[0..n-1] 升幂, u); 常数 VT4 */
+static void e_dpoly(Emit *e, const double *coef, int n, int u) {
+    int i;
+    e_dconst(e, VT3, coef[n - 1]);
+    for (i = n - 2; i >= 0; i--) {
+        e_dconst(e, VT4, coef[i]);
+        e_dfma(e, VT3, VT3, u, VT4);
+    }
+}
+/* VT0=x 有限 |x|<2^63 -> VT0=sin/cos/tan (kind 6/7/2),
+ * FSINCOS (5): VT0=sin VT1=cos。踩 VT1-VT4/F0/T0。 */
+static void e_trig_select(Emit *e, int dst, int iscos) {
+    /* s=VT1 c=VT3 q=F0(0..3); dst 不得为 VT1/VT3 */
+    int l1 = emit_new_label(e), l2 = emit_new_label(e),
+        l3 = emit_new_label(e), lend = emit_new_label(e);
+    e_cmp_imm(e, F0, 0);
+    e_bcond_label(e, CC_NE, l1);
+    e_vmov(e, dst, iscos ? VT3 : VT1);
+    e_b_label(e, lend);
+    emit_label(e, l1);
+    e_cmp_imm(e, F0, 1);
+    e_bcond_label(e, CC_NE, l2);
+    if (iscos) e_dneg(e, dst, VT1); else e_vmov(e, dst, VT3);
+    e_b_label(e, lend);
+    emit_label(e, l2);
+    e_cmp_imm(e, F0, 2);
+    e_bcond_label(e, CC_NE, l3);
+    e_dneg(e, dst, iscos ? VT3 : VT1);
+    e_b_label(e, lend);
+    emit_label(e, l3);
+    if (iscos) e_vmov(e, dst, VT1); else e_dneg(e, dst, VT3);
+    emit_label(e, lend);
+}
+static void e_x87_trig(Emit *e, int kind) {
+    static const double sincoef[] = {
+        -1.0/6, 1.0/120, -1.0/5040, 1.0/362880, -1.0/39916800,
+        1.0/6227020800.0, -1.0/1307674368000.0, 1.0/355687428096000.0 };
+    static const double coscoef[] = {
+        -1.0/2, 1.0/24, -1.0/720, 1.0/40320, -1.0/3628800,
+        1.0/479001600, -1.0/87178291200.0, 1.0/20922789888000.0 };
+    e_dconst(e, VT4, 0.63661977236758138);        /* 2/pi */
+    e_dop(e, 1, VT1, VT0, VT4);                   /* x*2/pi */
+    e_v2(e, 0x1E644000u, VT1, VT1);               /* FRINTN k */
+    emit_w(e, 0x9E780000u | ((uint32_t)VT1 << 5) | (uint32_t)F0);
+    e_dneg(e, VT2, VT1);                          /* -k */
+    e_dconst(e, VT4, 1.5707963267948966);         /* pi/2 hi */
+    e_dfma(e, VT0, VT2, VT4, VT0);                /* r = x-k*hi */
+    e_dconst(e, VT4, 6.123233995736766e-17);      /* pi/2 lo */
+    e_dfma(e, VT0, VT2, VT4, VT0);                /* r -= k*lo */
+    e_dconst(e, VT4, -1.4973849048591698e-33);    /* pi/2 lo2 */
+    e_dfma(e, VT0, VT2, VT4, VT0);
+    /* 二次约化: 大 |x| 时 k 相对误差使 r 达数千量级,
+     * 再约化一次并累加象限 (恒等式对任意整数 k 成立) */
+    e_dconst(e, VT4, 0.63661977236758138);
+    e_dop(e, 1, VT1, VT0, VT4);
+    e_v2(e, 0x1E644000u, VT1, VT1);               /* k2 */
+    emit_w(e, 0x9E780000u | ((uint32_t)VT1 << 5) | (uint32_t)T1);
+    E_ADD(e, F0, F0, T1);
+    e_mov_imm64(e, T0, 3);
+    E_AND(e, F0, F0, T0);                         /* 象限 */
+    e_dneg(e, VT2, VT1);
+    e_dconst(e, VT4, 1.5707963267948966);
+    e_dfma(e, VT0, VT2, VT4, VT0);
+    e_dconst(e, VT4, 6.123233995736766e-17);
+    e_dfma(e, VT0, VT2, VT4, VT0);
+    e_dop(e, 1, VT2, VT0, VT0);                   /* u=r^2 */
+    e_dpoly(e, sincoef, 8, VT2);
+    e_dconst(e, VT4, 1.0);
+    e_dfma(e, VT3, VT3, VT2, VT4);                /* 1+u*acc */
+    e_dop(e, 1, VT1, VT0, VT3);                   /* s=r*(...) */
+    e_dpoly(e, coscoef, 8, VT2);
+    e_dconst(e, VT4, 1.0);
+    e_dfma(e, VT3, VT3, VT2, VT4);                /* c=1+u*acc */
+    if (kind == 2) {                              /* FPTAN */
+        e_trig_select(e, VT0, 0);
+        e_trig_select(e, VT2, 1);
+        e_dop(e, 4, VT0, VT0, VT2);
+    } else if (kind == 5) {                       /* FSINCOS */
+        e_trig_select(e, VT2, 1);
+        e_trig_select(e, VT0, 0);
+        e_vmov(e, VT1, VT2);
+    } else {
+        e_trig_select(e, VT0, kind == 7);
+    }
+}
+/* VT0=|t| 有限 -> VT0=atan(|t|); 踩 VT2-VT4/F0/T0, 保 VT1/T4/T5 */
+static void e_atan_abs(Emit *e) {
+    static const double coef[] = {
+        -1.0/3, 1.0/5, -1.0/7, 1.0/9, -1.0/11, 1.0/13, -1.0/15 };
+    int linv = emit_new_label(e), lhalve = emit_new_label(e), i;
+    e_dconst(e, VT4, 1.0);
+    e_dcmp(e, VT0, VT4);
+    e_bcond_label(e, CC_GT, linv);
+    e_mov_imm64(e, F0, 0);
+    e_b_label(e, lhalve);
+    emit_label(e, linv);
+    e_dop(e, 4, VT0, VT4, VT0);                   /* 1/|t| */
+    e_mov_imm64(e, F0, 1);
+    emit_label(e, lhalve);
+    for (i = 0; i < 3; i++) {                     /* 半角三次 */
+        e_dop(e, 1, VT2, VT0, VT0);
+        e_dconst(e, VT4, 1.0);
+        e_dop(e, 0, VT2, VT2, VT4);
+        e_v2(e, 0x1E61C000u, VT2, VT2);           /* FSQRT */
+        e_dop(e, 0, VT2, VT2, VT4);
+        e_dop(e, 4, VT0, VT0, VT2);
+    }
+    e_dop(e, 1, VT2, VT0, VT0);                   /* u^2 */
+    e_dpoly(e, coef, 7, VT2);
+    e_dconst(e, VT4, 1.0);
+    e_dfma(e, VT3, VT3, VT2, VT4);
+    e_dop(e, 1, VT0, VT0, VT3);
+    e_dconst(e, VT4, 8.0);
+    e_dop(e, 1, VT0, VT0, VT4);
+    { int ldone = emit_new_label(e);
+      e_cmp_imm(e, F0, 0);
+      e_bcond_label(e, CC_EQ, ldone);
+      e_dconst(e, VT4, 1.5707963267948966);       /* pi/2 */
+      e_dop(e, 2, VT0, VT4, VT0);
+      emit_label(e, ldone); }
+}
+/* VT0=x>0 有限 -> VT0=log2(x); 踩 VT2-VT4/T0/T1/T4, 保 VT1/T5 */
+static void e_log2_d(Emit *e) {
+    static const double coef[] = {
+        1.0, 1.0/3, 1.0/5, 1.0/7, 1.0/9, 1.0/11, 1.0/13, 1.0/15, 1.0/17 };
+    int lno = emit_new_label(e);
+    e_umov(e, T0, VT0, 0, 64);
+    e_ubfx(e, T4, T0, 52, 11);                    /* exp */
+    e_mov_imm64(e, T1, 0x000FFFFFFFFFFFFFull);
+    E_AND(e, T0, T0, T1);
+    e_mov_imm64(e, T1, 1023ull << 52);
+    E_ORR(e, T0, T0, T1);
+    e_ins_gpr(e, VT2, 0, T0, 64);                 /* m in [1,2) */
+    e_dconst(e, VT4, 1.4142135623730951);         /* sqrt2 */
+    e_dcmp(e, VT2, VT4);
+    e_bcond_label(e, CC_LE, lno);
+    e_dconst(e, VT4, 0.5);
+    e_dop(e, 1, VT2, VT2, VT4);
+    e_add_imm(e, T4, T4, 1);
+    emit_label(e, lno);
+    e_dconst(e, VT4, 1.0);
+    e_dop(e, 2, VT0, VT2, VT4);                   /* m-1 */
+    e_dop(e, 0, VT3, VT2, VT4);                   /* m+1 */
+    e_dop(e, 4, VT0, VT0, VT3);                   /* s */
+    e_dop(e, 1, VT2, VT0, VT0);                   /* s^2 */
+    e_dpoly(e, coef, 9, VT2);
+    e_dop(e, 1, VT0, VT0, VT3);                   /* s*acc */
+    e_dconst(e, VT4, 2.8853900817779268);         /* 2/ln2 */
+    e_dop(e, 1, VT0, VT0, VT4);
+    e_sub_imm(e, T4, T4, 1023);
+    emit_w(e, 0x9E620000u | ((uint32_t)T4 << 5) | (uint32_t)VT2);
+    e_dop(e, 0, VT0, VT0, VT2);                   /* + e */
+}
+/* double 分类分支: v 为 NaN/inf/零时跳 label; 踩 T0/T1 */
+static void e_d_isnan_br(Emit *e, int v, int label) {
+    int lno = emit_new_label(e);
+    e_umov(e, T0, v, 0, 64);
+    e_ubfx(e, T1, T0, 52, 11);
+    e_cmp_imm(e, T1, 2047);
+    e_bcond_label(e, CC_NE, lno);
+    e_mov_imm64(e, T1, 0x000FFFFFFFFFFFFFull);
+    E_AND(e, T0, T0, T1);
+    e_cbnz_label(e, T0, label);
+    emit_label(e, lno);
+}
+static void e_d_isinf_br(Emit *e, int v, int label) {
+    int lno = emit_new_label(e);
+    e_umov(e, T0, v, 0, 64);
+    e_ubfx(e, T1, T0, 52, 11);
+    e_cmp_imm(e, T1, 2047);
+    e_bcond_label(e, CC_NE, lno);
+    e_mov_imm64(e, T1, 0x000FFFFFFFFFFFFFull);
+    E_AND(e, T0, T0, T1);
+    e_cbz_label(e, T0, label);
+    emit_label(e, lno);
+}
+static void e_d_iszero_br(Emit *e, int v, int label) {
+    e_umov(e, T0, v, 0, 64);
+    e_mov_imm64(e, T1, 0x7FFFFFFFFFFFFFFFull);
+    E_AND(e, T0, T0, T1);
+    e_cbz_label(e, T0, label);
+}
+
 static void emit_x87(EmitCtx *x, const XInsn *in) {
     Emit *e = x->e;
     e_state_ptr(e, F3);
@@ -8446,58 +12532,11 @@ static void emit_x87(EmitCtx *x, const XInsn *in) {
         }
     }
     switch (in->aux) {
-    case X87_ARITH: {
-        int rep = in->rep;
-        if (rep == 2 || rep == 3) {             /* FCOM/FCOMP */
-            e_x87_load_st(e, VT0, 0);
-            e_x87_operand(x, VT1, in);
-            e_x87_de_check(e, VT0);
-            e_x87_de_check(e, VT1);
-            e_x87_isnan(e, VT0);
-            e_mov_reg(e, F0, T0);
-            e_x87_isnan(e, VT1);
-            E_ORR(e, F0, F0, T0);
-            e_cmp_imm(e, F0, 0);
-            { int ok = emit_new_label(e);
-              e_bcond_label(e, CC_EQ, ok);
-              e_x87_exc(e, 0x01);               /* FCOM NaN IE */
-              emit_label(e, ok); }
-            e_x87_compare(e, VT1);
-            if (rep == 3) e_x87_pop(e);
-            break;
-        }
-        if (in->cc == 0) {
-            e_x87_load_st(e, VT0, 0);
-            e_x87_operand(x, VT1, in);
-        } else {
-            e_x87_load_st(e, VT0, (int)in->c.imm);
-            e_x87_load_st(e, VT1, 0);
-        }
-        e_x87_de_check(e, VT0);
-        e_x87_de_check(e, VT1);
-        e_x87_isnan(e, VT0);
-        e_mov_reg(e, F0, T0);
-        e_x87_isnan(e, VT1);
-        E_ORR(e, F0, F0, T0);                   /* 输入 NaN 标记 */
-        switch (rep) {
-        case 0: e_fp_scalar(e, 0, 64, VT0, VT0, VT1); break;
-        case 1: e_fp_scalar(e, 1, 64, VT0, VT0, VT1); break;
-        case 4: e_fp_scalar(e, 2, 64, VT0, VT0, VT1); break;
-        case 5: e_fp_scalar(e, 2, 64, VT0, VT1, VT0); break;
-        case 6: e_fp_scalar(e, 4, 64, VT0, VT0, VT1); break;
-        default: e_fp_scalar(e, 4, 64, VT0, VT1, VT0); break;
-        }
-        e_x87_isnan(e, VT0);
-        E_BIC(e, T0, T0, F0);
-        e_cmp_imm(e, T0, 0);
-        { int ok = emit_new_label(e);
-          e_bcond_label(e, CC_EQ, ok);
-          e_x87_exc(e, 0x01);                   /* 无效运算 IE */
-          emit_label(e, ok); }
-        e_x87_pc_round(e, VT0);
-        e_x87_store_st(e, VT0, in->cc == 0 ? 0 : (int)in->c.imm);
-        if (in->cc == 2) e_x87_pop(e);
-        break; }
+    case X87_ARITH:
+        if (in->rep == 2 || in->rep == 3)
+            e_x87_compare_exact(x, in, 0, in->rep == 3 ? 1 : 0);
+        else e_x87_arith_exact(x, in);
+        break;
     case X87_FLD: case X87_FILD:
         if (in->aux == X87_FILD) {
             /* FILD 精确构造 80 位 (batch-022 手工序列口径:
@@ -8575,33 +12614,11 @@ static void emit_x87(EmitCtx *x, const XInsn *in) {
             if (in->aux == X87_FSTP) e_x87_pop(e);
             break;
         }
-        e_x87_load_st(e, VT0, 0);
-        e_x87_de_check(e, VT0);
-        if (in->size == 32) {
-            e_v2(e, 0x1E624000u, VT1, VT0);     /* FCVT S,D */
-            /* C1: 结果幅度 > 源幅度 = 舍入进位 (原生探针) */
-            e_v2(e, 0x1E22C000u, VT2, VT1);     /* FCVT D,S 回转 */
-            { int nx = emit_new_label(e);
-              e_umov(e, T0, VT0, 0, 64);
-              e_mov_imm64(e, T1, 0x7FFFFFFFFFFFFFFFull);
-              E_AND(e, T0, T0, T1);
-              e_umov(e, T1, VT2, 0, 64);
-              e_mov_imm64(e, T2, 0x7FFFFFFFFFFFFFFFull);
-              E_AND(e, T1, T1, T2);
-              e_cmp_reg(e, T1, T0);
-              e_bcond_label(e, CC_LS, nx);
-              e_add_imm(e, T3, F3, ST_FSW);
-              e_load(e, T0, T3, 64);
-              e_mov_imm64(e, T1, 0x200);        /* C1 */
-              E_ORR(e, T0, T0, T1);
-              e_store(e, T0, T3, 64);
-              emit_label(e, nx); }
-            emit_ea(x, T2, &in->a);
-            e_vstore(e, VT1, T2, 4);
-        } else {
-            emit_ea(x, T2, &in->a);
-            e_vstore(e, VT0, T2, 8);
-        }
+        /* m32/m64 精确转换 (p42: FCW.RC/溢出响应/C1) */
+        e_x87_load_exact(e, 0);
+        e_x87_fst_exact(e, in->size);
+        emit_ea(x, T2, &in->a);
+        e_store(e, T0, T2, in->size);
         if (in->aux == X87_FSTP) e_x87_pop(e);
         break;
     case X87_FIST: case X87_FISTP: case X87_FISTTP: {
@@ -8690,46 +12707,15 @@ static void emit_x87(EmitCtx *x, const XInsn *in) {
         if (in->aux == X87_FSTP_ST) e_x87_pop(e);
         break;
     case X87_FUCOM: case X87_FUCOMP:
-        e_x87_load_st(e, VT0, 0);
-        e_x87_load_st(e, VT1, (int)in->c.imm);
-        e_x87_de_check(e, VT0);
-        e_x87_de_check(e, VT1);
-        e_x87_compare(e, VT1);
-        if (in->aux == X87_FUCOMP) e_x87_pop(e);
+        e_x87_compare_exact(x, in, 1, in->aux == X87_FUCOMP ? 1 : 0);
         break;
     case X87_FCOMPP:
-        e_x87_load_st(e, VT0, 0);
-        e_x87_load_st(e, VT1, 1);
-        e_x87_de_check(e, VT0);
-        e_x87_de_check(e, VT1);
-        e_x87_compare(e, VT1);
-        e_x87_pop(e);
-        e_x87_pop(e);
+        e_x87_compare_exact(x, in, 0, 2);
         break;
-    case X87_FCOMI: {
-        e_x87_load_st(e, VT0, 0);
-        e_x87_load_st(e, VT1, (int)in->c.imm);
-        e_x87_de_check(e, VT0);
-        e_x87_de_check(e, VT1);
-        emit_w(e, 0x1E602000u | (VT1 << 16) | (VT0 << 5));
-        emit_w(e, 0xD53B4200u | T0);            /* MRS NZCV */
-        e_ubfx(e, F0, T0, 28, 1);               /* V */
-        e_ubfx(e, F1, T0, 29, 1);               /* C */
-        e_mov_imm64(e, T3, 1);
-        E_EOR(e, F1, F1, T3);
-        E_ORR(e, F1, F1, F0);                   /* CF */
-        e_ubfx(e, F2, T0, 30, 1);               /* Z */
-        E_ORR(e, F2, F2, F0);                   /* ZF */
-        e_mov_imm64(e, T3, 2);
-        E_ORR(e, T3, T3, F1);
-        e_lsl_imm(e, F0, F0, 2);
-        E_ORR(e, T3, T3, F0);                   /* PF */
-        e_lsl_imm(e, F2, F2, 6);
-        E_ORR(e, T3, T3, F2);
-        e_preserve_df(e, T3);
-        e_mov_reg(e, A_FLAGS, T3);
-        if (in->cc >= 2) e_x87_pop(e);
-        break; }
+    case X87_FCOMI:
+        e_x87_compare_exact(x, in, (in->cc & 1) ? 2 : 3,
+                            in->cc >= 2 ? 1 : 0);
+        break;
     case X87_FCMOV: {
         int skip = emit_new_label(e);
         emit_cc_bool(e, T0, in->cc);
@@ -8753,10 +12739,7 @@ static void emit_x87(EmitCtx *x, const XInsn *in) {
         e_x87_store_exact(e);
         break; }
     case X87_FTST:
-        e_x87_load_st(e, VT0, 0);
-        e_x87_de_check(e, VT0);
-        e_vzero(e, VT1);
-        e_x87_compare(e, VT1);
+        e_x87_compare_exact(x, in, 4, 0);
         break;
     case X87_FXAM: {
         /* 精确分类 (宿主原生实测): 空 C3|C0, NaN C0, inf C2|C0,
@@ -8803,20 +12786,7 @@ static void emit_x87(EmitCtx *x, const XInsn *in) {
         e_store(e, T1, T3, 64);
         break; }
     case X87_FSQRT:
-        e_x87_load_st(e, VT0, 0);
-        e_x87_de_check(e, VT0);
-        e_x87_isnan(e, VT0);
-        e_mov_reg(e, F0, T0);
-        e_v2(e, 0x1E61C000u, VT0, VT0);
-        e_x87_isnan(e, VT0);
-        E_BIC(e, T0, T0, F0);
-        e_cmp_imm(e, T0, 0);
-        { int ok = emit_new_label(e);
-          e_bcond_label(e, CC_EQ, ok);
-          e_x87_exc(e, 0x01);
-          emit_label(e, ok); }
-        e_x87_pc_round(e, VT0);
-        e_x87_store_st(e, VT0, 0);
+        e_x87_sqrt_exact(e);
         break;
     case X87_FRNDINT: {
         /* 精确 80 位舍入到整数 (RC/C1/PE); inf/NaN/已整数不变,
@@ -8862,23 +12832,7 @@ static void emit_x87(EmitCtx *x, const XInsn *in) {
         emit_label(e, done);
         break; }
     case X87_FSCALE:
-        e_x87_load_st(e, VT0, 0);
-        e_x87_load_st(e, VT1, 1);
-        e_x87_de_check(e, VT0);
-        e_v2(e, 0x1E65C000u, VT1, VT1);         /* FRINTZ trunc */
-        emit_w(e, 0x9E780000u | (VT1 << 5) | T0);   /* FCVTZS X */
-        e_mov_imm64(e, T1, 1023);
-        e_cmp_reg(e, T0, T1);
-        e_csel(e, T0, T1, T0, CC_GT);
-        e_mov_imm64(e, T1, (uint64_t)-1023);
-        e_cmp_reg(e, T0, T1);
-        e_csel(e, T0, T1, T0, CC_LT);
-        e_mov_imm64(e, T1, 1023);
-        E_ADD(e, T0, T0, T1);
-        e_lsl_imm(e, T0, T0, 52);               /* 2^n 位模式 */
-        e_ins_gpr(e, VT1, 0, T0, 64);
-        e_fp_scalar(e, 1, 64, VT0, VT0, VT1);
-        e_x87_store_st(e, VT0, 0);
+        e_x87_fscale_exact(e);                  /* p42 精确指数 */
         break;
     case X87_FINCSTP: case X87_FDECSTP:
         e_x87_top(e, T4);
@@ -9179,164 +13133,352 @@ static void emit_x87(EmitCtx *x, const XInsn *in) {
         e_x87_phys(e, T4, 1);
         e_x87_store_exact(e);                   /* 指数 -> ST1 */
         break; }
-    case X87_FPREM: {
-        /* FPREM cc=0 / FPREM1 cc=1 (decode phase23): double 快路径
-         * 缩放减法循环 (每步 Sterbenz 精确), 商低 3 位入
-         * C1/C3/C0; 指数差 >63 置 C2 并在差降至 63 时停为
-         * partial (界内实现定义, 软件循环续算)。FPREM1 最近
-         * 商, 平局取偶商。暂存: +0 符号 +8 商低位 +16 partial
-         * +24 除数指数 +32 除数位模式 +40 k。 */
-        int linvalid = emit_new_label(e), lloop = emit_new_label(e),
-            ldone = emit_new_label(e), lpartial = emit_new_label(e),
-            lsetc = emit_new_label(e);
-        e_x87_load_st(e, VT0, 0);
-        e_x87_load_st(e, VT1, 1);
-        e_x87_de_check(e, VT0);
-        e_x87_de_check(e, VT1);
-        e_v2(e, 0x1E60C000u, VT2, VT0);         /* FABS r */
-        e_v2(e, 0x1E60C000u, VT3, VT1);         /* FABS b */
-        e_umov(e, T0, VT0, 0, 64);
-        e_ubfx(e, T0, T0, 63, 1);
-        e_add_imm(e, T3, F3, ST_SCRATCH);
-        e_store(e, T0, T3, 64);                 /* sign */
-        e_add_imm(e, T3, F3, ST_SCRATCH + 8);
-        e_store(e, XZR, T3, 64);                /* qbits */
-        e_umov(e, T0, VT2, 0, 64);              /* |a| 位 */
-        e_umov(e, T1, VT3, 0, 64);              /* |b| 位 */
-        e_add_imm(e, T3, F3, ST_SCRATCH + 32);
-        e_store(e, T1, T3, 64);
-        e_ubfx(e, T4, T0, 52, 11);              /* a_exp */
-        e_ubfx(e, T5, T1, 52, 11);              /* b_exp */
-        e_add_imm(e, T3, F3, ST_SCRATCH + 24);
-        e_store(e, T5, T3, 64);
-        E_SUB(e, T2, T4, T5);
-        e_cmp_imm(e, T2, 63);
-        e_cset(e, T2, CC_GT);
-        e_add_imm(e, T3, F3, ST_SCRATCH + 16);
-        e_store(e, T2, T3, 64);                 /* partial */
-        e_cmp_imm(e, T4, 0x7FF);                /* a inf/NaN */
-        e_bcond_label(e, CC_EQ, linvalid);
-        e_cmp_imm(e, T1, 0);                    /* b 零 */
-        e_bcond_label(e, CC_EQ, linvalid);
-        e_cmp_imm(e, T5, 0x7FF);
-        { int ok = emit_new_label(e);
-          e_bcond_label(e, CC_NE, ok);
-          e_mov_imm64(e, T2, 0x000FFFFFFFFFFFFFull);
-          E_AND(e, T2, T1, T2);
-          e_cbnz_label(e, T2, linvalid);        /* b NaN */
-          emit_label(e, ok); }
-        emit_label(e, lloop);
-        emit_w(e, 0x1E602000u | (VT3 << 16) | (VT2 << 5));  /* FCMP r,b */
-        e_bcond_label(e, CC_LT, ldone);         /* r<b 完成 */
-        e_umov(e, T0, VT2, 0, 64);
-        e_ubfx(e, T0, T0, 52, 11);              /* r_exp */
-        e_add_imm(e, T3, F3, ST_SCRATCH + 24);
-        e_load(e, T1, T3, 64);                  /* b_exp */
-        E_SUB(e, T0, T0, T1);                   /* k */
-        e_add_imm(e, T3, F3, ST_SCRATCH + 16);
-        e_load(e, T1, T3, 64);                  /* partial */
-        e_cbz_label(e, T1, lpartial);
-        e_cmp_imm(e, T0, 63);
-        e_bcond_label(e, CC_LE, ldone);         /* partial 停 */
-        emit_label(e, lpartial);
-        e_add_imm(e, T3, F3, ST_SCRATCH + 40);
-        e_store(e, T0, T3, 64);                 /* k */
-        e_add_imm(e, T3, F3, ST_SCRATCH + 32);
-        e_load(e, T1, T3, 64);                  /* b 位 */
-        e_lsl_imm(e, T2, T0, 52);
-        E_ADD(e, T1, T1, T2);                   /* scaled 位 */
-        e_ins_gpr(e, VT4, 0, T1, 64);
-        emit_w(e, 0x1E602000u | (VT4 << 16) | (VT2 << 5));  /* FCMP r,scaled */
-        { int ok = emit_new_label(e);
-          e_bcond_label(e, CC_GE, ok);
-          e_add_imm(e, T3, F3, ST_SCRATCH + 40);
-          e_load(e, T0, T3, 64);
-          e_sub_imm(e, T0, T0, 1);              /* k-- */
-          e_store(e, T0, T3, 64);
-          e_mov_imm64(e, T2, 1ull << 52);
-          E_SUB(e, T1, T1, T2);
-          e_ins_gpr(e, VT4, 0, T1, 64);
-          emit_label(e, ok); }
-        e_fp_scalar(e, 2, 64, VT2, VT2, VT4);   /* r -= scaled */
-        e_add_imm(e, T3, F3, ST_SCRATCH + 40);
-        e_load(e, T0, T3, 64);                  /* k */
-        e_cmp_imm(e, T0, 3);
-        { int ok = emit_new_label(e);
-          e_bcond_label(e, CC_HS, ok);
-          e_mov_imm64(e, T1, 1);
-          E_LSLV(e, T1, T1, T0);
-          e_add_imm(e, T3, F3, ST_SCRATCH + 8);
-          e_load(e, T2, T3, 64);
-          E_ADD(e, T2, T2, T1);
-          e_mov_imm64(e, T1, 7);
-          E_AND(e, T2, T2, T1);
-          e_store(e, T2, T3, 64);               /* qbits */
-          emit_label(e, ok); }
-        e_b_label(e, lloop);
-        emit_label(e, ldone);
-        if (in->cc == 1) {
-            /* FPREM1: 2r>b 或 = 且商奇则 r-=b, 商+1 (partial
-             * 未完成时 r>=b 不调整) */
-            int ladj = emit_new_label(e), lfin = emit_new_label(e);
-            emit_w(e, 0x1E602000u | (VT3 << 16) | (VT2 << 5));
-            e_bcond_label(e, CC_GE, lfin);      /* partial 未完成 */
-            e_fp_scalar(e, 0, 64, VT4, VT2, VT2);   /* 2r */
-            emit_w(e, 0x1E602000u | (VT3 << 16) | (VT4 << 5));
-            e_bcond_label(e, CC_GT, ladj);
-            e_bcond_label(e, CC_LT, lfin);
-            e_add_imm(e, T3, F3, ST_SCRATCH + 8);
-            e_load(e, T0, T3, 64);
-            e_ubfx(e, T0, T0, 0, 1);
-            e_cbz_label(e, T0, lfin);           /* 平局商偶不调 */
-            emit_label(e, ladj);
-            e_fp_scalar(e, 2, 64, VT2, VT2, VT3);   /* r -= b */
-            e_add_imm(e, T3, F3, ST_SCRATCH + 8);
-            e_load(e, T0, T3, 64);
-            e_add_imm(e, T0, T0, 1);
-            e_mov_imm64(e, T1, 7);
-            E_AND(e, T0, T0, T1);
-            e_store(e, T0, T3, 64);
+    case X87_FPREM:
+        e_x87_fprem_exact(e, in->cc);
+        break;
+    case X87_FTRAN: {
+        /* 超越函数 phase45: 见 e_x87_trig 上登记 (double 近似) */
+        int kind = in->cc;
+        if (kind == 2 || kind == 5 || kind == 6 || kind == 7) {
+            int ldone = emit_new_label(e), lfin = emit_new_label(e),
+                lcomp = emit_new_label(e), lnan = emit_new_label(e);
+            e_x87_load_exact(e, 0);               /* F0/F1, T5 有效 */
+            { int ok = emit_new_label(e);
+              e_cmp_imm(e, T5, 0);
+              e_bcond_label(e, CC_NE, ok);
+              e_x87_exc(e, 0x41);                 /* 空 IE|SF */
+              e_x87_indef(e);
+              e_x87_phys(e, T4, 0);
+              e_x87_store_exact(e);
+              e_b_label(e, ldone);
+              emit_label(e, ok); }
+            e_ubfx(e, T1, F1, 0, 15);             /* exp */
+            { int lnz = emit_new_label(e);
+              e_cmp_imm(e, T1, 0);
+              e_bcond_label(e, CC_NE, lnz);
+              e_cmp_imm(e, F0, 0);
+              e_bcond_label(e, CC_NE, lnz);
+              /* 精确零保符号: sin/tan=零, cos=1 */
+              if (kind == 6) {                    /* FSIN 不变 */
+              } else if (kind == 2) {             /* FPTAN 压 1 */
+                  e_dconst(e, VT1, 1.0);
+                  e_x87_push(e, VT1);
+              } else if (kind == 7) {             /* FCOS=1 */
+                  e_dconst(e, VT0, 1.0);
+                  e_x87_store_st(e, VT0, 0);
+              } else {                            /* FSINCOS: ST0=sin 零不变, 压 cos=1 */
+                  e_dconst(e, VT1, 1.0);
+                  e_x87_push(e, VT1);
+              }
+              e_b_label(e, ldone);
+              emit_label(e, lnz); }
+            e_ubfx(e, T1, F1, 0, 15);
+            e_cmp_imm(e, T1, 0x7FFF);
+            e_bcond_label(e, CC_NE, lfin);
+            e_mov_imm64(e, T1, 1ull << 63);
+            e_cmp_reg(e, F0, T1);
+            e_bcond_label(e, CC_NE, lnan);        /* NaN */
+            e_x87_exc(e, 0x01);                   /* inf: IE 不定 */
+            e_x87_indef(e);
+            e_x87_phys(e, T4, 0);
+            e_x87_store_exact(e);
+            e_b_label(e, ldone);
+            emit_label(e, lnan);                  /* NaN quiet 传播 */
+            e_mov_imm64(e, T1, 1ull << 62);
+            E_AND(e, T2, F0, T1);
+            { int lq = emit_new_label(e);
+              e_cmp_imm(e, T2, 0);
+              e_bcond_label(e, CC_NE, lq);
+              e_x87_exc(e, 0x01);                 /* sNaN IE */
+              emit_label(e, lq); }
+            e_mov_imm64(e, T1, 1ull << 62);
+            E_ORR(e, F0, F0, T1);
+            e_x87_phys(e, T4, 0);
+            e_x87_store_exact(e);
+            e_b_label(e, ldone);
             emit_label(e, lfin);
+            e_ubfx(e, T1, F1, 0, 15);
+            e_mov_imm64(e, T2, 16383 + 63);
+            e_cmp_reg(e, T1, T2);
+            e_bcond_label(e, CC_LO, lcomp);
+            /* |x|>=2^63: C2=1, ST0 不变, 不压栈 (原生探针) */
+            e_add_imm(e, T3, F3, ST_FSW);
+            e_load(e, T1, T3, 64);
+            e_mov_imm64(e, T2, 0x400);
+            E_ORR(e, T1, T1, T2);
+            e_store(e, T1, T3, 64);
+            e_b_label(e, ldone);
+            emit_label(e, lcomp);
+            e_add_imm(e, T3, F3, ST_FSW);         /* 清 C0/C2/C3 */
+            e_load(e, T1, T3, 64);
+            e_mov_imm64(e, T2, 0x4500);
+            E_BIC(e, T1, T1, T2);
+            e_store(e, T1, T3, 64);
+            e_x87_load_st(e, VT0, 0);
+            e_x87_trig(e, kind);
+            e_x87_store_st(e, VT0, 0);
+            if (kind == 2) {                      /* FPTAN 压 1.0 */
+                e_dconst(e, VT1, 1.0);
+                e_x87_push(e, VT1);
+            } else if (kind == 5) {               /* FSINCOS 压 cos */
+                e_x87_push(e, VT1);
+            }
+            emit_label(e, ldone);
+        } else if (kind == 0) {                   /* F2XM1 */
+            static const double ecoef[] = {
+                1.0, 1.0/2, 1.0/6, 1.0/24, 1.0/120, 1.0/720, 1.0/5040,
+                1.0/40320, 1.0/362880, 1.0/3628800, 1.0/39916800,
+                1.0/479001600, 1.0/6227020800.0, 1.0/87178291200.0 };
+            int ldone = emit_new_label(e), lfin = emit_new_label(e),
+                lstore = emit_new_label(e);
+            e_x87_load_st(e, VT0, 0);
+            e_d_iszero_br(e, VT0, lstore);        /* 零保符号 */
+            e_d_isnan_br(e, VT0, lstore);
+            e_d_isinf_br(e, VT0, lfin);
+            e_b_label(e, lfin);
+            emit_label(e, lfin);
+            /* inf 面: +inf->inf (不变), -inf->-1; 有限走下 */
+            { int lcalc = emit_new_label(e);
+              e_d_isinf_br(e, VT0, ldone);
+              e_b_label(e, lcalc);
+              emit_label(e, ldone);
+              e_umov(e, T0, VT0, 0, 64);
+              e_ubfx(e, T0, T0, 63, 1);
+              { int lpos = emit_new_label(e);
+                e_cmp_imm(e, T0, 0);
+                e_bcond_label(e, CC_EQ, lpos);
+                e_dconst(e, VT0, -1.0);
+                emit_label(e, lpos); }
+              e_b_label(e, lstore);
+              emit_label(e, lcalc); }
+            e_v2(e, 0x1E644000u, VT1, VT0);       /* k=rint(x) */
+            e_dop(e, 2, VT2, VT0, VT1);           /* f=x-k */
+            e_dconst(e, VT4, 0.6931471805599453); /* ln2 */
+            e_dop(e, 1, VT2, VT2, VT4);           /* t=f*ln2 */
+            e_dpoly(e, ecoef, 14, VT2);
+            e_dop(e, 1, VT3, VT2, VT3);           /* expm1(t) */
+            emit_w(e, 0x9E780000u | ((uint32_t)VT1 << 5) | (uint32_t)F0);
+            { int lscale = emit_new_label(e), linf = emit_new_label(e),
+                  lneg1 = emit_new_label(e);
+              e_cmp_imm(e, F0, 0);
+              e_bcond_label(e, CC_NE, lscale);
+              e_vmov(e, VT0, VT3);                /* k=0: 级数保精度 */
+              e_b_label(e, lstore);
+              emit_label(e, lscale);
+              e_mov_imm64(e, T1, 1023);
+              e_cmp_reg(e, F0, T1);
+              e_bcond_label(e, CC_GT, linf);
+              e_mov_imm64(e, T1, (uint64_t)-1022);
+              e_cmp_reg(e, F0, T1);
+              e_bcond_label(e, CC_LT, lneg1);
+              e_add_imm(e, F0, F0, 1023);
+              e_lsl_imm(e, F0, F0, 52);           /* 2^k 位形 */
+              e_ins_gpr(e, VT4, 0, F0, 64);
+              e_dconst(e, VT1, 1.0);
+              e_dop(e, 0, VT0, VT3, VT1);
+              e_dop(e, 1, VT0, VT0, VT4);
+              e_dop(e, 2, VT0, VT0, VT1);
+              e_b_label(e, lstore);
+              emit_label(e, linf);
+              e_mov_imm64(e, T0, 0x7FF0000000000000ull);
+              e_ins_gpr(e, VT0, 0, T0, 64);
+              e_b_label(e, lstore);
+              emit_label(e, lneg1);
+              e_dconst(e, VT0, -1.0);
+              e_b_label(e, lstore); }
+            emit_label(e, lstore);
+            e_x87_store_st(e, VT0, 0);
+        } else {                                  /* 二元弹栈形 */
+            int lstore = emit_new_label(e);
+            e_x87_load_st(e, VT0, 0);             /* x */
+            e_x87_load_st(e, VT1, 1);             /* y */
+            e_umov(e, T0, VT0, 0, 64);
+            e_ubfx(e, T4, T0, 63, 1);             /* sign x */
+            e_umov(e, T0, VT1, 0, 64);
+            e_ubfx(e, T5, T0, 63, 1);             /* sign y */
+            if (kind == 3) {                      /* FPATAN atan2(y,x) */
+                int lnan = emit_new_label(e), lyinf = emit_new_label(e),
+                    lxinf = emit_new_label(e), lxzero = emit_new_label(e),
+                    lgen = emit_new_label(e);
+                e_d_isnan_br(e, VT0, lnan);
+                e_d_isnan_br(e, VT1, lnan);
+                e_d_isinf_br(e, VT1, lyinf);
+                e_d_isinf_br(e, VT0, lxinf);
+                e_d_iszero_br(e, VT0, lxzero);
+                e_b_label(e, lgen);
+                emit_label(e, lnan);
+                e_mov_imm64(e, T0, 0x7FF8000000000000ull);
+                e_ins_gpr(e, VT0, 0, T0, 64);
+                e_b_label(e, lstore);
+                emit_label(e, lyinf);
+                { int lfin = emit_new_label(e);
+                  e_d_isinf_br(e, VT0, lfin);
+                  e_dconst(e, VT0, 1.5707963267948966);   /* pi/2 */
+                  e_b_label(e, lstore);
+                  emit_label(e, lfin);
+                  e_cmp_imm(e, T4, 0);
+                  { int lq = emit_new_label(e);
+                    e_bcond_label(e, CC_EQ, lq);
+                    e_dconst(e, VT0, 2.356194490192345);  /* 3pi/4 */
+                    e_b_label(e, lstore);
+                    emit_label(e, lq); }
+                  e_dconst(e, VT0, 0.7853981633974483);   /* pi/4 */
+                  e_b_label(e, lstore); }
+                emit_label(e, lxinf);
+                e_cmp_imm(e, T4, 0);
+                { int lpi = emit_new_label(e);
+                  e_bcond_label(e, CC_NE, lpi);
+                  e_dconst(e, VT0, 0.0);
+                  e_b_label(e, lstore);
+                  emit_label(e, lpi); }
+                e_dconst(e, VT0, 3.141592653589793);      /* pi */
+                e_b_label(e, lstore);
+                emit_label(e, lxzero);
+                { int lyz = emit_new_label(e);
+                  e_d_iszero_br(e, VT1, lyz);
+                  e_dconst(e, VT0, 1.5707963267948966);
+                  e_b_label(e, lstore);
+                  emit_label(e, lyz); }
+                e_cmp_imm(e, T4, 0);
+                { int lpi = emit_new_label(e);
+                  e_bcond_label(e, CC_NE, lpi);
+                  e_dconst(e, VT0, 0.0);
+                  e_b_label(e, lstore);
+                  emit_label(e, lpi); }
+                e_dconst(e, VT0, 3.141592653589793);
+                e_b_label(e, lstore);
+                emit_label(e, lgen);
+                e_dop(e, 4, VT0, VT1, VT0);       /* y/x */
+                e_dabs(e, VT0, VT0);
+                e_atan_abs(e);                    /* 保 T4/T5 */
+                { int lsign = emit_new_label(e);
+                  e_cmp_imm(e, T4, 0);
+                  e_bcond_label(e, CC_EQ, lsign);
+                  e_dconst(e, VT4, 3.141592653589793);
+                  e_dop(e, 2, VT0, VT4, VT0);     /* pi-atan */
+                  emit_label(e, lsign); }
+                e_b_label(e, lstore);
+                /* 符号 y 在 lstore 前统一施加 (见下 signy 段) */
+            } else if (kind == 1) {               /* FYL2X y*log2(x) */
+                int lnan = emit_new_label(e), lie = emit_new_label(e),
+                    lxzero = emit_new_label(e), lxinf = emit_new_label(e),
+                    lgen = emit_new_label(e);
+                e_d_isnan_br(e, VT0, lnan);
+                e_d_isnan_br(e, VT1, lnan);
+                e_d_iszero_br(e, VT0, lxzero);
+                e_cmp_imm(e, T4, 0);
+                e_bcond_label(e, CC_NE, lie);     /* x<0 */
+                e_d_isinf_br(e, VT0, lxinf);
+                e_b_label(e, lgen);
+                emit_label(e, lnan);
+                e_mov_imm64(e, T0, 0x7FF8000000000000ull);
+                e_ins_gpr(e, VT0, 0, T0, 64);
+                e_b_label(e, lstore);
+                emit_label(e, lie);
+                e_x87_exc(e, 0x01);
+                e_mov_imm64(e, T0, 0x7FF8000000000000ull);
+                e_ins_gpr(e, VT0, 0, T0, 64);
+                e_b_label(e, lstore);
+                emit_label(e, lxzero);
+                { int lze = emit_new_label(e);
+                  e_d_iszero_br(e, VT1, lie);
+                  e_b_label(e, lze);
+                  emit_label(e, lze); }
+                e_x87_exc(e, 0x04);               /* ZE */
+                e_mov_imm64(e, T0, 0xFFF0000000000000ull);
+                e_ins_gpr(e, VT0, 0, T0, 64);     /* -inf */
+                e_dop(e, 1, VT0, VT1, VT0);       /* y*-inf */
+                e_b_label(e, lstore);
+                emit_label(e, lxinf);
+                { int lok = emit_new_label(e);
+                  e_d_iszero_br(e, VT1, lie);
+                  e_b_label(e, lok);
+                  emit_label(e, lok); }
+                e_mov_imm64(e, T0, 0x7FF0000000000000ull);
+                e_ins_gpr(e, VT0, 0, T0, 64);
+                e_dop(e, 1, VT0, VT1, VT0);
+                e_b_label(e, lstore);
+                emit_label(e, lgen);
+                e_log2_d(e);                      /* 保 VT1/T5 */
+                e_dop(e, 1, VT0, VT1, VT0);
+                e_b_label(e, lstore);
+            } else {                              /* FYL2XP1 y*log2(1+x) */
+                static const double lcoef[] = {
+                    1.0, 1.0/3, 1.0/5, 1.0/7, 1.0/9, 1.0/11, 1.0/13,
+                    1.0/15, 1.0/17 };
+                int lnan = emit_new_label(e), lie = emit_new_label(e),
+                    lxinf = emit_new_label(e), lsmall = emit_new_label(e),
+                    lgen = emit_new_label(e), lm1 = emit_new_label(e);
+                e_d_isnan_br(e, VT0, lnan);
+                e_d_isnan_br(e, VT1, lnan);
+                e_d_isinf_br(e, VT0, lxinf);
+                e_dconst(e, VT4, -1.0);
+                e_dcmp(e, VT0, VT4);
+                e_bcond_label(e, CC_MI, lie);     /* x<-1 */
+                e_bcond_label(e, CC_EQ, lm1);     /* x=-1 */
+                e_dabs(e, VT2, VT0);
+                e_dconst(e, VT4, 0.25);
+                e_dcmp(e, VT2, VT4);
+                e_bcond_label(e, CC_LO, lsmall);  /* |x|<0.25 (CC_LO=C=0) */
+                e_b_label(e, lgen);
+                emit_label(e, lnan);
+                e_mov_imm64(e, T0, 0x7FF8000000000000ull);
+                e_ins_gpr(e, VT0, 0, T0, 64);
+                e_b_label(e, lstore);
+                emit_label(e, lie);
+                e_x87_exc(e, 0x01);
+                e_mov_imm64(e, T0, 0x7FF8000000000000ull);
+                e_ins_gpr(e, VT0, 0, T0, 64);
+                e_b_label(e, lstore);
+                emit_label(e, lm1);
+                { int lze = emit_new_label(e);
+                  e_d_iszero_br(e, VT1, lie);
+                  e_b_label(e, lze);
+                  emit_label(e, lze); }
+                e_x87_exc(e, 0x04);
+                e_mov_imm64(e, T0, 0xFFF0000000000000ull);
+                e_ins_gpr(e, VT0, 0, T0, 64);
+                e_dop(e, 1, VT0, VT1, VT0);
+                e_b_label(e, lstore);
+                emit_label(e, lxinf);
+                { int lok = emit_new_label(e);
+                  e_d_iszero_br(e, VT1, lie);
+                  e_b_label(e, lok);
+                  emit_label(e, lok); }
+                e_mov_imm64(e, T0, 0x7FF0000000000000ull);
+                e_ins_gpr(e, VT0, 0, T0, 64);
+                e_dop(e, 1, VT0, VT1, VT0);
+                e_b_label(e, lstore);
+                emit_label(e, lsmall);
+                e_dconst(e, VT4, 2.0);
+                e_dop(e, 0, VT2, VT0, VT4);       /* 2+x */
+                e_dop(e, 4, VT0, VT0, VT2);       /* s=x/(2+x) */
+                e_dop(e, 1, VT2, VT0, VT0);
+                e_dpoly(e, lcoef, 9, VT2);
+                e_dop(e, 1, VT0, VT0, VT3);
+                e_dconst(e, VT4, 2.8853900817779268);
+                e_dop(e, 1, VT0, VT0, VT4);
+                e_dop(e, 1, VT0, VT1, VT0);
+                e_b_label(e, lstore);
+                emit_label(e, lgen);
+                e_dconst(e, VT4, 1.0);
+                e_dop(e, 0, VT0, VT0, VT4);       /* 1+x */
+                e_log2_d(e);
+                e_dop(e, 1, VT0, VT1, VT0);
+                e_b_label(e, lstore);
+            }
+            emit_label(e, lstore);
+            if (kind == 3) {
+                /* FPATAN 结果符号 = sign y (NaN 除外近似) */
+                int lpos = emit_new_label(e);
+                e_cmp_imm(e, T5, 0);
+                e_bcond_label(e, CC_EQ, lpos);
+                e_dneg(e, VT0, VT0);
+                emit_label(e, lpos);
+            }
+            e_x87_store_st(e, VT0, 1);
+            e_x87_pop(e);
         }
-        e_add_imm(e, T3, F3, ST_SCRATCH);
-        e_load(e, T0, T3, 64);                  /* sign */
-        { int lneg = emit_new_label(e), lstore = emit_new_label(e);
-          e_cbnz_label(e, T0, lneg);
-          e_v2(e, 0x1E604000u, VT0, VT2);       /* FMOV */
-          e_b_label(e, lstore);
-          emit_label(e, lneg);
-          e_v2(e, 0x1E614000u, VT0, VT2);       /* FNEG */
-          emit_label(e, lstore); }
-        e_x87_store_st(e, VT0, 0);
-        /* C1=q0 C3=q1 C0=q2 C2=partial */
-        e_add_imm(e, T3, F3, ST_SCRATCH + 8);
-        e_load(e, T0, T3, 64);                  /* qbits */
-        e_ubfx(e, T1, T0, 0, 1);
-        e_lsl_imm(e, T1, T1, 9);
-        e_ubfx(e, T2, T0, 1, 1);
-        e_lsl_imm(e, T2, T2, 14);
-        E_ORR(e, T1, T1, T2);
-        e_ubfx(e, T2, T0, 2, 1);
-        e_lsl_imm(e, T2, T2, 8);
-        E_ORR(e, T1, T1, T2);
-        e_add_imm(e, T3, F3, ST_SCRATCH + 16);
-        e_load(e, T2, T3, 64);
-        e_lsl_imm(e, T2, T2, 10);
-        E_ORR(e, T0, T1, T2);                   /* cval */
-        e_b_label(e, lsetc);
-        emit_label(e, linvalid);
-        e_x87_exc(e, 0x01);                     /* IE */
-        e_mov_imm64(e, T0, 0xFFF8000000000000ull);
-        e_ins_gpr(e, VT0, 0, T0, 64);
-        e_x87_store_st(e, VT0, 0);
-        e_mov_imm64(e, T0, 0);                  /* C 全清 */
-        emit_label(e, lsetc);
-        e_add_imm(e, T3, F3, ST_FSW);
-        e_load(e, T1, T3, 64);
-        e_mov_imm64(e, T2, ~(uint64_t)0x4700);
-        E_AND(e, T1, T1, T2);
-        E_ORR(e, T1, T1, T0);
-        e_store(e, T1, T3, 64);
         break; }
     default:
         emit_trap(x, 5);
@@ -9416,10 +13558,22 @@ static void emit_kop(EmitCtx *x, const XInsn *in) {
         e_cset(e, F0, CC_EQ);                       /* FL_CF bit0 */
         E_ORR(e, A_FLAGS, A_FLAGS, F0);
         return; }
-    default: {                                      /* AND/OR/XOR/XNOR/ADD */
-        e_k_load(e, F0, in->b.reg & 7);
-        e_k_load(e, F1, in->c.reg & 7);
+    default: {                    /* AND/ANDN/OR/XOR/XNOR/ADD/UNPCK */
+        e_k_load(e, F0, in->b.reg & 7);             /* src1 (vvvv) */
+        e_k_load(e, F1, in->c.reg & 7);             /* src2 (rm) */
         if (in->aux == KOP_AND) E_AND(e, F0, F0, F1);
+        else if (in->aux == KOP_ANDN) {
+            emit_w(e, 0xAA2003E0u | (F0 << 5) | F0); /* MVN ~src1 */
+            E_AND(e, F0, F0, F1);
+        }
+        else if (in->aux == KOP_UNPCK) {
+            /* 低半=src2 低半, 高半=src1 低半 (原生探针) */
+            e_mov_imm64(e, F2, (1ull << (w / 2)) - 1);
+            E_AND(e, F0, F0, F2);
+            E_AND(e, F1, F1, F2);
+            e_lsl_imm(e, F0, F0, w / 2);
+            E_ORR(e, F0, F0, F1);
+        }
         else if (in->aux == KOP_OR) E_ORR(e, F0, F0, F1);
         else if (in->aux == KOP_XOR) E_EOR(e, F0, F0, F1);
         else if (in->aux == KOP_ADD) E_ADD(e, F0, F0, F1);
@@ -9622,6 +13776,14 @@ static void e_cvt_elem(Emit *e, const XInsn *in) {
         e_bcond_label(e, CC_NE, nonan);
         e_mask(e, F1, F0, smant);
         e_cbz_label(e, F1, nonan);          /* inf 走 FCVT */
+        /* 第三十八阶段: 手工 NaN 路径 sNaN 置 IE (原生探针;
+         * VEX/SSE FCVT 路径由 FPSR IOC 收割, EVEX 此路此前
+         * 漏置; SAE 时 setbits 自行抑制, 掩码关闭不入此路) */
+        { int q = emit_new_label(e);
+          e_ubfx(e, F1, F0, smant - 1, 1);
+          e_cbnz_label(e, F1, q);           /* qNaN 不置 */
+          e_mxcsr_setbits(e, 0x01);         /* IE */
+          emit_label(e, q); }
         e_ubfx(e, F2, F0, cc - 1, 1);
         e_lsl_imm(e, F2, F2, sz - 1);
         e_mov_imm64(e, F1, ((uint64_t)((1 << dexp) - 1) << dmant) |
@@ -9636,11 +13798,13 @@ static void e_cvt_elem(Emit *e, const XInsn *in) {
         e_vzero(e, 24);
         e_ins_gpr(e, 24, 0, F0, cc);
         e_mxcsr_flush(e, 24, cc, 1, MXCSR_DAZ_BIT);
+        if (!g_mxcsr_suppress) e_mxcsr_harvest(e);
         emit_w(e, (cc == 32 && sz == 64 ? 0x1E22C000u :
                    cc == 64 && sz == 32 ? 0x1E624000u :
                    cc == 16 && sz == 32 ? 0x1EE24000u :
                    0x1E23C000u) | (24u << 5) | 25u);   /* FCVT */
         e_mxcsr_flush(e, 25, sz, 1, MXCSR_FTZ_BIT);
+        e_ue_fix(e, 25, sz, 1);     /* UE 舍入后判定 (p40) */
         e_umov(e, F0, 25, 0, sz);
         emit_label(e, done);
         return;
@@ -9810,8 +13974,21 @@ static void e_evex_cmpfpk(EmitCtx *x, const XInsn *in, int count) {
         }
         e_vzero(e, 25);
         e_ins_gpr(e, 25, 0, F0, esz);
-        e_mxcsr_flush(e, 24, esz, 1, MXCSR_DAZ_BIT);
-        e_mxcsr_flush(e, 25, esz, 1, MXCSR_DAZ_BIT);
+        {   int sv = g_mxcsr_suppress;
+            g_mxcsr_suppress = 1;   /* DE 改配对判定 (p40) */
+            e_mxcsr_flush(e, 24, esz, 1, MXCSR_DAZ_BIT);
+            e_mxcsr_flush(e, 25, esz, 1, MXCSR_DAZ_BIT);
+            g_mxcsr_suppress = sv; }
+        /* 配对扫描踩 T3-T5/F0: T4=写掩码 T5=内存 EA 先存 */
+        e_work_ptr(e, T3, 288);
+        e_store(e, T4, T3, 64);
+        e_work_ptr(e, T3, 296);
+        e_store(e, T5, T3, 64);
+        e_de_pair_scan(e, 24, 25, esz, 1, 0);
+        e_work_ptr(e, T3, 288);
+        e_load(e, T4, T3, 64);
+        e_work_ptr(e, T3, 296);
+        e_load(e, T5, T3, 64);
         {   /* signaling 谓词 qNaN 置 IE (A64 FCMP 只 sNaN 置 IOC;
              * 谓词表 _CMP_*_S: 1,2,5,6,9,10,13,14,16,19,20,23,
              * 24,27,28,31; SAE 时 setbits 抑制) */
@@ -10279,7 +14456,8 @@ static void e_evex_getexp_mant_scal(EmitCtx *x, const XInsn *in) {
  * - VREDUCE dest = src - ROUND(2^M*src)*2^-M (M=imm8[7:4],
  *   RC imm8[2]?MXCSR:imm8[1:0], SPE=imm8[3] 抑制 PE);
  *   NaN quiet 化 (sNaN 置 IE), ±Inf->+0, 零结果符号
- *   RNI 给 -0 否则 +0, 结果非零置 PE (SPE 时抑制)。
+ *   RNI 给 -0 否则 +0; 定向舍入 dest 不精确置 PE
+ *   (SPE 抑制, p41), FTZ 冲非规格 dest 置 PE 不置 UE。
  * - VSCALEF dest = src1 * 2^floor(src2), 特殊值表:
  *   src1 sNaN/qNaN 优先 (qNaN 遇 src2 ±Inf 给 +Inf/+0),
  *   src2 NaN quiet 化, Inf*2^-Inf 与 0*2^+Inf 给不定
@@ -10321,13 +14499,20 @@ static void e_eff_rc_store(Emit *e, const XInsn *in, int use_imm,
 /* 归一化: F1=X(!=0), T2=E (值=X*2^E), F2=符号 0/1,
  * RC 在暂存 288 -> F0 结果位, 标志位 (OE/UE/PE) 在
  * 暂存 296。ftz_apply 时 FTZ 冲非规格结果置 UE|PE。
+ * pre_tiny (VSCALEF, 第四十一阶段宿主探针): 精确值
+ * tiny (<最小正规) 且不精确时舍入到最小正规亦置 UE,
+ * FTZ 冲同号零 UE|PE (与普通算术舍入后判定不同)。
  * 踩 T0/T1/T2。 */
-static void e_fp_normalize(Emit *e, const XInsn *in, int ftz_apply) {
+static void e_fp_normalize(Emit *e, const XInsn *in, int ftz_apply,
+                           int pre_tiny) {
     int esz = in->size, mant = esz == 64 ? 52 : 23;
     int expb = esz == 64 ? 11 : 8, bias = esz == 64 ? 1023 : 127;
     int expmax = (1 << expb) - 1;
     uint64_t infbits = (uint64_t)expmax << mant;
-    uint64_t maxbits = infbits | ((1ull << mant) - 1);
+    /* 最大有限数: 指数段 expmax-1 (p42: 此前误用 infbits
+     * 得 NaN 位模式, 定向溢出 VSCALEF 给 NaN) */
+    uint64_t maxbits = ((uint64_t)(expmax - 1) << mant) |
+                       ((1ull << mant) - 1);
     int shift_ok = emit_new_label(e), shift_right = emit_new_label(e);
     int r_big = emit_new_label(e), inc_decide = emit_new_label(e);
     int exact = emit_new_label(e), do_inc = emit_new_label(e);
@@ -10431,7 +14616,23 @@ static void e_fp_normalize(Emit *e, const XInsn *in, int ftz_apply) {
     e_work_load(e, T0, 280);
     e_mov_imm64(e, T1, 1ull << mant);
     e_cmp_reg(e, T0, T1);
-    e_bcond_label(e, CC_HS, sign_apply);
+    if (!pre_tiny) e_bcond_label(e, CC_HS, sign_apply);
+    else {
+        /* enc>=minn 仅舍入进位 (expfield<1) 时仍 tiny 判定 */
+        int tiny_pre = emit_new_label(e);
+        e_bcond_label(e, CC_LO, tiny_pre);
+        e_work_load(e, T0, 272);            /* expfield */
+        e_cmp_imm(e, T0, 1);
+        e_bcond_label(e, CC_GE, sign_apply);
+        e_work_load(e, T0, 296);
+        e_ubfx(e, T1, T0, 5, 1);            /* PE 在 -> UE */
+        e_cbz_label(e, T1, sign_apply);
+        e_mov_imm64(e, T1, 0x10);
+        E_ORR(e, T0, T0, T1);
+        e_work_store(e, T0, 296);
+        e_b_label(e, ftz_check);            /* FTZ 冲零 (enc 非零) */
+        emit_label(e, tiny_pre);
+    }
     e_work_load(e, T0, 296);
     e_ubfx(e, T1, T0, 5, 1);                /* PE 在 -> UE */
     e_cbz_label(e, T1, ftz_check);
@@ -10661,7 +14862,8 @@ static void e_range_elem(Emit *e, const XInsn *in) {
 static void e_reduce_elem(Emit *e, const XInsn *in) {
     int esz = in->size, mant = esz == 64 ? 52 : 23;
     int expb = esz == 64 ? 11 : 8, bias = esz == 64 ? 1023 : 127;
-    int imm = (int)in->c.imm & 255, M = imm >> 4, spe = (imm >> 3) & 1;
+    int imm = (int)in->c.imm & 255, M = imm >> 4;
+    int spe = (imm >> 3) & 1;
     uint64_t quiet = 1ull << (mant - 1), signbit = 1ull << (esz - 1);
     uint64_t magmask = signbit - 1;
     int done = emit_new_label(e), nan = emit_new_label(e);
@@ -10774,8 +14976,17 @@ static void e_reduce_elem(Emit *e, const XInsn *in) {
     e_work_load(e, F2, 336);                /* sign */
     e_work_load(e, T2, 344);
     e_sub_imm(e, T2, T2, (uint32_t)mant);   /* E = e-mant */
-    e_fp_normalize(e, in, 1);
-    if (!spe) e_mxcsr_setbits(e, 0x20);     /* PE */
+    e_fp_normalize(e, in, 1, 0);
+    /* 第四十一阶段修正: 定向舍入 dest 不精确置 PE
+     * (SPE 抑制; RNE/RZ dest 恒精确。第三十八阶段
+     * "不置 PE" 探针漏定向面)。FTZ 冲非规格 dest
+     * 的 UE 不入 (原生只 PE, 见 shift_big)。 */
+    if (!spe) {
+        e_work_load(e, F1, 296);
+        e_mov_imm64(e, T1, 0x20);
+        E_AND(e, F1, F1, T1);
+        e_mxcsr_or_reg(e, F1);
+    }
     e_b_label(e, done);
     emit_label(e, shift_big);
     /* |src| 远小于 2^-M: RNE/RZ dest=src; 定向舍入
@@ -10821,10 +15032,26 @@ static void e_reduce_elem(Emit *e, const XInsn *in) {
     emit_w(e, 0xD51B4400u | (uint32_t)T1);
     e_fpsr_clear(e);
     e_umov(e, F0, 24, 0, esz);
-    if (!spe) e_mxcsr_setbits(e, 0x20);     /* PE */
+    /* 第四十一阶段: 定向小值 dest=src-sign*2^-M 恒不
+     * 精确置 PE (SPE 抑制; p38 "不置 PE" 漏此面)。 */
+    if (!spe) e_mxcsr_setbits(e, 0x20);
     e_b_label(e, done);
     emit_label(e, big_pe);
-    if (!spe) e_mxcsr_setbits(e, 0x20);     /* PE, dest=src */
+    /* 第四十一阶段: dest=src 为非规格且 FTZ 时冲同号
+     * 零置 PE 不置 UE (SPE 只抑制 PE 不抑制冲零;
+     * DAZ 已在 finite 前按零走 zero_sign 无 PE)。 */
+    {   int noflush = emit_new_label(e);
+        e_ubfx(e, T0, F0, mant, expb);
+        e_cbnz_label(e, T0, noflush);
+        e_mask(e, T0, F0, mant);
+        e_cbz_label(e, T0, noflush);
+        emit_w(e, 0x9E660000u | (29u << 5) | (uint32_t)T0);
+        e_ubfx(e, T0, T0, MXCSR_FTZ_BIT, 1);
+        e_cbz_label(e, T0, noflush);
+        e_mov_imm64(e, T0, signbit);
+        E_AND(e, F0, F0, T0);
+        if (!spe) e_mxcsr_setbits(e, 0x20);
+        emit_label(e, noflush); }
     e_b_label(e, done);
     emit_label(e, nan);
     e_fp_b_snan(e, F0, esz, snan);
@@ -10961,7 +15188,7 @@ static void e_rndscale_elem(Emit *e, const XInsn *in) {
     e_work_load(e, F1, 352);
     e_work_load(e, F2, 336);
     e_mov_imm64(e, T2, (uint64_t)(int64_t)-M);
-    e_fp_normalize(e, in, 0);
+    e_fp_normalize(e, in, 0, 0);
     e_b_label(e, done);
     emit_label(e, shift_big);
     /* |src| 远小于网格: RNE/RZ 给同号零, 定向舍入
@@ -11127,7 +15354,7 @@ static void e_scalef_elem(Emit *e, const XInsn *in) {
     e_work_load(e, T2, 344);
     e_sub_imm(e, T2, T2, (uint32_t)mant);
     E_ADD(e, T2, T2, T0);                   /* E=e1-mant+floor */
-    e_fp_normalize(e, in, 1);
+    e_fp_normalize(e, in, 1, 1);            /* 舍入前 tiny (p41) */
     e_work_load(e, F1, 296);
     e_mxcsr_or_reg(e, F1);                  /* OE/UE/PE */
     e_b_label(e, done);
@@ -11243,7 +15470,10 @@ static void e_fixup_elem(Emit *e, const XInsn *in) {
     resp_const[11] = esz == 64 ? 0x3FE0000000000000ull : 0x3F000000ull;
     resp_const[12] = esz == 64 ? 0x4056800000000000ull : 0x42B40000ull;
     resp_const[13] = esz == 64 ? 0x3FF921FB54442D18ull : 0x3FC90FDBull;
-    resp_const[14] = infbits | ((1ull << mant) - 1);
+    /* 第三十八阶段修正: 14=+MAX 15=-MAX (指数全 1 减一;
+     * 宿主原生探针, 此前 14 误为 +QNaN 全载荷) */
+    resp_const[14] = (infbits - (1ull << mant)) |
+                     ((1ull << mant) - 1);
     resp_const[15] = signbit | resp_const[14];
     for (i = 0; i < 8; i++) tok[i] = emit_new_label(e);
     e_work_store(e, F0, 304);               /* 旧目的 */
@@ -11436,8 +15666,12 @@ static void e_evex_scalar(EmitCtx *x, const XInsn *in) {
             emit_ea(x, T2, &in->b);
             e_vload(e, 25, T2, esz / 8);
         }
-        e_mxcsr_flush(e, 24, esz, 1, MXCSR_DAZ_BIT);
-        e_mxcsr_flush(e, 25, esz, 1, MXCSR_DAZ_BIT);
+        {   int sv = g_mxcsr_suppress;
+            g_mxcsr_suppress = 1;   /* DE 改配对判定 (p40) */
+            e_mxcsr_flush(e, 24, esz, 1, MXCSR_DAZ_BIT);
+            e_mxcsr_flush(e, 25, esz, 1, MXCSR_DAZ_BIT);
+            g_mxcsr_suppress = sv; }
+        e_de_pair_scan(e, 24, 25, esz, 1, 0);
         emit_w(e, 0x1E202000u | (esz == 64 ? 0x400000u : 0) |
                   (25u << 16) | (24u << 5));
         if (!in->cc) {                  /* VCOMI signaling */
@@ -11555,9 +15789,14 @@ static void e_evex_scalar(EmitCtx *x, const XInsn *in) {
             e_vload(e, 25, T2, esz / 8);
         }
         if (in->aux == EVEX_SCAL_APPROX) g_mxcsr_suppress = 1;
-        e_mxcsr_flush(e, 25, esz, 1, MXCSR_DAZ_BIT);
+        {   int sv = g_mxcsr_suppress;
+            if (in->aux == EVEX_SCAL_FP)
+                g_mxcsr_suppress = 1;   /* DE 改配对判定 (p39/p40) */
+            e_mxcsr_flush(e, 25, esz, 1, MXCSR_DAZ_BIT);
+            g_mxcsr_suppress = sv; }
         if (in->aux == EVEX_SCAL_SQRT) {
-            e_mxcsr_flush(e, 24, esz, 1, MXCSR_DAZ_BIT);
+            /* src1 仅合并上部, 非 FP 操作数: 不 DAZ/不置 DE
+             * (第三十八阶段原生探针) */
             e_v2(e, esz == 64 ? 0x1E61C000u : 0x1E21C000u, 26, 25);
             e_mxcsr_flush(e, 26, esz, 1, MXCSR_FTZ_BIT);
             e_sqrt_nan_fix(e, 26, 25, esz, 1);
@@ -11579,7 +15818,12 @@ static void e_evex_scalar(EmitCtx *x, const XInsn *in) {
             e_umov(e, F0, 26, 0, esz);
             g_mxcsr_suppress = 0;
         } else if (in->cc == 3 || in->cc == 5) {
-            e_mxcsr_flush(e, 24, esz, 1, MXCSR_DAZ_BIT);
+            {   int sv = g_mxcsr_suppress;
+                g_mxcsr_suppress = 1;   /* DE 改配对判定 (p40) */
+                e_mxcsr_flush(e, 24, esz, 1, MXCSR_DAZ_BIT);
+                g_mxcsr_suppress = sv; }
+            e_de_pair_scan(e, 24, 25, esz, 1, 0);
+            e_minmax_nan_ie(e, 24, 25, esz, 1);
             if (in->cc == 3)
                 emit_w(e, (esz == 64 ? 0x6EE0E400u : 0x6EA0E400u) |
                           (24u << 16) | (25u << 5) | 26u);
@@ -11589,9 +15833,18 @@ static void e_evex_scalar(EmitCtx *x, const XInsn *in) {
             emit_w(e, 0x6E601C00u | (25u << 16) | (24u << 5) | 26u);
             e_umov(e, F0, 26, 0, esz);
         } else {
-            e_mxcsr_flush(e, 24, esz, 1, MXCSR_DAZ_BIT);
+            {   int sv = g_mxcsr_suppress;
+                g_mxcsr_suppress = 1;
+                e_mxcsr_flush(e, 24, esz, 1, MXCSR_DAZ_BIT);
+                g_mxcsr_suppress = sv; }
+            e_de_pair_scan(e, 24, 25, esz, 1, in->cc == 4);
+            if (!g_mxcsr_suppress)
+                e_mxcsr_harvest(e); /* 运算前收割: UE 修正 (p40) */
             e_fp_scalar(e, in->cc, esz, 26, 24, 25);
             e_mxcsr_flush(e, 26, esz, 1, MXCSR_FTZ_BIT);
+            if (in->cc == 4) e_fpsr_clear_dzc(e);
+            e_arith_nan_fix(e, 26, 24, 25, esz, 1, in->cc);
+            e_ue_fix(e, 26, esz, 1);
             e_umov(e, F0, 26, 0, esz);
         }
     }
@@ -12233,6 +16486,76 @@ static void e_evex_ins_ext(EmitCtx *x, const XInsn *in) {
     e_zlane_store(e, 24, in->a.reg, 0, T3);
     e_zhi_zero(e, in->a.reg, 1);
 }
+/* 第四十四阶段: VPALIGNR / VDBPSADBW / VMOVSLDUP·SHDUP·DDUP
+ * EVEX 形标量逐字节引擎。暂存: 源2 (rm) WORK+64, 源1 (vvvv)
+ * WORK+128, 结果 WORK+0, e_evex_finish 合并写掩码/清高位。
+ * PALIGNR: 每 128 位 lane concat src1:src2 右移 imm8 字节
+ * (imm>=32 全零, 宿主探针)。DBPSADBW: 每 lane 8 字, 字 i
+ * (半内序 h=i&3, 半 s=i>>2) = Σ_k |src1 字节[(i/2)*4+k] -
+ * src2 字节[(k+h)&3 + 4*((k+h)<4 ? a : b)]|, 低半
+ * a=imm[1:0] b=imm[3:2], 高半 a=imm[5:4] b=imm[7:6]
+ * (宿主基向量探针定版)。DUP: SLDUP 偶 dword 复, SHDUP
+ * 奇 dword 复, DDUP qword 低 dword 复。 */
+static void e_evex_p44(EmitCtx *x, const XInsn *in) {
+    Emit *e = x->e;
+    int lanes = in->vl / 128, lane, j, k;
+    e_evex_stage_src(x, in, lanes, 64);
+    if (in->aux != EVEX_DUP)
+        for (lane = 0; lane < lanes; lane++) {
+            e_zlane_load(e, 24, in->vvvv, lane, T3);
+            e_work_ptr(e, T3, 128 + lane * 16);
+            e_vstore(e, 24, T3, 16);
+        }
+    for (lane = 0; lane < lanes; lane++) {
+        if (in->aux == EVEX_PALIGNR) {
+            int imm = (int)in->c.imm & 0xFF;
+            for (j = 0; j < 16; j++) {
+                int idx = j + imm;
+                if (idx >= 32) e_mov_imm64(e, F0, 0);
+                else {
+                    e_work_ptr(e, T3, (idx < 16 ? 64 : 128) +
+                               lane * 16 + (idx & 15));
+                    e_load(e, F0, T3, 8);
+                }
+                e_work_ptr(e, T3, lane * 16 + j);
+                e_store(e, F0, T3, 8);
+            }
+        } else if (in->aux == EVEX_DBPSAD) {
+            int imm = (int)in->c.imm & 0xFF;
+            for (j = 0; j < 8; j++) {
+                int h = j & 3, a = (imm >> (j < 4 ? 0 : 4)) & 3;
+                int b = (imm >> (j < 4 ? 2 : 6)) & 3;
+                e_mov_imm64(e, T5, 0);      /* 字累加 */
+                for (k = 0; k < 4; k++) {
+                    int t = k + h;
+                    int s2 = (t & 3) + 4 * (t < 4 ? a : b);
+                    e_work_ptr(e, T3, 128 + lane * 16 + (j / 2) * 4 + k);
+                    e_load(e, F0, T3, 8);
+                    e_work_ptr(e, T3, 64 + lane * 16 + s2);
+                    e_load(e, F1, T3, 8);
+                    E_SUB(e, F0, F0, F1);
+                    E_SUB(e, F1, XZR, F0);
+                    e_cmp_imm(e, F0, 0);
+                    e_csel(e, F0, F1, F0, CC_LT);
+                    E_ADD(e, T5, T5, F0);
+                }
+                e_work_ptr(e, T3, lane * 16 + j * 2);
+                e_store(e, T5, T3, 16);
+            }
+        } else {                            /* DUP (DDUP 数据 dword 复,
+                                             * 掩码元素 qword) */
+            int esz = 32, per = 4;
+            for (j = 0; j < per; j++) {
+                int src = in->rep == 1 ? (j | 1) : (j & ~1);
+                e_work_ptr(e, T3, 64 + lane * 16 + src * (esz / 8));
+                e_load(e, F0, T3, esz);
+                e_work_ptr(e, T3, lane * 16 + j * (esz / 8));
+                e_store(e, F0, T3, esz);
+            }
+        }
+    }
+    e_evex_finish(x, in, lanes);
+}
 static void emit_evex(EmitCtx *x, const XInsn *in) {
     Emit *e = x->e;
     int lanes = in->vl / 128, lane, esz = in->size;
@@ -12245,6 +16568,10 @@ static void emit_evex(EmitCtx *x, const XInsn *in) {
     }
     if (in->aux >= EVEX_PEXTR && in->aux <= EVEX_BCAST_K) {
         e_evex_ins_ext(x, in);              /* 第三十五阶段 */
+        return;
+    }
+    if (in->aux >= EVEX_PALIGNR && in->aux <= EVEX_DUP) {
+        e_evex_p44(x, in);                  /* 第四十四阶段 */
         return;
     }
     if (in->aux == EVEX_CMPFPK) {
@@ -12905,6 +17232,30 @@ static void emit_evex(EmitCtx *x, const XInsn *in) {
         /* 块广播 (第三十三阶段): rep=16 128 位块逐 lane
          * 重复, rep=8 64 位块每 lane 内重复两次。 */
         emit_ea(x, T2, &in->b);
+        if (in->rep == 32) {
+            /* 256 位块: 两 lane 暂存 WORK+64 后逐 lane 取 */
+            int l2;
+            for (l2 = 0; l2 < 2; l2++) {
+                if (l2) e_add_imm(e, T2, T2, 16);
+                e_vload(e, 24, T2, 16);
+                e_state_ptr(e, T3);
+                e_add_imm(e, T3, T3, ST_WORK + 64 +
+                          (uint32_t)l2 * 16);
+                e_vstore(e, 24, T3, 16);
+            }
+            for (lane = 0; lane < lanes; lane++) {
+                e_state_ptr(e, T3);
+                e_add_imm(e, T3, T3, ST_WORK + 64 +
+                          (uint32_t)(lane & 1) * 16);
+                e_vload(e, 24, T3, 16);
+                e_state_ptr(e, T3);
+                e_add_imm(e, T3, T3, ST_WORK +
+                          (uint32_t)lane * 16);
+                e_vstore(e, 24, T3, 16);
+            }
+            e_evex_finish(x, in, lanes);
+            return;
+        }
         if (in->rep == 16) e_vload(e, 24, T2, 16);
         else {
             e_load(e, F0, T2, 64);
@@ -13035,7 +17386,11 @@ static void emit_evex(EmitCtx *x, const XInsn *in) {
                 e_v3(e, 0x4E203400u, esz, 24, 24, 25);
             } else {
                 int pred = (int)in->c.imm & 7;
-                /* 谓词: 0eq 1lt 2le 3false 4ne 5ge 6gt 7true */
+                /* 谓词: 0eq 1lt 2le 3false 4ne 5ge 6gt 7true;
+                 * cc=1 有符号 CMGT/CMGE, cc=3 无符号
+                 * CMHI/CMHS (第四十四阶段 VPCMPU 形)。 */
+                uint32_t gt = in->cc == 3 ? 0x6E203400u : 0x4E203400u;
+                uint32_t ge = in->cc == 3 ? 0x6E203C00u : 0x4E203C00u;
                 if (pred == 3) e_vzero(e, 24);
                 else if (pred == 7) {
                     e_mov_imm64(e, F0, ~0ull);
@@ -13044,14 +17399,14 @@ static void emit_evex(EmitCtx *x, const XInsn *in) {
                     e_v3(e, 0x6E208C00u, esz, 24, 24, 25);
                     if (pred == 4)
                         emit_w(e, 0x6E205800u | (24u << 5) | 24u);
-                } else if (pred == 1)               /* lt: CMGT src2,src1 */
-                    e_v3(e, 0x4E203400u, esz, 24, 25, 24);
-                else if (pred == 6)                 /* gt: CMGT src1,src2 */
-                    e_v3(e, 0x4E203400u, esz, 24, 24, 25);
-                else if (pred == 2)                 /* le: CMGE src2,src1 */
-                    e_v3(e, 0x4E203C00u, esz, 24, 25, 24);
-                else                                /* ge: CMGE src1,src2 */
-                    e_v3(e, 0x4E203C00u, esz, 24, 24, 25);
+                } else if (pred == 1)               /* lt: GT src2,src1 */
+                    e_v3(e, gt, esz, 24, 25, 24);
+                else if (pred == 6)                 /* gt: GT src1,src2 */
+                    e_v3(e, gt, esz, 24, 24, 25);
+                else if (pred == 2)                 /* le: GE src2,src1 */
+                    e_v3(e, ge, esz, 24, 25, 24);
+                else                                /* ge: GE src1,src2 */
+                    e_v3(e, ge, esz, 24, 24, 25);
             }
             for (j = 0; j < per; j++) {
                 e_umov(e, F0, 24, j, esz);
@@ -13112,6 +17467,8 @@ static void emit_evex(EmitCtx *x, const XInsn *in) {
             op_reg(&f.a, 24, 128, 1);
             op_reg(&f.b, 25, 128, 1);
             f.vvvv = 24;    /* VSHIFT_VAR 等以 vvvv 为源1 vreg */
+            if (in->aux == EVEX_SSE && in->cc == SSE_SHUFPD)
+                f.c.imm = (in->c.imm >> (2 * lane)) & 3;
             /* 第二十七阶段: FP 打包形掩码关闭元素换安全值,
              * 不置标志 (整数形无标志面, 不动)。 */
             if (in->aaa && (in->aux == EVEX_FP ||
@@ -13804,9 +18161,33 @@ static void emit_bmi(EmitCtx *x, const XInsn *in) {
  * 请求掩码 edx:eax; 布局 legacy 512B + 头 64B (XSTATE_BV +512)
  * + YMM_Hi128 +576 (256B)。未请求组件不写; XRSTOR 中掩码内但
  * BV 外组件恢复为初始态。 */
+/* 组件基址 -> T1: 标准偏移固定; 紧凑形 (XSAVEC/XSAVES/XRSTORS)
+ * 按 mask_reg 中在场组件 (2/5/6 尺寸 256/64/512) 自 +576 顺序
+ * 打包 (尺寸皆 64 倍数, 偏移恒 64 对齐)。破坏 T0/T1。 */
+static void e_xsave_comp_base(EmitCtx *x, int comp, int compact,
+                              int mask_reg) {
+    Emit *e = x->e;
+    static const int std_off[8] = {0,0,576,0,0,832,896,1408};
+    static const int csize[8] = {0,0,256,0,0,64,512,1024};
+    int l;
+    if (!compact) { e_add_imm64(e, T1, F2, std_off[comp]); return; }
+    e_add_imm64(e, T1, F2, 576);
+    for (l = 2; l < comp; l++) {
+        int skip;
+        if (!csize[l]) continue;
+        skip = emit_new_label(e);
+        e_ubfx(e, T0, mask_reg, l, 1);
+        e_cmp_imm(e, T0, 0);
+        e_bcond_label(e, CC_EQ, skip);
+        e_add_imm(e, T1, T1, (uint32_t)csize[l]);
+        emit_label(e, skip);
+    }
+}
 static void emit_xsave(EmitCtx *x, const XInsn *in, int restore) {
     Emit *e = x->e;
     int i, comp;
+    /* aux: XSAVE0/XSAVEOPT1/XSAVEC2/XSAVES3; XRSTOR0/XRSTORS1 */
+    int compact = restore ? (in->aux == 1) : (in->aux >= 2);
     emit_ea(x, F2, &in->a);
     read_reg(e, T5, R_RAX, 32, 0);
     read_reg(e, T4, R_RDX, 32, 0);
@@ -13830,13 +18211,20 @@ static void emit_xsave(EmitCtx *x, const XInsn *in, int restore) {
         }
         e_add_imm64(e, T3, F2, 512);
         e_store(e, T5, T3, 64);                 /* XSTATE_BV */
+        if (compact) {                          /* XCOMP_BV @+520 */
+            e_mov_imm64(e, T0, 1ULL << 63);
+            E_ORR(e, T0, T0, T5);
+            e_add_imm64(e, T3, F2, 520);
+            e_store(e, T0, T3, 64);
+        }
         e_ubfx(e, T0, T5, 2, 1);
         { int skip = emit_new_label(e);
           e_cmp_imm(e, T0, 0);
           e_bcond_label(e, CC_EQ, skip);
+          e_xsave_comp_base(x, 2, compact, T5);
           for (i = 0; i < 16; i++) {
               e_upper_load(e, VT2, i, T3);
-              e_add_imm64(e, T3, F2, 576 + (uint32_t)i * 16);
+              e_add_imm64(e, T3, T1, (uint32_t)i * 16);
               e_vstore(e, VT2, T3, 16);
           }
           emit_label(e, skip); }
@@ -13848,19 +18236,20 @@ static void emit_xsave(EmitCtx *x, const XInsn *in, int restore) {
             e_ubfx(e, T0, T5, comp2, 1);
             e_cmp_imm(e, T0, 0);
             e_bcond_label(e, CC_EQ, skip);
+            e_xsave_comp_base(x, comp2, compact, T5);
             if (comp2 == 5) {
                 for (i = 0; i < 8; i++) {
                     e_k_load(e, T0, i);
-                    e_add_imm64(e, T3, F2, 832 + (uint32_t)i * 8);
+                    e_add_imm64(e, T3, T1, (uint32_t)i * 8);
                     e_store(e, T0, T3, 64);
                 }
             } else if (comp2 == 6) {
                 for (i = 0; i < 16; i++) {
                     e_zlane_load(e, VT2, i, 2, T3);
-                    e_add_imm64(e, T3, F2, 896 + (uint32_t)i * 32);
+                    e_add_imm64(e, T3, T1, (uint32_t)i * 32);
                     e_vstore(e, VT2, T3, 16);
                     e_zlane_load(e, VT2, i, 3, T3);
-                    e_add_imm64(e, T3, F2, 896 + (uint32_t)i * 32 + 16);
+                    e_add_imm64(e, T3, T1, (uint32_t)i * 32 + 16);
                     e_vstore(e, VT2, T3, 16);
                 }
             } else {
@@ -13868,8 +18257,8 @@ static void emit_xsave(EmitCtx *x, const XInsn *in, int restore) {
                 for (r = 16; r < 32; r++)
                     for (lane = 0; lane < 4; lane++) {
                         e_zlane_load(e, VT2, r, lane, T3);
-                        e_add_imm64(e, T3, F2,
-                            1408 + (uint32_t)(r - 16) * 64 +
+                        e_add_imm64(e, T3, T1,
+                            (uint32_t)(r - 16) * 64 +
                             (uint32_t)lane * 16);
                         e_vstore(e, VT2, T3, 16);
                     }
@@ -13885,6 +18274,23 @@ static void emit_xsave(EmitCtx *x, const XInsn *in, int restore) {
     e_state_ptr(e, T3);
     e_add_imm(e, T3, T3, ST_SCRATCH + 8);
     e_store(e, T5, T3, 64);
+    /* XCOMP_BV @+520: XRSTORS 须 bit63 (紧凑形) 否则 #GP 陷阱
+     * (宿主原生实测 SIGSEGV); 在场掩码存 scratch+16 供打包偏移 */
+    e_add_imm64(e, T3, F2, 520);
+    e_load(e, T4, T3, 64);
+    if (compact) {
+        int ok = emit_new_label(e);
+        e_ubfx(e, T0, T4, 63, 1);
+        e_cmp_imm(e, T0, 0);
+        e_bcond_label(e, CC_NE, ok);
+        emit_trap(x, 5);
+        emit_label(e, ok);
+    }
+    e_mov_imm64(e, T0, 0xE7);
+    E_AND(e, T4, T4, T0);
+    e_state_ptr(e, T3);
+    e_add_imm(e, T3, T3, ST_SCRATCH + 16);
+    e_store(e, T4, T3, 64);
     for (comp = 0; comp < 8; comp++) {
         if (comp >= 3 && comp <= 4) continue;
         int next = emit_new_label(e), init = emit_new_label(e),
@@ -13904,32 +18310,48 @@ static void emit_xsave(EmitCtx *x, const XInsn *in, int restore) {
         if (comp == 0) e_fxrstor_area(x, 1, 0);
         else if (comp == 1) e_fxrstor_area(x, 0, 1);
         else if (comp == 2) {
+            e_state_ptr(e, T3);
+            e_add_imm(e, T3, T3, ST_SCRATCH + 16);
+            e_load(e, T4, T3, 64);
+            e_xsave_comp_base(x, 2, compact, T4);
             for (i = 0; i < 16; i++) {
-                e_add_imm64(e, T3, F2, 576 + (uint32_t)i * 16);
+                e_add_imm64(e, T3, T1, (uint32_t)i * 16);
                 e_vload(e, VT2, T3, 16);
                 e_upper_store(e, VT2, i, T3);
             }
         } else if (comp == 5) {
+            e_state_ptr(e, T3);
+            e_add_imm(e, T3, T3, ST_SCRATCH + 16);
+            e_load(e, T4, T3, 64);
+            e_xsave_comp_base(x, 5, compact, T4);
             for (i = 0; i < 8; i++) {
-                e_add_imm64(e, T3, F2, 832 + (uint32_t)i * 8);
+                e_add_imm64(e, T3, T1, (uint32_t)i * 8);
                 e_load(e, T0, T3, 64);
                 e_k_store(e, T0, i);
             }
         } else if (comp == 6) {
+            e_state_ptr(e, T3);
+            e_add_imm(e, T3, T3, ST_SCRATCH + 16);
+            e_load(e, T4, T3, 64);
+            e_xsave_comp_base(x, 6, compact, T4);
             for (i = 0; i < 16; i++) {
-                e_add_imm64(e, T3, F2, 896 + (uint32_t)i * 32);
+                e_add_imm64(e, T3, T1, (uint32_t)i * 32);
                 e_vload(e, VT2, T3, 16);
                 e_zlane_store(e, VT2, i, 2, T3);
-                e_add_imm64(e, T3, F2, 896 + (uint32_t)i * 32 + 16);
+                e_add_imm64(e, T3, T1, (uint32_t)i * 32 + 16);
                 e_vload(e, VT2, T3, 16);
                 e_zlane_store(e, VT2, i, 3, T3);
             }
         } else {
             int r, lane;
+            e_state_ptr(e, T3);
+            e_add_imm(e, T3, T3, ST_SCRATCH + 16);
+            e_load(e, T4, T3, 64);
+            e_xsave_comp_base(x, 7, compact, T4);
             for (r = 16; r < 32; r++)
                 for (lane = 0; lane < 4; lane++) {
-                    e_add_imm64(e, T3, F2,
-                        1408 + (uint32_t)(r - 16) * 64 +
+                    e_add_imm64(e, T3, T1,
+                        (uint32_t)(r - 16) * 64 +
                         (uint32_t)lane * 16);
                     e_vload(e, VT2, T3, 16);
                     e_zlane_store(e, VT2, r, lane, T3);
@@ -13975,7 +18397,10 @@ enum { ST_NORMAL, ST_DIRFD, ST_DIRFD_F0, ST_RMDIR, ST_PIPE, ST_DUP3,
        ST_GETPGRP, ST_MMAP2 };
 /* x86-64 -> arm64 (asm-generic) 调用号映射。只映射语义与结构体布局
  * 一致、且 ukernel svc 面已实现的号; 其余 (stat 族布局不同、信号帧、
- * clone/fork/execve、epoll_event 布局不同等) 不映射 -> -ENOSYS 显式。
+ * epoll_event 布局不同等) 不映射 -> -ENOSYS 显式。clone/fork/vfork
+ * 走特殊序列; execve(59)/execveat(322) x86fix6 起映射 221/281,
+ * 参数序与 asm-generic 一致, 嵌套 exec 按目标 ELF 机器分派
+ * (arm64 直载 / x86 再翻译, 见 uk_f_exec.inc)。
  * arch_prctl(158) 由翻译码内维护 FS/GS 基址, 不进表。 */
 static const struct { uint16_t x86, arm; uint8_t mode; } SYSMAP[] = {
     {0,63,ST_NORMAL},{1,64,ST_NORMAL},{2,56,ST_DIRFD},{3,57,ST_NORMAL},
@@ -13989,7 +18414,7 @@ static const struct { uint16_t x86, arm; uint8_t mode; } SYSMAP[] = {
     {43,202,ST_NORMAL},{44,206,ST_NORMAL},{45,207,ST_NORMAL},
     {48,210,ST_NORMAL},{49,200,ST_NORMAL},{50,201,ST_NORMAL},
     {51,204,ST_NORMAL},{52,205,ST_NORMAL},{53,199,ST_NORMAL},
-    {54,208,ST_NORMAL},{55,209,ST_NORMAL},{60,93,ST_NORMAL},{61,260,ST_NORMAL},
+    {54,208,ST_NORMAL},{55,209,ST_NORMAL},{59,221,ST_NORMAL},{60,93,ST_NORMAL},{61,260,ST_NORMAL},
     {62,129,ST_NORMAL},{63,160,ST_NORMAL},{72,25,ST_NORMAL},
     {73,32,ST_NORMAL},{74,82,ST_NORMAL},{75,83,ST_NORMAL},
     {77,46,ST_NORMAL},{79,17,ST_NORMAL},{80,49,ST_NORMAL},
@@ -14021,9 +18446,69 @@ static const struct { uint16_t x86, arm; uint8_t mode; } SYSMAP[] = {
     {280,88,ST_NORMAL},{284,19,ST_EVENTFD},{288,242,ST_NORMAL},
     {290,19,ST_NORMAL},{292,24,ST_NORMAL},{293,59,ST_NORMAL},{299,243,ST_NORMAL},{309,168,ST_NORMAL},
     {302,261,ST_NORMAL},{306,267,ST_NORMAL},{307,269,ST_NORMAL},
-    {316,276,ST_NORMAL},{324,283,ST_NORMAL},{326,285,ST_NORMAL},{318,278,ST_NORMAL},{332,291,ST_NORMAL},
+    {316,276,ST_NORMAL},{322,281,ST_NORMAL},{324,283,ST_NORMAL},{326,285,ST_NORMAL},{318,278,ST_NORMAL},{332,291,ST_NORMAL},
     {334,293,ST_NORMAL},{436,436,ST_NORMAL},{437,437,ST_NORMAL},
-    {439,439,ST_NORMAL},{452,53,ST_NORMAL}
+    {439,439,ST_NORMAL},{452,452,ST_NORMAL},
+    /* x86fix8: SYSMAP 审计 (宿主 unistd_64.h x asm-generic 逐条)。
+     * fchmodat2(452) 原误映射 fchmodat(53) 静默丢 flags
+     * (AT_SYMLINK_NOFOLLOW 不生效), svc 452 已实现 flags 校验,
+     * 改同号。补同名同布局未映射号 (svc 面已实现): truncate/
+     * mincore/itimer/rlimit/sysinfo/fsuid/cap/priority/sched/
+     * mlock/hostname/key/ioprio/inotify/mknodat/unshare/splice/
+     * tee/vmsplice/timerfd/fallocate/epoll_create1/preadv/
+     * fanotify/clock_adjtime/setns/process_vm/kcmp/sched_attr/
+     * seccomp/memfd_create/mlock2/preadv2/pidfd/open_tree 族/
+     * landlock/cachestat/futex_waitv 等。结构体布局不同者仍
+     * 不映射: epoll_ctl/pwait (epoll_event 12B vs 16B)。
+     * x86fix10: statfs(137)/fstatfs(138) 两边同 120B 布局
+     * (宿主实测偏移逐字段同 asm-generic) 直映射; ia32
+     * statfs 族 32 位字/compat64 打包形走特殊转换。
+     * x86fix11: siginfo/sigevent 亦同误登记——x86-64
+     * siginfo_t 128B (signo0 errno4 code8 union@16,
+     * pid16 uid20 status24) 与 svc arm64 面逐字段同,
+     * sigevent 64B (value0 signo8 notify12) 亦同, 故
+     * rt_sigtimedwait128/rt_sigqueueinfo129/mq_notify184/
+     * timer_create222/waitid247/rt_tgsigqueueinfo297 直
+     * 映射; ia32 compat siginfo union@12、sigevent
+     * value/signo/notify@0/4/8 走特殊转换。 */
+    {76,45,ST_NORMAL},{27,232,ST_NORMAL},{36,102,ST_NORMAL},
+    {38,103,ST_NORMAL},{97,163,ST_NORMAL},{160,164,ST_NORMAL},
+    {99,179,ST_NORMAL},{122,151,ST_NORMAL},{123,152,ST_NORMAL},
+    {125,90,ST_NORMAL},{126,91,ST_NORMAL},{135,92,ST_NORMAL},
+    {137,43,ST_NORMAL},{138,44,ST_NORMAL}, /* x86fix10 statfs 族 */
+    {140,141,ST_NORMAL},{141,140,ST_NORMAL},{142,118,ST_NORMAL},
+    {143,121,ST_NORMAL},{144,119,ST_NORMAL},{145,120,ST_NORMAL},
+    {146,125,ST_NORMAL},{147,126,ST_NORMAL},{148,127,ST_NORMAL},
+    {149,228,ST_NORMAL},{150,229,ST_NORMAL},{151,230,ST_NORMAL},
+    {152,231,ST_NORMAL},{153,58,ST_NORMAL},{155,41,ST_NORMAL},
+    {159,171,ST_NORMAL},{163,89,ST_NORMAL},{164,170,ST_NORMAL},
+    {167,224,ST_NORMAL},{168,225,ST_NORMAL},{169,142,ST_NORMAL},
+    {170,161,ST_NORMAL},{171,162,ST_NORMAL},{187,213,ST_NORMAL},
+    {194,11,ST_NORMAL},{203,122,ST_NORMAL},{223,110,ST_NORMAL},
+    {224,108,ST_NORMAL},{225,109,ST_NORMAL},{226,111,ST_NORMAL},
+    {227,112,ST_NORMAL},{240,180,ST_NORMAL},{241,181,ST_NORMAL},
+    {242,182,ST_NORMAL},{243,183,ST_NORMAL},{245,185,ST_NORMAL},
+    {248,217,ST_NORMAL},{249,218,ST_NORMAL},{250,219,ST_NORMAL},
+    {251,30,ST_NORMAL},{252,31,ST_NORMAL},{254,27,ST_NORMAL},
+    {255,28,ST_NORMAL},{259,33,ST_NORMAL},{272,97,ST_NORMAL},
+    {275,76,ST_NORMAL},{276,77,ST_NORMAL},{278,75,ST_NORMAL},
+    {283,85,ST_NORMAL},{285,47,ST_NORMAL},{286,86,ST_NORMAL},
+    {287,87,ST_NORMAL},{289,74,ST_NORMAL},{291,20,ST_NORMAL},
+    {294,26,ST_NORMAL},{295,69,ST_NORMAL},{296,70,ST_NORMAL},
+    {300,262,ST_NORMAL},{301,263,ST_NORMAL},{305,266,ST_NORMAL},
+    {308,268,ST_NORMAL},{310,270,ST_NORMAL},{311,271,ST_NORMAL},
+    {312,272,ST_NORMAL},{314,274,ST_NORMAL},{315,275,ST_NORMAL},
+    {317,277,ST_NORMAL},{319,279,ST_NORMAL},{325,284,ST_NORMAL},
+    {327,286,ST_NORMAL},{328,287,ST_NORMAL},{424,424,ST_NORMAL},
+    {428,428,ST_NORMAL},{429,429,ST_NORMAL},{430,430,ST_NORMAL},
+    {431,431,ST_NORMAL},{432,432,ST_NORMAL},{433,433,ST_NORMAL},
+    {434,434,ST_NORMAL},{438,438,ST_NORMAL},{440,440,ST_NORMAL},
+    {442,442,ST_NORMAL},{443,443,ST_NORMAL},{444,444,ST_NORMAL},
+    {445,445,ST_NORMAL},{446,446,ST_NORMAL},{449,449,ST_NORMAL},
+    {451,451,ST_NORMAL},
+    /* x86fix11 siginfo/sigevent 族同布局直映射 */
+    {128,137,ST_NORMAL},{129,138,ST_NORMAL},{184,184,ST_NORMAL},
+    {222,107,ST_NORMAL},{247,95,ST_NORMAL},{297,240,ST_NORMAL}
 };
 /* a[0..5] 为 x86 参数所在的 A64 寄存器 (64 位: rdi,rsi,rdx,r10,r8,r9;
  * int 0x80: rbx,rcx,rdx,rsi,rdi,rbp) */
@@ -14224,6 +18709,389 @@ static void emit_sys_uname(EmitCtx *x, int a_buf) {
     e_store(e, T0, T3, 64);
     emit_label(e, done);
 }
+/* x86fix9: epoll 家族布局转换。x86-64 epoll_event 打包 12B
+ * (events@0 data@4), arm64 16B (events@0 data@8); fix8 前
+ * create(213)/wait(232)/ctl(233)/pwait(281)/pwait2(441) 全未
+ * 映射恒 -ENOSYS。ctl 经栈暂存 16B; wait 族经 mmap 暂存
+ * 16B 数组 (阻塞期信号帧落栈不踩暂存, 递归 epoll 各自
+ * mmap), 返回后逐条打包回 12B 再 munmap。maxevents 越界
+ * (svc 上限 1024) 直通 svc 保 EBADF/EINVAL 次序且不写 buf;
+ * events 坏指针在等待前探针写回首末字节先行陷阱 (同 stat
+ * 家族口径, 非 -EFAULT, 文档登记)。A64 SP 同步下移后的
+ * x86 RSP, 暂存区不被信号帧覆写。 */
+static void emit_sys_epoll_create(EmitCtx *x, int a_size) {
+    Emit *e = x->e;
+    int einval = emit_new_label(e), done = emit_new_label(e);
+    e_sext(e, T0, a_size, 32);
+    e_cmp_imm(e, T0, 0);
+    e_bcond_label(e, CC_LE, einval);    /* size<=0: EINVAL 同真内核 */
+    e_mov_imm64(e, 0, 0);
+    e_svc(e, 20);                       /* epoll_create1(0) */
+    e_b_label(e, done);
+    emit_label(e, einval);
+    e_mov_imm64(e, REGMAP[R_RAX], (uint64_t)-22);
+    emit_label(e, done);
+}
+static void emit_sys_epoll_ctl(EmitCtx *x, int rdi, int rsi,
+                               int rdx, int r10) {
+    Emit *e = x->e;
+    int rsp = REGMAP[R_RSP];
+    int plain = emit_new_label(e), go = emit_new_label(e);
+    e_sub_imm(e, rsp, rsp, 32);
+    emit_w(e, 0x9100001Fu | ((uint32_t)rsp << 5));  /* SP = RSP */
+    e_cmp_imm(e, rsi, 2);               /* DEL: event 忽略 */
+    e_bcond_label(e, CC_EQ, plain);
+    e_cbz_label(e, r10, plain);         /* NULL: 直通 svc 回 EFAULT */
+    e_load(e, T0, r10, 32);             /* events */
+    e_store(e, T0, rsp, 32);
+    e_add_imm(e, T3, rsp, 4);
+    e_store(e, XZR, T3, 32);            /* pad */
+    e_add_imm(e, T3, r10, 4);
+    e_load(e, T0, T3, 64);              /* data@4 -> data@8 */
+    e_add_imm(e, T3, rsp, 8);
+    e_store(e, T0, T3, 64);
+    e_mov_reg(e, 3, rsp);
+    e_b_label(e, go);
+    emit_label(e, plain);
+    e_mov_imm64(e, 3, 0);
+    emit_label(e, go);
+    e_mov_reg(e, 0, rdi);
+    e_mov_reg(e, 1, rsi);
+    e_mov_reg(e, 2, rdx);
+    e_svc(e, 21);                       /* epoll_ctl */
+    e_add_imm(e, rsp, rsp, 32);
+    emit_w(e, 0x9100001Fu | ((uint32_t)rsp << 5));
+}
+/* armnr 22=epoll_pwait (wait/pwait) 441=epoll_pwait2;
+ * zero_mask: epoll_wait 无 sigmask 参, r8/r9 清零。 */
+static void emit_sys_epoll_wait(EmitCtx *x, int armnr, int zero_mask,
+                                const int *a) {
+    Emit *e = x->e;
+    int rax = REGMAP[R_RAX], rdi = a[0], rsi = a[1];
+    int rdx = a[2], r10 = a[3], rsp = REGMAP[R_RSP];
+    int direct = emit_new_label(e), fail = emit_new_label(e);
+    int unmap = emit_new_label(e), loop = emit_new_label(e);
+    int loop_done = emit_new_label(e), done = emit_new_label(e);
+    e_sub_imm(e, rsp, rsp, 64);         /* [rsp]temp [rsp+8]len [rsp+16]res */
+    emit_w(e, 0x9100001Fu | ((uint32_t)rsp << 5));
+    e_sext(e, T0, rdx, 32);             /* maxevents */
+    e_cmp_imm(e, T0, 1);
+    e_bcond_label(e, CC_LT, direct);
+    e_cmp_imm(e, T0, 1024);
+    e_bcond_label(e, CC_GT, direct);
+    /* 探针: events 首末字节写回原值, 坏指针等待前先陷阱 */
+    e_load(e, T1, rsi, 8);
+    e_store(e, T1, rsi, 8);
+    e_lsl_imm(e, T1, T0, 3);
+    e_lsl_imm(e, T3, T0, 2);
+    E_ADD(e, T1, T1, T3);               /* max*12 */
+    e_sub_imm(e, T1, T1, 1);
+    E_ADD(e, T1, T1, rsi);
+    e_load(e, T3, T1, 8);
+    e_store(e, T3, T1, 8);
+    e_lsl_imm(e, T1, T0, 4);            /* len = max*16 */
+    e_add_imm(e, T3, rsp, 8);
+    e_store(e, T1, T3, 64);
+    e_mov_imm64(e, 0, 0);
+    e_mov_reg(e, 1, T1);
+    e_mov_imm64(e, 2, 3);               /* PROT_READ|WRITE */
+    e_mov_imm64(e, 3, 0x22);            /* PRIVATE|ANON */
+    e_mov_imm64(e, 4, (uint64_t)-1);
+    e_mov_imm64(e, 5, 0);
+    e_svc(e, 222);                      /* mmap -> rax=temp */
+    e_cmp_imm(e, rax, 0);
+    e_bcond_label(e, CC_LE, fail);
+    e_store(e, rax, rsp, 64);
+    e_mov_reg(e, 0, rdi);
+    e_mov_reg(e, 1, rax);
+    e_mov_reg(e, 2, rdx);
+    e_mov_reg(e, 3, r10);
+    if (zero_mask) {
+        e_mov_imm64(e, 4, 0);
+        e_mov_imm64(e, 5, 0);
+    } else {
+        e_mov_reg(e, 4, a[4]);
+        e_mov_reg(e, 5, a[5]);
+    }
+    e_svc(e, armnr);
+    e_add_imm(e, T3, rsp, 16);
+    e_store(e, rax, T3, 64);
+    e_cmp_imm(e, rax, 0);
+    e_bcond_label(e, CC_LE, unmap);     /* 0/错误: 不转换 */
+    e_mov_imm64(e, F0, 0);              /* i */
+    e_load(e, F1, rsp, 64);             /* src 16B 步长 */
+    e_mov_reg(e, F2, rsi);              /* dst 12B 步长 */
+    e_mov_reg(e, F3, rax);              /* count */
+    emit_label(e, loop);
+    e_cmp_reg(e, F0, F3);
+    e_bcond_label(e, CC_GE, loop_done);
+    e_load(e, T0, F1, 32);
+    e_store(e, T0, F2, 32);
+    e_add_imm(e, T3, F1, 8);
+    e_load(e, T0, T3, 64);
+    e_add_imm(e, T3, F2, 4);
+    e_store(e, T0, T3, 64);
+    e_add_imm(e, F1, F1, 16);
+    e_add_imm(e, F2, F2, 12);
+    e_add_imm(e, F0, F0, 1);
+    e_b_label(e, loop);
+    emit_label(e, loop_done);
+    emit_label(e, unmap);
+    e_load(e, 0, rsp, 64);
+    e_add_imm(e, T3, rsp, 8);
+    e_load(e, 1, T3, 64);
+    e_svc(e, 215);                      /* munmap */
+    e_add_imm(e, T3, rsp, 16);
+    e_load(e, rax, T3, 64);             /* 恢复 wait 结果 */
+    e_b_label(e, done);
+    emit_label(e, fail);
+    e_mov_imm64(e, rax, (uint64_t)-12); /* -ENOMEM */
+    e_b_label(e, done);
+    emit_label(e, direct);
+    e_mov_reg(e, 0, rdi);
+    e_mov_reg(e, 1, rsi);
+    e_mov_reg(e, 2, rdx);
+    e_mov_reg(e, 3, r10);
+    if (zero_mask) {
+        e_mov_imm64(e, 4, 0);
+        e_mov_imm64(e, 5, 0);
+    } else {
+        e_mov_reg(e, 4, a[4]);
+        e_mov_reg(e, 5, a[5]);
+    }
+    e_svc(e, armnr);
+    emit_label(e, done);
+    e_add_imm(e, rsp, rsp, 64);
+    emit_w(e, 0x9100001Fu | ((uint32_t)rsp << 5));
+}
+/* x86fix10: ia32 statfs 族布局转换。svc 面 arm64 120B 全
+ * 64 位字; ia32 statfs/fstatfs(99/100) 全 32 位字 64B,
+ * statfs64/fstatfs64(268/269) compat 打包 84B (type/bsize
+ * 32 位, blocks..ffree 64 位, fsid 8B, namelen/frsize/
+ * flags/spare 32 位)。栈暂存 120B -> svc43/44 -> 逐字段
+ * 截断/搬运回 guest, spare 清零; buf=NULL 先回 -EFAULT
+ * 不陷阱 (非空坏指针写回陷阱同 stat 家族口径登记)。
+ * kind: 0 statfs(path) 1 fstatfs(fd); is64: compat64 形。 */
+static void emit_sys_statfs32(EmitCtx *x, int kind, int is64,
+                              int a0, int a1) {
+    Emit *e = x->e;
+    int rsp = REGMAP[R_RSP];
+    int efault = emit_new_label(e), done = emit_new_label(e);
+    static const struct { int8_t arm, gst, sz; } f32[] = {
+        {0,0,32},{8,4,32},{16,8,32},{24,12,32},{32,16,32},
+        {40,20,32},{48,24,32},{56,28,64},{64,36,32},{72,40,32},
+        {80,44,32}
+    };
+    static const struct { int8_t arm, gst, sz; } f64[] = {
+        {0,0,32},{8,4,32},{16,8,64},{24,16,64},{32,24,64},
+        {40,32,64},{48,40,64},{56,48,64},{64,56,32},{72,60,32},
+        {80,64,32}
+    };
+    const struct { int8_t arm, gst, sz; } *fld =
+        is64 ? (const void *)f64 : (const void *)f32;
+    size_t i;
+    int gsz = is64 ? 84 : 64;
+    e_sub_imm(e, rsp, rsp, 176);
+    emit_w(e, 0x9100001Fu | ((uint32_t)rsp << 5));  /* SP = RSP */
+    e_store(e, a1, rsp, 64);            /* [rsp]=guest buf */
+    e_cbz_label(e, a1, efault);
+    e_mov_reg(e, 0, a0);
+    e_add_imm(e, 1, rsp, 16);           /* 暂存 rsp+16 (120B) */
+    e_svc(e, kind ? 44 : 43);
+    e_cmp_imm(e, REGMAP[R_RAX], 0);
+    e_bcond_label(e, CC_NE, done);      /* 错误: 不写 guest */
+    e_load(e, T5, rsp, 64);
+    e_mov_reg(e, T3, T5);
+    for (i = 0; i < (size_t)gsz / 8; i++) {
+        e_store(e, XZR, T3, 64);
+        e_add_imm(e, T3, T3, 8);
+    }
+    if (gsz % 8) e_store(e, XZR, T3, 32);   /* 84B 尾 4B 精确清零 */
+    e_add_imm(e, T4, rsp, 16);
+    for (i = 0; i < 11; i++) {
+        if (fld[i].arm) e_add_imm(e, T3, T4, (uint32_t)fld[i].arm);
+        else e_mov_reg(e, T3, T4);
+        e_load(e, T0, T3, fld[i].sz);
+        if (fld[i].gst) e_add_imm(e, T3, T5, (uint32_t)fld[i].gst);
+        else e_mov_reg(e, T3, T5);
+        e_store(e, T0, T3, fld[i].sz);
+    }
+    e_mov_imm64(e, REGMAP[R_RAX], 0);
+    e_b_label(e, done);
+    emit_label(e, efault);
+    e_mov_imm64(e, REGMAP[R_RAX], (uint64_t)-14);
+    emit_label(e, done);
+    e_add_imm(e, rsp, rsp, 176);
+    emit_w(e, 0x9100001Fu | ((uint32_t)rsp << 5));
+}
+/* x86fix11: ia32 siginfo/sigevent compat 转换。compat
+ * siginfo_t 128B union@12 (pid12 uid16 status20 val20),
+ * svc arm64 面 union@16; compat sigevent value/signo/
+ * notify@0/4/8 (各 32 位), svc 面 value64@0 signo@8
+ * notify@12。x86-64 两形与 svc 面同布局已直映射。 */
+/* siginfo 出: kind0 rt_sigtimedwait(177) kind1 waitid(284)。
+ * 栈暂存 128B -> svc137/95 -> 成功且 guest info 非空时
+ * 逐字搬运 (头三字同位, union 整体 -4)。错误不写 guest;
+ * waitid rusage svc 面不填, 传 0 登记。 */
+static void emit_sys_siginfo32_out(EmitCtx *x, int kind, const int *a) {
+    Emit *e = x->e;
+    int rsp = REGMAP[R_RSP];
+    int done = emit_new_label(e), conv = emit_new_label(e);
+    int i;
+    e_sub_imm(e, rsp, rsp, 176);
+    emit_w(e, 0x9100001Fu | ((uint32_t)rsp << 5));  /* SP = RSP */
+    e_store(e, kind ? a[2] : a[1], rsp, 64);    /* [rsp]=guest info */
+    if (kind) {
+        e_mov_reg(e, 0, a[0]); e_mov_reg(e, 1, a[1]);
+        e_add_imm(e, 2, rsp, 16);
+        e_mov_reg(e, 3, a[3]); e_mov_imm64(e, 4, 0);
+        e_svc(e, 95);
+        e_cmp_imm(e, REGMAP[R_RAX], 0);
+        e_bcond_label(e, CC_EQ, conv);
+    } else {
+        e_mov_reg(e, 0, a[0]);
+        e_add_imm(e, 1, rsp, 16);
+        e_mov_reg(e, 2, a[2]); e_mov_reg(e, 3, a[3]);
+        e_svc(e, 137);
+        e_cmp_imm(e, REGMAP[R_RAX], 0);
+        e_bcond_label(e, CC_GT, conv);
+    }
+    e_b_label(e, done);
+    emit_label(e, conv);
+    e_load(e, T5, rsp, 64);
+    e_cbz_label(e, T5, done);                   /* info=NULL 不写 */
+    e_add_imm(e, T3, rsp, 152);
+    e_store(e, REGMAP[R_RAX], T3, 64);          /* 保存返回值 */
+    e_mov_reg(e, T3, T5);
+    for (i = 0; i < 16; i++) {
+        e_store(e, XZR, T3, 64);
+        e_add_imm(e, T3, T3, 8);
+    }
+    e_add_imm(e, T4, rsp, 16);                  /* arm siginfo 暂存 */
+    for (i = 0; i < 31; i++) {                  /* 头 3 字 + union 28 字 */
+        int arm = i < 3 ? i * 4 : 16 + (i - 3) * 4;
+        int gst = i * 4;
+        if (arm) e_add_imm(e, T3, T4, (uint32_t)arm);
+        else e_mov_reg(e, T3, T4);
+        e_load(e, T0, T3, 32);
+        if (gst) e_add_imm(e, T3, T5, (uint32_t)gst);
+        else e_mov_reg(e, T3, T5);
+        e_store(e, T0, T3, 32);
+    }
+    e_add_imm(e, T3, rsp, 152);
+    e_load(e, REGMAP[R_RAX], T3, 64);
+    emit_label(e, done);
+    e_add_imm(e, rsp, rsp, 176);
+    emit_w(e, 0x9100001Fu | ((uint32_t)rsp << 5));
+}
+/* siginfo 入: kind0 rt_sigqueueinfo(178) kind1
+ * rt_tgsigqueueinfo(335)。compat -> arm 暂存 (union +4)
+ * 后 svc138/240; info=NULL 回 -EFAULT (真内核 copy 失败面,
+ * svc 面本身不查 info 内容, 转换保真登记)。 */
+static void emit_sys_siginfo32_in(EmitCtx *x, int kind, const int *a) {
+    Emit *e = x->e;
+    int rsp = REGMAP[R_RSP];
+    int efault = emit_new_label(e), done = emit_new_label(e);
+    int info = kind ? a[3] : a[2];
+    int i;
+    e_sub_imm(e, rsp, rsp, 176);
+    emit_w(e, 0x9100001Fu | ((uint32_t)rsp << 5));
+    e_cbz_label(e, info, efault);
+    e_add_imm(e, T4, rsp, 16);
+    e_mov_reg(e, T3, T4);
+    for (i = 0; i < 16; i++) {
+        e_store(e, XZR, T3, 64);
+        e_add_imm(e, T3, T3, 8);
+    }
+    for (i = 0; i < 31; i++) {
+        int gst = i * 4;
+        int arm = i < 3 ? i * 4 : 16 + (i - 3) * 4;
+        if (gst) e_add_imm(e, T3, info, (uint32_t)gst);
+        else e_mov_reg(e, T3, info);
+        e_load(e, T0, T3, 32);
+        if (arm) e_add_imm(e, T3, T4, (uint32_t)arm);
+        else e_mov_reg(e, T3, T4);
+        e_store(e, T0, T3, 32);
+    }
+    e_mov_reg(e, 0, a[0]); e_mov_reg(e, 1, a[1]);
+    if (kind) {
+        e_mov_reg(e, 2, a[2]);
+        e_add_imm(e, 3, rsp, 16);
+        e_svc(e, 240);
+    } else {
+        e_add_imm(e, 2, rsp, 16);
+        e_svc(e, 138);
+    }
+    e_b_label(e, done);
+    emit_label(e, efault);
+    e_mov_imm64(e, REGMAP[R_RAX], (uint64_t)-14);
+    emit_label(e, done);
+    e_add_imm(e, rsp, rsp, 176);
+    emit_w(e, 0x9100001Fu | ((uint32_t)rsp << 5));
+}
+/* sigevent 入: kind0 timer_create(259) kind1 mq_notify(274)。
+ * compat sevp -> arm 暂存 64B; sevp=NULL 直通 NULL。
+ * timer_create 的 timerid compat 4B, svc 写 8B, 经暂存
+ * 截断回写不踩邻字; timerid=NULL 直通保 svc EFAULT 面。 */
+static void emit_sys_sigevent32(EmitCtx *x, int kind, const int *a) {
+    Emit *e = x->e;
+    int rsp = REGMAP[R_RSP];
+    int nullsev = emit_new_label(e), go = emit_new_label(e);
+    int done = emit_new_label(e);
+    int i;
+    e_sub_imm(e, rsp, rsp, 176);
+    emit_w(e, 0x9100001Fu | ((uint32_t)rsp << 5));
+    e_store(e, a[1], rsp, 64);                  /* [rsp]=sevp */
+    if (!kind) e_add_imm(e, T3, rsp, 8), e_store(e, a[2], T3, 64);
+    e_cbz_label(e, a[1], nullsev);
+    e_add_imm(e, T4, rsp, 16);
+    e_mov_reg(e, T3, T4);
+    for (i = 0; i < 8; i++) {
+        e_store(e, XZR, T3, 64);
+        e_add_imm(e, T3, T3, 8);
+    }
+    e_load(e, T0, a[1], 32);                    /* value32 -> value64@0 */
+    e_store(e, T0, T4, 64);
+    e_add_imm(e, T3, a[1], 4);
+    e_load(e, T0, T3, 32);                      /* signo@4 -> @8 */
+    e_add_imm(e, T3, T4, 8);
+    e_store(e, T0, T3, 32);
+    e_add_imm(e, T3, a[1], 8);
+    e_load(e, T0, T3, 32);                      /* notify@8 -> @12 */
+    e_add_imm(e, T3, T4, 12);
+    e_store(e, T0, T3, 32);
+    e_add_imm(e, T5, rsp, 16);                  /* sevp 暂存指针 */
+    e_b_label(e, go);
+    emit_label(e, nullsev);
+    e_mov_imm64(e, T5, 0);
+    emit_label(e, go);
+    e_mov_reg(e, 0, a[0]);
+    e_mov_reg(e, 1, T5);
+    if (kind) {
+        e_svc(e, 184);
+    } else {
+        int nulltid = emit_new_label(e);
+        e_add_imm(e, T3, rsp, 8);
+        e_load(e, T3, T3, 64);                  /* guest timerid* */
+        e_cbz_label(e, T3, nulltid);            /* NULL: 直通 svc */
+        e_add_imm(e, 2, rsp, 96);               /* timerid 暂存 8B */
+        e_svc(e, 107);
+        e_cmp_imm(e, REGMAP[R_RAX], 0);
+        e_bcond_label(e, CC_NE, done);
+        e_add_imm(e, T3, rsp, 96);
+        e_load(e, T0, T3, 32);
+        e_add_imm(e, T3, rsp, 8);
+        e_load(e, T3, T3, 64);
+        e_store(e, T0, T3, 32);                 /* 只写 compat 4B */
+        e_b_label(e, done);
+        emit_label(e, nulltid);
+        e_mov_imm64(e, 2, 0);
+        e_svc(e, 107);
+    }
+    emit_label(e, done);
+    e_add_imm(e, rsp, rsp, 176);
+    emit_w(e, 0x9100001Fu | ((uint32_t)rsp << 5));
+}
 /* clone/fork 子进程: 为 ymm 高半/x87 状态块 mmap 新页并复制,
  * v21 指向新块 (父/子/线程互不串扰)。rax=0 时才执行; mmap 失败
  * 保留共享块 (降级, 文档注明)。只用临时寄存器, rax 恢复 0。 */
@@ -14382,6 +19250,12 @@ static int emit_sys_special(EmitCtx *x, int nr) {
         return 1;
     case 23: emit_sys_select(x); return 1;
     case 63: emit_sys_uname(x, REGMAP[R_RDI]); return 1;
+    case 213: emit_sys_epoll_create(x, REGMAP[R_RDI]); return 1;
+    case 232: emit_sys_epoll_wait(x, 22, 1, a64args); return 1;
+    case 233: emit_sys_epoll_ctl(x, a64args[0], a64args[1],
+                                     a64args[2], a64args[3]); return 1;
+    case 281: emit_sys_epoll_wait(x, 22, 0, a64args); return 1;
+    case 441: emit_sys_epoll_wait(x, 441, 0, a64args); return 1;
     case 13: emit_sys_sigaction(x); return 1;
     case 15:    /* rt_sigreturn 直调子集外: handler 须 ret 经 magic */
         e_mov_imm64(e, REGMAP[R_RAX], (uint64_t)-38);
@@ -14422,6 +19296,12 @@ static int emit_sys_special(EmitCtx *x, int nr) {
 static void emit_syscall(EmitCtx *x, const XInsn *in) {
     Emit *e = x->e;
     int rax = REGMAP[R_RAX], rdi = REGMAP[R_RDI], rsi = REGMAP[R_RSI];
+    /* x86fix6: A64 SP 同步 x86 RSP。信号只在 svc 入口投递, 内核
+     * 按 A64 SP 下置信号帧; 旧面 A64 SP 恒初始栈顶, 帧覆写
+     * RSP 之上的活栈 (返回地址清零 -> handler 返回后 indirect
+     * target 0 陷阱, sh 子 shell/外部命令后继续即中)。同步后
+     * 帧落当前 RSP 之下 (红区外由 trampoline 保存区承接)。 */
+    emit_w(e, 0x9100001Fu | ((uint32_t)REGMAP[R_RSP] << 5));
     e_mxcsr_harvest(e);     /* 进宿主前收割, 防 FPSR 被冲 */
     int do_svc = emit_new_label(e), done = emit_new_label(e);
     size_t i;
@@ -14462,7 +19342,8 @@ static void emit_syscall(EmitCtx *x, const XInsn *in) {
         emit_label(e, next);
     }
     { static const int16_t special_nr[] = {
-          4, 5, 6, 7, 13, 15, 23, 56, 57, 58, 63, 262, 435 };
+          4, 5, 6, 7, 13, 15, 23, 56, 57, 58, 63, 213, 232, 233,
+          262, 281, 435, 441 };
       size_t si;
       for (si = 0; si < sizeof(special_nr) / sizeof(special_nr[0]); si++) {
           int next = emit_new_label(e);
@@ -14498,11 +19379,24 @@ static void emit_syscall(EmitCtx *x, const XInsn *in) {
     E_ORR(e, REGMAP[11], REGMAP[11], T3);
 }
 
-/* ---- int 0x80 ia32 syscall 子集 (第十六阶段 A) ---- */
+/* ---- int 0x80 ia32 syscall 子集 (第十六阶段 A) ----
+ * x86fix7: 号逐条对 i386 unistd_32.h 校正。此前多段错位:
+ * 191 ugetrlimit 当 mmap2(192)、197 fstat64 当 lchown32(198) 起
+ * uid32 族整段差一、218 mincore 当 madvise(219)、294
+ * migrate_pages 当 openat(295) 起 at 族差一、317 move_pages 当
+ * utimensat(320)、321 signalfd/326 timerfd_gettime 当
+ * eventfd(323)/eventfd2(328)、335/338/342/343 当
+ * recvmmsg(337)/prlimit64(340)/syncfs(344)/sendmmsg(345)、
+ * 351/353/358/360/366/368 当 renameat2(353)/getrandom(355)/
+ * execveat(358->281, 原误 283 membarrier)/copy_file_range(377)/
+ * statx(383)/rseq(386)。补 membarrier375/memfd356/unshare310/
+ * ftruncate64 194; 无 svc 对应面者 (mincore/signalfd/move_pages/
+ * fanotify/open_by_handle_at/clock_adjtime/sched_setattr/seccomp/
+ * bpf 等) 不映射, 恒 -ENOSYS 显式, 不误入别 syscall。 */
 static const struct { uint16_t ia32, arm; uint8_t mode; } SYSMAP32[] = {
     {1,93,ST_NORMAL},{3,63,ST_NORMAL},{4,64,ST_NORMAL},
     {5,56,ST_DIRFD},{6,57,ST_NORMAL},{8,56,ST_CREAT},
-    {10,35,ST_UNLINK},{19,62,ST_NORMAL},{20,172,ST_NORMAL},
+    {10,35,ST_UNLINK},{11,221,ST_NORMAL},{19,62,ST_NORMAL},{20,172,ST_NORMAL},
     {24,174,ST_NORMAL},{33,48,ST_DIRFD_F0},{37,129,ST_NORMAL},
     {38,38,ST_RENAMEAT},{39,34,ST_DIRFD},{40,35,ST_RMDIR},
     {41,23,ST_NORMAL},{42,59,ST_PIPE},{45,214,ST_NORMAL},
@@ -14521,14 +19415,15 @@ static const struct { uint16_t ia32, arm; uint8_t mode; } SYSMAP32[] = {
     {172,167,ST_NORMAL},{175,135,ST_NORMAL},{176,136,ST_NORMAL},
     {179,133,ST_NORMAL},{180,67,ST_NORMAL},{181,68,ST_NORMAL},
     {182,54,ST_CHOWN},{183,17,ST_NORMAL},{186,132,ST_NORMAL},
-    {187,71,ST_NORMAL},{191,222,ST_MMAP2},
-    {193,46,ST_NORMAL},{197,54,ST_LCHOWN},{198,174,ST_NORMAL},
-    {199,176,ST_NORMAL},{200,175,ST_NORMAL},{201,177,ST_NORMAL},
-    {202,145,ST_NORMAL},{203,143,ST_NORMAL},{204,158,ST_NORMAL},
-    {205,159,ST_NORMAL},{206,55,ST_NORMAL},{207,147,ST_NORMAL},
-    {208,148,ST_NORMAL},{209,149,ST_NORMAL},{210,150,ST_NORMAL},
-    {211,54,ST_CHOWN},{212,146,ST_NORMAL},{213,144,ST_NORMAL},
-    {218,233,ST_NORMAL},{219,61,ST_NORMAL},{220,25,ST_NORMAL},
+    {187,71,ST_NORMAL},{192,222,ST_MMAP2},
+    {193,45,ST_NORMAL},{194,46,ST_NORMAL},{198,54,ST_LCHOWN},
+    {199,174,ST_NORMAL},{200,176,ST_NORMAL},{201,175,ST_NORMAL},
+    {202,177,ST_NORMAL},{203,145,ST_NORMAL},{204,143,ST_NORMAL},
+    {205,158,ST_NORMAL},{206,159,ST_NORMAL},{207,55,ST_NORMAL},
+    {208,147,ST_NORMAL},{209,148,ST_NORMAL},{210,149,ST_NORMAL},
+    {211,150,ST_NORMAL},{212,54,ST_CHOWN},{213,146,ST_NORMAL},
+    {214,144,ST_NORMAL},{219,233,ST_NORMAL},{220,61,ST_NORMAL},
+    {221,25,ST_NORMAL},
     {224,178,ST_NORMAL},{226,5,ST_NORMAL},{227,6,ST_NORMAL},
     {228,7,ST_NORMAL},{229,8,ST_NORMAL},{230,9,ST_NORMAL},
     {231,10,ST_NORMAL},{233,12,ST_NORMAL},{234,13,ST_NORMAL},
@@ -14536,17 +19431,20 @@ static const struct { uint16_t ia32, arm; uint8_t mode; } SYSMAP32[] = {
     {238,130,ST_NORMAL},{239,71,ST_NORMAL},{240,98,ST_NORMAL},
     {242,123,ST_NORMAL},{252,94,ST_NORMAL},{258,96,ST_NORMAL},
     {264,112,ST_NORMAL},{265,113,ST_NORMAL},{266,114,ST_NORMAL},
-    {267,115,ST_NORMAL},{270,131,ST_NORMAL},{294,56,ST_NORMAL},
-    {295,34,ST_NORMAL},{297,54,ST_NORMAL},{300,35,ST_NORMAL},
-    {301,38,ST_NORMAL},{302,37,ST_NORMAL},{303,36,ST_NORMAL},
-    {304,78,ST_NORMAL},{305,53,ST_NORMAL},{306,48,ST_NORMAL},
-    {307,72,ST_NORMAL},{308,73,ST_NORMAL},{310,99,ST_NORMAL},
-    {311,100,ST_NORMAL},{314,84,ST_NORMAL},{317,88,ST_NORMAL},
-    {321,19,ST_EVENTFD},{326,19,ST_NORMAL},{328,24,ST_NORMAL},
-    {329,59,ST_NORMAL},{335,243,ST_NORMAL},{338,261,ST_NORMAL},
-    {342,267,ST_NORMAL},{343,269,ST_NORMAL},{351,276,ST_NORMAL},
-    {353,278,ST_NORMAL},{358,283,ST_NORMAL},{360,285,ST_NORMAL},
-    {366,291,ST_NORMAL},{368,293,ST_NORMAL},{436,436,ST_NORMAL},
+    {267,115,ST_NORMAL},{270,131,ST_NORMAL},{295,56,ST_NORMAL},
+    {296,34,ST_NORMAL},{297,33,ST_NORMAL},{298,54,ST_NORMAL},
+    {301,35,ST_NORMAL},{302,38,ST_NORMAL},{303,37,ST_NORMAL},
+    {304,36,ST_NORMAL},{305,78,ST_NORMAL},{306,53,ST_NORMAL},
+    {307,48,ST_NORMAL},{308,72,ST_NORMAL},{309,73,ST_NORMAL},
+    {310,97,ST_NORMAL},{311,99,ST_NORMAL},{312,100,ST_NORMAL},
+    {314,84,ST_NORMAL},{320,88,ST_NORMAL},{323,19,ST_EVENTFD},
+    {328,19,ST_NORMAL},{329,20,ST_NORMAL},{330,24,ST_NORMAL},
+    {331,59,ST_NORMAL},
+    {337,243,ST_NORMAL},{340,261,ST_NORMAL},{344,267,ST_NORMAL},
+    {345,269,ST_NORMAL},{353,276,ST_NORMAL},{355,278,ST_NORMAL},
+    {356,279,ST_NORMAL},{358,281,ST_NORMAL},{375,283,ST_NORMAL},
+    {377,285,ST_NORMAL},{383,291,ST_NORMAL},{386,293,ST_NORMAL},
+    {436,436,ST_NORMAL},
     {437,437,ST_NORMAL},{439,439,ST_NORMAL}
 };
 static void emit_syscall32(EmitCtx *x, const XInsn *in) {
@@ -14556,6 +19454,8 @@ static void emit_syscall32(EmitCtx *x, const XInsn *in) {
     int done = emit_new_label(e);
     size_t i;
     (void)in;
+    /* x86fix6: A64 SP 同步 x86 RSP, 同 emit_syscall 信号帧口径 */
+    emit_w(e, 0x9100001Fu | ((uint32_t)REGMAP[R_RSP] << 5));
     e_mxcsr_harvest(e);
     e_mov_wreg(e, T5, REGMAP[R_RAX]);               /* eax = 调用号 */
     /* 特殊: poll(168) uname(122) clone(120) */
@@ -14595,6 +19495,56 @@ static void emit_syscall32(EmitCtx *x, const XInsn *in) {
       emit_clone_svc(x, 220, REGMAP[R_RBX], REGMAP[R_RSI]);
       e_b_label(e, done);
       emit_label(e, next); }
+    /* x86fix9: ia32 epoll 家族同 12B 打包布局, 同特殊序列 */
+    { static const struct { int16_t nr; int8_t kind; } ep32[] = {
+          {254,0},{255,1},{256,2},{319,3},{441,4} };
+      size_t ei;
+      for (ei = 0; ei < sizeof(ep32) / sizeof(ep32[0]); ei++) {
+          int next = emit_new_label(e);
+          e_cmp_imm(e, T5, ep32[ei].nr);
+          e_bcond_label(e, CC_NE, next);
+          switch (ep32[ei].kind) {
+          case 0: emit_sys_epoll_create(x, ia32args[0]); break;
+          case 1: emit_sys_epoll_ctl(x, ia32args[0], ia32args[1],
+                                     ia32args[2], ia32args[3]); break;
+          case 2: emit_sys_epoll_wait(x, 22, 1, ia32args); break;
+          case 3: emit_sys_epoll_wait(x, 22, 0, ia32args); break;
+          default: emit_sys_epoll_wait(x, 441, 0, ia32args); break;
+          }
+          e_b_label(e, done);
+          emit_label(e, next);
+      } }
+    /* x86fix10: ia32 statfs 族特殊转换 */
+    { static const struct { int16_t nr; int8_t kind, is64; } sf32[] = {
+          {99,0,0},{100,1,0},{268,0,1},{269,1,1} };
+      size_t fi;
+      for (fi = 0; fi < sizeof(sf32) / sizeof(sf32[0]); fi++) {
+          int next = emit_new_label(e);
+          e_cmp_imm(e, T5, sf32[fi].nr);
+          e_bcond_label(e, CC_NE, next);
+          emit_sys_statfs32(x, sf32[fi].kind, sf32[fi].is64,
+                            ia32args[0], ia32args[1]);
+          e_b_label(e, done);
+          emit_label(e, next);
+      } }
+    /* x86fix11: ia32 siginfo/sigevent compat 转换 */
+    { static const struct { int16_t nr; int8_t fam, kind; } si32[] = {
+          {177,0,0},{284,0,1},{178,1,0},{335,1,1},
+          {259,2,0},{274,2,1} };
+      size_t fi;
+      for (fi = 0; fi < sizeof(si32) / sizeof(si32[0]); fi++) {
+          int next = emit_new_label(e);
+          e_cmp_imm(e, T5, si32[fi].nr);
+          e_bcond_label(e, CC_NE, next);
+          if (si32[fi].fam == 0)
+              emit_sys_siginfo32_out(x, si32[fi].kind, ia32args);
+          else if (si32[fi].fam == 1)
+              emit_sys_siginfo32_in(x, si32[fi].kind, ia32args);
+          else
+              emit_sys_sigevent32(x, si32[fi].kind, ia32args);
+          e_b_label(e, done);
+          emit_label(e, next);
+      } }
     for (i = 0; i < sizeof(SYSMAP32) / sizeof(SYSMAP32[0]); i++) {
         int next = emit_new_label(e);
         e_cmp_imm(e, T5, SYSMAP32[i].ia32);
@@ -14650,7 +19600,10 @@ static void emit_sig_stubs(EmitCtx *x, uint32_t code_base) {
     for (sig = 1; sig <= 64; sig++) {
         size_t start = e->n;
         emit_w(e, 0x910003E0u | T1);                /* MOV T1, SP (F) */
-        e_sub_imm(e, T0, T1, 4096);                 /* S */
+        /* x86fix6: 4096 超 imm12, e_sub_imm 编码成减 0 (sh 位),
+         * 保存区 S 与信号帧 F 重叠, trampoline ucontext 覆写帧
+         * regs (rsp->EFL 等) -> handler 返回后陷阱。须 imm64 形。 */
+        e_add_imm64(e, T0, T1, -4096);              /* S */
         e_add_imm(e, T3, T0, 256);
         e_store(e, T1, T3, 64);
         e_mov_reg(e, T3, T0);
@@ -14679,7 +19632,7 @@ static void emit_sig_stubs(EmitCtx *x, uint32_t code_base) {
           e_cbnz_label(e, T5, loop); }
         e_add_imm(e, T3, T0, 320);                   /* 清零 ucontext 320B */
         for (i = 0; i < 20; i++)
-            emit_w(e, 0xA8C17FE0u | ((uint32_t)T3 << 5) | 31u);
+            emit_w(e, 0xA8C17FFFu | ((uint32_t)T3 << 5)); /* STP XZR,XZR,[T3],#16 */
         for (i = 0; i < 16; i++) {
             e_add_imm(e, T3, T0, 320 + (uint32_t)greg_off[i]);
             e_store(e, REGMAP[i], T3, 64);
@@ -14715,14 +19668,21 @@ typedef struct {
     XInsn *v; size_t n, cap;
     uint64_t *hkey; int *hval; size_t hcap;   /* addr -> index+1 */
 } InsnSet;
+static size_t set_hash(uint64_t addr, size_t hcap) {
+    uint64_t h = addr * 0x9E3779B97F4A7C15ull;
+    h ^= h >> 29;
+    return (size_t)h & (hcap - 1);
+}
 static int set_init(InsnSet *s) {
-    s->hcap = 1 << 17;
+    /* 小表起步动态扩容: 候选链每条新建试探集, 旧固定 2^17
+     * calloc 清零 1.5MB/链, busybox 1724 候选 = GB 级清零 */
+    s->hcap = 1024;
     s->hkey = (uint64_t *)calloc(s->hcap, 8);
     s->hval = (int *)calloc(s->hcap, sizeof(int));
     return s->hkey && s->hval ? 0 : -1;
 }
 static int set_find(InsnSet *s, uint64_t addr) {
-    size_t h = (size_t)((addr * 0x9E3779B97F4A7C15ull) >> 47) & (s->hcap - 1);
+    size_t h = set_hash(addr, s->hcap);
     while (s->hval[h]) {
         if (s->hkey[h] == addr) return s->hval[h] - 1;
         h = (h + 1) & (s->hcap - 1);
@@ -14731,6 +19691,21 @@ static int set_find(InsnSet *s, uint64_t addr) {
 }
 static int set_add(InsnSet *s, const XInsn *in) {
     size_t h;
+    /* 哈希表随指令数动态扩容 (旧固定 2^17 与 60000 上限配套;
+     * 指令上限改动态后须 rehash, 否则装载因子过高/探针退化) */
+    if ((s->n + 1) * 10 > s->hcap * 7) {
+        size_t nc = s->hcap * 2, i;
+        uint64_t *nk = (uint64_t *)calloc(nc, 8);
+        int *nv = (int *)calloc(nc, sizeof(int));
+        if (!nk || !nv) { free(nk); free(nv); return -1; }
+        for (i = 0; i < s->n; i++) {
+            size_t hh = set_hash(s->v[i].addr, nc);
+            while (nv[hh]) hh = (hh + 1) & (nc - 1);
+            nk[hh] = s->v[i].addr; nv[hh] = (int)i + 1;
+        }
+        free(s->hkey); free(s->hval);
+        s->hkey = nk; s->hval = nv; s->hcap = nc;
+    }
     if (s->n == s->cap) {
         size_t nc = s->cap ? s->cap * 2 : 1024;
         XInsn *nv = (XInsn *)realloc(s->v, nc * sizeof(XInsn));
@@ -14738,7 +19713,7 @@ static int set_add(InsnSet *s, const XInsn *in) {
         s->v = nv; s->cap = nc;
     }
     s->v[s->n] = *in;
-    h = (size_t)((in->addr * 0x9E3779B97F4A7C15ull) >> 47) & (s->hcap - 1);
+    h = set_hash(in->addr, s->hcap);
     while (s->hval[h]) h = (h + 1) & (s->hcap - 1);
     s->hkey[h] = in->addr; s->hval[h] = (int)s->n + 1;
     s->n++;
@@ -14747,6 +19722,100 @@ static int set_add(InsnSet *s, const XInsn *in) {
 static int cmp_insn(const void *a, const void *b) {
     uint64_t x = ((const XInsn *)a)->addr, y = ((const XInsn *)b)->addr;
     return x < y ? -1 : x > y ? 1 : 0;
+}
+/* dispatch 二分查找发射 (X86-TRANSLATOR-FIX): 旧线性扫描每项
+ * ~7 条 A64 指令, busybox 量级 set.n 数万时每次 ret/间接跳
+ * 平均扫半表 = 十万级步数, 200M 步预算只够约千次返回, 真实
+ * 程序即使放宽保留区也跑不完。改二分树: O(log n) 比较。
+ * 远跳用 B (imm26) 而非 B.cond (imm19 ±1MiB 不够跨子树),
+ * B.cond 只跳过紧随的 B。T0=目标 x86 地址, T3 临时。
+ * 未命中落到 trap_label (显式陷阱, 不冒充)。 */
+static void emit_dispatch_range(Emit *e, InsnSet *set,
+                                size_t lo, size_t hi, int trap_label) {
+    size_t mid;
+    int left, right, skip;
+    if (lo >= hi) { e_b_label(e, trap_label); return; }
+    mid = lo + (hi - lo) / 2;
+    left = emit_new_label(e);
+    right = emit_new_label(e);
+    e_mov_imm64(e, T3, set->v[mid].addr);
+    e_cmp_reg(e, T0, T3);
+    skip = emit_new_label(e);
+    e_bcond_label(e, CC_HS, skip);      /* T0 >= mid: 非左 */
+    e_b_label(e, left);
+    emit_label(e, skip);
+    skip = emit_new_label(e);
+    e_bcond_label(e, CC_LS, skip);      /* T0 <= mid: 非右 (等=命中) */
+    e_b_label(e, right);
+    emit_label(e, skip);
+    e_b_x86(e, set->v[mid].addr);
+    emit_label(e, left);
+    emit_dispatch_range(e, set, lo, mid, trap_label);
+    emit_label(e, right);
+    emit_dispatch_range(e, set, mid + 1, hi, trap_label);
+}
+/* ---- noreturn syscall 落穿 (X86-TRANSLATOR-FIX) ----
+ * 手写小 ELF 常把路径字符串紧跟在 exit/exit_group syscall 之后
+ * 且同属一个可执行 PT_LOAD。旧遍历无条件跟随 syscall 落穿,
+ * 把字符串当指令解码 -> "拒绝未覆盖指令 @路径串" 整程序被拒,
+ * 表现为 open/openat 文件类程序跑不起来 (与 syscall 映射无关,
+ * open=2/openat=257 早已映射)。修法: 落穿后继解码失败时, 若
+ * 前驱是 syscall/int80 且其前数条内最近一次 rax 写是
+ * mov rax/eax, exit(60)/exit_group(231) (ia32: exit(1)/
+ * exit_group(252)), 判定落穿不可达, 前驱置 fall_trap 发射
+ * BRK 陷阱桩 (真执行到仍响亮陷阱, 不冒充), 不再拒整程序。
+ * 其余落穿解码失败维持显式拒绝。 */
+static const XInsn *set_at(InsnSet *s, uint64_t addr) {
+    int i = s ? set_find(s, addr) : -1;
+    return i >= 0 ? &s->v[i] : NULL;
+}
+static const XInsn *set_ending_at(InsnSet *s, uint64_t end) {
+    int64_t d;
+    if (!s) return NULL;
+    /* 指令长<=15: 起始地址只可能在 [end-15, end-1], 哈希查邻域
+     * (旧线性扫全集在候选面落穿失败频繁时 O(n^2) 爆炸) */
+    for (d = -15; d < 0; d++) {
+        uint64_t sa = (uint64_t)((int64_t)end + d);
+        int i = set_find(s, sa);
+        if (i >= 0 && sa + (uint64_t)s->v[i].len == end)
+            return &s->v[i];
+    }
+    return NULL;
+}
+static int insn_writes_rax(const XInsn *in) {
+    switch (in->op) {
+    case OP_MOV: case OP_LEA: case OP_ALU: case OP_INC: case OP_DEC:
+    case OP_NEG: case OP_NOT: case OP_POP: case OP_XCHG:
+    case OP_MOVZX: case OP_MOVSX: case OP_SETCC: case OP_CMOV:
+    case OP_BSWAP: case OP_POPCNT: case OP_LZCNT: case OP_TZCNT:
+    case OP_ADX:
+        return in->a.kind == 1 && in->a.reg == R_RAX && !in->a.high;
+    default:
+        return 0;
+    }
+}
+/* sys 为 OP_SYSCALL/OP_INT80 指令; 在 a/b 两集 (主集/试探集) 中
+ * 向前追溯最近 rax 写。1=确证 noreturn 调用号。 */
+static int syscall_is_noreturn(InsnSet *a, InsnSet *b, const XInsn *sys) {
+    uint64_t cur = sys->addr;
+    int step;
+    for (step = 0; step < 8; step++) {
+        const XInsn *p = set_ending_at(a, cur);
+        if (!p) p = set_ending_at(b, cur);
+        if (!p) return 0;
+        if (p->op == OP_SYSCALL || p->op == OP_INT80 ||
+            p->op == OP_CALL_D || p->op == OP_CALL_I)
+            return 0;               /* rax 已被调用改写 */
+        if (insn_writes_rax(p)) {
+            uint64_t nr;
+            if (p->op != OP_MOV || p->b.kind != 3) return 0;
+            nr = p->b.imm & 0xFFFFFFFFull;
+            if (sys->op == OP_SYSCALL) return nr == 60 || nr == 231;
+            return nr == 1 || nr == 252;
+        }
+        cur = p->addr;
+    }
+    return 0;
 }
 
 /* ---------------- ELF 加载 + 翻译 ---------------- */
@@ -14761,22 +19830,24 @@ static void wr64(uint8_t *p, uint64_t v) {
     int i; for (i = 0; i < 8; i++) p[i] = (uint8_t)(v >> (i * 8));
 }
 
-int uk_x86_load_translate(const void *buf, size_t n, uint32_t memsz,
-                          char *const *argv, int argc, uk_x86_image *img) {
+/* 遍历工作项: kind 1=落穿后继 (from 为前驱指令地址), 0=入口/分支目标 */
+typedef struct { uint64_t addr, from; int kind; } XWork;
+/* 返回 0 成功; -2 翻译码超 reserve (外层倍增重试); 其余 -1 拒绝 */
+static int x86_load_translate_reserve(const void *buf, size_t n,
+                                      uint32_t memsz, uint32_t reserve,
+                                      char *const *argv, int argc,
+                                      const uk_x86_load_opts *opts,
+                                      uk_x86_image *img) {
     const uint8_t *b = (const uint8_t *)buf;
-    uint64_t entry, phoff, bias = 0, guest_end = 0;
+    uint64_t entry, phoff, bias = 0, guest_end = 0, exec_bytes = 0;
+    size_t max_insn = 60000;
     int phnum, phentsize, type, i;
     struct ExecSeg exec_segs[16];
     int n_exec = 0;
     uint32_t code_base, stack_top, mailbox;
     Dec dec; InsnSet set; Emit em; EmitCtx ctx;
-    uint64_t *work = NULL; size_t nwork = 0, capwork = 0;
+    XWork *work = NULL; size_t nwork = 0, capwork = 0;
     int need_dispatch = 0, rc = -1;
-    uk_surface_decision("x86_translate", "uk_x86_load_translate", NULL);
-    /* x86-64 翻译: 宿主非 x86 原生, 落翻译通道 */
-    uk_channel_arbitrate(UK_CD_EXEC,
-                         UK_CH_BIT(UK_CH_X86_TRANS) |
-                         UK_CH_BIT(UK_CH_A64_INTERP), "x86_load_translate", NULL);
     memset(img, 0, sizeof(*img));
     memset(&set, 0, sizeof(set));
     memset(&em, 0, sizeof(em));
@@ -14784,7 +19855,7 @@ int uk_x86_load_translate(const void *buf, size_t n, uint32_t memsz,
         snprintf(img->err, sizeof(img->err), "x86: memsz 须 >=8MiB 且 4KiB 对齐");
         return -1;
     }
-    code_base = memsz - UK_X86_CODE_RESERVE;
+    code_base = memsz - reserve;
     mailbox = code_base - 0x2000;
     stack_top = mailbox - 0x10000;              /* 栈向下生长, 下限另查 */
     if (n < 64 || memcmp(b, "\177ELF", 4) || b[4] != 2 || b[5] != 1) {
@@ -14850,8 +19921,15 @@ int uk_x86_load_translate(const void *buf, size_t n, uint32_t memsz,
             exec_segs[n_exec].lo = va;
             exec_segs[n_exec].hi = va + memsz_seg;
             n_exec++;
+            exec_bytes += memsz_seg;
         }
     }
+    /* 指令上限动态: 旧固定 60000 对真实程序 (busybox 量级) 是
+     * 第二道硬墙。按可执行段字节放宽 (最密 1 指令/字节),
+     * 下限保持旧值, 上限 1M 防恶意 ELF 无界解码。 */
+    if (exec_bytes > max_insn)
+        max_insn = exec_bytes > (1u << 20) ? (1u << 20)
+                                           : (size_t)exec_bytes;
     if (!n_exec) {
         snprintf(img->err, sizeof(img->err), "x86: 无可执行 PT_LOAD");
         goto out;
@@ -14901,52 +19979,97 @@ int uk_x86_load_translate(const void *buf, size_t n, uint32_t memsz,
             wr64(img->data + bias + roff, bias + (uint64_t)add);
         }
     }
-    /* 栈: argv 字符串 + argc/argv/envp/auxv */
+    /* 栈: argv/envp/execfn 字符串 + argc/argv/envp/auxv。
+     * x86fix6: envp/execfn/凭据经 opts 进栈 (嵌套 execve 同源),
+     * argc/envc 上限 1024 显式拒绝不静默截断 (旧 argc>64 截断),
+     * 字符串区下限 guest_end+1MiB 防覆写 PT_LOAD。 */
     {
         uint32_t sp = stack_top;
-        uint32_t argp[64];
-        uint32_t randp;
-        int ai;
+        uint32_t *argp = (uint32_t *)malloc(1024 * 4);
+        uint32_t *envp_p = (uint32_t *)malloc(1024 * 4);
+        uint32_t randp, execp;
+        int ai, envc = 0;
+        uint32_t floor_sp = (uint32_t)guest_end + (1u << 20);
         if (argc < 1) argc = 1;
-        if (argc > 64) argc = 64;
+        if (opts && opts->envp)
+            while (opts->envp[envc] && envc <= 1024) envc++;
+        if (!argp || !envp_p || argc > 1024 || envc > 1024) {
+            snprintf(img->err, sizeof(img->err),
+                     "x86: argc/envc 超 1024 子集上限");
+            free(argp); free(envp_p);
+            goto out;
+        }
+        for (ai = envc - 1; ai >= 0; ai--) {
+            size_t len = strlen(opts->envp[ai]) + 1;
+            if (sp < floor_sp + len) goto stack_big;
+            sp -= (uint32_t)len;
+            memcpy(img->data + sp, opts->envp[ai], len);
+            envp_p[ai] = sp;
+        }
         for (ai = argc - 1; ai >= 0; ai--) {
             const char *s = argv && argv[ai] ? argv[ai] : "x86prog";
             size_t len = strlen(s) + 1;
+            if (sp < floor_sp + len) goto stack_big;
             sp -= (uint32_t)len;
             memcpy(img->data + sp, s, len);
             argp[ai] = sp;
         }
+        execp = argp[0];
+        if (opts && opts->execfn && opts->execfn[0]) {
+            size_t len = strlen(opts->execfn) + 1;
+            if (sp < floor_sp + len) goto stack_big;
+            sp -= (uint32_t)len;
+            memcpy(img->data + sp, opts->execfn, len);
+            execp = sp;
+        }
+        if (sp < floor_sp + 16) goto stack_big;
         sp -= 16; randp = sp;
         memcpy(img->data + sp, "ukernel-x86-rand", 16);
         sp &= ~15u;
-        /* auxv 8 对 + envp NULL + argv NULL + argc/argv */
         {
             uint64_t aux[][2] = {
                 {6, 4096},                       /* AT_PAGESZ */
                 {9, entry},                      /* AT_ENTRY */
+                {31, execp},                     /* AT_EXECFN */
                 {25, randp},                     /* AT_RANDOM */
-                {11, 0}, {12, 0}, {13, 0}, {14, 0}, /* uid/euid/gid/egid */
+                {11, opts ? opts->uid : 0}, {12, opts ? opts->euid : 0},
+                {13, opts ? opts->gid : 0}, {14, opts ? opts->egid : 0},
+                {23, opts && opts->secure ? 1 : 0}, /* AT_SECURE */
                 {16, (1ull<<0)|(1ull<<4)|(1ull<<8)|(1ull<<15)|
                      (1ull<<19)|(1ull<<24)|(1ull<<25)|(1ull<<26)},
                 /* AT_HWCAP: FPU/TSC/CX8/CMOV/CLFLUSH/FXSR/SSE/SSE2 */
                 {0, 0}
             };
             int na = (int)(sizeof(aux) / sizeof(aux[0])), k;
-            sp -= (uint32_t)((1 + argc + 1 + 1 + na * 2) * 8);
+            uint32_t w;
+            sp -= (uint32_t)((1 + argc + 1 + envc + 1 + na * 2) * 8);
             sp &= ~15u;
-            wr64(img->data + sp, (uint64_t)argc);
-            for (ai = 0; ai < argc; ai++)
-                wr64(img->data + sp + 8 + (uint32_t)ai * 8, argp[ai]);
-            wr64(img->data + sp + 8 + (uint32_t)argc * 8, 0);
-            wr64(img->data + sp + 16 + (uint32_t)argc * 8, 0); /* envp NULL */
+            if (sp < floor_sp) goto stack_big;
+            w = sp;
+            wr64(img->data + w, (uint64_t)argc); w += 8;
+            for (ai = 0; ai < argc; ai++) {
+                wr64(img->data + w, argp[ai]); w += 8;
+            }
+            wr64(img->data + w, 0); w += 8;
+            for (ai = 0; ai < envc; ai++) {
+                wr64(img->data + w, envp_p[ai]); w += 8;
+            }
+            wr64(img->data + w, 0); w += 8;
             for (k = 0; k < na; k++) {
-                wr64(img->data + sp + 24 + (uint32_t)argc * 8 + (uint32_t)k * 16,
-                     aux[k][0]);
-                wr64(img->data + sp + 32 + (uint32_t)argc * 8 + (uint32_t)k * 16,
-                     aux[k][1]);
+                wr64(img->data + w, aux[k][0]);
+                wr64(img->data + w + 8, aux[k][1]);
+                w += 16;
             }
         }
         img->stack_top = sp;
+        free(argp); free(envp_p);
+        goto stack_done;
+    stack_big:
+        snprintf(img->err, sizeof(img->err),
+                 "x86: argv/envp 字符串超栈区子集上限");
+        free(argp); free(envp_p);
+        goto out;
+    stack_done:;
     }
     { int ti; for (ti = 0; ti < 8; ti++)
         memcpy(img->data + mailbox + 0x10 + ti * 48, TRAP_MSGS[ti],
@@ -14980,20 +20103,35 @@ int uk_x86_load_translate(const void *buf, size_t n, uint32_t memsz,
         goto out;
     }
     capwork = 1024;
-    work = (uint64_t *)malloc(capwork * 8);
+    work = (XWork *)malloc(capwork * sizeof(XWork));
     if (!work) { snprintf(img->err, sizeof(img->err), "x86: 内存不足"); goto out; }
-    work[nwork++] = entry;
+    work[nwork].addr = entry; work[nwork].from = 0; work[nwork].kind = 0;
+    nwork++;
     while (nwork) {
-        uint64_t a = work[--nwork];
+        XWork wk = work[--nwork];
+        uint64_t a = wk.addr;
         XInsn in;
         uint64_t succ[2]; int ns = 0, si;
         if (set_find(&set, a) >= 0) continue;
-        if (set.n >= 60000) {
+        if (set.n >= max_insn) {
             snprintf(img->err, sizeof(img->err),
-                     "x86: 已解码指令超 60000 子集上限");
+                     "x86: 已解码指令超 %zu 子集上限", max_insn);
             goto out;
         }
-        if (decode_one(&dec, a, &in)) goto out;
+        if (decode_one(&dec, a, &in)) {
+            /* noreturn syscall 落穿进同段数据 (路径字符串):
+             * 前驱置陷阱桩, 不拒整程序 (见 syscall_is_noreturn) */
+            const XInsn *pre = wk.kind == 1 ? set_at(&set, wk.from)
+                                            : NULL;
+            if (pre && (pre->op == OP_SYSCALL ||
+                        pre->op == OP_INT80) &&
+                syscall_is_noreturn(&set, NULL, pre)) {
+                set.v[set_find(&set, wk.from)].fall_trap = 1;
+                img->err[0] = 0;
+                continue;
+            }
+            goto out;
+        }
         if (set_add(&set, &in)) {
             snprintf(img->err, sizeof(img->err), "x86: 内存不足");
             goto out;
@@ -15014,33 +20152,57 @@ int uk_x86_load_translate(const void *buf, size_t n, uint32_t memsz,
                     set.v[set.n - 1].fall_trap = 1;
                     continue;
                 }
-                snprintf(img->err, sizeof(img->err),
-                         "x86: 控制流目标 0x%llx 不在可执行段 (拒绝)",
-                         (unsigned long long)succ[si]);
-                goto out;
+                /* 直接分支/调用目标出段 (弱符号 call 0 守卫面,
+                 * musl __register_frame_info): 运行时取分支才
+                 * 陷阱, 静态不拒整程序 */
+                set.v[set.n - 1].target_trap = 1;
+                continue;
             }
             if (nwork == capwork) {
-                uint64_t *nw;
+                XWork *nw;
                 capwork *= 2;
-                nw = (uint64_t *)realloc(work, capwork * 8);
+                nw = (XWork *)realloc(work, capwork * sizeof(XWork));
                 if (!nw) {
                     snprintf(img->err, sizeof(img->err), "x86: 内存不足");
                     goto out;
                 }
                 work = nw;
             }
-            work[nwork++] = succ[si];
+            work[nwork].addr = succ[si];
+            work[nwork].from = a;
+            /* succ[0] 为落穿后继 (FLOW_JUMP 时 succ[0] 是目标) */
+            work[nwork].kind = (si == 0 && in.flow != FLOW_JUMP) ? 1 : 0;
+            nwork++;
         }
     }
     /* 间接目标发现: 跳转表/函数指针表中的代码指针、指令立即数/lea
-     * 目标。候选链试探解码: 任一失败/重叠整链丢弃 (数据巧合指针不
-     * 误伤), 成功才并入; 运行时落到未并入目标仍走 dispatch 陷阱。 */
+     * 目标。候选链试探解码后部分合并 (见合并处注释);
+     * 运行时落到未并入目标仍走 dispatch 陷阱并报目标地址。
+     * 多轮迭代: 候选合并进来的指令其立即数/lea 又引用新目标
+     * (如 musl __syscall_cp_asm 经合并代码的 mov imm 引用),
+     * 单轮只扫主集会漏; 至多 16 轮, 集不再增长即停。 */
     {
+      int cand_round;
+      for (cand_round = 0; cand_round < 16; cand_round++) {
         uint64_t *cand = NULL; size_t ncand = 0, capcand = 0, ci;
+        size_t set_before = set.n;
         uint64_t a8;
         size_t si;
         for (a8 = 0; a8 + 8 <= guest_end; a8 += 8) {
             uint64_t v = rd64(img->data + a8);
+            /* 字符串指针跳过: 可执行段含 .rodata, 数据面大量
+             * 指向字符串的指针不是代码入口 (可打印串+NUL 结尾);
+             * 立即数/lea 候选不走此过滤, 真代码引用仍发现 */
+            if (in_exec(&dec, v) && v + 8 <= guest_end) {
+                size_t run = 0;
+                while (run <= 64 && v + run < guest_end &&
+                       img->data[v + run] >= 32 &&
+                       img->data[v + run] < 127)
+                    run++;
+                if (run >= 3 && run <= 64 && v + run < guest_end &&
+                    img->data[v + run] == 0)
+                    continue;
+            }
             if (in_exec(&dec, v) && set_find(&set, v) < 0) {
                 if (ncand == capcand) {
                     capcand = capcand ? capcand * 2 : 256;
@@ -15070,25 +20232,94 @@ int uk_x86_load_translate(const void *buf, size_t n, uint32_t memsz,
                 }
             }
         }
+        /* 缺失后继补种 (X86-TRANSLATOR-FIX5): 候选链上限/解码失败
+         * 部分合并后, 已合并指令的落穿后继/直接目标可能未并入
+         * (ash 大函数链超 10000 截断, 后继无指针引用即无人补种,
+         * 运行时落穿陷阱 rc=126)。把缺失后继本身作候选种子,
+         * 下一链从缺口续探; 数据面误种同候选垃圾口径 (只落
+         * dispatch 可达面, 不覆盖已知代码, interior 跳过)。 */
+        for (si = 0; si < set.n; si++) {
+            uint64_t succ[2]; int ns = 0, sj;
+            if (set.v[si].flow == FLOW_FALL ||
+                set.v[si].flow == FLOW_BRANCH ||
+                set.v[si].flow == FLOW_CALL_I)
+                succ[ns++] = set.v[si].addr + (uint64_t)set.v[si].len;
+            if (set.v[si].flow == FLOW_BRANCH ||
+                set.v[si].flow == FLOW_JUMP)
+                succ[ns++] = set.v[si].target;
+            for (sj = 0; sj < ns; sj++) {
+                uint64_t v = succ[sj];
+                if (in_exec(&dec, v) && set_find(&set, v) < 0) {
+                    if (ncand == capcand) {
+                        capcand = capcand ? capcand * 2 : 256;
+                        cand = (uint64_t *)realloc(cand, capcand * 8);
+                        if (!cand) break;
+                    }
+                    cand[ncand++] = v;
+                }
+            }
+            if (!cand) break;
+        }
+        /* 候选去重 (数据扫描与立即数面大量重复同一目标) */
+        if (ncand > 1) {
+            size_t w = 1;
+            qsort(cand, ncand, 8, cmp_insn);
+            for (ci = 1; ci < ncand; ci++)
+                if (cand[ci] != cand[w - 1]) cand[w++] = cand[ci];
+            ncand = w;
+        }
         for (ci = 0; ci < ncand; ci++) {
-            InsnSet ts; uint64_t *tw = NULL;
+            InsnSet ts; XWork *tw = NULL;
             size_t ntw = 0, captw = 0;
-            char terr[256];
+            char terr[256] = "";
             int ok = 1;
             if (set_find(&set, cand[ci]) >= 0) continue;
+            /* 候选落在已合并指令内部: 不是指令边界, 跳过整链 */
+            {
+                int64_t d; int interior = 0;
+                for (d = -14; d < 0; d++) {
+                    uint64_t sa = (uint64_t)((int64_t)cand[ci] + d);
+                    int mi = set_find(&set, sa);
+                    if (mi >= 0 &&
+                        sa + (uint64_t)set.v[mi].len > cand[ci]) {
+                        interior = 1; break;
+                    }
+                }
+                if (interior) continue;
+            }
             memset(&ts, 0, sizeof(ts));
             if (set_init(&ts)) continue;
             dec.err = terr; dec.errcap = sizeof(terr);
-            captw = 256; tw = (uint64_t *)malloc(captw * 8);
+            captw = 256; tw = (XWork *)malloc(captw * sizeof(XWork));
             if (!tw) { free(ts.hkey); free(ts.hval); continue; }
-            tw[ntw++] = cand[ci];
+            tw[ntw].addr = cand[ci]; tw[ntw].from = 0; tw[ntw].kind = 0;
+            ntw++;
             while (ntw && ok) {
-                uint64_t a = tw[--ntw];
+                XWork wk = tw[--ntw];
+                uint64_t a = wk.addr;
                 XInsn in; uint64_t succ[2]; int ns = 0, sj;
                 if (set_find(&set, a) >= 0 || set_find(&ts, a) >= 0)
                     continue;
-                if (ts.n >= 10000 || set.n + ts.n >= 60000) { ok = 0; break; }
-                if (decode_one(&dec, a, &in)) { ok = 0; break; }
+                /* 单链上限 10000 界定单候选工作量; 部分合并保留
+                 * 已解码部分, 同区域后续候选从已合并边界续探 */
+                if (ts.n >= 10000 || set.n + ts.n >= max_insn) {
+                    snprintf(terr, sizeof(terr), "chain cap");
+                    ok = 0; break;
+                }
+                if (decode_one(&dec, a, &in)) {
+                    const XInsn *pre = wk.kind == 1
+                        ? set_at(&ts, wk.from) : NULL;
+                    if (!pre && wk.kind == 1) pre = set_at(&set, wk.from);
+                    if (pre && (pre->op == OP_SYSCALL ||
+                                pre->op == OP_INT80) &&
+                        syscall_is_noreturn(&ts, &set, pre)) {
+                        int pi = set_find(&ts, wk.from);
+                        if (pi >= 0) ts.v[pi].fall_trap = 1;
+                        else set.v[set_find(&set, wk.from)].fall_trap = 1;
+                        continue;
+                    }
+                    ok = 0; break;
+                }
                 if (set_add(&ts, &in)) { ok = 0; break; }
                 if (in.flow == FLOW_FALL || in.flow == FLOW_BRANCH ||
                     in.flow == FLOW_CALL_I)
@@ -15101,48 +20332,90 @@ int uk_x86_load_translate(const void *buf, size_t n, uint32_t memsz,
                             ts.v[ts.n - 1].fall_trap = 1;
                             continue;
                         }
-                        ok = 0; break;
+                        ts.v[ts.n - 1].target_trap = 1;
+                        continue;
                     }
                     if (ntw == captw) {
-                        uint64_t *nw;
+                        XWork *nw;
                         captw *= 2;
-                        nw = (uint64_t *)realloc(tw, captw * 8);
+                        nw = (XWork *)realloc(tw, captw * sizeof(XWork));
                         if (!nw) { ok = 0; break; }
                         tw = nw;
                     }
-                    tw[ntw++] = succ[sj];
+                    tw[ntw].addr = succ[sj];
+                    tw[ntw].from = a;
+                    tw[ntw].kind = (sj == 0 && in.flow != FLOW_JUMP)
+                                   ? 1 : 0;
+                    ntw++;
                 }
             }
-            if (ok) {
-                /* 重叠检查: 试探集内部 + 与主集 */
-                size_t ti, mi;
+            /* 部分合并 (X86-TRANSLATOR-FIX): 旧全有全无 + 链上限
+             * 10000, busybox 量级候选链 (libc_start_main 等) 因
+             * 弱符号 call 0/重叠/超限整链丢弃, 且每个候选反复
+             * 重解码同一区域, 翻译爆炸。改: 链解码失败/超限也
+             * 合并已解码部分; 与主集或链内已合并指令重叠的单条
+             * 跳过 (哈希查起始地址邻域, 指令长<=15), 其余并入。
+             * 数据巧合指针的垃圾解码只落在 dispatch 可达面,
+             * 不覆盖主集已知代码; 真跳到未合并地址仍陷阱。 */
+            {
+                size_t ti;
+                uint64_t merged_end = 0;
                 qsort(ts.v, ts.n, sizeof(XInsn), cmp_insn);
-                for (ti = 1; ti < ts.n && ok; ti++)
-                    if (ts.v[ti].addr <
-                        ts.v[ti - 1].addr + (uint64_t)ts.v[ti - 1].len)
-                        ok = 0;
-                for (ti = 0; ti < ts.n && ok; ti++)
-                    for (mi = 0; mi < set.n; mi++)
-                        if (ts.v[ti].addr <
-                                set.v[mi].addr + (uint64_t)set.v[mi].len &&
-                            set.v[mi].addr <
-                                ts.v[ti].addr + (uint64_t)ts.v[ti].len) {
-                            ok = 0; break;
-                        }
-                if (ok) {
-                    for (ti = 0; ti < ts.n; ti++) {
-                        if (ts.v[ti].flow == FLOW_INDIRECT ||
-                            ts.v[ti].flow == FLOW_CALL_I)
-                            need_dispatch = 1;
-                        set_add(&set, &ts.v[ti]);
+                for (ti = 0; ti < ts.n; ti++) {
+                    int64_t d;
+                    int overlap = ts.v[ti].addr < merged_end;
+                    for (d = -14; !overlap && d < ts.v[ti].len; d++) {
+                        uint64_t sa =
+                            (uint64_t)((int64_t)ts.v[ti].addr + d);
+                        int mi = set_find(&set, sa);
+                        if (mi >= 0 &&
+                            sa + (uint64_t)set.v[mi].len > ts.v[ti].addr)
+                            overlap = 1;
                     }
-                    need_dispatch = 1;
+                    if (overlap) continue;
+                    if (ts.v[ti].flow == FLOW_INDIRECT ||
+                        ts.v[ti].flow == FLOW_CALL_I)
+                        need_dispatch = 1;
+                    if (!set_add(&set, &ts.v[ti])) {
+                        need_dispatch = 1;
+                        merged_end = ts.v[ti].addr +
+                                     (uint64_t)ts.v[ti].len;
+                    }
                 }
             }
+            if (getenv("UK_X86_DEBUG_CAND") && ci % 100 == 0)
+                fprintf(stderr, "x86 cand progress %zu/%zu set=%zu ts=%zu\n",
+                        ci, ncand, set.n, ts.n);
+            if (!ok && getenv("UK_X86_DEBUG_CAND"))
+                fprintf(stderr, "x86 cand 0x%llx discarded ts=%zu %s\n",
+                        (unsigned long long)cand[ci], ts.n, terr);
             free(tw); free(ts.v); free(ts.hkey); free(ts.hval);
             dec.err = img->err; dec.errcap = sizeof(img->err);
         }
+        if (getenv("UK_X86_DEBUG_CAND"))
+            fprintf(stderr, "x86 cand done round=%d ncand=%zu set=%zu reserve=%u\n",
+                    cand_round, ncand, set.n, reserve);
         free(cand);
+        if (set.n == set_before) break;
+      }
+    }
+    /* 部分合并后: 直接分支/调用目标未并入集的指令改运行时陷阱
+     * (候选垃圾解码/链上限截断面), 不在 fixup 期整程序拒绝 */
+    {
+        size_t si;
+        for (si = 0; si < set.n; si++) {
+            if ((set.v[si].flow == FLOW_BRANCH ||
+                 set.v[si].flow == FLOW_JUMP ||
+                 set.v[si].op == OP_CALL_D) &&
+                set_find(&set, set.v[si].target) < 0)
+                set.v[si].target_trap = 1;
+            if ((set.v[si].flow == FLOW_FALL ||
+                 set.v[si].flow == FLOW_BRANCH ||
+                 set.v[si].flow == FLOW_CALL_I) &&
+                set_find(&set, set.v[si].addr +
+                               (uint64_t)set.v[si].len) < 0)
+                set.v[si].fall_trap = 1;
+        }
     }
     qsort(set.v, set.n, sizeof(XInsn), cmp_insn);
     {
@@ -15170,6 +20443,7 @@ int uk_x86_load_translate(const void *buf, size_t n, uint32_t memsz,
     }
 #endif
     ctx.dispatch_label = emit_new_label(&em);
+    ctx.fall_trap_label = emit_new_label(&em);
     img->entry = code_base;
     {
         int i2;
@@ -15215,16 +20489,14 @@ int uk_x86_load_translate(const void *buf, size_t n, uint32_t memsz,
           emit_w(&em, 0x14000000u | ((uint32_t)off & 0x3FFFFFFu));
           emit_label(&em, next); }
         img->n_dispatch = (unsigned)set.n;
-        for (si = 0; si < set.n; si++) {
-            int next = emit_new_label(&em);
-            e_mov_imm64(&em, T3, set.v[si].addr);
-            e_cmp_reg(&em, T0, T3);
-            e_bcond_label(&em, CC_NE, next);
-            e_b_x86(&em, set.v[si].addr);
-            emit_label(&em, next);
-        }
-        emit_trap(&ctx, 3);     /* 间接目标未解码: 显式陷阱 */
+        (void)si;
+        { int trap_label = emit_new_label(&em);
+          emit_dispatch_range(&em, &set, 0, set.n, trap_label);
+          emit_label(&em, trap_label); }
+        emit_trap_dispatch(&ctx); /* 间接目标未解码: 显式陷阱+目标地址 */
     }
+    emit_label(&em, ctx.fall_trap_label);
+    emit_trap_fall(&ctx);     /* 落穿后继未解码: 显式陷阱+落穿地址 */
     {
         size_t si;
         for (si = 0; si < set.n; si++) {
@@ -15237,10 +20509,11 @@ int uk_x86_load_translate(const void *buf, size_t n, uint32_t memsz,
         snprintf(img->err, sizeof(img->err), "x86: 发射内存不足");
         goto out;
     }
-    if (em.n * 4 > UK_X86_CODE_RESERVE) {
+    if (em.n * 4 > reserve) {
         snprintf(img->err, sizeof(img->err),
                  "x86: 翻译码 %zu 字节超保留区 %u (拒绝)",
-                 em.n * 4, UK_X86_CODE_RESERVE);
+                 em.n * 4, reserve);
+        rc = -2;                /* 外层倍增保留区重试 */
         goto out;
     }
     /* 修补 fixup */
@@ -15297,12 +20570,12 @@ int uk_x86_load_translate(const void *buf, size_t n, uint32_t memsz,
     snprintf(img->info, sizeof(img->info),
              "x86-64 ELF %s entry=0x%llx bias=0x%llx guest_end=0x%x "
              "insn=%u dispatch=%u a64_code=0x%x..0x%x (%zu bytes) "
-             "stack=0x%x mailbox=0x%x tso=%d",
+             "reserve=%u stack=0x%x mailbox=0x%x tso=%d",
              type == 2 ? "EXEC" : "DYN",
              (unsigned long long)entry, (unsigned long long)bias,
              img->guest_end, img->n_insn, img->n_dispatch,
-             code_base, img->code_end, em.n * 4, img->stack_top, mailbox,
-             em.tso);
+             code_base, img->code_end, em.n * 4, reserve,
+             img->stack_top, mailbox, em.tso);
     rc = 0;
 out:
     free(work);
@@ -15310,6 +20583,91 @@ out:
     free(em.w); free(em.label_pos); free(em.fix);
     if (rc) { free(img->data); img->data = NULL; }
     return rc;
+}
+/* 动态保留区外层 (X86-TRANSLATOR-FIX / X86-RESERVE-FIX):
+ * 初始档按可执行段字节估算, 发射溢出倍增重试至上限
+ * min(memsz/2, 64MiB), 且钳到 PT_LOAD 末端+栈守卫以下余量
+ * (余量小于初始 2MiB 时也钳, 小翻译码不因布局档被误拒)。
+ * 内存口径: guest 地址空间 256MiB 最小档动态增长上限 1GiB
+ * 不变, 保留区只是顶部布局, 实际驻留随翻译码实际大小。
+ * 超上限仍显式拒绝并报实际翻译码字节与保留区上限, 不冒充。 */
+int uk_x86_load_translate_opts(const void *buf, size_t n, uint32_t memsz,
+                               char *const *argv, int argc,
+                               const uk_x86_load_opts *opts,
+                               uk_x86_image *img) {
+    const uint8_t *b = (const uint8_t *)buf;
+    uint32_t max_reserve = memsz / 2;
+    uint32_t reserve = UK_X86_CODE_RESERVE;
+    uint64_t exec_bytes = 0, est;
+    int rc;
+    if (max_reserve > UK_X86_CODE_RESERVE_MAX)
+        max_reserve = UK_X86_CODE_RESERVE_MAX;
+    if (max_reserve < UK_X86_CODE_RESERVE)
+        max_reserve = UK_X86_CODE_RESERVE;
+    /* 估算: 扫程序头求 PF_X PT_LOAD 总字节与加载末端
+     * (内层做完整校验)。保留区不得侵入 PT_LOAD+栈守卫:
+     * 小 memsz (如门禁 8MiB, 程序在 0x400000) 时估算档须
+     * 钳到 load_end 以下余量, 否则 PT_LOAD 被误拒。 */
+    if (n >= 64 && !memcmp(b, "\177ELF", 4) && b[4] == 2 && b[5] == 1) {
+        uint64_t phoff = rd64(b + 32), load_end = 0, minv = ~0ull;
+        int phentsize = rd16(b + 54), phnum = rd16(b + 56), i;
+        if (phentsize >= 56 &&
+            phoff + (uint64_t)phnum * (uint64_t)phentsize <= n) {
+            for (i = 0; i < phnum; i++) {
+                const uint8_t *ph = b + phoff + (size_t)i * phentsize;
+                if (rd32(ph) != 1) continue;
+                if (rd64(ph + 16) < minv) minv = rd64(ph + 16);
+                if ((rd32(ph + 4) & 1)) {
+                    exec_bytes += rd64(ph + 40);
+                    if (exec_bytes < rd64(ph + 40))
+                        exec_bytes = ~0ull;    /* 饱和防回绕 */
+                }
+                { uint64_t e = rd64(ph + 16) + rd64(ph + 40);
+                  if (e < rd64(ph + 16)) e = ~0ull;
+                  if (e > load_end) load_end = e; }
+            }
+            if (rd16(b + 16) == 3 && minv < 0x400000)
+                load_end += 0x400000 - (minv & ~0xFFFull);
+            if (load_end + (1u << 20) + 0x12000 < memsz) {
+                uint32_t room = (uint32_t)(memsz - load_end -
+                                           (1u << 20) - 0x12000);
+                room &= ~0xFFFu;
+                /* X86-RESERVE-FIX: 余量 <2MiB 也钳 (下限 64KiB
+                 * 防倍增死循环); 旧口径只钳 >=2MiB, PT_LOAD
+                 * 末端高的小程序会被 2MiB 布局档误拒。 */
+                if (room >= (64u << 10) && room < max_reserve)
+                    max_reserve = room;
+            }
+        }
+    }
+    /* 估算饱和: 畸形 phdr memsz 可使 exec_bytes*64 回绕,
+     * 饱和到上限档, 内层仍做完整 PT_LOAD 校验响亮拒绝。 */
+    est = exec_bytes > (uint64_t)UK_X86_CODE_RESERVE_MAX
+              ? (uint64_t)UK_X86_CODE_RESERVE_MAX
+              : (uint64_t)UK_X86_CODE_RESERVE + exec_bytes * 64;
+    if (reserve > max_reserve) reserve = max_reserve;
+    while ((uint64_t)reserve < est && reserve < max_reserve) {
+        reserve *= 2;
+        if (reserve > max_reserve) reserve = max_reserve;
+    }
+    for (;;) {
+        rc = x86_load_translate_reserve(buf, n, memsz, reserve,
+                                        argv, argc, opts, img);
+        if (rc != -2) return rc;
+        if (reserve >= max_reserve) return -1;  /* err 已含实际字节 */
+        reserve *= 2;
+        if (reserve > max_reserve) reserve = max_reserve;
+    }
+}
+int uk_x86_load_translate(const void *buf, size_t n, uint32_t memsz,
+                          char *const *argv, int argc, uk_x86_image *img) {
+    uk_surface_decision("x86_translate", "uk_x86_load_translate", NULL);
+    /* x86-64 翻译: 宿主非 x86 原生, 落翻译通道 */
+    uk_channel_arbitrate(UK_CD_EXEC,
+    UK_CH_BIT(UK_CH_X86_TRANS) |
+    UK_CH_BIT(UK_CH_A64_INTERP), "x86_load_translate", NULL);
+    return uk_x86_load_translate_opts(buf, n, memsz, argv, argc,
+                                      NULL, img);
 }
 void uk_x86_image_free(uk_x86_image *img) {
     free(img->data);

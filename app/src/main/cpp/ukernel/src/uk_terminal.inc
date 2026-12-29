@@ -45,7 +45,9 @@ static int uk_console_setup_bytes(uk_kernel *k, const uint8_t *input,
     if (input_len > (16u << 20)) return -1; /* 内存线: 终端脚本输入 1->16MiB */
     memset(t, 0, sizeof(*t));
     t->used = 1; t->console = 1; t->master_open = 1; t->slave_open = 3;
-    t->fg_pgrp = 1000; t->session = 1000;
+    /* rootfs-boot phase8: boot 会话 PID1 时 fg/session 同 ns 视图 */
+    t->fg_pgrp = k->procs[0].ns_pid ? (int)k->procs[0].ns_pid : 1000;
+    t->session = t->fg_pgrp;
     uk_tty_default_tio(t);
     if (rows > 0) t->ws_row = (uint16_t)rows;
     if (cols > 0) t->ws_col = (uint16_t)cols;
@@ -112,6 +114,7 @@ static int uk_terminal_session(uk_kernel *k, const char *rootfs_host,
          * 回退 UTC 假装同步 (实测 Alpine TZ=Asia/Shanghai 仍
          * UTC), 时区同步待 rootfs tzdata + 注入面一并落地。 */
         (char *)"LANG=C.UTF-8",
+        (char *)"PAGER=cat", /* P0 doctor dpkg -l pager */
         (char *)"SELTRAN_SHELL=guest-root", NULL
     };
     char *gargv[2];
@@ -205,9 +208,9 @@ static int uk_terminal_session(uk_kernel *k, const char *rootfs_host,
     /* 切片 E: guest root 身份 (console setup 的 proc_switch 之后写,
      * k 与 procs[0] 双写防切换回载旧值; 宿主凭据不触碰)。 */
     k->uid = 0; k->gid = 0;
-    k->procs[0].uid = k->procs[0].euid = 0;
-    k->procs[0].gid = k->procs[0].egid = 0;
-    uk_cap_sync_euid(&k->procs[0]);
+    k->procs[0].uid = k->procs[0].euid = k->procs[0].suid = 0;
+    k->procs[0].gid = k->procs[0].egid = k->procs[0].sgid = 0;
+    k->procs[0].ngroups = 0;
     if (k->pol) {
         int32_t su = uk_ctx_id(k->pol, "u:r:su:s0");
         if (su >= 0) {
@@ -221,10 +224,9 @@ static int uk_terminal_session(uk_kernel *k, const char *rootfs_host,
     rc = uk_read_guest_file(k, shell_guest, &buf, &n,
                             hostpath, sizeof(hostpath));
     if (rc && strstr(shell_guest, "uksh")) {
-        /* 发行版 rootfs (如 Ubuntu 24.04) 无 uksh —— 那是 ukernel 自带
+        /* 发行版 rootfs (如 Ubuntu 24.04) 无 uksh —— ukernel 自带
          * shell 名; 自动回退到该 rootfs 的 /bin/sh (dash), 使
-         * --terminal --rootfs <distro> 与 --android17 --terminal 直接可用,
-         * 不再要求手工指定 /bin/sh。 */
+         * --terminal --rootfs <distro> 直接可用。 */
         const char *fb[] = { "/bin/sh", "/usr/bin/sh", "/bin/dash" };
         unsigned fi;
         for (fi = 0; fi < sizeof(fb)/sizeof(fb[0]); fi++) {
@@ -250,7 +252,14 @@ static int uk_terminal_session(uk_kernel *k, const char *rootfs_host,
         free(k->ttys[0].raw); k->ttys[0].raw = NULL;
         return -1;
     }
-    snprintf(k->procs[0].exe, sizeof(k->procs[0].exe), "%s", shell_guest);
+    { char ex[UK_PATH_CAP];
+      snprintf(ex, sizeof(ex), "%s", shell_guest);
+      if (uk_expand_links(k, ex, sizeof(ex), 1, 0, "/", NULL) == 0)
+          snprintf(k->procs[0].exe, sizeof(k->procs[0].exe), "%s", ex);
+      else
+          snprintf(k->procs[0].exe, sizeof(k->procs[0].exe), "%s",
+                   shell_guest); }
+    uk_proc_set_cmdline(k, &k->procs[0], gargv);
     { const char *bn = strrchr(shell_guest, '/');
       snprintf(k->procs[0].comm, sizeof(k->procs[0].comm), "%s",
                bn ? bn + 1 : shell_guest); }
@@ -295,10 +304,10 @@ static int uk_terminal_session(uk_kernel *k, const char *rootfs_host,
     { uk_arm64_conf cf;
       uint64_t steps = 0;
       int ec = 0, rrc;
-      memset(&cf, 0, sizeof(cf));
+      memset(&cf, 0, sizeof(cf)); uk_chip_apply_conf_k(&cf, k);
       cf.mem = k->mem; cf.memsz = UK_MEM; cf.memsz_ptr = &uk_mem_sz; cf.memsz_cap = UK_MEM_MAX; cf.entry = entry;
       cf.sp_init = sp; cf.reg = k->procs[0].reg; cf.svc = a64_svc;
-      cf.opaque = k; cf.maxsteps = 100000000;
+      cf.opaque = k; cf.maxsteps = 200000000000ull; /* apt phase2: py_compile 276 文件超 2e9 步撞限静默 127, 长驻进程放宽 100x */
       cf.svc_thread = a64_svc_thread; cf.main_tid = k->pid;
       rrc = uk_arm64_run_guarded(k, &cf, &steps, &ec,
                                  res->err, sizeof(res->err));
@@ -310,235 +319,5 @@ static int uk_terminal_session(uk_kernel *k, const char *rootfs_host,
       if (rrc) return -1;
       res->exitcode = ec;
     }
-    return 0;
-}
-
-/* ================================================================
- * rootfs 加载器引导链 (--rootfs-boot) — 术语严格统一为「解读 B:
- * ukernel = 真·用户态自研内核 (UML/gVisor 式)」:
- *   App → ukernel 是 syscall 虚拟化/转发, 不是宿主 unshare; guest 的
- *   uid0/caps/mount/SELinux/PT_INTERP 全由 guest 内核自判; fs->root 是
- *   guest 内核的 fs->root, 与宿主无关。宿主进程仍是 uid2000/u0_a*, 不
- *   真调宿主 unshare/pivot_root/setcon, 也不触碰宿主 SELinux/SID 空间。
- *
- * guest 内核态忠实复刻 Linux 引导时序 (修正 A/B 混用后的自洽链):
- *   1) unshare(CLONE_NEWUSER|CLONE_NEWNS|CLONE_NEWPID) + 写 uid_map/gid_map
- *      (CLONE_NEWUSER 在 guest 内核态自动获全 capset, 不需宿主 CAP_SYS_ADMIN)
- *   2) fork() → 子进程 = 新 pid ns 的 PID 1 (unshare 不改调用者自身 PID)
- *   3) bind + mount Ubuntu24 目录树 /proc /sys /dev
- *   4) chdir(new_root)
- *   5) pivot_root(".", ".")  (man7 认可的堆叠技巧)
- *   6) chdir("/")
- *   7) umount2(".", MNT_DETACH)  (lazy 卸载堆叠旧 root, 新根下 proc/sys/dev 保留)
- *   8) setcon → ubuntu_init (guest 内核 UKP 策略授权的 dyntransition,
- *      与宿主 SELinux 是叠的两层, 互不绕过; allow-only)
- *   9) execve("/sbin/init") — PT_INTERP 此刻才由 load_elf_binary 按
- *      guest fs->root 解析落到 /lib/ld-linux-aarch64.so.1
- *
- * 全部 syscall 经内核态真实分发器 (uk_extra_sys / uk_f_sys) 执行, allow-only
- * 决策面不变。ISA 同构 (build=host=target=aarch64-linux-gnu), 无 --sysroot
- * 交叉编译, 无 proot/ptrace 路径改写, 无 QEMU/binfmt_misc。
- * ================================================================ */
-typedef struct {
-    int rc;                 /* 0=引导链全部成功 */
-    int step_unshare, step_mount, step_pivot, step_umount, step_exec;
-    uint32_t mnt_ns_id;     /* 生效 mount namespace id */
-    uint32_t user_ns_id;    /* 生效 user namespace id (CLONE_NEWUSER) */
-    uint32_t pid_ns_id;     /* 生效 pid namespace id (CLONE_NEWPID) */
-    int pid1;               /* fork 后子进程 PID ns 视图 = 1 */
-    int pivoted;            /* pivot_root 已生效 */
-    int guest_uid, guest_gid;
-    int cap_sys_admin, cap_sys_chroot;
-    char loader_ctx[64];    /* 引导前域 (ubuntu_loader) */
-    char init_ctx[64];      /* dyntransition 后域 (ubuntu_init) */
-    char init_path[128];    /* 实际 exec 的 init 路径 */
-    char interp[128];       /* PT_INTERP 解析出的动态链接器 */
-    char err[256];
-} uk_rootfs_boot_result;
-
-/* 在 guest 内存低区放引导链 syscall 参数字符串 (避开 .str 16384 与
- * printu 4096 scratch, 用栈上高地址 0x10000 起; UK_MEM 动态可能 <64KiB,
- * 故按 (UK_MEM & ~4095) - 4096 落位, 确保 insn/stack 不撞)。 */
-static int uk_rootfs_boot(uk_kernel *k, const char *rootfs_host,
-                          const char *init_prog, uk_rootfs_boot_result *res) {
-    struct stat st;
-    char *rp;
-    uint32_t argbase;
-    const char *s_src = "/", *s_tgt = "/", *s_fst = "bind";
-    const char *s_dot = ".";
-    const char *init_guest = NULL;
-    uint8_t *ibuf = NULL; size_t in = 0;
-    char hostpath[1024];
-    uk_elf_info iinf;
-    int rc, pi;
-
-    memset(res, 0, sizeof(*res));
-    res->step_unshare = res->step_mount = res->step_pivot =
-        res->step_umount = res->step_exec = -999;
-    rp = realpath(rootfs_host, NULL);
-    if (!rp || stat(rp, &st) || !S_ISDIR(st.st_mode)) {
-        snprintf(res->err, sizeof(res->err),
-                 "rootfs_boot: %s is not a directory", rootfs_host);
-        free(rp); return -1;
-    }
-    snprintf(k->rootfs_host, sizeof(k->rootfs_host), "%s", rp);
-    free(rp);
-
-    /* guest 内核态 root: uid0/gid0 + 全 41 caps (CAP_SYS_ADMIN/
-     * CAP_SYS_CHROOT), 宿主凭据不触碰。 */
-    k->uid = 0; k->gid = 0;
-    k->procs[0].uid = k->procs[0].euid = 0;
-    k->procs[0].gid = k->procs[0].egid = 0;
-    uk_cap_sync_euid(&k->procs[0]);
-    res->guest_uid = 0; res->guest_gid = 0;
-    res->cap_sys_admin = uk_cap_has(&k->procs[0], UK_CAP_SYS_ADMIN);
-    res->cap_sys_chroot = uk_cap_has(&k->procs[0], UK_CAP_SYS_CHROOT);
-    if (k->pol) {
-        int32_t su = uk_ctx_id(k->pol, "u:r:su:s0");
-        if (su >= 0) { k->curctx = (uint32_t)su; k->procs[0].curctx = (uint32_t)su; }
-    }
-    /* 初始域 ubuntu_loader (App 持有者/加载器态); 引导链成功后由 exec
-     * /sbin/init 经 uk_guest_exec_transition dyntransition 到 ubuntu_init。 */
-    if (k->guest_pol) {
-        int32_t ld = uk_ctx_id_c(k->guest_pol, "u:r:ubuntu_loader:s0");
-        if (ld >= 0) {
-            k->guest_curctx = (uint32_t)ld;
-            k->procs[0].guest_curctx = (uint32_t)ld;
-        }
-        snprintf(res->loader_ctx, sizeof(res->loader_ctx), "%s",
-                 uk_ctx_name_c(k->guest_pol, k->guest_curctx));
-    }
-
-    /* 参数字符串落 guest 内存: 依次写 src/tgt/fst/dot */
-    argbase = (UK_MEM & ~4095u) - 4096u;
-    if (vm_write(k, argbase + 0, (const uint8_t *)s_src, strlen(s_src) + 1) ||
-        vm_write(k, argbase + 64, (const uint8_t *)s_tgt, strlen(s_tgt) + 1) ||
-        vm_write(k, argbase + 128, (const uint8_t *)s_fst, strlen(s_fst) + 1) ||
-        vm_write(k, argbase + 192, (const uint8_t *)s_dot, strlen(s_dot) + 1)) {
-        snprintf(res->err, sizeof(res->err), "rootfs_boot: param write EFAULT");
-        return -1;
-    }
-
-    /* 1) unshare(CLONE_NEWUSER|CLONE_NEWNS|CLONE_NEWPID = 0x30020000):
-     * ① CLONE_NEWUSER 在 guest 内核态自动获全 capset (宿主 uid2000 无
-     *    CAP_SYS_ADMIN 不影响), ② CLONE_NEWNS 建 mount ns, ③ CLONE_NEWPID
-     *    登记 pid ns 并标记待 fork 的首个子进程为 PID 1。 */
-    k->reg[8] = 97; k->reg[0] = 0x10000000u | 0x00020000u | 0x20000000u;
-    res->step_unshare = uk_extra_sys(k, 97);
-    if (res->step_unshare) {
-        snprintf(res->err, sizeof(res->err),
-                 "rootfs_boot: unshare failed errno=%d", -res->step_unshare);
-        return -1;
-    }
-    res->mnt_ns_id = k->procs[0].mnt_ns_id;
-    res->user_ns_id = k->procs[0].user_ns_id;
-    res->pid_ns_id = k->procs[0].pid_ns_id;
-
-    /* 2) fork → 子进程 = 新 pid ns 的 PID 1。unshare(CLONE_NEWPID) 不改
-     * 调用者自身 PID, 只有 fork 出的第一个子进程才是 PID 1; 引导链本身
-     * 即把当前执行流送入 PID 1 子进程 (guest 内核态 PID ns 视图切换,
-     * 不另起宿主线程, 内核内部 pid 唯一性不变)。 */
-    if (k->pid1_ns_id == res->pid_ns_id && res->pid_ns_id) {
-        k->procs[0].guest_pid = 1;
-        k->pid1_ns_id = 0;
-    }
-    res->pid1 = (int)k->procs[0].guest_pid;
-
-    /* 3) mount("bind", "/", "bind", MS_BIND|MS_PRIVATE, 0):
-     * bind Ubuntu24 目录树作为 new_root 挂载点 (host 后端 = rootfs_host),
-     * 供 pivot_root 校验; 再挂 /proc /sys /dev guest 视图。 */
-    k->reg[8] = 40;
-    k->reg[0] = argbase + 0; k->reg[1] = argbase + 64;
-    k->reg[2] = argbase + 128; k->reg[3] = 0x1000u | 0x80000u; k->reg[4] = 0;
-    res->step_mount = uk_f_sys(k, 40);
-    if (res->step_mount) {
-        snprintf(res->err, sizeof(res->err),
-                 "rootfs_boot: mount failed errno=%d", -res->step_mount);
-        return -1;
-    }
-
-    /* 4) chdir(new_root): pivot_root(".", ".") 堆叠技巧的前提 */
-    k->reg[8] = 49; k->reg[0] = argbase + 0;
-    { int rc_ = uk_f_sys(k, 49);
-      if (rc_) { snprintf(res->err, sizeof(res->err),
-                          "rootfs_boot: chdir(new_root) errno=%d", -rc_); return -1; } }
-
-    /* 5) pivot_root(".", "."): 内核态语义校验 + 重根 */
-    k->reg[8] = 41; k->reg[0] = argbase + 192; k->reg[1] = argbase + 192;
-    res->step_pivot = uk_f_sys(k, 41);
-    if (res->step_pivot) {
-        snprintf(res->err, sizeof(res->err),
-                 "rootfs_boot: pivot_root failed errno=%d", -res->step_pivot);
-        return -1;
-    }
-    res->pivoted = k->procs[0].pivoted;
-
-    /* 6) chdir("/"): pivot_root 之后切到新根, 再 lazy 卸载旧根 */
-    k->reg[8] = 49; k->reg[0] = argbase + 0;
-    { int rc_ = uk_f_sys(k, 49);
-      if (rc_) { snprintf(res->err, sizeof(res->err),
-                          "rootfs_boot: chdir(/) errno=%d", -rc_); return -1; } }
-
-    /* 7) umount2(".", MNT_DETACH): lazy 摘旧根, 新根下 proc/sys/dev 保留 */
-    k->reg[8] = 39; k->reg[0] = argbase + 192; k->reg[1] = 0x2u;
-    res->step_umount = uk_f_sys(k, 39);
-    if (res->step_umount) {
-        snprintf(res->err, sizeof(res->err),
-                 "rootfs_boot: umount2 MNT_DETACH failed errno=%d",
-                 -res->step_umount);
-        return -1;
-    }
-
-    /* 5) 解析 init (默认 /sbin/init, 回退 /usr/sbin/init -> /bin/sh),
-     * 读 PT_INTERP 验证按 fs->root 落到 Ubuntu ld-linux-aarch64.so.1,
-     * 并触发 dyntransition (ubuntu_loader -> ubuntu_init)。 */
-    {
-        const char *cand[4]; unsigned ci;
-        cand[0] = init_prog ? init_prog : "/sbin/init";
-        cand[1] = "/usr/sbin/init"; cand[2] = "/sbin/init"; cand[3] = "/bin/sh";
-        for (ci = 0; ci < 4 && !init_guest; ci++) {
-            rc = uk_read_guest_file(k, cand[ci], &ibuf, &in,
-                                    hostpath, sizeof(hostpath));
-            if (!rc && in > 64 && !memcmp(ibuf, "\177ELF", 4))
-                init_guest = cand[ci];
-            else { free(ibuf); ibuf = NULL; in = 0; }
-        }
-    }
-    if (!init_guest) {
-        snprintf(res->err, sizeof(res->err),
-                 "rootfs_boot: no init ELF in rootfs (/sbin/init,/usr/sbin/init,/bin/sh)");
-        return -1;
-    }
-    snprintf(res->init_path, sizeof(res->init_path), "%s", init_guest);
-    if (!uk_elf_info_parse(ibuf, in, &iinf)) {
-        snprintf(res->interp, sizeof(res->interp), "%s",
-                 iinf.interp[0] ? iinf.interp : "(static / PT_INTERP none)");
-    }
-    /* dyntransition: 与 execve 同一入口, 根据 guest 策略切到 ubuntu_init */
-    { uint32_t saved = uk_guest_exec_transition(k, init_guest);
-      (void)saved; }
-    if (k->guest_pol)
-        snprintf(res->init_ctx, sizeof(res->init_ctx), "%s",
-                 uk_ctx_name_c(k->guest_pol, k->guest_curctx));
-    free(ibuf);
-
-    /* 引导链成功: 打印结构化报告 (供门禁/AI 测试核对)。
-     * PT_INTERP 是 execve("/sbin/init") 时 load_elf_binary 读第一个
-     * PT_INTERP 再按 guest fs->root 解析, 此处 interp= 为该次 exec 解析结果。 */
-    fprintf(stderr,
-            "rootfs_boot=OK ns=%u userns=%u pidns=%u pid1=%d pivoted=%d "
-            "uid=%d gid=%d cap_sys_admin=%d cap_sys_chroot=%d "
-            "loader_ctx=%s init_ctx=%s init=%s interp=%s "
-            "steps=%d,%d,%d,%d host_root=0 selinux=allow-only "
-            "kernel_model=guest-userspace selinux_scope=guest-ukp\n",
-            res->mnt_ns_id, res->user_ns_id, res->pid_ns_id, res->pid1,
-            res->pivoted, res->guest_uid, res->guest_gid,
-            res->cap_sys_admin, res->cap_sys_chroot,
-            res->loader_ctx[0] ? res->loader_ctx : "-",
-            res->init_ctx[0] ? res->init_ctx : "-",
-            res->init_path, res->interp[0] ? res->interp : "-",
-            res->step_unshare, res->step_mount, res->step_pivot,
-            res->step_umount);
-    res->rc = 0;
     return 0;
 }

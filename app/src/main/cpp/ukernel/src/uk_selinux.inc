@@ -1348,13 +1348,15 @@ static void uk_bdd_visit(struct uk_bdd *g, int n,
  * 序列化串/本本质节点数/本本质叶标记 (used 按排序
  * 叶下标), 超预算/OOM 返回 0。序列化与 Python/Rust
  * 同编码: 本质叶排序表 + 节点 DFS 先序编号。 */
+/* phase75: BDD 候选试建计数 (门禁观测去重面) */
+static long uk_bdd_attempt_count;
 static int uk_bdd_attempt(struct uk_bdd *g,
                           const struct uk_sem_node *nd,
                           int nnode, char **leaves, int nl,
                           const int *lidx, const int *lneg,
                           const int *order, int *vals,
                           char **serial, int *nnodes,
-                          int *used) {
+                          int *used, int *counts) {
     int pos[256], i, m, root, no = 0, nused = 0;
     char reach[8194];
     int ids[8194], seq[8192], remap[256];
@@ -1363,9 +1365,11 @@ static int uk_bdd_attempt(struct uk_bdd *g,
     char *out;
     *serial = NULL;
     *nnodes = 0;
+    uk_bdd_attempt_count++;
     for (i = 0; i < nl; i++) {
         pos[order[i]] = i;
         used[i] = 0;
+        counts[i] = 0;
     }
     for (i = 0; i < 16384; i++) g->uniq[i] = -1;
     memset(g->cache, 0, 131072 * sizeof(*g->cache));
@@ -1404,6 +1408,7 @@ static int uk_bdd_attempt(struct uk_bdd *g,
         reach[n] = 1;
         (*nnodes)++;
         used[order[g->var[n]]] = 1;
+        counts[order[g->var[n]]]++;
         todo[nt++] = g->low[n];
         todo[nt++] = g->high[n];
     }
@@ -1434,6 +1439,17 @@ static int uk_bdd_attempt(struct uk_bdd *g,
     sprintf(out + o, ")");
     *serial = out;
     return 1;
+}
+/* phase93: 盆地同数序键比较 (与 Python/Rust
+ * 同口径): dir=1 叶序, dir=-1 逆叶序, dir=3
+ * 奇偶交错 (li%2, li), dir=4 三分交错
+ * (li%3, li); 返回 x 键 > y 键。 */
+static int uk_bdd_tie_gt(int dir, int x, int y) {
+    int m = dir == 4 ? 3 : 2;
+    if (dir == 1) return x > y;
+    if (dir == -1) return x < y;
+    if ((x % m) != (y % m)) return (x % m) > (y % m);
+    return x > y;
 }
 /* phase60: idxs (排序叶下标) 的候选变量序: 排序/
  * 二分交错/四分交错/逆序, 去重保序; 返回候选数,
@@ -1475,6 +1491,29 @@ static int uk_bdd_candidates(const int *idxs, int nidx,
     }
     return nc;
 }
+/* phase83: 记录非救援候选最佳 (节点数, 序列化串)
+ * 与其每叶节点计数, 供计数序迭代种子; 救援结果
+ * 不入种子 (函数确定性, 与 Python/Rust 同口径) */
+static void uk_bdd_note_cand(const char *serial, int nnodes,
+                             const int *counts, int nl,
+                             const int *order,
+                             char **cand_serial, int *cand_n,
+                             int *cand_counts,
+                             int *cand_order,
+                             int *have_cand) {
+    if (*have_cand && (nnodes > *cand_n
+        || (nnodes == *cand_n
+            && strcmp(serial, *cand_serial) >= 0)))
+        return;
+    free(*cand_serial);
+    *cand_serial = uk_sem_dup2(serial, strlen(serial),
+                               "", 0, "", 0);
+    *cand_n = nnodes;
+    memcpy(cand_counts, counts, (size_t)nl * sizeof(int));
+    /* phase84: 候选最佳序供前移精修起点 */
+    memcpy(cand_order, order, (size_t)nl * sizeof(int));
+    *have_cand = *cand_serial != NULL;
+}
 static char *uk_sem_bdd_canon(const struct uk_sem_node *nd,
                               int nnode) {
     char **base = (char **)calloc((size_t)nnode,
@@ -1490,6 +1529,10 @@ static char *uk_sem_bdd_canon(const struct uk_sem_node *nd,
     int all_idx[256], order[256], used[256];
     int cand[4][256], nc, c;
     char *out = NULL, *serial = NULL, *best = NULL;
+    /* phase83: 非救援候选最佳 (计数序迭代种子) */
+    char *cand_serial = NULL;
+    int cand_counts[256], cand_order[256];
+    int cand_n = 0, have_cand = 0;
     int nnodes = 0, bestn = 0, have_ess = 0;
     int essential[256], ness = 0;
     if (!base || !leaves || !lidx || !lneg || !vals || !g)
@@ -1528,70 +1571,725 @@ static char *uk_sem_bdd_canon(const struct uk_sem_node *nd,
     for (i = 0; i < nl; i++) all_idx[i] = i;
     /* phase60: 排序序先试, 本质节点 <=64 直接用
      * (小函数形与 phase59 同); 否则本质叶集候选序
-     * 取 (节点数, 序列化串) 最小, 全超限回退化简 */
-    if (uk_bdd_attempt(g, nd, nnode, leaves, nl, lidx,
-                       lneg, all_idx, vals, &serial,
-                       &nnodes, used)) {
-        if (nnodes <= 64) {
-            out = serial;
+     * 取 (节点数, 序列化串) 最小, 全超限回退化简。
+     * phase75: 跨阶段试建去重, 已试全序不再重建
+     * (排序序首试与本质候选首项同序为常见重复);
+     * 首个成功结果 seed best 不丢最优, 规范形不变 */
+    {
+        /* phase85: top-6 前移至多 +24 试建;
+         * phase86: 计数序+前移交替 2 周期至多
+         * +56, 全序上界 1+3+2+4+56=66, 表 64->72;
+         * phase87: cur>512 追加周期至多 +36,
+         * 全序上界 102, 表 72->112;
+         * phase91: 双盆地逆序至多 +104, 全序
+         * 上界 214, 表 112->224 改堆分配
+         * (栈上 224x256 int 过大);
+         * phase92: 奇偶第三盆地至多 +104, 全序
+         * 上界 318, 表 224->320;
+         * phase93: mod3 第四盆地至多 +104,
+         * 全序上界 422, 表 320->424 */
+        int *tried = calloc(424 * 256, sizeof(int));
+        int ntried = 0, t;
+        if (!tried) goto done;
+        int counts[256];
+        char *seed = NULL;
+        int seedn = 0;
+        memcpy(tried + (ntried++) * 256, all_idx,
+               (size_t)nl * sizeof(int));
+        if (uk_bdd_attempt(g, nd, nnode, leaves, nl, lidx,
+                           lneg, all_idx, vals, &serial,
+                           &nnodes, used, counts)) {
+            uk_bdd_note_cand(serial, nnodes, counts, nl,
+                             all_idx,
+                             &cand_serial, &cand_n,
+                             cand_counts, cand_order,
+                             &have_cand);
+            if (nnodes <= 64) {
+                out = serial;
+                serial = NULL;
+                { free(tried); goto done; }
+            }
+            for (i = 0; i < nl; i++)
+                if (used[i]) essential[ness++] = i;
+            have_ess = 1;
+            seed = serial;
+            seedn = nnodes;
             serial = NULL;
-            goto done;
-        }
-        for (i = 0; i < nl; i++)
-            if (used[i]) essential[ness++] = i;
-        have_ess = 1;
-        free(serial);
-        serial = NULL;
-    } else {
-        nc = uk_bdd_candidates(all_idx, nl, cand);
-        for (c = 1; c < nc && !have_ess; c++) {
-            if (uk_bdd_attempt(g, nd, nnode, leaves, nl,
-                               lidx, lneg, cand[c], vals,
-                               &serial, &nnodes, used)) {
-                if (nnodes == 0) {
-                    out = serial;
+        } else {
+            nc = uk_bdd_candidates(all_idx, nl, cand);
+            for (c = 1; c < nc && !have_ess; c++) {
+                int dup = 0;
+                for (t = 0; t < ntried && !dup; t++)
+                    if (!memcmp(tried + t * 256, cand[c],
+                                (size_t)nl * sizeof(int)))
+                        dup = 1;
+                if (dup) continue;
+                memcpy(tried + (ntried++) * 256, cand[c],
+                       (size_t)nl * sizeof(int));
+                if (uk_bdd_attempt(g, nd, nnode, leaves, nl,
+                                   lidx, lneg, cand[c], vals,
+                                   &serial, &nnodes, used,
+                                   counts)) {
+                    uk_bdd_note_cand(serial, nnodes, counts,
+                                     nl, cand[c],
+                                     &cand_serial,
+                                     &cand_n, cand_counts,
+                                     cand_order, &have_cand);
+                    if (nnodes == 0) {
+                        out = serial;
+                        serial = NULL;
+                        { free(tried); goto done; }
+                    }
+                    for (i = 0; i < nl; i++)
+                        if (used[i])
+                            essential[ness++] = i;
+                    have_ess = 1;
+                    seed = serial;
+                    seedn = nnodes;
                     serial = NULL;
-                    goto done;
                 }
-                for (i = 0; i < nl; i++)
-                    if (used[i]) essential[ness++] = i;
-                have_ess = 1;
-                free(serial);
+            }
+        }
+        if (!have_ess) {
+            /* phase80: 全候选超预算救援序 (清单 5
+             * 余面, 与 Python/Rust 同口径)。救援序由
+             * 化简规范串导出: 叶按基名在化简串首现
+             * 位置排序 (未现殿后按叶序) 及逆序, 两
+             * 序试建取 (节点数, 序列化串) 最小 seed
+             * best 后走本质候选段。化简串相同的等价
+             * 异形救援序相同不破既有合并; 仅全候选
+             * 超预算触发, 既有规范形不变; 仍全超限
+             * 回退化简 (返回 NULL 由调用方化简),
+             * 永不误合并。根节点为 RPN 末节点。 */
+            char *fallback = uk_sem_canon(nd, nnode - 1, 0);
+            int rescue[256], pos[256], rord[2][256], ri;
+            if (!fallback) { free(tried); goto done; }
+            {
+                /* phase81 词界首现 + phase82 结构化
+                 * 扫描 (与 Python/Rust 同口径): 操作
+                 * 数起点最长叶整叶匹配并跳过, names
+                 * 段内逗号后内嵌同形名不误认首现,
+                 * 互为前缀叶名不被长名内嵌提前;
+                 * 未现殿后按叶序 */
+                size_t flen = strlen(fallback), scan = 0;
+                for (i = 0; i < nl; i++) {
+                    pos[i] = (int)flen + 1;
+                    rescue[i] = i;
+                }
+                while (scan < flen) {
+                    int hit = -1;
+                    if (scan == 0
+                        || fallback[scan - 1] == '('
+                        || fallback[scan - 1] == ',') {
+                        for (i = 0; i < nl; i++) {
+                            size_t llen =
+                                strlen(leaves[i]);
+                            size_t end = scan + llen;
+                            if (!strncmp(fallback + scan,
+                                         leaves[i], llen)
+                                && (end == flen
+                                    || fallback[end] == ','
+                                    || fallback[end] == ')')
+                                && (hit < 0 || llen
+                                    > strlen(leaves[hit])))
+                                hit = i;
+                        }
+                    }
+                    if (hit >= 0) {
+                        if (pos[hit] > (int)scan)
+                            pos[hit] = (int)scan;
+                        scan += strlen(leaves[hit]);
+                    } else {
+                        scan++;
+                    }
+                }
+            }
+            for (i = 1; i < nl; i++) {
+                int v = rescue[i], j = i - 1;
+                while (j >= 0 && (pos[rescue[j]] > pos[v]
+                       || (pos[rescue[j]] == pos[v]
+                           && rescue[j] > v))) {
+                    rescue[j + 1] = rescue[j];
+                    j--;
+                }
+                rescue[j + 1] = v;
+            }
+            for (i = 0; i < nl; i++) {
+                rord[0][i] = rescue[i];
+                rord[1][i] = rescue[nl - 1 - i];
+            }
+            for (ri = 0; ri < 2; ri++) {
+                int dup = 0;
+                for (t = 0; t < ntried && !dup; t++)
+                    if (!memcmp(tried + t * 256, rord[ri],
+                                (size_t)nl * sizeof(int)))
+                        dup = 1;
+                if (dup) continue;
+                memcpy(tried + (ntried++) * 256, rord[ri],
+                       (size_t)nl * sizeof(int));
+                if (uk_bdd_attempt(g, nd, nnode, leaves, nl,
+                                   lidx, lneg, rord[ri], vals,
+                                   &serial, &nnodes, used,
+                                   counts)) {
+                    if (nnodes == 0) {
+                        free(fallback);
+                        out = serial;
+                        serial = NULL;
+                        { free(tried); goto done; }
+                    }
+                    if (!have_ess) {
+                        for (i = 0; i < nl; i++)
+                            if (used[i])
+                                essential[ness++] = i;
+                        have_ess = 1;
+                    }
+                    if (!seed || nnodes < seedn
+                        || (nnodes == seedn
+                            && strcmp(serial, seed) < 0)) {
+                        free(seed);
+                        seed = serial;
+                        seedn = nnodes;
+                    } else {
+                        free(serial);
+                    }
+                    serial = NULL;
+                }
+            }
+            free(fallback);
+            if (!have_ess) { free(tried); goto done; }
+        }
+        best = seed;
+        bestn = seedn;
+        seed = NULL;
+        nc = uk_bdd_candidates(essential, ness, cand);
+        for (c = 0; c < nc; c++) {
+            int chosen[256], o = 0, dup = 0;
+            memset(chosen, 0, sizeof(chosen));
+            for (i = 0; i < ness; i++) {
+                order[o++] = cand[c][i];
+                chosen[cand[c][i]] = 1;
+            }
+            for (i = 0; i < nl; i++)
+                if (!chosen[i]) order[o++] = i;
+            for (t = 0; t < ntried && !dup; t++)
+                if (!memcmp(tried + t * 256, order,
+                            (size_t)nl * sizeof(int)))
+                    dup = 1;
+            if (dup) continue;
+            memcpy(tried + (ntried++) * 256, order,
+                   (size_t)nl * sizeof(int));
+            if (uk_bdd_attempt(g, nd, nnode, leaves, nl,
+                               lidx, lneg, order, vals,
+                               &serial, &nnodes, used,
+                               counts)) {
+                uk_bdd_note_cand(serial, nnodes, counts, nl,
+                                 order,
+                                 &cand_serial, &cand_n,
+                                 cand_counts, cand_order,
+                                 &have_cand);
+                if (!best || nnodes < bestn
+                    || (nnodes == bestn
+                        && strcmp(serial, best) < 0)) {
+                    free(best);
+                    best = serial;
+                    bestn = nnodes;
+                } else {
+                    free(serial);
+                }
                 serial = NULL;
             }
         }
-    }
-    if (!have_ess) goto done;
-    nc = uk_bdd_candidates(essential, ness, cand);
-    for (c = 0; c < nc; c++) {
-        int chosen[256], o = 0;
-        memset(chosen, 0, sizeof(chosen));
-        for (i = 0; i < ness; i++) {
-            order[o++] = cand[c][i];
-            chosen[cand[c][i]] = 1;
-        }
-        for (i = 0; i < nl; i++)
-            if (!chosen[i]) order[o++] = i;
-        if (uk_bdd_attempt(g, nd, nnode, leaves, nl,
-                           lidx, lneg, order, vals,
-                           &serial, &nnodes, used)) {
-            if (!best || nnodes < bestn
-                || (nnodes == bestn
-                    && strcmp(serial, best) < 0)) {
-                free(best);
-                best = serial;
-                bestn = nnodes;
-            } else {
-                free(serial);
+        /* phase83: 节点计数序迭代 (与 Python/Rust
+         * 同口径)。候选最佳 BDD 每叶节点数降序
+         * (同数按叶序) 生成新序, 改善再迭代至多
+         * 4 轮; 种子非救援保函数确定性; 仅 best
+         * 与候选最佳皆 >64 触发, 小形逐字不变 */
+        if (best && bestn > 64 && have_cand
+            && cand_n > 64) {
+            int cur_counts[256], cur_order[256];
+            int cur_n = cand_n, iter, cycle, dir;
+            char *cur_serial = NULL;
+            /* phase86: 计数序+前移交替 2 周期
+             * (与 Python/Rust 同口径)。前移停在
+             * 局部最优后以 cur 计数再播种计数序
+             * 再前移; 种子函数确定, 救援不入
+             * 种子不变, 试建每周期至多 4+24 */
+            /* phase87: 大面自适应追加周期 (与
+             * Python/Rust 同口径)。2 周期后 cur
+             * >512 才追加 1 周期, 前移 top-K
+             * 6->8; cur 函数确定不破等价合并 */
+            /* phase88: 阈值下探 512->256 (与
+             * Python/Rust 同口径)。18 例面节点
+             * 6184->5996/试建 720->760, hard18
+             * 342->174; 阈值 128 无额外收益、
+             * 追加 2 周期/K=10 成本过高不取。
+             * mux/big/小形逐字不变, 上界不变 */
+            /* phase89: K=10 大面限定触发 (与
+             * Python/Rust 同口径)。18 例面节点
+             * 4330->4008/试建 838->900, big
+             * 342->326 共 58 次; K=10 无条件/
+             * 限 >1024/K=12 与 interleave3/8
+             * 种子扩面评估不取。cur 入口函数
+             * 确定, 上界 110 (tried 表 112) */
+            /* phase90: K=10 触发阈值 512->320
+             * (与 Python/Rust 同口径)。seed90
+             * 18 例面节点 5218->4930/试建
+             * 882->962, hard18 174->160 共
+             * 90 次; 分档 K=12/K=11/K=9 中档/
+             * 阈值 448/256 评估不取。cur 入口
+             * 函数确定, 上界不变 */
+            /* phase91: 计数序双盆地 (与 Python/
+             * Rust 同口径)。seed91 18 例面基线
+             * 2519 节点/695 试建; 首盆地 best
+             * >256 才跑逆同数序盆地取小 (共享
+             * tried) 为 2335/816, big 326->154
+             * 共 113 次; 无条件/阈值 128/192/320
+             * 与逆盆地截周期评估不取。best 入口
+             * 函数确定, 上界 214 (tried 堆 224);
+             * mux/hard/小形逐字不变 */
+            /* phase92: 奇偶第三盆地 (与 Python/
+             * Rust 同口径)。同数序 (li%2, li),
+             * 双盆地后 best>320 才跑取小 (共享
+             * tried): seed92 面 3335->3223 节点/
+             * 934->1005 试建, seed93 面 3453->
+             * 3345/1176->1262, seed91 面不变;
+             * 哈希盆地/阈值 256 评估不取。best
+             * 入口函数确定, 上界 318 (tried 堆
+             * 320); mux/hard/big/小形不变 */
+            /* phase93: mod3 第四盆地 (与 Python/
+             * Rust 同口径)。同数序 (li%3, li),
+             * 三盆地后 best>448 才跑取小 (共享
+             * tried): seed93 面 5619->5371 节点/
+             * 1539->1701 试建, seed94 面 6365->
+             * 6255/1381->1508; 阈值 320/mod4/
+             * 哈希评估不取。best 入口函数确定,
+             * 上界 422 (tried 堆 424);
+             * mux/hard/big/小形不变 */
+            /* phase94: 五盆地评估不落地 (与
+             * Python/Rust 同口径)。mod4/哈希
+             * 第五盆地 seed94/95 两面节点零
+             * 收益 (5538/5515 不变, 试建
+             * +50/+2), 上界 422/tried 424
+             * 维持, 四盆地口径不变 */
+            /* phase95: Rust 单测/新种子大面
+             * 高负载未完成, 盆地维持收口 */
+            /* phase96: seed97 pair18 36/6、
+             * dnf14 271/93, seed98 pair18
+             * 36/6, 四盆地口径不变 */
+            /* phase97: seed99 pair18 298/96、
+             * dnf14 301/100, seed100 pair18
+             * 354/91, 四盆地口径不变 */
+            /* phase98: seed101 pair18 710/75
+             * (第四盆地仍远离最优 36)、dnf14
+             * 304/71, seed102 pair18 234/55,
+             * 四盆地口径不变 */
+            /* phase99: seed103 pair18 408/138、
+             * dnf14 334/91, seed104 pair18
+             * 374/101, 四盆地口径不变 */
+            /* phase100: seed105 pair18 374/138、
+             * dnf14 389/88, seed106 pair18
+             * 274/106, 四盆地口径不变 */
+            /* phase101: seed107 pair18 916/152、
+             * dnf14 295/193, seed108 pair18
+             * 276/116, 四盆地口径不变 */
+            /* phase102: seed109 pair18 442/130、
+             * dnf14 230/54, seed110 pair18
+             * 36/6 最优形, 四盆地口径不变 */
+            /* phase103: seed111 pair18 494/236、
+             * dnf14 168/56, seed112 pair18
+             * 36/6 最优形, 四盆地口径不变 */
+            /* phase104: seed113 pair18 334/157、
+             * dnf14 401/117, seed114 pair18
+             * 378/105, 四盆地口径不变 */
+            /* phase105: seed115 pair18 36/6
+             * 最优形、dnf14 199/36, seed116
+             * pair18 214/89, 四盆地口径不变 */
+            /* phase106: seed117 pair18 190/21、
+             * dnf14 440/160, seed118 pair18
+             * 262/109, 四盆地口径不变 */
+            /* phase107: seed119 pair18 36/6
+             * 最优形、dnf14 264/114, seed120
+             * pair18 702/114, 四盆地口径不变 */
+            /* phase108: seed121 pair18 36/6
+             * 最优形、dnf14 372/95, seed122
+             * pair18 374/144, 四盆地口径不变 */
+            /* phase109: seed123 pair18 156/71、
+             * dnf14 220/64, seed124 pair18
+             * 342/118, 四盆地口径不变 */
+            /* phase110: seed125 pair18 302/124、
+             * dnf14 249/178, seed126 pair18
+             * 36/6 最优形, 四盆地口径不变 */
+            /* phase111: seed127 pair18 550/137、
+             * dnf14 97/56, seed128 pair18
+             * 390/66, 四盆地口径不变 */
+            /* phase112: seed129 pair18 306/112、
+             * dnf14 716/72, seed130 pair18
+             * 162/53, 四盆地口径不变 */
+            /* phase113: seed131 pair18 210/154、
+             * dnf14 172/51, seed132 pair18
+             * 36/6 最优形, 四盆地口径不变 */
+            /* phase114: seed133 pair18 36/6
+             * 最优形、dnf14 285/87, seed134
+             * pair18 36/6 最优形, 四盆地
+             * 口径不变 */
+            /* phase115: seed135 pair18 314/68、
+             * dnf14 254/87, seed136 pair18
+             * 686/139, 四盆地口径不变 */
+            /* phase116: seed137 pair18 36/6
+             * 最优形、dnf14 257/100, seed138
+             * pair18 36/6 最优形, 四盆地
+             * 口径不变 */
+            /* phase117: seed139 pair18 36/6
+             * 最优形、dnf14 224/72, seed140
+             * pair18 302/113, 四盆地口径
+             * 不变 */
+            /* phase118: seed141 pair18 36/6
+             * 最优形、dnf14 148/48, seed142
+             * pair18 214/50, 四盆地口径
+             * 不变 */
+            /* phase119: seed143 pair18 286/142、
+             * dnf14 223/43, seed144 pair18
+             * 36/6 最优形, 四盆地口径
+             * 不变 */
+            /* phase120: seed145 pair18 318/122、
+             * dnf14 552/121, seed146 pair18
+             * 410/95, 四盆地口径不变 */
+            /* phase121: seed147 pair18 194/89、
+             * dnf14 156/32, seed148 pair18
+             * 246/118, 四盆地口径不变 */
+            /* phase122: seed149 pair18 282/113、
+             * dnf14 170/30, seed150 pair18
+             * 200/170, 四盆地口径不变 */
+            /* phase123: seed151 pair18 36/6
+             * 最优形、dnf14 228/67, seed152
+             * pair18 258/99, 四盆地口径不变 */
+            /* phase124: seed153 pair18 36/6
+             * 最优形、dnf14 238/72, seed154
+             * pair18 36/6 最优形, 四盆地
+             * 口径不变 */
+            /* phase125: seed155 pair18 242/96、
+             * dnf14 302/99, seed156 pair18
+             * 350/165, 四盆地口径不变 */
+            /* phase126: seed157 pair18 274/101、
+             * dnf14 267/102, seed158 pair18
+             * 36/6 最优形, 四盆地口径不变 */
+            /* phase127: seed159 pair18 270/108、
+             * dnf14 192/90, seed160 pair18
+             * 36/6 最优形, 四盆地口径不变 */
+            /* phase128: seed161 pair18 208/36、
+             * dnf14 248/83, seed162 pair18
+             * 36/6 最优形, 四盆地口径不变 */
+            /* phase129: seed163 pair18 528/113、
+             * dnf14 302/127, seed164 pair18
+             * 36/6 最优形, 四盆地口径不变 */
+            /* phase130: seed165 pair18 226/141、
+             * dnf14 228/257, seed166 pair18
+             * 36/6 最优形, 四盆地口径不变 */
+            /* phase131: seed167 pair18 182/117、
+             * dnf14 234/54, seed168 pair18
+             * 542/86, 四盆地口径不变 */
+            /* phase132: seed169 pair18 264/77、
+             * dnf14 187/55, seed170 pair18
+             * 562/48, 四盆地口径不变 */
+            /* phase133: seed171 pair18 220/65、
+             * dnf14 216/26, seed172 pair18
+             * 36/6 最优形, 四盆地口径不变 */
+            /* phase134: seed173 pair18 438/72、
+             * dnf14 297/68, seed174 pair18
+             * 36/6 最优形, 四盆地口径不变 */
+            /* phase135: seed175 pair18 36/6
+             * 最优形、dnf14 608/87, seed176
+             * pair18 462/100, 四盆地口径不变 */
+            /* phase136: seed177 pair18 286/132、
+             * dnf14 302/115, seed178 pair18
+             * 240/91, 四盆地口径不变 */
+            /* phase137: seed179 pair18 222/62、
+             * dnf14 302/105, seed180 pair18
+             * 342/130, 四盆地口径不变 */
+            /* phase138: seed181 pair18 256/161、
+             * dnf14 227/79, seed182 pair18
+             * 330/203, 四盆地口径不变 */
+            /* phase139: seed183 pair18 670/40、
+             * dnf14 319/99, seed184 pair18
+             * 490/209, 四盆地口径不变 */
+            /* phase140: seed185 pair18 36/6、
+             * dnf14 304/105, seed186 pair18
+             * 188/79, 四盆地口径不变 */
+            /* phase141: seed187 pair18 250/169、
+             * dnf14 149/37, seed188 pair18
+             * 258/43, 四盆地口径不变 */
+            /* phase142: seed189 pair18 1186/48、
+             * dnf14 705/94, seed190 pair18
+             * 430/76, 四盆地口径不变 */
+            /* phase143: seed191 pair18 262/62、
+             * dnf14 165/71, seed192 pair18
+             * 1006/117, 四盆地口径不变 */
+            /* phase144: seed193 pair18 36/6、
+             * dnf14 266/62, seed194 pair18
+             * 178/78, 四盆地口径不变 */
+            /* phase145: seed195 pair18 208/42、
+             * dnf14 254/140, seed196 pair18
+             * 36/6, 四盆地口径不变 */
+            /* phase146: seed197 pair18 486/190、
+             * dnf14 132/26, seed198 pair18
+             * 36/6, 四盆地口径不变 */
+            /* phase147: seed199 pair18 422/104、
+             * dnf14 326/124, seed200 pair18
+             * 422/134, 四盆地口径不变 */
+            /* phase148: seed201 pair18 442/83、
+             * dnf14 115/55, seed202 pair18
+             * 226/49, 四盆地口径不变 */
+            /* phase149: seed203 pair18 358/110、
+             * dnf14 258/156, seed204 pair18
+             * 362/103, 四盆地口径不变 */
+            /* phase150: seed205 pair18 370/154、
+             * dnf14 325/270, seed206 pair18
+             * 156/85, 四盆地口径不变 */
+            /* phase151: seed207 pair18 250/48、
+             * dnf14 377/113, seed208 pair18
+             * 398/130, 四盆地口径不变 */
+            /* phase152: seed209 pair18 210/174、
+             * dnf14 278/57, seed210 pair18
+             * 374/85, 四盆地口径不变 */
+            /* phase153: seed211 pair18 320/62、
+             * dnf14 429/91, seed212 pair18
+             * 36/6, 四盆地口径不变 */
+            /* phase154: seed213 pair18 238/95、
+             * dnf14 326/100, seed214 pair18
+             * 1150/135, 四盆地口径不变 */
+            /* phase155: seed215 pair18 414/82、
+             * dnf14 262/93, seed216 pair18
+             * 376/142, 四盆地口径不变 */
+            /* phase156: seed217 pair18 36/6、
+             * dnf14 195/49, seed218 pair18
+             * 438/81, 四盆地口径不变 */
+            /* phase157: seed219 pair18 36/6、
+             * dnf14 390/119, seed220 pair18
+             * 310/125, 四盆地口径不变 */
+            /* phase158: seed221 pair18 228/70、
+             * dnf14 275/38, seed222 pair18
+             * 350/90, 四盆地口径不变 */
+            /* phase159: seed223 pair18 430/71、
+             * dnf14 264/163, seed224 pair18
+             * 244/47, 四盆地口径不变 */
+            /* phase160: seed225 pair18 422/121、
+             * dnf14 290/106, seed226 pair18
+             * 306/121, 四盆地口径不变 */
+            /* phase161: seed227 pair18 482/176、
+             * dnf14 318/71, seed228 pair18
+             * 36/6, 四盆地口径不变 */
+            /* phase162: seed229 pair18 298/135、
+             * dnf14 314/80, seed230 pair18
+             * 278/118, 四盆地口径不变 */
+            /* phase163: seed231 pair18 304/73、
+             * dnf14 163/55, seed232 pair18
+             * 234/48, 四盆地口径不变 */
+            /* phase164: seed233 pair18 558/90、
+             * dnf14 355/94, seed234 pair18
+             * 444/130, 四盆地口径不变 */
+            /* phase165: seed235 pair18 394/145、
+             * dnf14 187/49, seed236 pair18
+             * 36/6, 四盆地口径不变 */
+            /* phase166: seed237 pair18 358/133、
+             * dnf14 450/131, seed238 pair18
+             * 414/78, 四盆地口径不变 */
+            /* phase167: seed239 pair18 290/176、
+             * dnf14 156/96, seed240 pair18
+             * 1054/65, 四盆地口径不变 */
+            /* phase168: seed241 pair18 574/120、
+             * dnf14 161/77, seed242 pair18
+             * 246/83, 四盆地口径不变 */
+            for (dir = 1; dir != 0;
+                 dir = dir == 1 ? -1
+                     : dir == -1 ? 3
+                     : dir == 3 ? 4 : 0) {
+            if (dir == -1 && bestn <= 256) break;
+            if (dir == 3 && bestn <= 320) break;
+            if (dir == 4 && bestn <= 448) break;
+            free(cur_serial);
+            cur_serial = uk_sem_dup2(
+                cand_serial, strlen(cand_serial),
+                "", 0, "", 0);
+            cur_n = cand_n;
+            memcpy(cur_counts, cand_counts,
+                   (size_t)nl * sizeof(int));
+            memcpy(cur_order, cand_order,
+                   (size_t)nl * sizeof(int));
+            for (cycle = 0; cycle < 3 && cur_serial;
+                 cycle++) {
+            int topk = cycle < 2 ? 6
+                : (cur_n > 320 ? 10 : 8);
+            if (cycle >= 2 && cur_n <= 256) break;
+            for (iter = 0; iter < 4 && cur_serial;
+                 iter++) {
+                int chosen[256], o = 0, dup = 0, j;
+                for (i = 0; i < ness; i++)
+                    order[i] = essential[i];
+                for (i = 1; i < ness; i++) {
+                    int v = order[i];
+                    j = i - 1;
+                    while (j >= 0
+                           && (cur_counts[order[j]]
+                               < cur_counts[v]
+                               || (cur_counts[order[j]]
+                                   == cur_counts[v]
+                                   && uk_bdd_tie_gt(
+                                          dir, order[j],
+                                          v)))) {
+                        order[j + 1] = order[j];
+                        j--;
+                    }
+                    order[j + 1] = v;
+                }
+                memset(chosen, 0, sizeof(chosen));
+                o = ness;
+                for (i = 0; i < ness; i++)
+                    chosen[order[i]] = 1;
+                for (i = 0; i < nl; i++)
+                    if (!chosen[i]) order[o++] = i;
+                for (t = 0; t < ntried && !dup; t++)
+                    if (!memcmp(tried + t * 256, order,
+                                (size_t)nl * sizeof(int)))
+                        dup = 1;
+                if (dup) break;
+                memcpy(tried + (ntried++) * 256, order,
+                       (size_t)nl * sizeof(int));
+                if (!uk_bdd_attempt(g, nd, nnode, leaves,
+                                    nl, lidx, lneg, order,
+                                    vals, &serial, &nnodes,
+                                    used, counts))
+                    break;
+                if (nnodes > cur_n
+                    || (nnodes == cur_n
+                        && strcmp(serial,
+                                  cur_serial) >= 0)) {
+                    free(serial);
+                    serial = NULL;
+                    break;
+                }
+                free(cur_serial);
+                cur_serial = uk_sem_dup2(
+                    serial, strlen(serial), "", 0,
+                    "", 0);
+                cur_n = nnodes;
+                memcpy(cur_counts, counts,
+                       (size_t)nl * sizeof(int));
+                memcpy(cur_order, order,
+                       (size_t)nl * sizeof(int));
+                if (nnodes < bestn
+                    || (nnodes == bestn
+                        && strcmp(serial, best) < 0)) {
+                    free(best);
+                    best = serial;
+                    bestn = nnodes;
+                } else {
+                    free(serial);
+                }
+                serial = NULL;
             }
-            serial = NULL;
+            /* phase84/85: 前移精修 (与 Python/
+             * Rust 同口径)。每轮计数最高 6 叶各前移
+             * 至序首试建, 节点严格改善最佳者
+             * 续轮, 至多 4 轮; 种子函数确定,
+             * 救援不入种子不变 */
+            for (iter = 0; iter < 4 && cur_serial;
+                 iter++) {
+                int top[10], ntop = 0, e, pick_n = 0;
+                int pick_order[256], pick_counts[256];
+                char *pick = NULL;
+                for (e = 0; e < ness; e++) {
+                    int v = essential[e], j;
+                    /* 插入 topK: 计数降序同数叶序 */
+                    for (j = 0; j < ntop; j++)
+                        if (cur_counts[v]
+                                > cur_counts[top[j]]
+                            || (cur_counts[v]
+                                    == cur_counts[top[j]]
+                                && uk_bdd_tie_gt(
+                                       dir, top[j],
+                                       v)))
+                            break;
+                    if (j < topk) {
+                        int m2 = ntop < topk - 1
+                            ? ntop : topk - 1;
+                        for (; m2 > j; m2--)
+                            top[m2] = top[m2 - 1];
+                        top[j] = v;
+                        if (ntop < topk) ntop++;
+                    }
+                }
+                for (e = 0; e < ntop; e++) {
+                    int li = top[e], o = 0, dup = 0;
+                    if (cur_order[0] == li) continue;
+                    order[o++] = li;
+                    for (i = 0; i < nl; i++)
+                        if (cur_order[i] != li)
+                            order[o++] = cur_order[i];
+                    for (t = 0; t < ntried && !dup; t++)
+                        if (!memcmp(tried + t * 256, order,
+                                    (size_t)nl
+                                        * sizeof(int)))
+                            dup = 1;
+                    if (dup) continue;
+                    memcpy(tried + (ntried++) * 256, order,
+                           (size_t)nl * sizeof(int));
+                    if (!uk_bdd_attempt(
+                            g, nd, nnode, leaves, nl,
+                            lidx, lneg, order, vals,
+                            &serial, &nnodes, used,
+                            counts))
+                        continue;
+                    if (nnodes < cur_n
+                        && (!pick || nnodes < pick_n
+                            || (nnodes == pick_n
+                                && strcmp(serial,
+                                          pick) < 0))) {
+                        free(pick);
+                        pick = serial;
+                        pick_n = nnodes;
+                        memcpy(pick_order, order,
+                               (size_t)nl
+                                   * sizeof(int));
+                        memcpy(pick_counts, counts,
+                               (size_t)nl
+                                   * sizeof(int));
+                    } else {
+                        free(serial);
+                    }
+                    serial = NULL;
+                }
+                if (!pick) break;
+                free(cur_serial);
+                cur_serial = uk_sem_dup2(
+                    pick, strlen(pick), "", 0, "", 0);
+                cur_n = pick_n;
+                memcpy(cur_order, pick_order,
+                       (size_t)nl * sizeof(int));
+                memcpy(cur_counts, pick_counts,
+                       (size_t)nl * sizeof(int));
+                if (pick_n < bestn
+                    || (pick_n == bestn
+                        && strcmp(pick, best) < 0)) {
+                    free(best);
+                    best = pick;
+                    bestn = pick_n;
+                } else {
+                    free(pick);
+                }
+            }
+            } /* phase86 交替周期 */
+            } /* phase92 三盆地 */
+            free(cur_serial);
         }
+        free(tried);
+        free(seed);
     }
     out = best;
     best = NULL;
 done:
     free(serial);
     free(best);
+    free(cand_serial);
     if (base) {
         for (i = 0; i < nnode; i++) free(base[i]);
         free(base);
@@ -3289,9 +3987,11 @@ uint32_t uk_fc_regex_cache_clear(void) {
     uk_spin_unlock(&uk_fc_rx_lock);
     return cleared;
 }
-static const char *uk_filecon_match(const uk_filecon_ent *tab, uint32_t ntab,
-                                    const char *path) {
+static const char *uk_filecon_match_idx(const uk_filecon_ent *tab,
+                                        uint32_t ntab, const char *path,
+                                        int32_t *idx_out) {
     const char *best = NULL, *rbest = NULL;
+    int32_t best_idx = -1, rbest_idx = -1;
     size_t bestlen = 0, rplen = 0, rlen = 0, pathlen;
     int found = 0, rfound = 0;
     uint32_t j;
@@ -3324,7 +4024,7 @@ static const char *uk_filecon_match(const uk_filecon_ent *tab, uint32_t ntab,
             if (!rfound || stem > rplen ||
                 (stem == rplen && pl >= rlen)) {
                 rfound = 1; rplen = stem; rlen = pl;
-                rbest = tab[j].ctx;
+                rbest = tab[j].ctx; rbest_idx = (int32_t)j;
             }
             continue;
         }
@@ -3333,23 +4033,42 @@ static const char *uk_filecon_match(const uk_filecon_ent *tab, uint32_t ntab,
         }
         if (hit && (!found || spec >= bestlen)) {
             found = 1; bestlen = spec; best = tab[j].ctx;
+            best_idx = (int32_t)j;
         }
     }
-    if (rfound && (!found || rplen >= bestlen)) return rbest;
+    if (rfound && (!found || rplen >= bestlen)) {
+        if (idx_out) *idx_out = rbest_idx;
+        return rbest;
+    }
+    if (idx_out) *idx_out = found ? best_idx : rbest_idx;
     return found ? best : (rfound ? rbest : NULL);
+}
+static const char *uk_filecon_match(const uk_filecon_ent *tab, uint32_t ntab,
+                                    const char *path) {
+    return uk_filecon_match_idx(tab, ntab, path, NULL);
+}
+uint32_t uk_restorecon_plan_idx(const uk_filecon_ent *tab, uint32_t ntab,
+                                const char *const *paths,
+                                const char *const *cur_ctxs, uint32_t n,
+                                const char **out_ctxs, int32_t *out_idx) {
+    uint32_t i, changed = 0;
+    for (i = 0; i < n; i++) {
+        int32_t idx = -1;
+        const char *best = uk_filecon_match_idx(tab, ntab, paths[i],
+                                                &idx);
+        if (out_ctxs) out_ctxs[i] = best ? best : cur_ctxs[i];
+        if (out_idx) out_idx[i] = best ? idx : -1;
+        if (best && cur_ctxs[i] && strcmp(best, cur_ctxs[i])) changed++;
+        else if (best && !cur_ctxs[i]) changed++;
+    }
+    return changed;
 }
 uint32_t uk_restorecon_plan(const uk_filecon_ent *tab, uint32_t ntab,
                             const char *const *paths,
                             const char *const *cur_ctxs, uint32_t n,
                             const char **out_ctxs) {
-    uint32_t i, changed = 0;
-    for (i = 0; i < n; i++) {
-        const char *best = uk_filecon_match(tab, ntab, paths[i]);
-        if (out_ctxs) out_ctxs[i] = best ? best : cur_ctxs[i];
-        if (best && cur_ctxs[i] && strcmp(best, cur_ctxs[i])) changed++;
-        else if (best && !cur_ctxs[i]) changed++;
-    }
-    return changed;
+    return uk_restorecon_plan_idx(tab, ntab, paths, cur_ctxs, n,
+                                  out_ctxs, NULL);
 }
 
 /* phase29 restorecon 执行面 (清单 3): 见 uk_selinux.h 口径。

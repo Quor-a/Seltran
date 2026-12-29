@@ -280,7 +280,7 @@ private fun groupLabelOf(name: String, source: String): String = when {
 /** 组标题下的一句话说明（告诉用户「这组是干什么的 / 要不要额外开」）。 */
 private fun groupSubtitle(label: String): String = when (label) {
     "浏览器" -> "内置浏览器：页面操作、证书、抓包、控制台、网页截图"
-    "终端与命令行" -> "Linux 环境、特权 Shell、连别的设备的 ADB"
+    "终端与命令行" -> "Linux 环境、特权 Shell（含 SeltranShell 124 条：bootchain / selinux / ukernel / ubuntu / secpatch 等真机执行）、连别的设备的 ADB"
     "手机数据" -> "通讯录、短信、通话、日历、相册、定位、应用"
     "看屏与截图" -> "看主屏、截图、让 AI 看图回答"
     "虚拟屏" -> "在独立后台上操作真实应用"

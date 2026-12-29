@@ -44,7 +44,7 @@ object SeltranShellEngine {
     private const val MAX_AI_CHARS = 12_000
 
     /** 一次执行结果。 */
-    data class RunResult(val ok: Boolean, val output: String)
+    data class RunResult(val ok: Boolean, val output: String, val exitCode: Int = 0)
 
     /**
      * 对 AI 拒绝的命令 → 该改用什么的建议。
@@ -220,6 +220,7 @@ object SeltranShellEngine {
         val s = ensureBridge() ?: return RunResult(
             false,
             "SeltranShell 初始化失败：${bridgeInitError ?: "未知原因"}",
+            125,
         )
         val acquired = try {
             bridgeLock.tryLock(BRIDGE_LOCK_WAIT_MS, TimeUnit.MILLISECONDS)
@@ -231,16 +232,21 @@ object SeltranShellEngine {
             return RunResult(
                 false,
                 "✘ 引擎桥忙（已等 ${BRIDGE_LOCK_WAIT_MS / 1000} 秒）：另一条经桥执行的命令还没结束",
+                125,
             )
         }
         return try {
             val raw = s.exec(line)
             val text = raw?.trimEnd().orEmpty()
             val failed = text.startsWith("✘") || text.startsWith("未知命令")
-            RunResult(!failed, text.ifBlank { "（无输出）" })
+            val code = s.getLastExitCode()
+            // 退出码以 Shell 记录的真实 code 为准（如 ukernel 42），
+            // 否则按文本失败态给 1，保证 anbash 的 $? 不再恒为 0。
+            val exit = if (code != 0) code else if (failed) 1 else 0
+            RunResult(!failed, text.ifBlank { "（无输出）" }, exit)
         } catch (t: Throwable) {
             Log.e(TAG, "桥执行失败: $line", t)
-            RunResult(false, "✘ ${t.javaClass.simpleName}: ${t.message}")
+            RunResult(false, "✘ ${t.javaClass.simpleName}: ${t.message}", 125)
         } finally {
             bridgeLock.unlock()
         }
@@ -694,6 +700,15 @@ object SeltranShellEngine {
             append("`ukernel caps` / `--cap-info` 看能力指纹（priv_max=1091、dev-call、kernel-hash-sha256）；`--kernel-hash`/`--kernel-hash-register`/`--kernel-hash-verify`/`--kernel-hash-selftest` 内核镜像哈希登记校验（非签名）；")
             append("`--persist-dir <dir>` 持久 overlay（写时拷贝上层，重启保留，`--persist-reset` 工厂重置），`--android17` Android17 boot 画像，`--avc-stats`/`--finding-export` 审计；")
             append("帮助入口 `ukernel gpu` / `ukernel x86` / `ukernel hash` / `ukernel persist`（终端侧同样有）。")
+            append("\n- 🔴 **通道识别（AI 判断「到底走了哪条通道」必须看这个，别凭请求参数臆断）**：")
+            append("`ukernel run --hw-chan native|auto|interp --channel-stats <程序>`（或 `--verbose`）输出 `channel: req=... eff=... native_blocks=... native_insns=... interp_insns=... fallback=N fallback_reason=N(具体原因) native_ms=... interp_ms=...`，")
+            append("并细分回退原因（宿主非 aarch64 / 缺 CPU 特性 / 代码块含特权或 SVE/LSUI 等不可原生指令 / SVE VL 不一致 / execmem 被 SELinux 拦 / 首次陷入），不再笼统报一句；`eff=cpu_native` 才是真原生，`eff=a64_interp` 或 `cpu_native+a64_interp` 表示全解释或中途回退续跑。")
+            append("`ukernel exec` 内 `$?` 现透传 ukernel 真实退出码（如 42 不再变 0），可用 `$?` 做自动化断言不再假成功。")
+            append("\n- 🔴 **口径边界（务必分清，勿混为一谈）**：")
+            append("① guest `/proc/cpuinfo` 是 `ukernel_cpuinfo: guest-simulated-profile` 模拟画像（单核通用 ARMv8），**不是**真机 CPU；真实 SoC/核心/调频/指令集/内存/电池/GPU 用 SeltranShell 的 `sysinfo`/`cpu` 等授权只读通道取。")
+            append("② 软件 vGPU（Recorder/fence/draw）验收只证明虚拟提交链路，**不等于**真机 Adreno 硬件渲染及最终像素输出；两者分开验收。")
+            append("③ `perm faces` 里普通运行时权限位与 capability/特殊授权（悬浮窗/精确闹钟/所有文件访问等）判定来源不同，以专门能力检测为最终判定，勿把两者 DENIED/允许的表面矛盾当成故障。")
+            append("④ `arm64_elf_exec.s`/`arm64_elf_pie.s` 是需 gen_aarch64_elf.py 嵌入段与重定位的 ELF 载荷，直接汇编执行会报 exit=139 诊断，需先 --arm64-emit 生成 payload 再封装 ELF。")
             append("\n- 🔴 **Seccomp + root/capability 权限研究（`ukernel seccomp` / `ukernel cap`）**：")
             append("真 Linux 6.6 主线源码锚定的 cBPF 过滤器引擎（动作码 0x7FFF0000=ALLOW / 0x00030000=TRAP，")
             append("arm64_app/app_zygote/system 三类过滤器代际，API26 起 seccomp-bpf、API30 起分三类），")
@@ -771,7 +786,22 @@ object SeltranShellEngine {
             append("`secpatch show <CVE>` 全字段元数据（方向/公告月/严重级别/组件/仓库/sha/改动文件数/补丁sha256）→ `secpatch get <CVE>` 输出原始补丁 diff 全文供分析 →")
             append("`secpatch verify [CVE]` SHA-256 完整性校验 → `secpatch search <关键词>` 检索 → `secpatch guide` 应用前核对流程（dry-run / git apply / git am）与五方向编译落点。")
             append("先用 `ukernel profiles/ksp/seccomp/cap` 判断某代 Android 画像与策略，再用 `secpatch` 查对应 CVE 与补丁；SPL 基线先 `getprop ro.build.version.security_patch`。")
-            append("\n- **对外 API `content://com.seltran.shell.gateway`（v2，需 SHELL_EXEC）**：`run` 方法接通 SeltranShell 进程内全部能力命令（ukernel/ubuntu/secpatch/bash/uid0/api/sysprop/settings/dumpsys/content/web/hub/app/screen/plugin 等 122 条，身份 = 本 App）；`exec` 方法借特权通道跑真机 shell 命令；`status`/`ping` 查通道与权限。外部应用接入见 `priv api`。")
+            append("\n- 🔴 **Android 12–17 真内核 / bootloader / AVB·模块签名 / AIDL Binder / SPL 真机执行编排 `bootchain`（SeltranShell 一等公民）**：")
+            append("真机执行编排：经特权通道（root/ADB/Shizuku）在真机实际执行、原样回显真实输出，执行+权限+身份/请求/证明+读取/写入/删除全能力，不含任何手写画像/推演；随包 `assets/aosp/` 是真 AOSP 镜像按 android-12..17 真标签下载的源码/工具/身份材料，原样保留、钉版 commit+sha256 身份来源证明，零手写，覆盖 11 类 476 真文件：kernel（binder.c/dm-verity-target.c/signing.c/seccomp.c/gki_defconfig）、avb（avbtool.py/avb_slot_verify.c/avb_vbmeta_image.h/avb_rsa.c 等）、binder、aidl、bootloader、**root（su.cpp/capabilities.cpp/selinux.cpp/commoncap.c/capability.c/cred.c/sys.c/android.c/avc.c/selinux.h 完整 root 链）**、**initboot（init/main.cpp/first_stage_init.cpp/first_stage_mount.cpp/init.cpp/builtins.cpp/property_service.cpp/ueventd.cpp/init.rc/ueventd.rc/init.zygote64.rc/bootstat.cpp + 内核 init/main.c/module/main.c 或 module.c/module_signing.c/firmware_loader/main.c 引导与模块加载）**、**partition（fs_mgr.cpp/fs_mgr_dm_linear.cpp/partition_utils.cpp/super_flash_helper.cpp/efi.c GPT/msdos.c MBR/dm-linear.c）**、**build（soong_ui.bash/soong.bash/cmd/soong_build/main.go/Android.bp/root.bp，系统怎么造的）**、identity（avbpubkey 证书/blacklist_hashes.c/avb_cert_slot_verify.c/android_seapp.c）、**selinux（96 项：libselinux src/selinux_config.c/load_policy.c/matchpathcon.c/selinux_restorecon.c/label_file.c/policy.h + checkpolicy/checkpolicy.c + secilc/secilc.c + libsepol/kernel_to_cil.c + policycoreutils/sestatus.c + 内核 LSM hooks.c/avc.c/selinuxfs.c/ss/policydb.c/ss/services.c/include/security.h）**。")
+            append("**权限**：`bootchain` 本身经 gateway `run`（SHELL_EXEC）即可调用；真机执行必须有 root/ADB/Shizuku 通道，无通道明确报错不退化，宿主 App 全部权限（Manifest 声明的普通+特殊）由 `priv grant` 逐条补授，`bootchain perm` 查全貌。")
+            append("用法：`bootchain status` 通道与身份自检 → `bootchain probe` 真机执行全链 →")
+            append("`bootchain kernel` / `bootloader` / `avb` / `binder [--service X]` / `root` / `initboot` / `partition` / `modules` / `perm` / `identity` / `patches` 分组真机执行 → `bootchain read/write/delete <路径>` 真机读写删 →")
+            append("`bootchain assets [API]` 查随包真清单与身份/来源证明（commit+sha256）→ `bootchain source [API] <文件名|分类>` 回显随包真源码原文（让 AI 知道系统怎么造的，如 `bootchain source 37 su.cpp` / `bootchain source 37 initboot` / `bootchain source 37 partition`）→ `bootchain avbtool <args> [--api 37]` 解包随包真 avbtool.py 真机执行 → `bootchain exec '<命令>'` 真机透传执行原样回显。")
+            append("查随包真补丁用 `secpatch`（275 CVE 原始 diff），两者配合：bootchain 取真机实测、secpatch 查补丁对照。")
+            append("\n- 🔴 **Android 12–17 SELinux 可执行机制 `selinux`（SeltranShell 一等公民，与 bootchain 共用同一特权通道与随包真 AOSP 资产）**：门+执行+身份+请求+证明+读写删全能力，经特权通道真机执行原样回显，无通道明确报错不退化。")
+            append("门 = 特权通道 + 宿主 App 全部权限（Manifest 普通+特殊）+ enforcing/AVC 强制门；")
+            append("请求 = `/sys/fs/selinux/access` 真机 AVC 访问向量计算（内核安全服务器真实回答允许/拒绝）；")
+            append("证明 = 真机实测回显 + 随包 96 项真 SELinux 源码钉版 commit+sha256。")
+            append("用法：`selinux status` 门状态自检 → `selinux gate [--enforce 0|1|permissive|enforcing]` 权限门/强制门（可真机切换） → `selinux probe` 全链只读探测 →")
+            append("`selinux enforce [0|1]` / `context [路径]` / `request <sctx> <tctx> <tclass> <perm>` / `avc` / `sepolicy [args]` / `identity` / `perm` 分组真机执行 →")
+            append("`selinux read/write/delete <路径>` 真机读写删、`selinux restorecon <路径>` / `chcon <ctx> <路径>` 真机上下文写 →")
+            append("`selinux assets [API]` 查随包真清单与来源证明 → `selinux source [API] <文件名|selinux>` 回显真源码原文（如 `selinux source 37 hooks.c` / `selinux source 37 checkpolicy.c`）→ `selinux exec '<命令>'` 真机透传。")
+            append("\n- **对外 API `content://com.seltran.shell.gateway`（v2，需 SHELL_EXEC）**：`run` 方法接通 SeltranShell 进程内全部能力命令（ukernel/ubuntu/secpatch/bootchain/selinux/bash/uid0/api/sysprop/settings/dumpsys/content/web/hub/app/screen/plugin 等 124 条，身份 = 本 App）；`exec` 方法借特权通道跑真机 shell 命令；`status`/`ping` 查通道与权限。外部应用接入见 `priv api`。")
             append("\n- 三条通道，按需选，别乱用：")
             append("\n  ① action=run（默认）：进程内直调，身份 = 本 App。**看到的权限边界是真的**，")
             append("但 signature 级权限（DUMP / WRITE_SECURE_SETTINGS / READ_LOGS）必然被拒。")

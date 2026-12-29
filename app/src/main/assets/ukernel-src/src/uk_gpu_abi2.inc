@@ -1453,8 +1453,8 @@ out:
 static int uk_vk_draw(uk_gpu_host *h, const uk_gpu_draw_payload *p) {
     uk_surface_decision("gpu_submit", "uk_vk_draw", NULL);
     uk_channel_arbitrate(UK_CD_GPU,
-                         UK_CH_BIT(UK_CH_HOST_DIRECT) |
-                         UK_CH_BIT(UK_CH_VIRTUAL), "vk_draw", NULL);
+    UK_CH_BIT(UK_CH_HOST_DIRECT) |
+    UK_CH_BIT(UK_CH_VIRTUAL), "vk_draw", NULL);
     return uk_vk_draw_target(h, p, 0, 37, 6, 0, 0);
 }
 

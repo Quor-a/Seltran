@@ -22,7 +22,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * ## 协议（故意做得极简，C 侧好实现）
  * 请求：`[int32 token 长度][token UTF-8][int32 命令长度][命令 UTF-8]`
- * 响应：`[byte ok 0/1][int32 输出长度][输出 UTF-8]`
+ * 响应：`[int32 exitCode][int32 输出长度][输出 UTF-8]`（v2：携带真实退出码，
+ *        如 ukernel 42，让 anbash 的 `$?` 不再恒为 0；C 侧 bridge.c 同步）
  * 全部大端，长度上限收紧，防止畸形包把 App 内存打爆。token 由本进程随机生成，
  * 通过环境变量只传给 AnbashRunner 拉起的子进程 —— 同 UID、不落盘、不广播端口。
  *
@@ -106,7 +107,7 @@ object SeltranEngineBridge {
             val r = SeltranShellEngine.runBridgeLine(cmd)
             val full = r.output.toByteArray(Charsets.UTF_8)
             val body = if (full.size > MAX_OUT) full.copyOfRange(0, MAX_OUT) else full
-            dout.writeByte(if (r.ok) 1 else 0)
+            dout.writeInt(r.exitCode and 0xff)
             dout.writeInt(body.size)
             dout.write(body)
             dout.flush()

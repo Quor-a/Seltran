@@ -167,7 +167,7 @@ public final class CmdsUkernel {
                 return USAGE;
             }
             if (first.equals("profiles") || first.equals("dump") || first.equals("--dump")) {
-                return run(ctx, listOf("--dump"));
+                return run(ctx, listOf("--dump"), sh);
             }
             if (first.equals("ksp") || first.equals("kernel")) {
                 return kspInfo(ctx);
@@ -182,10 +182,10 @@ public final class CmdsUkernel {
                 return capInfo(ctx);
             }
             if (first.equals("selftest") || first.equals("--selftest")) {
-                return run(ctx, listOf("--selftest"));
+                return run(ctx, listOf("--selftest"), sh);
             }
             if (first.equals("caps") || first.equals("--cap-info")) {
-                return run(ctx, listOf("--cap-info"));
+                return run(ctx, listOf("--cap-info"), sh);
             }
             if (first.equals("gpu") || first.equals("hw")) {
                 return gpuInfo(ctx);
@@ -206,7 +206,7 @@ public final class CmdsUkernel {
                 return policy(ctx, argv);
             }
             if (first.equals("exec")) {
-                return runExec(ctx, argv);
+                return runExec(ctx, argv, sh);
             }
             if (first.equals("dev")) {
                 // dev 的参数含 base64 / 项目名 / --expect，不做 examples 路径补全
@@ -226,7 +226,7 @@ public final class CmdsUkernel {
                 rest.addAll(Arrays.asList(argv));
             }
             if (rest.isEmpty()) return USAGE;
-            return run(ctx, resolveArgs(ctx, rest));
+            return run(ctx, resolveArgs(ctx, rest), sh);
         }
     }
 
@@ -234,9 +234,10 @@ public final class CmdsUkernel {
     //  执行 / 输出合并
     // ==================================================================
 
-    private static String run(Context ctx, List<String> args) {
+    private static String run(Context ctx, List<String> args, Shell sh) {
         // python3 stdlib / x86-emit-image / 大 ELF 在纯解释器下可达数十秒，给足 180s（默认 30s 会误杀）
         UkernelRunner.Result r = UkernelRunner.exec(ctx, args, 180_000);
+        if (sh != null) sh.setLastExitCode(r.code);
         StringBuilder sb = new StringBuilder();
         String out = r.out;
         String err = r.err;
@@ -270,7 +271,7 @@ public final class CmdsUkernel {
      * - `ukernel exec -f <脚本文件>`：执行工作区里的脚本文件（guest 路径会映射成宿主路径）。
      * - `ukernel exec <脚本...>`：把参数拼成一行脚本（引擎已剥引号，与 bash -c 的处理一致）。
      */
-    private static String runExec(Context ctx, String[] argv) {
+    private static String runExec(Context ctx, String[] argv, Shell sh) {
         if (argv.length <= 1) {
             return "用法:\n  ukernel exec <shell 脚本>      例：ukernel exec 'for f in \"$UKERNEL_EXAMPLES\"/*.ukl; do ukernel run \"$f\" >/dev/null 2>&1; echo \"$f rc=$?\"; done'\n"
                  + "  ukernel exec -f <脚本文件>     执行 /workspace 里的脚本文件";
@@ -291,6 +292,7 @@ public final class CmdsUkernel {
             }
             r = UkernelRunner.execScript(ctx, script.toString());
         }
+        if (sh != null) sh.setLastExitCode(r.code);
         StringBuilder sb = new StringBuilder();
         if (!r.out.isEmpty()) sb.append(r.out);
         if (!r.err.isEmpty()) {

@@ -161,36 +161,44 @@ object ShellPrivilege {
         "android.permission.CHANGE_COMPONENT_ENABLED_STATE" to "启停组件（用 exec pm disable）",
     )
 
-    /** 全部宿主权限的当前状态（含补不了的，让用户看到边界）。 */
+    /**
+     * 宿主 App 声明的全部权限的当前状态（Manifest 声明的普通权限 + 特殊权限全覆盖）。
+     *
+     * 用户口径：宿主 App 拥有（声明）的所有权限都交给 SeltranShell API 执行通道，
+     * 不只特殊权限。所以这里以 `PackageInfo.requestedPermissions` 为唯一事实源逐条列，
+     * 普通（normal/dangerous）与特殊（signature/development/appops）一视同仁：
+     * 能补的用 `pm grant` / `appops set` 补，纯 signature 被系统拒时如实回传、不假装能修。
+     */
     fun hostPermissions(ctx: Context): List<PermRow> {
+        val declared = runCatching {
+            @Suppress("DEPRECATION")
+            ctx.packageManager.getPackageInfo(ctx.packageName, PackageManager.GET_PERMISSIONS)
+                .requestedPermissions?.toList() ?: emptyList()
+        }.getOrDefault(emptyList())
         val rows = mutableListOf<PermRow>()
-
-        PM_GRANTABLE.forEach { p ->
-            rows += PermRow(
-                name = p,
-                short = p.substringAfterLast('.'),
-                granted = granted(ctx, p),
-                how = "pm grant",
-                note = "signature|development，可由通道补授",
-            )
+        for (p in declared) {
+            val short = p.substringAfterLast('.')
+            val op = APPOPS_GRANTABLE.firstOrNull { it.second == p }?.first
+            if (op != null) {
+                rows += PermRow(
+                    name = p, short = short, granted = appopAllowed(ctx, op, p),
+                    how = "appops", note = "appops set $op allow",
+                )
+            } else {
+                val note = NOT_GRANTABLE.firstOrNull { it.first == p }?.second
+                    ?: "Manifest 声明权限，经通道 pm grant 补授"
+                rows += PermRow(
+                    name = p, short = short, granted = granted(ctx, p),
+                    how = "pm grant", note = note,
+                )
+            }
         }
-        APPOPS_GRANTABLE.forEach { (op, p) ->
-            rows += PermRow(
-                name = p,
-                short = p.substringAfterLast('.'),
-                granted = appopAllowed(ctx, op, p),
-                how = "appops",
-                note = "只能用 appops set $op allow 打开",
-            )
-        }
-        NOT_GRANTABLE.forEach { (p, why) ->
-            rows += PermRow(
-                name = p,
-                short = p.substringAfterLast('.'),
-                granted = granted(ctx, p),
-                how = "不可补授",
-                note = why,
-            )
+        // 兜底：万一 GET_PERMISSIONS 读不到，至少列特殊权限表
+        if (rows.isEmpty()) {
+            (PM_GRANTABLE + APPOPS_GRANTABLE.map { it.second } + NOT_GRANTABLE.map { it.first })
+                .distinct().forEach { p ->
+                    rows += PermRow(p, p.substringAfterLast('.'), granted(ctx, p), "pm grant")
+                }
         }
         return rows
     }
@@ -207,44 +215,29 @@ object ShellPrivilege {
      */
     fun grantHost(ctx: Context, only: List<String> = emptyList()): List<GrantResult> {
         val pkg = ctx.packageName
+        val rows = hostPermissions(ctx).filter {
+            only.isEmpty() || it.name in only || it.short in only
+        }
+        if (rows.isEmpty()) return emptyList()
         if (!hasAny()) {
-            val all = (PM_GRANTABLE + APPOPS_GRANTABLE.map { it.second }).filter {
-                only.isEmpty() || it in only
-            }
-            return all.map { GrantResult(it.substringAfterLast('.'), false, "无可用特权通道：" + describe()) }
+            return rows.map { GrantResult(it.short, false, "无可用特权通道：" + describe()) }
         }
 
         val out = mutableListOf<GrantResult>()
-
-        PM_GRANTABLE.forEach { p ->
-            if (only.isNotEmpty() && p !in only) return@forEach
-            if (granted(ctx, p)) {
-                out += GrantResult(p.substringAfterLast('.'), true, "此前已授予")
+        rows.forEach { row ->
+            if (row.granted) {
+                out += GrantResult(row.short, true, "此前已授予")
                 return@forEach
             }
-            val r = exec("pm grant $pkg $p", 15_000)
+            val op = APPOPS_GRANTABLE.firstOrNull { it.second == row.name }?.first
+            val cmd = if (op != null) "appops set $pkg $op allow" else "pm grant $pkg ${row.name}"
+            val r = exec(cmd, 15_000)
             val bad = !r.ok || looksError(r.output)
             out += GrantResult(
-                p.substringAfterLast('.'),
+                row.short,
                 !bad,
                 if (bad) r.output.take(200).ifBlank { "通道无输出但未生效" }
                 else "已授予（经 ${r.via}）",
-            )
-        }
-
-        APPOPS_GRANTABLE.forEach { (op, p) ->
-            if (only.isNotEmpty() && p !in only) return@forEach
-            if (appopAllowed(ctx, op, p)) {
-                out += GrantResult(p.substringAfterLast('.'), true, "此前已开启")
-                return@forEach
-            }
-            val r = exec("appops set $pkg $op allow", 15_000)
-            val bad = !r.ok || looksError(r.output)
-            out += GrantResult(
-                p.substringAfterLast('.'),
-                !bad,
-                if (bad) r.output.take(200).ifBlank { "通道无输出但未生效" }
-                else "已开启（经 ${r.via}）",
             )
         }
         return out

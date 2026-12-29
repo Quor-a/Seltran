@@ -12,6 +12,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdatomic.h>
+#include <string.h>
 
 /* ---- AVC 缓存: 128 组 x 4 路组相联, 键含策略实例与布尔代次 ---- */
 #define UK_AVC_SETS 128
@@ -467,6 +468,57 @@ uint32_t uk_restorecon_plan(const uk_filecon_ent *tab, uint32_t ntab,
                             const char *const *paths,
                             const char *const *cur_ctxs, uint32_t n,
                             const char **out_ctxs);
+/* phase72: 同 plan, 另出每条选中 filecon 下标 (-1 无命中),
+ * 供 restorecon -W selabel_stats 式未选中模式计数。 */
+uint32_t uk_restorecon_plan_idx(const uk_filecon_ent *tab, uint32_t ntab,
+                                const char *const *paths,
+                                const char *const *cur_ctxs, uint32_t n,
+                                const char **out_ctxs, int32_t *out_idx);
+/* phase72: restorecon 上下文分部合并 (真工具口径):
+ * mode 0 默认只改 type (user/role/range 保留当前),
+ * mode 1 -U 改 user/role/type (range 保留当前),
+ * mode 2 -F 全量目标。cur 为空/畸形 (不足三冒号) 回全量目标。
+ * range 可含冒号 (s0:c0.c1023), 只切前三冒号。成功回 0。 */
+static inline int uk_ctx_merge_restorecon(const char *cur,
+                                          const char *target, int mode,
+                                          char *out, size_t cap) {
+    const char *c1, *c2, *c3, *t1, *t2, *t3;
+    if (!target || !out || !cap) return -1;
+    if (mode == 2 || !cur || !cur[0]) {
+        if (strlen(target) >= cap) return -1;
+        memcpy(out, target, strlen(target) + 1);
+        return 0;
+    }
+    c1 = strchr(cur, ':'); c2 = c1 ? strchr(c1 + 1, ':') : NULL;
+    c3 = c2 ? strchr(c2 + 1, ':') : NULL;
+    t1 = strchr(target, ':'); t2 = t1 ? strchr(t1 + 1, ':') : NULL;
+    t3 = t2 ? strchr(t2 + 1, ':') : NULL;
+    if (!c3 || !t3) {
+        if (strlen(target) >= cap) return -1;
+        memcpy(out, target, strlen(target) + 1);
+        return 0;
+    }
+    if (mode == 1) {
+        /* user:role:type 取目标, range 取当前 */
+        size_t head = (size_t)(t3 - target);
+        size_t tail = strlen(c3);
+        if (head + tail >= cap) return -1;
+        memcpy(out, target, head);
+        memcpy(out + head, c3, tail + 1);
+        return 0;
+    }
+    {
+        /* user:role 取当前, type 取目标, range 取当前 */
+        size_t head = (size_t)(c2 - cur) + 1;
+        size_t type_len = (size_t)(t3 - (t2 + 1));
+        size_t tail = strlen(c3);
+        if (head + type_len + tail >= cap) return -1;
+        memcpy(out, cur, head);
+        memcpy(out + head, t2 + 1, type_len);
+        memcpy(out + head + type_len, c3, tail + 1);
+        return 0;
+    }
+}
 
 /* ---- restorecon 执行面 (phase29, 清单 3): 计划 -> 打标回调 ----
  * 对每条 (path,cur_ctx) 用 uk_restorecon_plan 同口径算目标 ctx;
@@ -566,6 +618,7 @@ int uk_registry_semantic_check(int kind, const char *a, const char *b,
                                const char *const *roles, int nroles,
                                const char *const *users, int nusers,
                                const char *common_perms);
+
 
 /* ---- 拦截面全覆盖决策面 (cross-TU, allow-only) ----
  * 每条执行路径入口均经此做一次策略决策计算并登记。跨翻译单元可达:

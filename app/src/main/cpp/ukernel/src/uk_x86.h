@@ -107,11 +107,17 @@
 #include <stdint.h>
 #include <stddef.h>
 
-/* x86 guest 地址空间默认大小; 顶部 2MiB 为翻译码保留区,
- * 其下 64KiB 守卫页 (mailbox: 陷阱消息/信号表/TSC 计数),
- * 再下为 guest 栈区。PT_LOAD 必须落在保留区以下, 否则显式拒绝。 */
+/* x86 guest 地址空间默认大小; 顶部为翻译码保留区, 其下 64KiB
+ * 守卫页 (mailbox: 陷阱消息/信号表/TSC 计数), 再下为 guest 栈区。
+ * PT_LOAD 必须落在保留区以下, 否则显式拒绝。
+ * 保留区动态扩容 (X86-TRANSLATOR-FIX): 不再固定 2MiB 硬上限
+ * (真实 busybox 翻译码约 6.9MiB 被旧上限拒绝)。初始档按可执行
+ * PT_LOAD 字节估算 (2MiB + exec*64, 向上取 2 的幂), 发射溢出时
+ * 倍增重试, 上限 min(memsz/2, 64MiB) —— 在 256MiB 最小档内仍给
+ * guest 程序/栈留至少一半地址空间, 实际占用=翻译码实际大小。 */
 #define UK_X86_MEMSZ       (256u << 20) /* 内存线: x86 最小档 256MiB 动态增长上限 1GiB 与终端同档 (旧 16MiB) */
-#define UK_X86_CODE_RESERVE (2u << 20)
+#define UK_X86_CODE_RESERVE (2u << 20)  /* 保留区初始/最小档 */
+#define UK_X86_CODE_RESERVE_MAX (64u << 20)
 
 typedef struct {
     uint8_t *data;        /* 平坦 guest 镜像 (size 字节, 从 VA 0 起) */
@@ -133,6 +139,20 @@ typedef struct {
  * 0=成功; 非 0 时 img.err 有显式拒绝原因。 */
 int uk_x86_load_translate(const void *buf, size_t n, uint32_t memsz,
                           char *const *argv, int argc, uk_x86_image *img);
+/* x86fix6: 嵌套 execve 面。envp 为 NULL 结尾数组 (NULL=空环境),
+ * execfn 为 AT_EXECFN guest 路径 (NULL=argv[0]), uid/euid/gid/egid
+ * 与 secure 进 auxv (AT_UID..AT_EGID/AT_SECURE), 与 arm64 exec
+ * 同源。旧入口 = opts 全零 (UID0 口径不变)。 */
+typedef struct {
+    char *const *envp;
+    const char *execfn;
+    uint32_t uid, euid, gid, egid;
+    int secure;
+} uk_x86_load_opts;
+int uk_x86_load_translate_opts(const void *buf, size_t n, uint32_t memsz,
+                               char *const *argv, int argc,
+                               const uk_x86_load_opts *opts,
+                               uk_x86_image *img);
 void uk_x86_image_free(uk_x86_image *img);
 
 /* 第十九阶段指令解码面: 对外单指令解码 (与翻译器同一 decode_one,

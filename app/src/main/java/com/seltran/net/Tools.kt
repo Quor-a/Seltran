@@ -124,7 +124,9 @@ object Tools {
                     "与 linux 工具分工：linux 管文件与脚本（Alpine），本工具管 Android 系统本身。" +
                     "内置 `ukernel` 命令：用户态「内核 + 解释器」（.ukl 字节码 VM / AArch64 机器码 / SELinux 策略 / 12 代版本画像）；" +
                     "`ukernel exec '<shell 脚本>'` / `ukernel exec -f <脚本文件>` 是完整 shell 执行器（anbash，cwd=/workspace，支持 2>&1/管道/循环/批量/工具链组合），" +
-                    "与终端共用 /workspace 文件与同一个 ukernel 核心。" +
+                    "与终端共用 /workspace 文件与同一个 ukernel 核心；`ukernel exec` 内 `$?` 透传 ukernel 真实退出码（如 42 不再变 0）。" +
+                    "判断「到底走了哪条通道」用 `ukernel run --hw-chan native|auto|interp --channel-stats <程序>`：输出 req/eff 通道、原生块与指令数、解释步数、回退次数与具体原因、原生/解释耗时，别凭请求参数臆断；" +
+                    "口径边界：guest /proc/cpuinfo 是模拟画像（非真机 CPU，真机硬件用 sysinfo/cpu 等授权只读通道）、软件 vGPU 提交 ≠ 真机 Adreno 硬件渲染、perm faces 普通权限位与特殊能力授权判定来源不同、ELF 载荷源码需先 --arm64-emit+gen_aarch64_elf.py 封装。" +
                     "内置 `ukernel dev` 是 AI 持续开发 AArch64 机器码的工作台：项目持久化在 /workspace/a64/<名>/，" +
                     "闭环 init→write(--b64 写 .s 汇编)→cycle(--expect/--exit 一键 build+run+断言给诊断)→install(机器码注册成常驻命令别名)；" +
                     "可跨对话反复迭代、产物固化复用，AI 按「写码→cycle→读诊断改码→PASS→install」自主迭代无需用户逐条下命令。" +
@@ -167,7 +169,17 @@ object Tools {
                     "随包 assets/secpatch/index.tsv（348 行 17 列）+ patches/<CVE>.patch + checksums.sha256；" +
                     "`secpatch stats` 总览 / `dirs` 五方向×ukernel 对照 / `list --dir X --sev X --month YYYY-MM --limit N` 过滤 / " +
                     "`show <CVE>` 元数据 / `get <CVE>` 原始补丁 diff 全文 / `verify [CVE]` SHA-256 完整性校验 / `search <关键词>` 检索 / `guide` 应用前核对流程（dry-run/git apply/git am）与五方向编译落点。" +
-                    "对外 API `content://com.seltran.shell.gateway`（v2，需 SHELL_EXEC）：`run` 接通进程内全部 122 条能力命令，`exec` 借特权通道跑真机 shell，`status`/`ping` 查状态。" +
+                    "内置 `bootchain` 命令：Android 12–17 真内核 / bootloader / AVB·模块签名 / AIDL Binder / 完整 root / init-boot 引导 / 分区 / 模块加载 / 构建系统 / SPL 真机执行编排（SeltranShell 一等公民）；" +
+                    "经特权通道（root/ADB/Shizuku）真机实际执行、原样回显，执行+权限+身份/请求/证明+读写删全能力，不含手写画像/推演，无通道明确报错不退化。" +
+                    "随包 `assets/aosp/` 是真 AOSP 镜像（USTC）按 android-12..17 真标签逐文件精提的 476 项源码/工具/身份材料，原样保留、钉版 commit+sha256 见 manifest.json，零手写，覆盖 11 类：kernel/avb/binder/aidl/bootloader/root/initboot/partition/build/identity/selinux。" +
+                    "`bootchain status` 通道自检 / `probe` 全链真机执行 / `kernel`·`bootloader`·`avb`·`binder [--service X]`·`root`·`initboot`·`partition`·`modules`·`perm`·`identity`·`patches` 分组真机执行 / " +
+                    "`read`·`write`·`delete <路径>` 真机读写删 / `assets [API]` 查真清单与来源证明 / `source [API] <文件名|分类>` 回显真源码原文 / `avbtool <args> [--api 37]` 解包真 avbtool.py 真机执行 / `exec '<命令>'` 透传。" +
+                    "内置 `selinux` 命令：Android 12–17 SELinux 可执行机制（门+执行+身份+请求+证明+读写删，与 bootchain 共用特权通道与随包真 AOSP 资产）；" +
+                    "门 = 特权通道 + 宿主 App 全部权限（Manifest 普通+特殊）+ enforcing/AVC 强制门；" +
+                    "请求 = `/sys/fs/selinux/access` 真机 AVC 访问向量计算；证明 = 真机实测回显 + 随包 96 项真 SELinux 源码钉版 commit+sha256（libselinux/checkpolicy/secilc/libsepol/sestatus + 内核 LSM hooks/avc/selinuxfs/policydb/services）。" +
+                    "`selinux status` / `gate [--enforce 0|1|permissive|enforcing]` 权限门与强制门切换 / `probe` 全链探测 / `enforce [0|1]` / `context [路径]` / `request <sctx> <tctx> <tclass> <perm>` / `avc` 拒绝审计 / `sepolicy [args]` / `identity` / `perm` / " +
+                    "`read`·`write`·`delete <路径>` 真机读写删 / `restorecon <路径>`·`chcon <ctx> <路径>` 上下文写 / `assets [API]` / `source [API] <文件名|selinux>` 回显真源码 / `exec '<命令>'` 透传。" +
+                    "对外 API `content://com.seltran.shell.gateway`（v2，需 SHELL_EXEC）：`run` 接通进程内全部 124 条能力命令，`exec` 借特权通道跑真机 shell，`status`/`ping` 查状态。" +
                     "判断「设置表能不能写」只用 `diag write`（真写临时键→读回→删除）的实测结果，" +
                     "**不要**用权限位或权限数量推断 —— 实测存在「权限位 GRANTED 但 SettingsProvider 仍拒写」的机型。" +
                     "问「相机/麦克风/悬浮窗这类能力有没有权限」用 `perm faces`（按能力面列声明状态 + AppOps 操作码）；" +

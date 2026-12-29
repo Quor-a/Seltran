@@ -55,6 +55,15 @@ android {
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true; buildConfig = true }
     composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
+    // 调研/审计/鉴定类上游文档保留在源码层，仅不打包进 APK。
+    // 许可证/声明（LICENSE* / NOTICE* / LICENSES.md / LICENSE-SCOPE.md）与
+    // forge 运行时依赖 forge/PROTOCOL.md 不在排除之列。
+    androidResources.ignoreAssetsPattern = (
+        "!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~:" +
+        "ukernel-src/README.md:" +
+        "ukernel-src/android-app/README.md:" +
+        "ukernel-src/upstream/*.md"
+    )
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
         // 与 manifest 的 extractNativeLibs=true 配套：so 压缩进 APK、安装时解到 lib 目录。

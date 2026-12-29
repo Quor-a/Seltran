@@ -3,7 +3,7 @@
  *
  * 协议与 App 侧 SeltranEngineBridge.kt 严格对应（大端）：
  *   请求 [int32 tokenLen][token][int32 cmdLen][cmd]
- *   响应 [byte ok][int32 outLen][out]
+ *   响应 [int32 exitCode][int32 outLen][out]  (v2: 真实退出码透传, 如 ukernel 42)
  */
 #ifndef ANBASH_BRIDGE_H
 #define ANBASH_BRIDGE_H

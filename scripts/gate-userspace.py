@@ -182,8 +182,9 @@ with zipfile.ZipFile(APK) as z:
     c_fix = z.read("assets/ukernel-src/src/ukernel.c") if "assets/ukernel-src/src/ukernel.c" in names else b""
     f_fix = z.read("assets/ukernel-src/src/uk_f_slice.inc") if "assets/ukernel-src/src/uk_f_slice.inc" in names else b""
     t_fix = z.read("assets/ukernel-src/src/uk_terminal.inc") if "assets/ukernel-src/src/uk_terminal.inc" in names else b""
+    # phase137 基底发行版步数上限 200000000000ull (2000 亿, 高于旧 200 亿)
     check(b"guest_prog_opt" in c_fix and b"cand + rflen" in c_fix and
-          b"20000000000ull" in c_fix,
+          (b"20000000000ull" in c_fix or b"200000000000ull" in c_fix),
           "arm64 --rootfs 用 guest 路径设 argv[0]/exe + 发行版步数上限")
     check(b"memmove(raw, raw + rflen" in f_fix,
           "execve 宿主 --rootfs 绝对路径回映射兜底")
@@ -242,23 +243,30 @@ with zipfile.ZipFile(APK) as z:
     check("assets/ukernel-src/examples/rootfs_cap_check.ukl" in names,
           "内核态 capability 校验样例随源码树资产打包")
     rbs = z.read("assets/ukernel-src/src/ukernel.c") if "assets/ukernel-src/src/ukernel.c" in names else b""
-    rbt = z.read("assets/ukernel-src/src/uk_terminal.inc") if "assets/ukernel-src/src/uk_terminal.inc" in names else b""
+    rbr = z.read("assets/ukernel-src/src/uk_rootfs_boot.inc") if "assets/ukernel-src/src/uk_rootfs_boot.inc" in names else b""
     rbe = z.read("assets/ukernel-src/src/uk_sys_extra.inc") if "assets/ukernel-src/src/uk_sys_extra.inc" in names else b""
     rbf = z.read("assets/ukernel-src/src/uk_f_slice.inc") if "assets/ukernel-src/src/uk_f_slice.inc" in names else b""
-    check(b"uk_cap_sync_euid(" in rbs and b"guest_pid" in rbs and
-          b"case 172: return (int32_t)uk_cur_proc(k)->guest_pid" in rbs,
+    # phase137 基底: capability 同步经 uk_cap_hook/uk_has_cap, PID ns 视图经
+    # uk_proc.ns_pid + uk_view_pid (比旧 guest_pid 单字段更完整), getpid=case 172。
+    check(b"uk_cap_hook(" in rbs and b"uk_has_cap(" in rbs and
+          b"ns_pid" in rbs and b"case 172:" in rbs,
           "内核态 capability 同步 + PID ns 视图 (getpid)")
-    check(b"CLONE_NEWUSER" in rbe and b"0x10000000u" in rbe and
-          b"k->pid1_ns_id" in rbe,
+    # unshare CLONE_NEWUSER 提权 + CLONE_NEWPID PID1 登记 (ns_pid/ns_id_next 视图)
+    # phase137 在 uk_sys_extra.inc 用 0x10000000u (CLONE_NEWUSER 位) 完整提权,
+    # uk_rootfs_boot.inc 明文登记 unshare=CLONE_NEWUSER|CLONE_NEWNS|CLONE_NEWPID。
+    check(b"0x10000000u" in rbe and b"ns_pid" in rbe and
+          b"ns_id_next" in rbs and b"CLONE_NEWUSER" in rbr,
           "unshare 支持 CLONE_NEWUSER 提权 + CLONE_NEWPID PID1 登记")
-    check(b"rootfs_boot=OK" in rbt and b"kernel_model=guest-userspace" in rbt and
-          b"selinux_scope=guest-ukp" in rbt and b'0x10000000u | 0x00020000u | 0x20000000u' in rbt and
-          b"chdir(new_root)" in rbt and b"pivot_root" in rbt and
-          b"umount2" in rbt,
+    # 引导链在 uk_rootfs_boot.inc (phase137 专项模块): 修正时序 + 术语解 B
+    check(b"rootfs_boot=OK" in rbr and b"kernel_model=guest-userspace" in rbr and
+          b"selinux_scope=guest-ukp" in rbr and
+          b"chdir(new_root)" in rbr and b"pivot_root" in rbr and
+          b"umount2" in rbr,
           "引导链按修正时序 (NEWUSER/fork PID1/chdir/pivot_root/MNT_DETACH) + 术语解 B")
+    # uid_map/gid_map 合成视图 + mount/chroot/pivot_root capability 校验 (uk_cap_hook)
     check(b'"uid_map"' in rbf and b'"gid_map"' in rbf and
-          b"uk_cap_has(p, UK_CAP_SYS_ADMIN)" in rbf and
-          b"uk_cap_has(p, UK_CAP_SYS_CHROOT)" in rbf,
+          b'uk_cap_hook(k, "sys_chroot"' in rbf and
+          b'uk_cap_hook(k, "sys_admin"' in rbf,
           "uid_map/gid_map 合成视图 + mount/chroot/pivot_root capability 校验")
     gpol = z.read("assets/ukernel/policies/guest_distro.ukp") if "assets/ukernel/policies/guest_distro.ukp" in names else b""
     check(b"ubuntu_loader" in gpol and b"ubuntu_init" in gpol and
@@ -292,6 +300,22 @@ with zipfile.ZipFile(APK) as z:
         p = "assets/secpatch/patches/" + name
         if p not in names or _hl.sha256(z.read(p)).hexdigest() != h: bad += 1
     check(bad == 0, "275 份补丁 SHA-256 逐条与 checksums 一致")
+
+    print("=== 2i. 通道识别 + 退出码透传 + guest 画像标注 ===")
+    hw_hdr = z.read("assets/ukernel-src/src/uk_hwbridge.h") if "assets/ukernel-src/src/uk_hwbridge.h" in names else b""
+    check(b"UK_CHAN_WHY_EXECMEM = 7" in hw_hdr and b"UK_CHAN_WHY_FIRST_FAULT = 8" in hw_hdr,
+          "回退原因枚举细分 (execmem / first-fault)")
+    check(b"--channel-stats" in c_fix and b"uk_chan_report_dump" in c_fix and
+          b"uk_chan_report_fallback" in c_fix and b"native_blocks=" in c_fix,
+          "通道识别报告 (req/eff/native_blocks/insns/fallback_reason/耗时)")
+    check(b"ukernel_cpuinfo" in f_fix and b"guest-simulated-profile" in f_fix,
+          "/proc/cpuinfo 标注 guest 模拟画像 (非真机 CPU)")
+    check(b"exit=139 (guest SIGSEGV)" in c_fix and b"gen_aarch64_elf.py" in c_fix,
+          "ELF 载荷 139 明确诊断")
+    # 引擎桥协议 v2: [int32 exitCode][int32 outLen][out]，C 侧透传真实退出码
+    dex_blob = b"".join(z.read(n) for n in names if n.startswith("classes") and n.endswith(".dex"))
+    check(b"exitCode" in dex_blob and b"getLastExitCode" in dex_blob,
+          "引擎桥协议携带真实退出码 (ukernel exec $? 不再恒 0)")
 
     print("=== 3. proot loader ===")
     check("assets/linux_env/libproot-loader.so" in names, "libproot-loader.so")

@@ -648,15 +648,17 @@ static uint32_t uk_zyg_isolated_apps(uk_kernel *k) {
 /* 释放 app 内存快照 (回滚/KILL 共用)。只动 mm_* 快照字段;
  * 调用方保证该 app 未 entered 且其页表未载入 k->pg_state
  * (entered 时 k->pg_state 指向 app mm_pg, 释放即悬垂)。 */
-static void uk_zyg_free_snapshot(uk_proc *p) {
+static void uk_zyg_free_snapshot(uk_kernel *k, uk_proc *p) {
+    uk_mm_detach(k, p->mm_mem, p->mm_pg, p->mm_pgprot); /* MM-UAF-fix */
     if (p->mm_mem && p->mm_mem != uk_guest_mem)
         munmap(p->mm_mem, UK_MEM_MAX + UK_PG);
+    uk_maps_prime_ref_all(k, p->mm_maps, -1); /* phase78 */
     free(p->mm_maps); free(p->mm_pg); free(p->mm_pgprot);
     p->mem = NULL;
     p->mm_mem = NULL; p->mm_maps = NULL;
     p->mm_pg = NULL; p->mm_pgprot = NULL;
     p->mm_heap = p->mm_brk = p->mm_used = 0;
-    p->mm_dirty = p->mm_lifted = p->mm_applied = 0;
+    p->mm_dirty = p->mm_lifted = p->mm_applied = 0; p->mm_lift_perm = 0;
 }
 /* FORK 步快照: 深拷贝当前 (孵化者) 地址空间 + VM 寄存器/栈到
  * app。任一分配失败释放已分配部分并返回 -1 (调用方按 FORK 步
@@ -680,6 +682,7 @@ static int uk_zyg_snapshot_fork(uk_kernel *k, uk_proc *ch,
     }
     uk_mm_sparse_copy(cmem, k->mem); /* 内存线: 稀疏拷贝 */
     memcpy(ch->mm_maps, k->maps, sizeof(k->maps));
+    uk_maps_prime_ref_all(k, ch->mm_maps, 1); /* phase78 */
     if (k->pg_state) memcpy(ch->mm_pg, k->pg_state, UK_NPG);
     else memset(ch->mm_pg, 0, UK_NPG);
     if (k->pg_prot) memcpy(ch->mm_pgprot, k->pg_prot, UK_NPG);
@@ -687,7 +690,7 @@ static int uk_zyg_snapshot_fork(uk_kernel *k, uk_proc *ch,
     ch->mem = cmem; ch->mm_mem = cmem;
     ch->mm_heap = k->heap_base; ch->mm_brk = k->brk_cur;
     ch->mm_used = k->memused;
-    ch->mm_dirty = 1; ch->mm_lifted = 0; ch->mm_applied = 0;
+    ch->mm_dirty = 1; ch->mm_lifted = 0; ch->mm_applied = 0; ch->mm_lift_perm = 0;
     memcpy(rec->reg, k->reg, sizeof(rec->reg));
     rec->reg[0] = 0;              /* fork 子返回形 */
     rec->reg[8] = 0;              /* 不继承孵化 syscall 号 */
@@ -727,6 +730,7 @@ static int uk_zyg_snapshot_fork(uk_kernel *k, uk_proc *ch,
     return 0;
 enomem:
     uk_zyg_free_code(rec);
+    uk_maps_prime_ref_all(k, ch->mm_maps, -1); /* phase78 */
     free(ch->mm_maps); free(ch->mm_pg); free(ch->mm_pgprot);
     ch->mm_maps = NULL; ch->mm_pg = NULL; ch->mm_pgprot = NULL;
     ch->mem = NULL; ch->mm_mem = NULL;
@@ -744,7 +748,7 @@ static void uk_zyg_snapshot_load(uk_kernel *k, uk_proc *p,
     k->pg_state = p->mm_pg; k->pg_prot = p->mm_pgprot;
     k->heap_base = p->mm_heap; k->brk_cur = p->mm_brk;
     k->memused = p->mm_used;
-    k->prot_dirty = 1; k->prot_lifted = 0; k->prot_applied = 0;
+    k->prot_dirty = 1; k->prot_lifted = 0; k->prot_applied = 0; k->prot_lift_perm = 0;
     memcpy(k->reg, rec->reg, sizeof(k->reg));
     memcpy(k->stack, rec->stack, sizeof(k->stack));
     k->sp = rec->sp;
@@ -767,7 +771,7 @@ static void uk_zyg_snapshot_store(uk_kernel *k, uk_proc *p,
     memcpy(p->mm_maps, k->maps, sizeof(k->maps));
     p->mm_heap = k->heap_base; p->mm_brk = k->brk_cur;
     p->mm_used = k->memused;
-    p->mm_dirty = 1; p->mm_lifted = 0; p->mm_applied = 0;
+    p->mm_dirty = 1; p->mm_lifted = 0; p->mm_applied = 0; p->mm_lift_perm = 0;
     memcpy(rec->reg, k->reg, sizeof(rec->reg));
     memcpy(rec->stack, k->stack, sizeof(rec->stack));
     rec->sp = k->sp <= 256 ? k->sp : 256;
@@ -881,7 +885,7 @@ static void uk_zyg_restore_parent(uk_kernel *k, int32_t result,
     k->heap_base = uk_zyg_state.saved_heap;
     k->brk_cur = uk_zyg_state.saved_brk;
     k->memused = uk_zyg_state.saved_memused;
-    k->prot_dirty = 1; k->prot_lifted = 0; k->prot_applied = 0;
+    k->prot_dirty = 1; k->prot_lifted = 0; k->prot_applied = 0; k->prot_lift_perm = 0;
     memcpy(k->reg, uk_zyg_state.saved_reg, sizeof(k->reg));
     memcpy(k->stack, uk_zyg_state.saved_stack, sizeof(k->stack));
     k->sp = uk_zyg_state.saved_sp;
@@ -956,7 +960,8 @@ static UK_ZYG_UNUSED int32_t uk_zygote_preload(uk_kernel *k) {
     cur = uk_cur_proc(k);
     memset(z, 0, sizeof(*z));
     z->used = 1; z->state = 1;
-    z->pid = k->next_tid++;
+    z->pid = uk_pid_alloc(k); /* phase7 pid_max 对账 */
+    if (!z->pid) { z->used = 0; return -UK_EAGAIN; }
     z->ppid = 1; z->pgid = z->pid; z->sid = z->pid; z->ctty = -1;
     z->uid = z->euid = z->gid = z->egid = UK_ZYG_UID;
     z->curctx = cur->curctx; z->umask_val = 0022;
@@ -1044,7 +1049,7 @@ static UK_ZYG_UNUSED int32_t uk_zygote_spawn(uk_kernel *k,
         return uk_zyg_spawn_fail(0, 0, -UK_EINVAL);
     if (k->fds_owner != k->cur_pid)
         return uk_zyg_spawn_fail(0, 0, -UK_EBUSY);
-    /* keep_mask 为 32 位 ABI, UK_NFD=64: fd>=32 不可保留, mask 只计低 32
+    /* keep_mask 为 32 位 ABI: fd>=32 不可保留, mask 只计低 32
      * (1u<<fd 在 fd>=32 为 UB, 第十五阶段集成修复)。 */
     for (fd = 0; fd < UK_NFD && fd < 32; fd++)
         if (k->fds[fd].used) used_mask |= 1u << fd;
@@ -1067,7 +1072,7 @@ static UK_ZYG_UNUSED int32_t uk_zygote_spawn(uk_kernel *k,
         if (fail_at == (uint32_t)step) {
             if (step > 1) {
                 uk_zyg_release_fds(k, ch);
-                uk_zyg_free_snapshot(ch);   /* 第十阶段 B: 快照一并回收 */
+                uk_zyg_free_snapshot(k, ch);   /* 第十阶段 B: 快照一并回收 */
                 uk_zyg_free_code(rec);      /* 第十一阶段 A: 代码副本 */
                 memset(ch, 0, sizeof(*ch));
             }
@@ -1078,7 +1083,11 @@ static UK_ZYG_UNUSED int32_t uk_zygote_spawn(uk_kernel *k,
         case UK_ZYG_STEP_FORK:
             memset(ch, 0, sizeof(*ch));
             ch->used = 1; ch->state = 1;
-            ch->pid = k->next_tid++;
+            ch->pid = uk_pid_alloc(k); /* phase7 pid_max 对账 */
+            if (!ch->pid) { memset(ch, 0, sizeof(*ch));
+                memset(rec, 0, sizeof(*rec));
+                return uk_zyg_spawn_fail(UK_ZYG_STEP_FORK, 0,
+                                         -UK_EAGAIN); }
             ch->ppid = uk_zyg_state.zygote_pid;
             ch->pgid = ch->pid;
             ch->sid = uk_zyg_state.zygote_pid;
@@ -1388,7 +1397,7 @@ static UK_ZYG_UNUSED int32_t uk_zygote_kill(uk_kernel *k, uint32_t pid) {
     uk_zyg_dequeue(pid);
     if (p->state != 3) uk_proc_exit(k, p, 9);   /* 关 fd/杀 binder 节点 */
     if (k->cur_pid != caller) uk_proc_switch(k, caller);
-    uk_zyg_free_snapshot(p);    /* 第十阶段 B: 退出回收内存快照 */
+    uk_zyg_free_snapshot(k, p);    /* 第十阶段 B: 退出回收内存快照 */
     uk_zyg_free_code(rec);      /* 第十一阶段 A: 代码副本一并回收 */
     memset(p, 0, sizeof(*p));                   /* zygote reap */
     memset(rec, 0, sizeof(*rec));
@@ -1550,7 +1559,7 @@ static int32_t uk_zyg_par_syscall(uk_zyg_par_arg *a, int *halt_ec) {
     if (uk_host_prot_ok && k->mem == a->p->mm_mem)
         mprotect(k->mem, UK_MEM,
                  PROT_READ | PROT_WRITE | PROT_EXEC);
-    k->prot_dirty = 1; k->prot_lifted = 0; k->prot_applied = 0;
+    k->prot_dirty = 1; k->prot_lifted = 0; k->prot_applied = 0; k->prot_lift_perm = 0;
     uk_zyg_par_restore_parent(k, a->parent);
     uk_kern_broadcast();
     uk_kern_release();
@@ -2078,7 +2087,7 @@ static void uk_zyg_par_a64_run(uk_zyg_par_arg *a) {
     uint64_t steps = 0;
     int ec = 0, rc;
     char err[256] = "";
-    memset(&cf, 0, sizeof(cf));
+    memset(&cf, 0, sizeof(cf)); uk_chip_apply_conf_k(&cf, a->k);
     cf.mem = a->p->mm_mem; cf.memsz = UK_MEM; cf.memsz_ptr = &uk_mem_sz; cf.memsz_cap = UK_MEM_MAX;
     cf.entry = (uint32_t)a->snap.pc;
     cf.sp_init = (uint32_t)a->snap.sp;

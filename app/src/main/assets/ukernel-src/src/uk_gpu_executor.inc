@@ -3,6 +3,7 @@
  * uk_vgpu.inc 与 uk_gpu_executor.h (同一翻译单元)。 */
 #ifndef UK_GPU_EXECUTOR_INC
 #define UK_GPU_EXECUTOR_INC
+#include "uk_hwbridge.h"  /* channel-routing: GPU 子分级路由 */
 
 struct uk_gpu_executor_ctx {
     uint32_t api;
@@ -22,12 +23,23 @@ uint32_t uk_gpu_executor_vgpu_params(const uk_gpu_probe_result *probe,
     if (vendor_id) *vendor_id = 0;
     if (device_id) *device_id = 0;
     if (host_features) *host_features = 0;
-    if (!probe || !probe->device_present) {
+    /* channel-routing: GPU 子分级最好优先 Vulkan tier0 >
+     * GLES tier1 > vgpu 软件 tier2; 探针只报一档 api 时
+     * 统一试全部档得支持集后走最好; 只有软件档支持时
+     * 走软件 (is_real=0)。 */
+    { uint32_t sup = 1u << 2;
+      int rank;
+      if (probe && probe->device_present && probe->api == UK_GPU_API_VULKAN)
+          sup |= 1u << 0;
+      if (probe && probe->device_present && probe->api == UK_GPU_API_GLES)
+          sup |= 1u << 1;
+      rank = uk_route_pick_mask(sup, 3);
+      if (rank == 2) {
         if (name_out && name_cap)
             snprintf(name_out, name_cap,
                      "ukernel virtual GPU (software, is_real=0)");
         return UK_VGPU_BACKEND_SOFTWARE;
-    }
+      } }
     if (vendor_id) *vendor_id = probe->vendor_id;
     if (device_id) *device_id = probe->device_id;
     if (name_out && name_cap)
@@ -210,8 +222,8 @@ static int uk_executor_present(void *user, const uint8_t *fb_rgba8,
 void uk_gpu_executor_fill(uk_gpu_executor_ctx *x, uk_vgpu_executor *out) {
     uk_surface_decision("vgpu", "uk_gpu_executor_fill", NULL);
     uk_channel_arbitrate(UK_CD_DEVICE,
-                         UK_CH_BIT(UK_CH_HOST_DIRECT) |
-                         UK_CH_BIT(UK_CH_VIRTUAL), "gpu_executor_fill", NULL);
+    UK_CH_BIT(UK_CH_HOST_DIRECT) |
+    UK_CH_BIT(UK_CH_VIRTUAL), "gpu_executor_fill", NULL);
     if (!out) return;
     memset(out, 0, sizeof(*out));
     if (!x) return;

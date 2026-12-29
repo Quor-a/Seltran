@@ -64,7 +64,6 @@ public final class CmdSecPatch {
       + "  secpatch verify [CVE]                         SHA-256 校验（全量或单个），对照索引与 checksums\n"
       + "  secpatch search <关键词>                      在 CVE / 组件 / 仓库 / sha / 方向 / 公告月检索\n"
       + "  secpatch months                               公告月份分布\n"
-      + "  secpatch guide                                应用前核对流程（dry-run / git apply / git am）+ 五方向落点\n"
       + "  secpatch help                                 本帮助\n"
       + "\n"
       + "常用:\n"
@@ -178,7 +177,6 @@ public final class CmdSecPatch {
         if (first.equals("verify") || first.equals("check")) return verify(ctx, argv);
         if (first.equals("search") || first.equals("find")) return search(ctx, argv);
         if (first.equals("months")) return months(ctx);
-        if (first.equals("guide")) return GUIDE;
         return "✘ 未知子命令：" + first + "\n" + USAGE;
     }
 
@@ -218,7 +216,7 @@ public final class CmdSecPatch {
         sb.append("五方向（可交叉）:\n");
         for (String d : DIRS) sb.append("  ").append(pad(d, 14)).append(dirCount.get(d)).append('\n');
         sb.append("─".repeat(56)).append('\n');
-        sb.append("只读对照，不含 PoC/利用代码，不改真机系统。详见 secpatch guide / secpatch help。");
+        sb.append("只读对照，不含 PoC/利用代码，不改真机系统。详见 secpatch help。");
         return sb.toString();
     }
 
@@ -402,29 +400,6 @@ public final class CmdSecPatch {
         }
         return sb.toString();
     }
-
-    private static final String GUIDE =
-        "公开安全修复补丁 · 应用前核对流程与五方向落点\n"
-      + "─".repeat(56) + "\n"
-      + "【应用前先核对（在对应 AOSP / 内核源码树，绝不在真机直接打）】\n"
-      + "  1) dry-run：git apply --check patches/<CVE>.patch（先确认能否干净应用，勿先 --3way）\n"
-      + "  2) 来源分流：kernel.org 的是 format-patch 用 git am 保留提交信息；googlesource 是纯 diff 用 git apply\n"
-      + "  3) 看改动面：git apply --stat patches/<CVE>.patch，对照 secpatch show <CVE> 的「改动文件数」\n"
-      + "  4) 验完整性：secpatch verify <CVE>（SHA-256 对照索引与 checksums.sha256）\n"
-      + "  5) 多提交 CVE：整文件 dry-run 因跨提交上下文可能失败，按 show 的提交 sha 逐条 cherry-pick / am\n"
-      + "\n"
-      + "【五方向编译落点与验证依据】\n"
-      + "  AArch64     : arch/arm64/*、virt/kvm/*、EL3/TEE → uname -m / /proc/cpuinfo / dmesg | grep kvm\n"
-      + "  SELinux策略 : system/sepolicy（platform+vendor）→ getenforce / getprop ro.boot.selinux / dmesg|grep avc\n"
-      + "  seccomp     : arch/*/kernel/seccomp.c + minijail → /proc/self/status|grep Seccomp / zcat /proc/config.gz\n"
-      + "  boot链      : bootloader(LK/ABL/EDK2)/avb/vold/recovery/dm-verity → ro.boot.verifiedbootstate=green\n"
-      + "  root提权    : kernel mm/fs/net/ipc/drivers + frameworks/base → ro.build.version.security_patch ≥ 公告月\n"
-      + "\n"
-      + "【与 ukernel 的关系】\n"
-      + "  ukernel 是用户态内核/解释器/SELinux/Seccomp 仿真画像；本命令是其五方向对应的真实公开修复补丁对照。\n"
-      + "  先用 ukernel profiles/ksp/seccomp/cap 判断某代 Android 的画像与策略，再用 secpatch 查对应 CVE 与补丁。\n"
-      + "  SPL 基线先查：getprop ro.build.version.security_patch / ro.vendor.build.security_patch。\n"
-      + "  严格只读、不含 PoC、不改真机系统状态。";
 
     private static int parseInt(String s, int def) {
         try { return Integer.parseInt(s.trim()); } catch (Exception e) { return def; }
