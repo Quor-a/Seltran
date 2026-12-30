@@ -254,6 +254,18 @@ static int uk_terminal_session_impl(uk_kernel *k, const char *rootfs_host,
     res->guest_uid = 0; res->guest_gid = 0;
     rc = uk_read_guest_file(k, shell_guest, &buf, &n,
                             hostpath, sizeof(hostpath));
+    if (rc && strstr(shell_guest, "uksh")) {
+        /* 发行版 rootfs (如 Ubuntu 24.04) 无 uksh —— ukernel 自带
+         * shell 名; 自动回退到该 rootfs 的 /bin/sh (dash), 使
+         * --terminal --rootfs <distro> 直接可用。 */
+        const char *fb[] = { "/bin/sh", "/usr/bin/sh", "/bin/dash" };
+        unsigned fi;
+        for (fi = 0; fi < sizeof(fb)/sizeof(fb[0]); fi++) {
+            rc = uk_read_guest_file(k, fb[fi], &buf, &n,
+                                    hostpath, sizeof(hostpath));
+            if (!rc) { shell_guest = fb[fi]; break; }
+        }
+    }
     if (rc) {
         snprintf(res->err, sizeof(res->err),
                  "terminal: shell %s not found in rootfs (errno %d)",

@@ -194,8 +194,13 @@ with zipfile.ZipFile(APK) as z:
     c_fix = z.read("assets/ukernel-src/src/ukernel.c") if "assets/ukernel-src/src/ukernel.c" in names else b""
     f_fix = z.read("assets/ukernel-src/src/uk_f_slice.inc") if "assets/ukernel-src/src/uk_f_slice.inc" in names else b""
     t_fix = z.read("assets/ukernel-src/src/uk_terminal.inc") if "assets/ukernel-src/src/uk_terminal.inc" in names else b""
-    # phase137 基底发行版步数上限 200000000000ull (2000 亿, 高于旧 200 亿)
-    check(b"guest_prog_opt" in c_fix and b"cand + rflen" in c_fix and
+    # 新版基底用 uk_direct_guest_path() 经 uk_host_under(rootfs_host, joined)
+    # + uk_sanitize_guest_path 统一派生 guest 路径 (覆盖旧 cand + rflen 语义且
+    # 兼处理 mounts), 再 snprintf(argv0buf, "%s", guest) 设 argv0/EXECFN;
+    # 发行版步数上限 200000000000ull (2000 亿)。
+    check(b"guest_prog_opt" in c_fix and b"uk_direct_guest_path" in c_fix and
+          b"uk_host_under(k->rootfs_host, joined)" in c_fix and
+          b'snprintf(argv0buf, sizeof(argv0buf), "%s", guest)' in c_fix and
           (b"20000000000ull" in c_fix or b"200000000000ull" in c_fix),
           "arm64 --rootfs 用 guest 路径设 argv[0]/exe + 发行版步数上限")
     check(b"memmove(raw, raw + rflen" in f_fix,
@@ -319,10 +324,21 @@ with zipfile.ZipFile(APK) as z:
 
     print("=== 2i. 通道识别 + 退出码透传 + guest 画像标注 ===")
     hw_hdr = z.read("assets/ukernel-src/src/uk_hwbridge.h") if "assets/ukernel-src/src/uk_hwbridge.h" in names else b""
-    check(b"UK_CHAN_WHY_EXECMEM = 7" in hw_hdr and b"UK_CHAN_WHY_FIRST_FAULT = 8" in hw_hdr,
+    hw_inc = z.read("assets/ukernel-src/src/uk_hwbridge.inc") if "assets/ukernel-src/src/uk_hwbridge.inc" in names else b""
+    # 新版基底 UK_CHAN_WHY_* 更细化 (7=EXECMEM_BLOCKED / 8=ENTER_FAIL,
+    # 另加 MIDFAULT/TIMEOUT/RESYNC_BLOCKED/IMAGE_INVALID 等), 语义覆盖旧
+    # 7=EXECMEM / 8=FIRST_FAULT 且更精确, 实际在 ukernel.c 接线使用。
+    check(b"UK_CHAN_WHY_EXECMEM_BLOCKED = 7" in hw_hdr and
+          b"UK_CHAN_WHY_ENTER_FAIL = 8" in hw_hdr and
+          b"UK_CHAN_WHY_MIDFAULT = 9" in hw_hdr,
           "回退原因枚举细分 (execmem / first-fault)")
-    check(b"--channel-stats" in c_fix and b"uk_chan_report_dump" in c_fix and
-          b"uk_chan_report_fallback" in c_fix and b"native_blocks=" in c_fix,
+    # 新版通道识别报告用 uk_hw_chan_stats_format() 输出 requested/final/why/
+    # native_blocks/native_insns/interp_insns/fallback_count/耗时, 由
+    # uk_chan_stats_print() 打印, 较旧 uk_chan_report_dump 更全 (含 fallback
+    # PC/指令字/反汇编/route 账本); 逐次原生块累加 native_blocks++。
+    check(b"--channel-stats" in c_fix and b"uk_chan_stats_print" in c_fix and
+          b"uk_hw_chan_stats_format" in c_fix and b"native_blocks++" in c_fix and
+          b"chan_stats requested=" in hw_inc,
           "通道识别报告 (req/eff/native_blocks/insns/fallback_reason/耗时)")
     check(b"ukernel_cpuinfo" in f_fix and b"guest-simulated-profile" in f_fix,
           "/proc/cpuinfo 标注 guest 模拟画像 (非真机 CPU)")

@@ -41483,6 +41483,17 @@ int main(int argc, char **argv) {
         free((void*)text);
         if (verbose) fprintf(stderr,"arm64: steps=%llu exit=%d sp=0x%x\n",
                              (unsigned long long)steps, ec, (unsigned)(cf.sp_init));
+        /* ELF 载荷输入条件诊断 (运行期兜底, 与加载期拒绝并存):
+         * 裸 .s 汇编载荷需先 --arm64-emit 生成 payload,
+         * 再由 gen_aarch64_elf.py 嵌入段与重定位生成 ELF 后加载。 */
+        if (!rc && ec == 139 && !arm64_elf && !arm64_bin && emit_path == NULL) {
+            fprintf(stderr,
+                "arm64: 诊断 exit=139 (guest SIGSEGV): 若这是 ELF 测试载荷 "
+                "(arm64_elf_exec.s / arm64_elf_pie.s), 它不是独立汇编程序 —— "
+                "请先 `ukernel run --arm64 --arm64-emit <payload.bin> <载荷.s>` "
+                "再由 gen_aarch64_elf.py 嵌入段与重定位生成 ELF 后加载, "
+                "而非直接执行源码。\n");
+        }
         /* distro phase39: 主进程退出时子进程宿主线程可能仍在
          * syscall 内 (孤儿/后台作业), 直接 uk_policy_free 与子线程
          * hook 读 policy 竞态 UAF (ASan 实测); 与 terminal 同口径

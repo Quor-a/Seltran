@@ -14075,6 +14075,14 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
         uint32_t argv_addr = nr == 221 ? a1 : a2;
         uint32_t envp_addr = nr == 221 ? a2 : a3;
         { int e_ = uk_f_str(k, path_addr, raw, sizeof(raw)); if (e_) return e_; }
+        /* 宿主 --rootfs 绝对路径回映射到 guest 路径: 若程序仍持宿主后端
+         * 路径 (如脚本/容器外注入的 sys.executable), 去掉 rootfs 前缀后
+         * 按 guest 路径解析, 避免 ENOENT。仅精确前缀匹配时生效。 */
+        if (k->rootfs_host[0]) {
+            size_t rflen = strlen(k->rootfs_host);
+            if (!strncmp(raw, k->rootfs_host, rflen) && raw[rflen] == '/')
+                memmove(raw, raw + rflen, strlen(raw + rflen) + 1);
+        }
         /* guest phase12: execveat flags/空路径/fd 目标 (Linux)。
          * 旧面 flags 全忽略、空路径经 dirfd 目录解析落 cwd,
          * fd 本身执行面不存在。flags 仅 AT_SYMLINK_NOFOLLOW
