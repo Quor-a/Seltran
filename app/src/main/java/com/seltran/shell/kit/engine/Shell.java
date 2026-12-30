@@ -171,6 +171,10 @@ public class Shell {
         // selinux（Android 12–17 SELinux 可执行机制）：门+执行+身份+请求+证明+读写删+随包真源码，
         // 经特权通道真机执行，与 bootchain 共用同一通道与随包真 AOSP 资产。
         CmdSelinux.register(this);
+        // admit（Android 12–17 身份命牌本土化 → 身份请求令牌 + 握手协议 + 拒绝诊断 + 放行执行）：
+        // 把「被拒任务」做成 why→handshake→token prove/verify→grant→run 闭环，锚定 Key Attestation /
+        // KM_ATTESTATION_APPLICATION_ID / callingUid / selinuxfs access / su.cpp uid 白名单等真机制。
+        CmdAdmit.register(this);
     }
 
     /**

@@ -142,7 +142,7 @@ public final class CmdSelinux {
         return sb.toString();
     }
 
-    private static String permStatusLine(Context ctx) {
+    static String permStatusLine(Context ctx) {
         try {
             List<com.seltran.shell.ShellPrivilege.PermRow> rows =
                 com.seltran.shell.ShellPrivilege.INSTANCE.hostPermissions(ctx);
