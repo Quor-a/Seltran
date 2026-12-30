@@ -394,6 +394,7 @@
          重新打包/对齐就会 dlopen 失败。解包路径最稳。 -->
     <application android:usesCleartextTraffic="true"
         android:name=".SeltranApp"
+        android:largeHeap="true"
         android:extractNativeLibs="true"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
