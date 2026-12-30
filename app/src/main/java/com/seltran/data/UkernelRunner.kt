@@ -80,7 +80,9 @@ object UkernelRunner {
 
     /** assets 下的 ukernel 源码树（供 AI 用 `ukernel forge` 自主开发 ukernel 本身）。 */
     private const val SOURCE_ASSET = "ukernel-src"
-    private const val SOURCE_VERSION = 3
+    // sv=4: 补齐 Native 回退原因透传与 x86 ELF 反汇编入口修复后强制刷新
+    // 真机 /workspace/ukernel-src 旧快照（曾观测到 sv=2 残留、缺 uk_x86.c）。
+    private const val SOURCE_VERSION = 4
 
     /**
      * 把 assets/ukernel-src 解到 `/workspace/ukernel-src/`（与终端 /workspace 同源）。
@@ -97,9 +99,13 @@ object UkernelRunner {
         val fp = runCatching { sourceFingerprint(ctx) }.getOrDefault("fp=err")
         val want = "$fp sv=$SOURCE_VERSION"
         val stamp = File(root, ".src-stamp")
-        if (fp != "fp=err" &&
-                runCatching { stamp.readText().trim() }.getOrDefault("") == want &&
-                File(root, "src/ukernel.c").isFile) return root
+        // 关键文件完整性：旧快照曾出现 sv=2 残留且缺 src/uk_x86.c，
+        // 仅凭 stamp 文本匹配不足以判定解包完整，逐一核对关键源码存在。
+        val keyFiles = arrayOf("src/ukernel.c", "src/uk_x86.c", "src/uk_arm64.c",
+            "src/uk_arm64_asm.c", "src/uk_hwbridge.inc")
+        val complete = keyFiles.all { File(root, it).isFile }
+        if (fp != "fp=err" && complete &&
+                runCatching { stamp.readText().trim() }.getOrDefault("") == want) return root
         return try {
             root.mkdirs()
             copyAssetTree(ctx, SOURCE_ASSET, root)

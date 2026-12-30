@@ -423,47 +423,55 @@ static int uk_rootfs_boot_discover(const char *explicit_dir,
     if (uk_boot_persist_parent_probe(bi, err, errcap))
         return -1;
     uk_boot_read_os_id(bi->rootfs, bi->os_id, sizeof(bi->os_id));
-    if (init_override && *init_override) {
-        char host[1024];
-        if (init_override[0] != '/' ||
-            strlen(init_override) >= sizeof(bi->init) ||
-            uk_boot_guest_resolve(bi->rootfs, init_override,
-                                  host, sizeof(host)) ||
-            stat(host, &st) || !S_ISREG(st.st_mode) ||
-            !(st.st_mode & 0111)) {
-            snprintf(err, errcap,
-                     "rootfs-boot: --boot-init %s not executable "
-                     "in rootfs", init_override);
-            return -1;
-        }
-        snprintf(bi->init, sizeof(bi->init), "%s", init_override);
-        return uk_boot_check_interp(bi, host, err, errcap);
-    }
-    for (i = 0; init_cands[i]; i++) {
-        char host[1024];
-        if (!uk_boot_guest_resolve(bi->rootfs, init_cands[i],
-                                   host, sizeof(host)) &&
-            !stat(host, &st) && S_ISREG(st.st_mode) &&
-            (st.st_mode & 0111)) {
-            snprintf(bi->init, sizeof(bi->init), "%s",
-                     init_cands[i]);
+    /* ukernel 是用户态解释器：uk_boot_check_interp 用 fopen("rb") 读 init
+     * 文件内容到 guest 内存解释执行，不 exec 宿主文件，guest 内执行位由
+     * 内核自判。Android 共享存储 FUSE 固定 0660、chmod +x 无效，故公共
+     * 存储 rootfs 不要求宿主执行位，只看 S_ISREG + 可读（ELF/#! 由
+     * uk_boot_check_interp 实校验）；私有 rootfs 仍保留执行位口径。 */
+    {
+        int pub = uk_host_public(bi->rootfs);
+        if (init_override && *init_override) {
+            char host[1024];
+            if (init_override[0] != '/' ||
+                strlen(init_override) >= sizeof(bi->init) ||
+                uk_boot_guest_resolve(bi->rootfs, init_override,
+                                      host, sizeof(host)) ||
+                stat(host, &st) || !S_ISREG(st.st_mode) ||
+                !(pub || (st.st_mode & 0111))) {
+                snprintf(err, errcap,
+                         "rootfs-boot: --boot-init %s not executable "
+                         "in rootfs", init_override);
+                return -1;
+            }
+            snprintf(bi->init, sizeof(bi->init), "%s", init_override);
             return uk_boot_check_interp(bi, host, err, errcap);
         }
-    }
-    /* 没有任何可执行 init：若某候选实际存在但缺执行位（公共存储 0660 常见），
-     * 明确报出缺执行位，不笼统报 no init、也不擅自改用户文件权限。 */
-    for (i = 0; init_cands[i]; i++) {
-        char host[1024];
-        if (!uk_boot_guest_resolve(bi->rootfs, init_cands[i],
-                                   host, sizeof(host)) &&
-            !stat(host, &st) && S_ISREG(st.st_mode)) {
-            snprintf(err, errcap,
-                     "rootfs-boot: %s exists in %s but has no execute bit "
-                     "(mode %04o); chmod +x on public rootfs or use "
-                     "private Ubuntu rootfs (`ubuntu run`)",
-                     init_cands[i], bi->rootfs,
-                     (unsigned)(st.st_mode & 07777));
-            return -1;
+        for (i = 0; init_cands[i]; i++) {
+            char host[1024];
+            if (!uk_boot_guest_resolve(bi->rootfs, init_cands[i],
+                                       host, sizeof(host)) &&
+                !stat(host, &st) && S_ISREG(st.st_mode) &&
+                (pub || (st.st_mode & 0111))) {
+                snprintf(bi->init, sizeof(bi->init), "%s",
+                         init_cands[i]);
+                return uk_boot_check_interp(bi, host, err, errcap);
+            }
+        }
+        /* 没有任何可执行 init：若某候选实际存在但缺执行位（私有 rootfs），
+         * 明确报出缺执行位，不笼统报 no init、也不擅自改用户文件权限。 */
+        for (i = 0; init_cands[i]; i++) {
+            char host[1024];
+            if (!uk_boot_guest_resolve(bi->rootfs, init_cands[i],
+                                       host, sizeof(host)) &&
+                !stat(host, &st) && S_ISREG(st.st_mode)) {
+                snprintf(err, errcap,
+                         "rootfs-boot: %s exists in %s but has no execute bit "
+                         "(mode %04o); chmod +x on private rootfs or use "
+                         "built-in Ubuntu (`ubuntu run`)",
+                         init_cands[i], bi->rootfs,
+                         (unsigned)(st.st_mode & 07777));
+                return -1;
+            }
         }
     }
     snprintf(err, errcap,

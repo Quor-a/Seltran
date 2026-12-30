@@ -16964,15 +16964,27 @@ static int uk_arm64_run_native(uk_kernel *k, const uk_arm64_image *img,
                          UK_CH_BIT(UK_CH_A64_INTERP), "arm64_run_native", NULL);
     nwords = (img->size + 3) / 4;
     code_nwords = (img->exec_end + 3) / 4;
-    if (!code_nwords || code_nwords > nwords) return -2;
-    if (uk_hw_block_plan((const uint32_t *)img->data, code_nwords, &plan))
+    if (!code_nwords || code_nwords > nwords) {
+        g_chan_stats.fallback_reason = UK_CHAN_WHY_PLAN_BLOCKED;
         return -2;
+    }
+    if (uk_hw_block_plan((const uint32_t *)img->data, code_nwords, &plan)) {
+        g_chan_stats.fallback_reason = UK_CHAN_WHY_PLAN_BLOCKED;
+        return -2;
+    }
     pick = uk_hw_channel_pick_plan(k->hw_chan_req, &caps, &plan, 128,
                                    &reason);
-    if (pick != UK_CHAN_NATIVE) return -2;
+    if (pick != UK_CHAN_NATIVE) {
+        /* 把 pick_plan 判定的真实回落原因透传给 --channel-stats,
+         * 不再恒报 reason=0(按 guest 请求) 误导性能评估。 */
+        g_chan_stats.fallback_reason = reason;
+        return -2;
+    }
     if (uk_hw_block_prepare((const uint32_t *)img->data, nwords,
-                            code_nwords, &blk))
+                            code_nwords, &blk)) {
+        g_chan_stats.fallback_reason = UK_CHAN_WHY_EXECMEM;
         return -2;  /* execmem 等被拦: 回落解释, 不绕过 */
+    }
     memset(&ctx, 0, sizeof(ctx));
     ctx.sp = (uint64_t)(uintptr_t)(k->mem + sp_init);
     ctx.pc = entry;
@@ -16989,6 +17001,7 @@ static int uk_arm64_run_native(uk_kernel *k, const uk_arm64_image *img,
                 return -3;
             }
             uk_hw_block_release(&blk);
+            if (!guard) g_chan_stats.fallback_reason = UK_CHAN_WHY_FIRST_FAULT;
             return -2;
         }
         if (ctx.reason == UK_HW_EXIT_RET) {
@@ -17197,9 +17210,7 @@ static int uk_x86_cli(uk_kernel *k, const char *prog,
         }
         if (rc == -2) {
             if (k->hw_chan_req == UK_CHAN_NATIVE)
-                fprintf(stderr, "ukernel: 机器码直调通道不可用 "
-                        "(宿主非 aarch64/计划阻断/execmem), "
-                        "回落解释模拟通道\n");
+                uk_chan_report_fallback(g_chan_stats.fallback_reason);
             rc = uk_arm64_run_guarded(k, &cf, &steps, &ec, err,
                                       sizeof(err));
         }
@@ -17978,11 +17989,57 @@ int main(int argc, char **argv) {
 #ifdef UK_WITH_X86
     if (x86_dis) {
         /* 第十九阶段指令解码面: x86-64 线性扫描解码 (与翻译器同一
-         * decode_one); 子集外/非法编码印 .byte 并前进 1 字节。 */
-        size_t off = 0;
-        while (off < plen) {
+         * decode_one); 子集外/非法编码印 .byte 并前进 1 字节。
+         * 对 ELF64 x86-64: 先按 e_entry 经 PT_LOAD 换算文件偏移, 从真正的
+         * 程序入口开始反汇编, 不再把 \177ELF 文件头当机器指令解码。 */
+        const uint8_t *db = (const uint8_t *)text;
+        size_t start = 0, stop = plen;
+#define UK_DIS_RD16(p) ((uint16_t)((p)[0] | ((uint16_t)(p)[1] << 8)))
+#define UK_DIS_RD32(p) ((uint32_t)((p)[0] | ((uint32_t)(p)[1] << 8) | \
+                                   ((uint32_t)(p)[2] << 16) | ((uint32_t)(p)[3] << 24)))
+#define UK_DIS_RD64(p) ((uint64_t)UK_DIS_RD32(p) | ((uint64_t)UK_DIS_RD32((p) + 4) << 32))
+        if (plen >= 64 && !memcmp(db, "\177ELF", 4) && db[4] == 2 && db[5] == 1 &&
+            UK_DIS_RD16(db + 18) == 62) {
+            uint64_t entry = UK_DIS_RD64(db + 24);
+            uint64_t phoff = UK_DIS_RD64(db + 32);
+            uint16_t phentsize = UK_DIS_RD16(db + 54), phnum = UK_DIS_RD16(db + 56);
+            uint16_t etype = UK_DIS_RD16(db + 16);
+            uint64_t bias = 0, minv = ~0ull;
+            int i, found = 0;
+            if (phentsize >= 56 && phoff + (uint64_t)phnum * phentsize <= plen) {
+                for (i = 0; i < phnum; i++) {
+                    const uint8_t *ph = db + phoff + (size_t)i * phentsize;
+                    if (UK_DIS_RD32(ph) == 1 && UK_DIS_RD64(ph + 16) < minv)
+                        minv = UK_DIS_RD64(ph + 16);
+                }
+                if (etype == 3 && minv < 0x400000)
+                    bias = 0x400000 - (minv & ~0xFFFull);
+                for (i = 0; i < phnum; i++) {
+                    const uint8_t *ph = db + phoff + (size_t)i * phentsize;
+                    uint64_t off, va, filesz;
+                    if (UK_DIS_RD32(ph) != 1) continue;
+                    off = UK_DIS_RD64(ph + 8); va = UK_DIS_RD64(ph + 16) + bias;
+                    filesz = UK_DIS_RD64(ph + 32);
+                    if (entry >= va && entry < va + filesz &&
+                        off + (entry - va) < plen) {
+                        start = (size_t)(off + (entry - va));
+                        stop = (off + filesz < plen) ? (size_t)(off + filesz) : plen;
+                        found = 1;
+                        break;
+                    }
+                }
+            }
+            printf("x86-dis: ELF64 entry=0x%llx bias=0x%llx file_off=0x%zx %s\n",
+                   (unsigned long long)entry, (unsigned long long)bias, start,
+                   found ? "(PT_LOAD)" : "(entry 未落在 PT_LOAD, 回退从 0)");
+        }
+#undef UK_DIS_RD16
+#undef UK_DIS_RD32
+#undef UK_DIS_RD64
+        size_t off = start;
+        while (off < stop) {
             int len = 0, j; char cls[32], derr[256];
-            if (uk_x86_decode_one((const uint8_t *)text + off, plen - off,
+            if (uk_x86_decode_one((const uint8_t *)text + off, stop - off,
                                   off, &len, cls, sizeof(cls),
                                   derr, sizeof(derr)) == 0 && len > 0) {
                 printf("  %6zx: ", off);

@@ -165,7 +165,10 @@ v1.9.79 的核对结果；新增的 Rust 原生库、android-ukernel 与宿主�
 供 `bootchain` / `selinux` / `secpatch` 真机执行编排与源码回显。逐项来源、commit、sha256 见
 `assets/aosp/manifest.json`。许可证**按各自上游仓库 / 子目录逐文件头为准**，全文在 `LICENSES/`：
 
-### AOSP 真源码 476 项（6 代 × 11 类）
+### AOSP 真源码 652 项（7 代 × 11 类，Android 12.0.0–17.0.0 / API 31–37）
+
+另有 `assets/aosp/provenance.csv` 原样承载总包 7代×10仓库 70 行钉版来源证明
+（`version / component / project / repo_url / mirror_url / ref / commit / commit_date / status`，全 `ok`）。
 
 | 上游仓库 | 类目 | 协议 | 全文 |
 |---|---|---|---|
@@ -174,8 +177,11 @@ v1.9.79 的核对结果；新增的 Rust 原生库、android-ukernel 与宿主�
 | `platform/frameworks/native` | binder | **Apache-2.0** | `LICENSES/Apache-2.0.txt` |
 | `platform/system/tools/aidl` | aidl | **Apache-2.0** | `LICENSES/Apache-2.0.txt` |
 | `platform/build/soong` | build | **Apache-2.0** | `LICENSES/Apache-2.0.txt` |
-| `platform/bootable/recovery` | bootloader | **Apache-2.0** | `LICENSES/Apache-2.0.txt` |
+| `platform/bootable/recovery` | bootloader（bootloader_message / install / spl_check / fastboot） | **Apache-2.0** | `LICENSES/Apache-2.0.txt` |
 | `platform/system/extras` | root（su.cpp） | **Apache-2.0** | `LICENSES/Apache-2.0.txt` |
+| `platform/system/keymaster` | identity（android_keymaster / keymaster_enforcement / soft_keymaster_context） | **Apache-2.0** | `LICENSES/Apache-2.0.txt` |
+| `platform/system/security` | identity（Credential / CredentialStore / keystore_cli_v2 / keystore_attestation_id / android_engine） | **Apache-2.0** | `LICENSES/Apache-2.0.txt` |
+| `platform/system/update_engine` | avb（boot_control_android / update_attempter_android / payload_verifier） | **Apache-2.0** | `LICENSES/Apache-2.0.txt` |
 | `platform/external/avb` | avb / identity（avbtool.py 等） | **Apache-2.0** | `LICENSES/Apache-2.0.txt` |
 | `platform/external/selinux` — `libselinux` | root / identity / selinux | **Public Domain（公有领域）**（含 NSA Warranty Exclusion） | `LICENSES/Public-Domain.txt` |
 | `platform/external/selinux` — `libsepol` | selinux | **LGPL-2.1** | `LICENSES/LGPL-2.1.txt` |
