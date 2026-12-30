@@ -280,6 +280,22 @@ public final class CmdAdmit {
         return sb.toString();
     }
 
+    /** 极简 JSON 数值字段提取（裸数字，如 "uid":10506 / "exp":1798627850）。 */
+    private static String jnum(String json, String key) {
+        if (json == null) return null;
+        String needle = "\"" + key + "\"";
+        int i = json.indexOf(needle);
+        if (i < 0) return null;
+        int c = json.indexOf(':', i + needle.length());
+        if (c < 0) return null;
+        int p = c + 1;
+        while (p < json.length() && Character.isWhitespace(json.charAt(p))) p++;
+        int s = p;
+        if (p < json.length() && (json.charAt(p) == '-' || json.charAt(p) == '+')) p++;
+        while (p < json.length() && json.charAt(p) >= '0' && json.charAt(p) <= '9') p++;
+        return p > s ? json.substring(s, p) : null;
+    }
+
     // ==================================================================
     //  最小 DER / ASN.1 解析器（解析 Key Attestation 扩展 + AAID）
     // ==================================================================
@@ -846,21 +862,25 @@ public final class CmdAdmit {
         total++; if (sigMatch) pass++;
         sb.append("   ").append(sigMatch ? "✔" : "✘").append(" 签名证书 SHA-256 与本机一致（signature2SHA256）\n");
 
-        String uid = jget(payload, "uid");
-        boolean uidOk = String.valueOf(Process.myUid()).equals(uid);
+        String uid = jnum(payload, "uid");
+        boolean uidOk = uid != null && String.valueOf(Process.myUid()).equals(uid);
         total++; if (uidOk) pass++;
-        sb.append("   ").append(uidOk ? "✔" : "✘").append(" uid 与本机进程一致（").append(uid).append("）\n");
+        sb.append("   ").append(uidOk ? "✔" : "✘").append(" uid 与本机进程一致（令牌 uid=")
+          .append(uid == null ? "(缺失)" : uid).append("，本机=").append(Process.myUid()).append("）\n");
 
         String pkg = jget(payload, "pkg");
         boolean pkgOk = ctx.getPackageName().equals(pkg);
         total++; if (pkgOk) pass++;
         sb.append("   ").append(pkgOk ? "✔" : "✘").append(" 包名与本机一致（").append(pkg).append("）\n");
 
+        long now = System.currentTimeMillis() / 1000;
         long exp = 0;
-        try { exp = Long.parseLong(jget(payload, "exp")); } catch (Throwable ignored) { }
-        boolean timeOk = exp > System.currentTimeMillis() / 1000;
+        String expStr = jnum(payload, "exp");
+        if (expStr != null) { try { exp = Long.parseLong(expStr); } catch (Throwable ignored) { } }
+        boolean timeOk = exp > now;
         total++; if (timeOk) pass++;
-        sb.append("   ").append(timeOk ? "✔" : "✘").append(" 令牌未过期（exp=").append(exp).append("）\n");
+        sb.append("   ").append(timeOk ? "✔" : "✘").append(" 令牌未过期（exp=").append(exp)
+          .append("，剩余 ").append(Math.max(0, exp - now)).append("s）\n");
 
         String level = jget(payload, "attest_level");
         boolean hw = level != null && (level.contains("TRUSTED_ENVIRONMENT") || level.contains("STRONGBOX"));

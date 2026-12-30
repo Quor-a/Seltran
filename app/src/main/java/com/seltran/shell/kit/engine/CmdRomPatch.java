@@ -231,16 +231,18 @@ public final class CmdRomPatch {
     //  通用分区发现（适配国内 ROM / 国际 AOSP / A/B / A-only）
     // ==================================================================
 
-    /** 扫描真机块设备分区路径（by-name，含 bootdevice 兼容），返回 "名称 -> 路径" 有序表。 */
+    /**
+     * 扫描真机块设备分区路径（by-name，含 bootdevice 兼容），返回 "名称 -> 路径" 有序表。
+     * 注意：真机特权通道走 /system/bin/sh（mksh），不支持 bash 关联数组，
+     * 故必须用纯 POSIX sh（参数展开剥目录前缀 + echo name=path），Java 侧去重（by-name 优先）。
+     */
     private static Map<String, String> discoverPartitions() {
         Map<String, String> m = new LinkedHashMap<>();
         if (!hasChannel()) return m;
         String cmd = "for d in /dev/block/by-name /dev/block/bootdevice/by-name /dev/block/platform/*/by-name; do "
                    + "  [ -d \"$d\" ] || continue; "
-                   + "  for p in \"$d\"/*; do [ -e \"$p\" ] || continue; "
-                   + "    n=$(basename \"$p\"); [ -n \"${m[$n]:-}\" ] || m[$n]=\"$p\"; "
-                   + "  done; "
-                   + "done; for n in $(printf '%s\\n' \"${!m[@]}\" | sort); do echo \"$n=${m[$n]}\"; done";
+                   + "  for p in \"$d\"/*; do [ -e \"$p\" ] || continue; echo \"${p##*/}=$p\"; done; "
+                   + "done";
         String out = run(cmd, 20_000L);
         if (out.startsWith("✘")) return m;
         String[] lines = out.split("\n");
@@ -250,9 +252,17 @@ public final class CmdRomPatch {
             String k = ln.substring(0, eq).trim();
             String v = ln.substring(eq + 1).trim();
             if (k.startsWith("[") || k.contains(" ") || !v.startsWith("/dev/")) continue;
-            m.put(k, v);
+            if (!m.containsKey(k)) m.put(k, v);   // by-name 优先，保留首次出现
         }
         return m;
+    }
+
+    /** 探测单个块设备节点当前身份是否可读（区分「分区不存在」与「存在但 root 0660 无读取权限」）。 */
+    private static boolean blockReadable(String part) {
+        String r = run("dd if=" + shq(part) + " bs=1 count=1 >/dev/null 2>&1; echo $?", 10_000L);
+        int nl = r.lastIndexOf('\n');
+        String rc = nl >= 0 ? r.substring(nl + 1).trim() : r.trim();
+        return "0".equals(rc);
     }
 
     /** 按功能归类分区（通用名称匹配，兼容厂商前缀与槽位）。 */
@@ -291,9 +301,19 @@ public final class CmdRomPatch {
             for (String h : hits) sb.append("    ").append(h).append(" -> ").append(m.get(h)).append('\n');
         }
         sb.append("═".repeat(64)).append('\n');
+        String sample = null;
+        for (String cand : new String[]{"boot" + slotOf(), "boot_a", "boot_b", "boot",
+                "vbmeta" + slotOf(), "vbmeta_a", "vbmeta_b", "vbmeta"}) {
+            if (m.containsKey(cand)) { sample = m.get(cand); break; }
+        }
+        if (sample == null) sample = m.values().iterator().next();
+        boolean readable = blockReadable(sample);
+        sb.append("块设备节点读取权限（以 " + sample + " 探）：")
+          .append(readable ? "✔ 当前身份可读" : "✘ 存在但当前身份不可读（块设备 root root 0660，需真机 UID 0）").append('\n');
         sb.append("槽位=").append(slotOf().isEmpty() ? "A-only" : slotOf())
           .append("  API=").append(apiOf())
           .append("  bootloader=").append(unlocked() ? "解锁" : "锁定").append('\n');
+        sb.append("说明：分区由 /dev/block/by-name 目录枚举，列出即代表存在；读取原始块数据另受 DAC/SELinux 管束。\n");
         sb.append("修补目标分区优先级：boot / init_boot / vendor_boot / vbmeta" + slotOf()
                 + "；factory 分区按真机存在情况读写。");
         return sb.toString();
@@ -458,7 +478,11 @@ public final class CmdRomPatch {
             if (parts.containsKey(n)) targets.add(n);
             else if (parts.containsKey(which)) targets.add(which);
         }
-        if (targets.isEmpty()) return "✘ 未找到目标分区：" + which + slot + "（rompatch partitions 看真机分区）";
+        if (targets.isEmpty()) {
+            return "✘ 未找到目标分区：" + (which.equals("all")
+                    ? "boot / init_boot / vendor_boot" + slot + " 均不存在"
+                    : which + slot) + "（rompatch partitions 看真机分区）";
+        }
         StringBuilder sb = new StringBuilder("真 bootimg.h v0–v4 分区头解析\n" + "═".repeat(64) + "\n");
         for (String t : targets) {
             byte[] h = hexToBytes(headHex(parts.get(t), 4096));
@@ -467,6 +491,9 @@ public final class CmdRomPatch {
             if (m.containsKey("error")) sb.append("✘ ").append(m.get("error")).append('\n');
             else for (Map.Entry<String, String> e : m.entrySet()) {
                 if (!e.getValue().isEmpty()) sb.append("  ").append(pad(e.getKey(), 30)).append(e.getValue()).append('\n');
+            }
+            if (h.length < 4 && !blockReadable(parts.get(t))) {
+                sb.append("  ✘ 分区存在但当前身份无法读取块设备（root root 0660，需真机 UID 0；bootloader 锁定时写回亦被 AVB 拦）\n");
             }
         }
         sb.append("═".repeat(64)).append('\n');
@@ -551,6 +578,11 @@ public final class CmdRomPatch {
         byte[] head = hexToBytes(headHex(part, AVB_VBMETA_HEADER_SIZE));
         byte[] foot = hexToBytes(tailHex(part, AVB_FOOTER_SIZE));
         StringBuilder sb = new StringBuilder("真 AVB 解析（" + name + " -> " + part + "）\n" + "═".repeat(64) + "\n");
+        if (head.length < 4 && !blockReadable(part)) {
+            sb.append("✘ 分区存在但当前身份无法读取块设备（root root 0660，需真机 UID 0；bootloader 锁定时写回亦被 AVB 拦）\n");
+            sb.append("═".repeat(64)).append('\n');
+            return sb.toString();
+        }
         Map<String, String> hm = parseVbmetaHeader(head);
         Map<String, String> fm = parseAvbFooter(foot);
         sb.append("── AvbVBMetaImageHeader (256B, 大端) ──\n");
