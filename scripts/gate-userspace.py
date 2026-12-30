@@ -379,7 +379,7 @@ with zipfile.ZipFile(APK) as z:
     # mincore=0 但非零 -> fork 漏拷子进程代码页 -> UDF/SIGSEGV (subprocess/pip/
     # sh->python/APT 共同根因)。已恢复 af7f7f0 逐页非零扫描, 禁用 mincore 快路。
     sparse_body = c_fix.split(b"static void uk_mm_sparse_copy")[1].split(b"static ")[0] if b"static void uk_mm_sparse_copy" in c_fix else b""
-    check(b"zRAM" in sparse_body and b"mincore" not in sparse_body and
+    check(b"zRAM" in sparse_body and b"mincore(" not in sparse_body and
           b"if (w[0])" in sparse_body and b"for (i = 1; i < UK_PG / 8; i++)" in sparse_body,
           "fork 内存快照逐页非零扫描 (禁 mincore 快路, 修 zRAM 换出页漏拷)")
     # 回归根因 #2: uk_de_thread_old_word 宿主 memcpy 直写 guest 已 munmap 的
