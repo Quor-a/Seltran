@@ -79,7 +79,7 @@ object UbuntuUserspace {
     private val ASSET_NAMES = listOf(ASSET, "ukernel/userspace/ubuntu2404.tar.gz", "ukernel/userspace/ubuntu2404.tar")
     // v3：apt sources.list 改 HTTP（避开解释器下 gnutls HTTPS 握手卡点，gpgv 验签不变）
     // + ensurepip 加 -B 与 --no-compile（根治标准 venv 超时）；升版触发已装设备重解资产。
-    private const val ASSET_VERSION = 3
+    private const val ASSET_VERSION = 4
     private const val MAX_OUTPUT_CHARS = 256 * 1024
 
     @Volatile
@@ -191,8 +191,20 @@ object UbuntuUserspace {
             //    busybox 只按 argv[0] basename 分发 applet；用 libbusybox.so 会报
             //    `libbusybox.so: applet not found`（与 moexec 直连 busybox 同款坑）。
             val launcher = busyboxLauncher(ctx, busybox) ?: return false
+            // 🔴 非 root 的 Android app (宿主 uid 10506) 解包时 umask 常为 0077，
+            //    busybox tar 会把归档 0755 收紧成 0700（本地实测连 -p 都无效），属主亦为宿主 uid。
+            //    guest root 有 CAP_DAC_OVERRIDE 故能直接跑 gpgv/python3，但 APT 降权到 _apt 后
+            //    uk_lower_class_bits 落 other 位 000 → EACCES，误报 "gpgv not installed"；
+            //    /var/lib/apt/lists/partial 0700 亦触发 unsandboxed as root。
+            //    经 busybox sh -c 'umask 000' 再 exec tar，按归档原始 mode 解出 0755 目录/可执行，
+            //    _apt 落 other r-x 即可执行 gpgv。属主仍宿主 uid，不动 ukernel 属主视图/INIT13。
             val pb = ProcessBuilder(
-                launcher.absolutePath, "tar", "xf", archive.absolutePath, "-C", tmp.absolutePath
+                launcher.absolutePath, "sh", "-c",
+                "umask 000; exec \"\$1\" tar xf \"\$2\" -C \"\$3\"",
+                "busybox",
+                launcher.absolutePath,
+                archive.absolutePath,
+                tmp.absolutePath
             )
             pb.redirectErrorStream(true)
             val p = pb.start()

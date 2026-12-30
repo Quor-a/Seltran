@@ -411,6 +411,10 @@ with zipfile.ZipFile(APK) as z:
           b"mincore(" not in c_fix,
           "fork 快照按 pg_state/maps 收敛扫描 (zRAM 换出页仍登记必拷, 不退回 mincore)")
 
+    print("=== 2o. Ubuntu 资产解包 umask 000 (修 _apt 降权找不到 gpgv) ===")
+    check(dex_has("umask 000; exec", "tar xf", "av="),
+          "busybox sh -c umask 000 解包保留归档 0755, 资产版本戳强制重解")
+
     print("=== 3. proot loader ===")
     check("assets/linux_env/libproot-loader.so" in names, "libproot-loader.so")
 
