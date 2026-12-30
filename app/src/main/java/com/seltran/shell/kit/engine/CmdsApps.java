@@ -205,22 +205,22 @@ public final class CmdsApps {
             switch (sub) {
                 case "data": {
                     String v = Shell.need(argv, 1, usage());
-                    if (v.equals("status")) return String.valueOf(t.isMobileDataEnabled());
+                    if (v.equals("status")) return t.isMobileDataEnabledRead().boolDisplay();
                     return t.setMobileData(Shell.needBool(argv, 1, usage())).toString();
                 }
                 case "radio": {
                     String v = Shell.need(argv, 1, usage());
-                    if (v.equals("status")) return String.valueOf(t.isRadioOn());
+                    if (v.equals("status")) return t.isRadioOnRead().boolDisplay();
                     return t.setRadio(Shell.needBool(argv, 1, usage())).toString();
                 }
                 case "toggle":
                     return t.toggleRadio().toString();
                 case "net":
-                    return String.valueOf(t.getNetworkType());
+                    return t.getNetworkTypeRead().display();
                 case "state":
                     return t.getCallStateText();
                 case "ims":
-                    return String.valueOf(t.isImsRegistered());
+                    return t.isImsRegisteredRead().boolDisplay();
                 case "code":
                     return t.sendDialerSpecialCode(Shell.need(argv, 1, usage())).toString();
                 case "autonet":

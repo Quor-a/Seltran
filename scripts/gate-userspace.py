@@ -399,6 +399,11 @@ with zipfile.ZipFile(APK) as z:
     check(b"uk_perf_cache_env_ex(M.sz, &budget, 0)" in a64_src,
           "A64 解释器块缓存默认关 (负优化修复, 显式 UK_PERF_CACHE=1 可开)")
 
+    print("=== 2m. sysinfo 电话/属性三态语义 (修读取失败误报为 false/未设置) ===")
+    check(dex_has("TRUE（已开启）", "FALSE（已关闭）", "UNKNOWN（读取失败：",
+                  "当前身份不可读", "ITelephony transact("),
+          "sysinfo 电话/属性统一三态 (UNKNOWN 不误报 false/未设置, 纯 Binder 读通道)")
+
     print("=== 3. proot loader ===")
     check("assets/linux_env/libproot-loader.so" in names, "libproot-loader.so")
 

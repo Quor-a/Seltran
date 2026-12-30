@@ -48,6 +48,25 @@ public final class SysProps {
 
     // ================= 读取 =================
 
+    /**
+     * 三态属性读取：区分「读到值」「属性确实未设置」「当前身份不可读 / 读取异常」。
+     *
+     * <p>当 {@code Fwk.propRead} 返回空（NOT_SET）时，用必定存在的
+     * {@code ro.build.version.sdk} 做通道探针：若连探针都失败，说明是
+     * 隐藏 API 限制或当前进程身份读不了属性，而非该键「未设置」。
+     */
+    public static ReadResult<String> read(String key) {
+        ReadResult<String> r = Fwk.propRead(key);
+        if (r.status() == ReadResult.Status.NOT_SET) {
+            ReadResult<String> probe = Fwk.propRead(Key.SDK);
+            if (probe.isFailed()) {
+                return ReadResult.failed(
+                        "当前身份不可读（属性通道不可用：" + probe.reason() + "）");
+            }
+        }
+        return r;
+    }
+
     public static String get(String key) {
         return Fwk.propGet(key);
     }
@@ -199,8 +218,17 @@ public final class SysProps {
                 {"时区", Key.SYS_TIMEZONE},
         };
         StringBuilder sb = new StringBuilder();
+        int failed = 0;
         for (String[] p : pairs) {
-            sb.append(String.format("%-18s= %s%n", p[0], get(p[1], "(未设置)")));
+            ReadResult<String> r = read(p[1]);
+            sb.append(String.format("%-18s= %s%n", p[0],
+                    r.isOk() ? r.valueOrNull() : r.unknownText()));
+            if (r.isFailed()) failed++;
+        }
+        if (failed > 0) {
+            sb.append("\n  注：").append(failed)
+              .append(" 项读为 UNKNOWN（当前身份不可读或读取异常），不等于“未设置”；")
+              .append("可用 Shizuku 交叉验证。\n");
         }
         return sb.toString();
     }

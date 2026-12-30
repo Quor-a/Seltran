@@ -89,6 +89,41 @@ public final class Fwk {
     //  android.os.SystemProperties
     // ==================================================================
 
+    /**
+     * 三态属性读取：强制区分「读到值」「属性确实未设置」「读取失败 / 当前身份不可读」。
+     *
+     * <p>旧 {@link #propGet(String)} 把反射失败吞成空串，sysinfo 于是把
+     * {@code ro.secure} / {@code ro.debuggable} 这类「当前身份不可读」的属性
+     * 误报成「(未设置)」。本方法不吞异常，按真实原因分类：
+     * <ul>
+     *   <li>{@code SystemProperties} 类不可见 / get 反射被隐藏 API 拦 → FAILED
+     *   <li>invoke 抛 SecurityException → FAILED（权限不足）
+     *   <li>正常返回空串 → NOT_SET（属性不存在）
+     *   <li>正常返回非空 → OK
+     * </ul>
+     */
+    public static ReadResult<String> propRead(String key) {
+        if (sSysProps == null) {
+            return ReadResult.failed("SystemProperties 类不可见（隐藏 API 限制）");
+        }
+        try {
+            java.lang.reflect.Method m = sSysProps.getDeclaredMethod("get", String.class);
+            m.setAccessible(true);
+            Object r = m.invoke(null, key);
+            String v = r == null ? "" : (String) r;
+            return v.isEmpty() ? ReadResult.notSet() : ReadResult.ok(v);
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            Throwable c = e.getCause();
+            String why = c == null ? "invoke 异常" : c.getClass().getSimpleName();
+            if (c != null && c.getMessage() != null) why += "(" + c.getMessage() + ")";
+            return ReadResult.failed(why);
+        } catch (SecurityException e) {
+            return ReadResult.failed("权限不足(SecurityException)");
+        } catch (Throwable t) {
+            return ReadResult.failed(t.getClass().getSimpleName() + "（隐藏 API 限制）");
+        }
+    }
+
     /** 对应源码 149 行：get(String key) */
     public static String propGet(String key) {
         Object r = call(sSysProps, "get", new Class[]{String.class}, key);
