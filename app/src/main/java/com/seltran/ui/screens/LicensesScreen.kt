@@ -277,19 +277,20 @@ internal fun licenseCatalog(): LicenseCatalog {
         ),
         LibLic(
             "android-ukernel（自研用户态解释器 + 内核）", "", "GPL-3.0", kind = LibKind.Native,
-            note = "libukernel.so（静态 ET_EXEC，.ukl 字节码 VM + AArch64 A64 机器码解释器 + " +
-                "Linux arm64 syscall 子集 + SELinux UKP 策略，纯标准 C99，无第三方库链接）。" +
+            note = "libukernel.so（静态 ET_EXEC，54 个 src/.inc：.ukl 字节码 VM + AArch64 A64 机器码解释器 + " +
+                "x86-64 ELF 翻译器 + 虚拟 GPU / GPU ABI2 + Linux arm64 syscall 子集 + SELinux UKP 策略 + " +
+                "AVB/APEX/VINTF/OTA/Input/内核模块签名/身份命牌/selinux-api 只读校验模型，纯标准 C99，无第三方库链接）。" +
                 "全部原创代码版权与许可归 Seltran（GPL-3.0-or-later，与主体一致）。" +
                 "仅参考公开规范与事实数据：Arm DDI 0487/0602 指令编码、AOSP system/sepolicy 的 " +
                 "class/权限名与版本常量、FIPS-197/180-4 与 GB/T 32907 标准算法常量；" +
                 "LLVM MC 黄金编码与 QEMU crypto_helper.c 仅作对拍校验，未复制其源码。" +
-                "源码见 app/src/main/cpp/ukernel，assets/ukernel/ 为策略与示例。",
+                "源码见 app/src/main/cpp/ukernel，assets/ukernel/ 为 24 策略 + 58 示例，assets/ukernel-src/ 为完整源码树。",
         ),
         LibLic(
             "Ubuntu 24.04.5 用户空间", "24.04.5 (noble)", "GPL/LGPL 等（各包自有协议）", kind = LibKind.Linux,
             note = "assets/ukernel/userspace/ubuntu2404.pkg（38.51MiB：112 个官方 arm64 .deb，含 glibc 2.39 的 " +
                 "ld-linux-aarch64.so.1/libc.so.6、libstdc++6、libapt-pkg6.0t64，以及 apt/dpkg 包管理、ca-certificates、python3 3.12/pip/venv、coreutils/dash/getent 等，" +
-                "由 ukernel 用户态内核真执行，非 rootfs，不含 bash）。" +
+                "由 ukernel 用户态内核真执行，非 rootfs，不含 bash；sources.list 走 HTTP + gpgv 验签、ensurepip 带 --no-compile/-B）。" +
                 "各包版权见 Ubuntu 官方 /usr/share/doc/*/copyright；源码：ports.ubuntu.com/ubuntu-ports",
         ),
         LibLic(
@@ -300,7 +301,7 @@ internal fun licenseCatalog(): LicenseCatalog {
         ),
         LibLic(
             "BusyBox（宿主 applet 集合）", "1.36.1-osm0sis", "GPL-2.0", kind = LibKind.Native,
-            note = "libbusybox.so，静态可执行文件；createBusyboxSymlinks() 按真实 applet 名表软链约 140 个命令。" +
+            note =             "libbusybox.so，静态可执行文件；createBusyboxSymlinks() 按真实 applet 名表软链 128 个命令（去重）。" +
                 "源码：busybox.net/downloads/",
         ),
         LibLic(
@@ -354,19 +355,22 @@ internal fun licenseCatalog(): LicenseCatalog {
 
         // ── 真源码与补丁对照：assets/aosp/ 与 assets/secpatch/ ──────────────
         LibLic(
-            "AOSP 真源码与工具（Android 12–17，652 项）", "",
+            "AOSP 真源码与工具（Android 12–17，680 项）", "",
             "各自原协议（Apache-2.0 / GPL-2.0 / LGPL-2.1 / BSD-2 / Public Domain）",
             kind = LibKind.Aosp,
             note = "assets/aosp/ 逐文件从 USTC AOSP 镜像 git show <commit>:<path> 精提原样保留，" +
                 "钉版 commit+sha256 见 manifest.json；覆盖 kernel / avb / binder / aidl / bootloader / " +
-                "root / initboot / partition / build / identity / selinux 共 11 类 × 7 代（API 31–37），" +
-                "含 keymaster / security / update_engine / recovery 四仓库真源码，" +
-                "另有 provenance.csv 承载总包 7代×10仓库 70 行钉版来源证明（status 全 ok），" +
-                "供 `bootchain` / `selinux` 真机执行与源码回显，不链接进 dex。\n" +
+                "root / initboot / partition / build / identity / selinux / bootimg 共 12 类 × 7 代（API 31–37），" +
+                "含 keymaster / security / update_engine / recovery 四仓库真源码与 " +
+                "platform/system/tools/mkbootimg 七代钉版 bootimg.h + mkbootimg/unpack/repack；" +
+                "另有 provenance.csv 承载总包 7代×11仓库 77 行钉版来源证明（status 全 ok），" +
+                "official-stack/ 另收 20 项安卓官方启动栈清单/契约/拉取校验工具；" +
+                "供 `bootchain` / `selinux` / `rompatch` 真机执行与源码回显，不链接进 dex。\n" +
                 "按仓库与子目录区分协议：\n" +
                 "· platform/*（system/core、frameworks/native、system/tools/aidl、build/soong、" +
                 "bootable/recovery、system/extras、system/keymaster、system/security、" +
                 "system/update_engine）、external/avb → Apache-2.0；\n" +
+                "· platform/system/tools/mkbootimg（bootimg.h 文件头 SPDX）→ Apache-2.0 OR BSD-3-Clause；\n" +
                 "· kernel/common（GPL-2.0）；\n" +
                 "· external/selinux 按子目录：libselinux = Public Domain（公有领域）、" +
                 "libsepol = LGPL-2.1、secilc = FreeBSD/BSD-2、" +
@@ -385,9 +389,10 @@ internal fun licenseCatalog(): LicenseCatalog {
             "ukernel 源码树与策略示例（android-ukernel）", "",
             "GPL-3.0-or-later（本项目）/ LICENSES 副本",
             kind = LibKind.Aosp,
-            note = "assets/ukernel-src/（含 LICENSE / LICENSES/ / LICENSE-SCOPE.md / THIRD-PARTY-NOTICES.md " +
-                "与 forge/PROTOCOL.md），由 `ukernel forge` 在工作区自主开发内核本身，随包供 GPL 源码义务履行；" +
-                "assets/ukernel/{policies,examples} 为 .ukp 策略与示例，本项目原创。",
+            note = "assets/ukernel-src/（54 个 src/.inc + LICENSE / LICENSES/ / LICENSES.md 文件级台账 / " +
+                "LICENSE-SCOPE.md / THIRD-PARTY-NOTICES.md 与 forge/PROTOCOL.md），" +
+                "由 `ukernel forge` 在工作区自主开发内核本身，随包供 GPL 源码义务履行；" +
+                "assets/ukernel/{policies,examples} 为 24 个 .ukp/.cil 策略与 58 个示例，本项目原创。",
         ),
 
         // ── 素材 ──────────────────────────────────────────────────────────

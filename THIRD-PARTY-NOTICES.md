@@ -122,7 +122,7 @@ v1.9.79 的核对结果；新增的 Rust 原生库、android-ukernel 与宿主�
 | `libanbash.so` | 自研原创 C11 shell（`bash` 命令入口） | GPL-3.0-or-later（本项目） | `app/src/main/cpp/anbash` |
 | `libfdosprobe.so` | 自研 C++ 设备探测（clang + libc++） | GPL-3.0-or-later（本项目） | `app/src/main/cpp/` |
 | `libbash.so` | GNU Bash **5.2.37(1)**，Android 原生 bionic 版（宿主侧执行器；与 §4 的 guest bash 5.3.9 是两份不同构建） | **GPL-3.0-or-later** | https://ftp.gnu.org/gnu/bash/ |
-| `libbusybox.so` | BusyBox **v1.36.1-osm0sis**（静态可执行文件，约 140 个 applet 软链） | **GPL-2.0-or-later** | https://busybox.net/downloads/ |
+| `libbusybox.so` | BusyBox **v1.36.1-osm0sis**（静态可执行文件，128 个 applet 软链去重） | **GPL-2.0-or-later** | https://busybox.net/downloads/ |
 | `libc++_shared.so` | LLVM libc++ / libc++abi（Android NDK r19） | **Apache-2.0 with LLVM Exception** | https://github.com/llvm/llvm-project |
 | `libproot.so`、`libloader.so`、`libmoexec.so` | PRoot 工具链（无 root 用户态 chroot 与 execve 桥） | **GPL-2.0-or-later** | https://github.com/termux/proot |
 | `libtalloc.so` | Samba talloc（PRoot 的分层内存分配依赖；为适配 Android `lib<名>.so` 命名规则，SONAME 与 `libproot.so` 的 DT_NEEDED 统一为 `libtalloc.so`，未改动库功能） | **LGPL-3.0** | https://gitlab.com/samba-team/samba |
