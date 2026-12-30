@@ -1,6 +1,6 @@
 {
   "source": "https://mirrors.ustc.edu.cn/aosp",
-  "note": "真实 AOSP 文件，git show <commit>:<path> 精提原样保留、钉版 commit+sha256；零手写。含 Android 12.0.0–17.0.0 七代（API 31–37）、完整 root / init-boot 引导 / 模块加载 / 构建系统 / 身份证明材料 / SELinux 可执行机制 / keymaster / security / update_engine / recovery；来源证明见 provenance.csv（7代×10仓库 70 行钉版）。",
+  "note": "真实 AOSP 文件，git show <commit>:<path> 精提原样保留、钉版 commit+sha256；零手写。含 Android 12.0.0–17.0.0 七代（API 31–37）、boot image header v0-v4 + mkbootimg/unpack/repack / 完整 root / init-boot 引导 / 模块加载 / 构建系统 / 身份证明材料 / SELinux 可执行机制 / keymaster / security / update_engine / recovery；来源证明见 provenance.csv（7代×10仓库 70 行钉版）。",
   "generations": [
     {
       "api": 31,
@@ -24,8 +24,8 @@
         "platform/system/keymaster": "5c36dfd3eefdd2f2279a1df67f8f0e77a1bb1567",
         "platform/build": "80c4eeb63ae4d1b25a4be66a8fc9e0d7d6bdbdae"
       },
-      "file_count": 92,
-      "bytes": 2812191
+      "file_count": 96,
+      "bytes": 2891647
     },
     {
       "api": 32,
@@ -44,8 +44,8 @@
         "platform/system/keymaster": "72feb64c50e24121a5d1765d0a7718ec744380c9",
         "platform/build": "bd2733373e6b7637be8d20a479f9ed39b27d142b"
       },
-      "file_count": 92,
-      "bytes": 2815337
+      "file_count": 96,
+      "bytes": 2896021
     },
     {
       "api": 33,
@@ -69,8 +69,8 @@
         "platform/system/keymaster": "ad8717c8fe0f9cd76b45b053779e5ba06e0f8daa",
         "platform/build": "0a90e8ba8af0260f3db99e65c19106d6a7b5627c"
       },
-      "file_count": 92,
-      "bytes": 2908136
+      "file_count": 96,
+      "bytes": 2988881
     },
     {
       "api": 34,
@@ -94,8 +94,8 @@
         "platform/system/keymaster": "ec711af0e50014b8cb778b9a671fdbf0fbb9b7e5",
         "platform/build": "e4a6b09157004da1b187dde79645a08c8a713eea"
       },
-      "file_count": 94,
-      "bytes": 2972002
+      "file_count": 98,
+      "bytes": 3052764
     },
     {
       "api": 35,
@@ -119,8 +119,8 @@
         "platform/system/keymaster": "789431f29546679ab5188a97751fb38e3018d44d",
         "platform/build": "d9611a86f6614b2d8b0367f81a825858dfd2207f"
       },
-      "file_count": 95,
-      "bytes": 3028406
+      "file_count": 99,
+      "bytes": 3109160
     },
     {
       "api": 36,
@@ -144,8 +144,8 @@
         "platform/system/keymaster": "8cc6a41a78902d42efa1d7db5db44cd9ef810167",
         "platform/build": "b815dded1eafbf06191a6ae306956bb6ed6fb415"
       },
-      "file_count": 95,
-      "bytes": 3139708
+      "file_count": 99,
+      "bytes": 3221413
     },
     {
       "api": 37,
@@ -169,8 +169,8 @@
         "platform/system/keymaster": "0b8843c806cf03f2522058d16919bed9d5d07596",
         "platform/build": "db2af4273fbe327f4d082f92e42193fbbedc3d1b"
       },
-      "file_count": 92,
-      "bytes": 3072541
+      "file_count": 96,
+      "bytes": 3153688
     }
   ],
   "files": [
@@ -7345,6 +7345,314 @@
       "asset": "37/selinux/kernel_common__security__selinux__ss__services.c",
       "sha256": "c2074b2778efcbc3aef977e1589baa295a81674270a3bcfeb420928c9421513e",
       "bytes": 96185
+    },
+    {
+      "api": 31,
+      "cap": "bootimg",
+      "repo": "platform/system/tools/mkbootimg",
+      "ref": "android-12.0.0_r9",
+      "commit": "865de6aa00d3e8523e832747921fb86f387e1954",
+      "path": "include/bootimg/bootimg.h",
+      "asset": "31/bootimg/bootimg.h",
+      "sha256": "877b7e3b9b00c001f94458f3e812cf109454ff7162b5af00efd00d157bca3b3a",
+      "bytes": 16362
+    },
+    {
+      "api": 31,
+      "cap": "bootimg",
+      "repo": "platform/system/tools/mkbootimg",
+      "ref": "android-12.0.0_r9",
+      "commit": "865de6aa00d3e8523e832747921fb86f387e1954",
+      "path": "mkbootimg.py",
+      "asset": "31/bootimg/mkbootimg.py",
+      "sha256": "2a8d05d34110f66c463668f43fc812ce2e46e66459c347eaadb080271df69aa8",
+      "bytes": 27033
+    },
+    {
+      "api": 31,
+      "cap": "bootimg",
+      "repo": "platform/system/tools/mkbootimg",
+      "ref": "android-12.0.0_r9",
+      "commit": "865de6aa00d3e8523e832747921fb86f387e1954",
+      "path": "unpack_bootimg.py",
+      "asset": "31/bootimg/unpack_bootimg.py",
+      "sha256": "4497241a77ed7e64bc619282a91689a17f655a76419c988f42dd4f8fb4e2a72f",
+      "bytes": 22779
+    },
+    {
+      "api": 31,
+      "cap": "bootimg",
+      "repo": "platform/system/tools/mkbootimg",
+      "ref": "android-12.0.0_r9",
+      "commit": "865de6aa00d3e8523e832747921fb86f387e1954",
+      "path": "repack_bootimg.py",
+      "asset": "31/bootimg/repack_bootimg.py",
+      "sha256": "d638480b4f2202e86420365fcf438c2a52064ac335df58ce255ce7256e0d0a33",
+      "bytes": 13282
+    },
+    {
+      "api": 32,
+      "cap": "bootimg",
+      "repo": "platform/system/tools/mkbootimg",
+      "ref": "android-12.1.0_r27",
+      "commit": "b7c1a63df33e6763d2482bc9d33007f67706d131",
+      "path": "include/bootimg/bootimg.h",
+      "asset": "32/bootimg/bootimg.h",
+      "sha256": "877b7e3b9b00c001f94458f3e812cf109454ff7162b5af00efd00d157bca3b3a",
+      "bytes": 16362
+    },
+    {
+      "api": 32,
+      "cap": "bootimg",
+      "repo": "platform/system/tools/mkbootimg",
+      "ref": "android-12.1.0_r27",
+      "commit": "b7c1a63df33e6763d2482bc9d33007f67706d131",
+      "path": "mkbootimg.py",
+      "asset": "32/bootimg/mkbootimg.py",
+      "sha256": "2a8d05d34110f66c463668f43fc812ce2e46e66459c347eaadb080271df69aa8",
+      "bytes": 27033
+    },
+    {
+      "api": 32,
+      "cap": "bootimg",
+      "repo": "platform/system/tools/mkbootimg",
+      "ref": "android-12.1.0_r27",
+      "commit": "b7c1a63df33e6763d2482bc9d33007f67706d131",
+      "path": "unpack_bootimg.py",
+      "asset": "32/bootimg/unpack_bootimg.py",
+      "sha256": "4497241a77ed7e64bc619282a91689a17f655a76419c988f42dd4f8fb4e2a72f",
+      "bytes": 22779
+    },
+    {
+      "api": 32,
+      "cap": "bootimg",
+      "repo": "platform/system/tools/mkbootimg",
+      "ref": "android-12.1.0_r27",
+      "commit": "b7c1a63df33e6763d2482bc9d33007f67706d131",
+      "path": "repack_bootimg.py",
+      "asset": "32/bootimg/repack_bootimg.py",
+      "sha256": "abda4fe2bb861bec85524efc8183a7956ea1d38695feadd4f88c0756b3aff0de",
+      "bytes": 14510
+    },
+    {
+      "api": 33,
+      "cap": "bootimg",
+      "repo": "platform/system/tools/mkbootimg",
+      "ref": "android-13.0.0_r9",
+      "commit": "e702ade47eeba2bbf0cd93f8032abe92a9f0e0a3",
+      "path": "include/bootimg/bootimg.h",
+      "asset": "33/bootimg/bootimg.h",
+      "sha256": "877b7e3b9b00c001f94458f3e812cf109454ff7162b5af00efd00d157bca3b3a",
+      "bytes": 16362
+    },
+    {
+      "api": 33,
+      "cap": "bootimg",
+      "repo": "platform/system/tools/mkbootimg",
+      "ref": "android-13.0.0_r9",
+      "commit": "e702ade47eeba2bbf0cd93f8032abe92a9f0e0a3",
+      "path": "mkbootimg.py",
+      "asset": "33/bootimg/mkbootimg.py",
+      "sha256": "37d84b3d162e0bc62e36c1f4e1c63c85ea0caa9f29be023eb2f8efe006ad948c",
+      "bytes": 26667
+    },
+    {
+      "api": 33,
+      "cap": "bootimg",
+      "repo": "platform/system/tools/mkbootimg",
+      "ref": "android-13.0.0_r9",
+      "commit": "e702ade47eeba2bbf0cd93f8032abe92a9f0e0a3",
+      "path": "unpack_bootimg.py",
+      "asset": "33/bootimg/unpack_bootimg.py",
+      "sha256": "50ef727dc41402430cf68933eaf5b7c7c71d91d2cc3cf908b2ea8e6e1faa4595",
+      "bytes": 23206
+    },
+    {
+      "api": 33,
+      "cap": "bootimg",
+      "repo": "platform/system/tools/mkbootimg",
+      "ref": "android-13.0.0_r9",
+      "commit": "e702ade47eeba2bbf0cd93f8032abe92a9f0e0a3",
+      "path": "repack_bootimg.py",
+      "asset": "33/bootimg/repack_bootimg.py",
+      "sha256": "abda4fe2bb861bec85524efc8183a7956ea1d38695feadd4f88c0756b3aff0de",
+      "bytes": 14510
+    },
+    {
+      "api": 34,
+      "cap": "bootimg",
+      "repo": "platform/system/tools/mkbootimg",
+      "ref": "android-14.0.0_r9",
+      "commit": "fd9139d754f18bede5db7a006a88ef688b66a83e",
+      "path": "include/bootimg/bootimg.h",
+      "asset": "34/bootimg/bootimg.h",
+      "sha256": "877b7e3b9b00c001f94458f3e812cf109454ff7162b5af00efd00d157bca3b3a",
+      "bytes": 16362
+    },
+    {
+      "api": 34,
+      "cap": "bootimg",
+      "repo": "platform/system/tools/mkbootimg",
+      "ref": "android-14.0.0_r9",
+      "commit": "fd9139d754f18bede5db7a006a88ef688b66a83e",
+      "path": "mkbootimg.py",
+      "asset": "34/bootimg/mkbootimg.py",
+      "sha256": "37d84b3d162e0bc62e36c1f4e1c63c85ea0caa9f29be023eb2f8efe006ad948c",
+      "bytes": 26667
+    },
+    {
+      "api": 34,
+      "cap": "bootimg",
+      "repo": "platform/system/tools/mkbootimg",
+      "ref": "android-14.0.0_r9",
+      "commit": "fd9139d754f18bede5db7a006a88ef688b66a83e",
+      "path": "unpack_bootimg.py",
+      "asset": "34/bootimg/unpack_bootimg.py",
+      "sha256": "a9d260978a63bd06a24b6347e7dee8a28ff96639793caea15dff6aa491316308",
+      "bytes": 23223
+    },
+    {
+      "api": 34,
+      "cap": "bootimg",
+      "repo": "platform/system/tools/mkbootimg",
+      "ref": "android-14.0.0_r9",
+      "commit": "fd9139d754f18bede5db7a006a88ef688b66a83e",
+      "path": "repack_bootimg.py",
+      "asset": "34/bootimg/repack_bootimg.py",
+      "sha256": "abda4fe2bb861bec85524efc8183a7956ea1d38695feadd4f88c0756b3aff0de",
+      "bytes": 14510
+    },
+    {
+      "api": 35,
+      "cap": "bootimg",
+      "repo": "platform/system/tools/mkbootimg",
+      "ref": "android-15.0.0_r9",
+      "commit": "a13b111b07ab7283b954dec4feea7c50c51930a7",
+      "path": "include/bootimg/bootimg.h",
+      "asset": "35/bootimg/bootimg.h",
+      "sha256": "877b7e3b9b00c001f94458f3e812cf109454ff7162b5af00efd00d157bca3b3a",
+      "bytes": 16362
+    },
+    {
+      "api": 35,
+      "cap": "bootimg",
+      "repo": "platform/system/tools/mkbootimg",
+      "ref": "android-15.0.0_r9",
+      "commit": "a13b111b07ab7283b954dec4feea7c50c51930a7",
+      "path": "mkbootimg.py",
+      "asset": "35/bootimg/mkbootimg.py",
+      "sha256": "37d84b3d162e0bc62e36c1f4e1c63c85ea0caa9f29be023eb2f8efe006ad948c",
+      "bytes": 26667
+    },
+    {
+      "api": 35,
+      "cap": "bootimg",
+      "repo": "platform/system/tools/mkbootimg",
+      "ref": "android-15.0.0_r9",
+      "commit": "a13b111b07ab7283b954dec4feea7c50c51930a7",
+      "path": "unpack_bootimg.py",
+      "asset": "35/bootimg/unpack_bootimg.py",
+      "sha256": "a9d260978a63bd06a24b6347e7dee8a28ff96639793caea15dff6aa491316308",
+      "bytes": 23223
+    },
+    {
+      "api": 35,
+      "cap": "bootimg",
+      "repo": "platform/system/tools/mkbootimg",
+      "ref": "android-15.0.0_r9",
+      "commit": "a13b111b07ab7283b954dec4feea7c50c51930a7",
+      "path": "repack_bootimg.py",
+      "asset": "35/bootimg/repack_bootimg.py",
+      "sha256": "b5e30899211f4d6ac7b1d6b53056585802aaab9f9b37f81da0f51ddb35291699",
+      "bytes": 14502
+    },
+    {
+      "api": 36,
+      "cap": "bootimg",
+      "repo": "platform/system/tools/mkbootimg",
+      "ref": "android-16.0.0_r4",
+      "commit": "954bc3ead5e679005fddf3484d247f2557b3c2c9",
+      "path": "include/bootimg/bootimg.h",
+      "asset": "36/bootimg/bootimg.h",
+      "sha256": "9adba595989e15b3343969cdc508df666e0c05d3b8a38aa362bd9945302c814e",
+      "bytes": 17317
+    },
+    {
+      "api": 36,
+      "cap": "bootimg",
+      "repo": "platform/system/tools/mkbootimg",
+      "ref": "android-16.0.0_r4",
+      "commit": "954bc3ead5e679005fddf3484d247f2557b3c2c9",
+      "path": "mkbootimg.py",
+      "asset": "36/bootimg/mkbootimg.py",
+      "sha256": "37d84b3d162e0bc62e36c1f4e1c63c85ea0caa9f29be023eb2f8efe006ad948c",
+      "bytes": 26667
+    },
+    {
+      "api": 36,
+      "cap": "bootimg",
+      "repo": "platform/system/tools/mkbootimg",
+      "ref": "android-16.0.0_r4",
+      "commit": "954bc3ead5e679005fddf3484d247f2557b3c2c9",
+      "path": "unpack_bootimg.py",
+      "asset": "36/bootimg/unpack_bootimg.py",
+      "sha256": "06b54dd9a07c5281778e29e234e76f6e3faee8bf0c904a5ef88fdee30eeed12e",
+      "bytes": 23242
+    },
+    {
+      "api": 36,
+      "cap": "bootimg",
+      "repo": "platform/system/tools/mkbootimg",
+      "ref": "android-16.0.0_r4",
+      "commit": "954bc3ead5e679005fddf3484d247f2557b3c2c9",
+      "path": "repack_bootimg.py",
+      "asset": "36/bootimg/repack_bootimg.py",
+      "sha256": "eb02c40d1d85e8619e3b308459a3a7628ef28a7e2ceabe83c8060ad6378f1363",
+      "bytes": 14479
+    },
+    {
+      "api": 37,
+      "cap": "bootimg",
+      "repo": "platform/system/tools/mkbootimg",
+      "ref": "android-17.0.0_r2",
+      "commit": "9347fe9841edf51f8386c55a9ef9b6af457c2b9f",
+      "path": "include/bootimg/bootimg.h",
+      "asset": "37/bootimg/bootimg.h",
+      "sha256": "e6374eb2e2d9e9e0d51703f1268df7aa45bdbf230626705841ce3c4fd100618f",
+      "bytes": 16759
+    },
+    {
+      "api": 37,
+      "cap": "bootimg",
+      "repo": "platform/system/tools/mkbootimg",
+      "ref": "android-17.0.0_r2",
+      "commit": "9347fe9841edf51f8386c55a9ef9b6af457c2b9f",
+      "path": "mkbootimg.py",
+      "asset": "37/bootimg/mkbootimg.py",
+      "sha256": "37d84b3d162e0bc62e36c1f4e1c63c85ea0caa9f29be023eb2f8efe006ad948c",
+      "bytes": 26667
+    },
+    {
+      "api": 37,
+      "cap": "bootimg",
+      "repo": "platform/system/tools/mkbootimg",
+      "ref": "android-17.0.0_r2",
+      "commit": "9347fe9841edf51f8386c55a9ef9b6af457c2b9f",
+      "path": "unpack_bootimg.py",
+      "asset": "37/bootimg/unpack_bootimg.py",
+      "sha256": "06b54dd9a07c5281778e29e234e76f6e3faee8bf0c904a5ef88fdee30eeed12e",
+      "bytes": 23242
+    },
+    {
+      "api": 37,
+      "cap": "bootimg",
+      "repo": "platform/system/tools/mkbootimg",
+      "ref": "android-17.0.0_r2",
+      "commit": "9347fe9841edf51f8386c55a9ef9b6af457c2b9f",
+      "path": "repack_bootimg.py",
+      "asset": "37/bootimg/repack_bootimg.py",
+      "sha256": "eb02c40d1d85e8619e3b308459a3a7628ef28a7e2ceabe83c8060ad6378f1363",
+      "bytes": 14479
     }
   ]
 }

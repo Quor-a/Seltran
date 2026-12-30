@@ -169,6 +169,8 @@ public final class CmdBootChain {
         return sb.toString();
     }
 
+    static String rawExecShim(String[] argv) { return rawExec(argv); }
+
     private static String rawExec(String[] argv) {
         if (!hasChannel()) return noChannelHint();
         if (argv.length < 2) return "✘ 用法：bootchain exec <命令>，如 bootchain exec 'getprop ro.boot.verifiedbootstate'";
@@ -262,7 +264,7 @@ public final class CmdBootChain {
     }
 
     /** 回显总包 7代×10仓库 70 行钉版来源证明（provenance.csv 原样，可按版本过滤）。 */
-    private static String provenance(Shell sh, String[] argv) {
+    static String provenance(Shell sh, String[] argv) {
         String csv = readAssetText(sh.context(), ASSET_ROOT + "/provenance.csv");
         if (csv == null) return "✘ 随包无 assets/aosp/provenance.csv（来源证明未落地）";
         String ver = null;
@@ -331,7 +333,7 @@ public final class CmdBootChain {
         }
     }
 
-    private static boolean extractAsset(Context ctx, String assetPath, File dst) {
+    static boolean extractAsset(Context ctx, String assetPath, File dst) {
         if (dst.isFile() && dst.length() > 0) return true;
         try (InputStream in = ctx.getAssets().open(assetPath)) {
             File parent = dst.getParentFile();
@@ -471,7 +473,7 @@ public final class CmdBootChain {
     }
 
     /** 回显随包真源码原文（含真实来源路径 / commit / sha256），让 AI 读到"系统怎么造的"。 */
-    private static String source(Shell sh, String[] argv) {
+    static String source(Shell sh, String[] argv) {
         Context ctx = sh.context();
         String manifest = readAssetText(ctx, ASSET_ROOT + "/manifest.json");
         if (manifest == null) return "✘ 随包无 assets/aosp/manifest.json";

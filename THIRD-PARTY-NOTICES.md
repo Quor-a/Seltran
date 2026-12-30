@@ -165,9 +165,9 @@ v1.9.79 的核对结果；新增的 Rust 原生库、android-ukernel 与宿主�
 供 `bootchain` / `selinux` / `secpatch` 真机执行编排与源码回显。逐项来源、commit、sha256 见
 `assets/aosp/manifest.json`。许可证**按各自上游仓库 / 子目录逐文件头为准**，全文在 `LICENSES/`：
 
-### AOSP 真源码 652 项（7 代 × 11 类，Android 12.0.0–17.0.0 / API 31–37）
+### AOSP 真源码 680 项（7 代 × 12 类，Android 12.0.0–17.0.0 / API 31–37）
 
-另有 `assets/aosp/provenance.csv` 原样承载总包 7代×10仓库 70 行钉版来源证明
+另有 `assets/aosp/provenance.csv` 原样承载 77 行钉版来源证明
 （`version / component / project / repo_url / mirror_url / ref / commit / commit_date / status`，全 `ok`）。
 
 | 上游仓库 | 类目 | 协议 | 全文 |
@@ -176,6 +176,7 @@ v1.9.79 的核对结果；新增的 Rust 原生库、android-ukernel 与宿主�
 | `platform/system/core` | bootloader / identity / initboot / partition / root | **Apache-2.0** | `LICENSES/Apache-2.0.txt` |
 | `platform/frameworks/native` | binder | **Apache-2.0** | `LICENSES/Apache-2.0.txt` |
 | `platform/system/tools/aidl` | aidl | **Apache-2.0** | `LICENSES/Apache-2.0.txt` |
+| `platform/system/tools/mkbootimg` | bootimg（`bootimg.h` / `mkbootimg.py` / `unpack_bootimg.py` / `repack_bootimg.py`） | **Apache-2.0 OR BSD-3-Clause**（`bootimg.h` 文件头 SPDX） | `LICENSES/Apache-2.0.txt` |
 | `platform/build/soong` | build | **Apache-2.0** | `LICENSES/Apache-2.0.txt` |
 | `platform/bootable/recovery` | bootloader（bootloader_message / install / spl_check / fastboot） | **Apache-2.0** | `LICENSES/Apache-2.0.txt` |
 | `platform/system/extras` | root（su.cpp） | **Apache-2.0** | `LICENSES/Apache-2.0.txt` |

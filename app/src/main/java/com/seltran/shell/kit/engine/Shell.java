@@ -175,6 +175,10 @@ public class Shell {
         // 把「被拒任务」做成 why→handshake→token prove/verify→grant→run 闭环，锚定 Key Attestation /
         // KM_ATTESTATION_APPLICATION_ID / callingUid / selinuxfs access / su.cpp uid 白名单等真机制。
         CmdAdmit.register(this);
+        // rompatch（Android 12–17 真机 factory / boot / init_boot / vendor_boot / vbmeta 完整修补引擎）：
+        // 与 bootchain/secpatch/admit 并列的一等公民，探测→备份→解析→修补→写回→校验→还原完整闭环，
+        // 锚定随包真 bootimg.h v0–v4 + avbtool.py + avb_vbmeta_image.h，通用适配国内/国际全安卓系统。
+        CmdRomPatch.register(this);
     }
 
     /**
