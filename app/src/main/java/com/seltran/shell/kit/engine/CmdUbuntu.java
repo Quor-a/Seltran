@@ -30,8 +30,10 @@ import java.util.List;
  *
  * <h3>边界（如实标注，别冒充完整发行版）</h3>
  * apt/apt-get/apt-cache/apt-config/dpkg 系列的 --version、dpkg -l/-s、apt-config dump 等
- * 经 host ukernel 真实 ELF 实测 exit 0 跑通；apt-get update/install 完整链路仍受 A64 解释器
- * fork 沙箱子进程与写 lists 缓存语义限制，属持续修复项。不含 bash：其 glibc 2.39 FORTIFY
+ * 经 host ukernel 真实 ELF 实测 exit 0 跑通；apt 走 HTTP + /usr/lib/apt/methods/gpgv 验签
+ * （InRelease 对内置 Ubuntu keyring 验签已打通，避开解释器下 gnutls HTTPS 握手卡点），
+ * venv 经 ensurepip --no-compile + -B 减负；完整链路仍受 A64 解释器 fork 沙箱性能限制。
+ * 不含 bash：其 glibc 2.39 FORTIFY
  * 在 A64 解释器下固定 buffer overflow 崩溃（exit 134），/bin/sh 由 dash 承担（管道/循环/fork
  * 真跑通）。真机系统状态仍用 seltranshell 系统命令。
  */
@@ -56,7 +58,7 @@ public final class CmdUbuntu {
       + "  root 分层：guest 内 id=uid0 是 ukernel 模拟的 L3 guest UID0（allow-only），宿主仍是 u0_a* 非真机 root。\n"
       + "  持久：--persist-dir 接入主线持久 overlay，guest 写 /tmp、/etc、apt lists 等跨调用保留（reset 同步清空）。\n"
       + "  边界：256MiB~1GiB 动态 guest / SELinux allow-only；不含 bash（glibc FORTIFY 在 A64 解释器下必崩），\n"
-      + "  /bin/sh=dash 承担脚本；apt-get update/install 完整链路仍受 A64 fork 沙箱/GPG 验签限制。\n"
+      + "  /bin/sh=dash 承担脚本；apt 走 HTTP+gpgv 验签，venv 带 -B/--no-compile 减负，完整链路仍受 A64 fork 性能限制。\n"
       + "\n"
       + "子命令:\n"
       + "  ubuntu / ubuntu doctor            一键自检：14 项真跑（含包管理 + python3 -V + uname 精确断言 + DNS/view）\n"
@@ -133,7 +135,7 @@ public final class CmdUbuntu {
         sb.append("  网络/DNS : socket 族 syscall 宿主透传（guest 网络 = 宿主 App 网络）；/etc/resolv.conf 取宿主 net.dns1..4\n");
         sb.append("  身份分层 : guest id=uid0 = ukernel 模拟 L3 guest UID0（allow-only）；宿主真机 = u0_a* 非 root\n");
         sb.append("  已知降级 : 不含 bash（glibc FORTIFY 在 A64 解释器下必崩 exit 134），/bin/sh=dash 承担脚本；\n");
-        sb.append("             apt-get update/install 完整链路仍受 A64 fork 沙箱子进程与 GPG 验签限制\n");
+        sb.append("             apt 走 HTTP+gpgv 验签、venv 带 -B/--no-compile 减负；完整链路仍受 A64 fork 性能限制\n");
         if (!UbuntuUserspace.ready(ctx)) {
             String e = UbuntuUserspace.lastErrorText();
             sb.append("  提示     : 首次使用会自动解包，若失败原因：")

@@ -130,8 +130,20 @@ with zipfile.ZipFile(APK) as z:
             # 本轮新增：python3 官方包 + 合并 CA bundle（apt https 验签所需）
             check("usr/bin/python3.12" in names_tar, "含 python3.12 官方 ELF")
             check("usr/bin/pip3" in names_tar, "含 pip3")
-            check("etc/ssl/certs/ca-certificates.crt" in names_tar, "含合并 CA bundle (apt https 验签)")
+            check("etc/ssl/certs/ca-certificates.crt" in names_tar, "含合并 CA bundle")
             check("usr/share/ca-certificates/mozilla" in names_tar, "含 Mozilla 根证书目录")
+            # P0 APT/venv 根治门禁：HTTPS 在解释器下 gnutls 握手卡死，改 HTTP + gpgv 验签；
+            # cmp（diffutils）供 apt-key is_supported_keyring 判 keyring 首字节；
+            # ensurepip 同时带 --no-compile 与解释器 -B（免 -I 忽略 PYTHON* 环境变量）。
+            check("usr/bin/cmp" in names_tar, "含 cmp（diffutils，apt-key keyring 首字节判定）")
+            check("etc/apt/trusted.gpg.d/ubuntu-keyring-2018-archive.gpg" in names_tar,
+                  "含 Ubuntu 2018 归档 keyring（871920D1991BC93C，apt gpgv 验签）")
+            sl = tf.extractfile("etc/apt/sources.list").read().decode("utf-8", "replace")
+            check("deb http://" in sl and "deb https://" not in sl,
+                  "sources.list 走 HTTP（避开解释器下 gnutls HTTPS 握手卡点，gpgv 验签不变）")
+            ep = tf.extractfile("usr/lib/python3.12/ensurepip/__init__.py").read().decode("utf-8", "replace")
+            check("--no-compile" in ep and "'-B'" in ep,
+                  "ensurepip 带 --no-compile + -B（根治标准 venv 超时）")
         except Exception as e:
             check(False, f"Ubuntu 用户态 tar 可读: {e}")
 

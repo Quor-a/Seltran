@@ -77,7 +77,9 @@ object UbuntuUserspace {
     //    若被展开会让 APK 暴涨）。内容为 gzip 流，busybox `tar xf` 按魔数识别。
     private const val ASSET = "ukernel/userspace/ubuntu2404.pkg"
     private val ASSET_NAMES = listOf(ASSET, "ukernel/userspace/ubuntu2404.tar.gz", "ukernel/userspace/ubuntu2404.tar")
-    private const val ASSET_VERSION = 2
+    // v3：apt sources.list 改 HTTP（避开解释器下 gnutls HTTPS 握手卡点，gpgv 验签不变）
+    // + ensurepip 加 -B 与 --no-compile（根治标准 venv 超时）；升版触发已装设备重解资产。
+    private const val ASSET_VERSION = 3
     private const val MAX_OUTPUT_CHARS = 256 * 1024
 
     @Volatile

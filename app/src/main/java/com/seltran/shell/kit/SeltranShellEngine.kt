@@ -777,7 +777,7 @@ object SeltranShellEngine {
             append("网络/DNS：socket 族 syscall 由 uk_net.inc 宿主透传（guest 网络 = 宿主 App 网络，受 INTERNET 权限与 Android SELinux 约束），/etc/resolv.conf 取宿主 net.dns1..4 + /etc/hosts + nsswitch，getent/getaddrinfo 真解析；非 guest 独立协议栈。")
             append("身份分层：guest 内 id=uid0(root) 是 ukernel 用户态内核 + AArch64 解释器模拟的 L3 guest UID0（SELinux allow-only、256MiB~1GiB 动态、可写 guest / 与 /etc，不碰真机 /data、/system）；")
             append("宿主真机进程仍是 u0_a* / u:r:untrusted_app:s0，无真机 Android root / L0 root；与终端 Alpine proot -0 不是一回事，别把 guest root 当真机 root。")
-            append("已知降级：不含 bash —— 其 glibc 2.39 FORTIFY __strcpy_chk 在 A64 解释器下固定 buffer overflow 崩溃（exit 134），/bin/sh 由 dash 承担；apt/dpkg 查询与 python3 stdlib 实测 exit 0 跑通，apt-get update/install 完整链路仍受 A64 fork 沙箱子进程与 GPG keyring 验签限制，真机查询仍用 seltranshell 系统命令。")
+            append("已知降级：不含 bash —— 其 glibc 2.39 FORTIFY __strcpy_chk 在 A64 解释器下固定 buffer overflow 崩溃（exit 134），/bin/sh 由 dash 承担；apt/dpkg 查询与 python3 stdlib 实测 exit 0 跑通，apt 走 HTTP + gpgv 对内置 Ubuntu keyring 验签（避开解释器下 gnutls HTTPS 握手卡点），venv 经 ensurepip --no-compile + -B 减负，完整链路仍受 A64 fork 沙箱性能限制，真机查询仍用 seltranshell 系统命令。")
             append("\n- **root / ADB / Shizuku 三条特权通道都能投递 `ubuntu`**：在 ADB 融合/ADB 模式或经 `exec` 通道敲 `ubuntu run ...` / `ubuntu sh '...'`，入口识别后路由到 App 进程内 ukernel 真执行（真机 shell 里没有 ubuntu 可执行文件），回显身份 `ukernel`（guest uid0 ≠ 真机 root）。")
             append("\n- 🔴 **安卓 8–17 公开安全修复对照 `secpatch`（SeltranShell 一等公民，与 ukernel 五能力面一一对应）**：")
             append("随包 `assets/secpatch/`（index.tsv 348 行 × 17 列 + patches/<CVE>.patch 275 份按 CVE 去重的原始公开 diff + checksums.sha256，与索引逐条一致），")

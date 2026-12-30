@@ -25,7 +25,11 @@ import zstandard
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
-MIRROR = os.environ.get("UK_UBUNTU_PORTS_MIRROR", "https://ports.ubuntu.com/ubuntu-ports").rstrip("/")
+# 用 HTTP 而非 HTTPS：apt 的来源真实性与完整性由 gpgv + InRelease/Release.gpg
+# 验签保证（签名在传输层之上，HTTP 不改变信任模型），而 ukernel A64 解释器下
+# /usr/lib/apt/methods/https 的 gnutls TLS 握手/大数运算是 apt-get update 卡住的根因；
+# /usr/lib/apt/methods/http 无 TLS 初始化，可被解释器稳定快速执行。
+MIRROR = os.environ.get("UK_UBUNTU_PORTS_MIRROR", "http://ports.ubuntu.com/ubuntu-ports").rstrip("/")
 SUITE = "noble"
 COMPONENTS = ("main", "universe")
 ARCH = "arm64"
@@ -523,25 +527,37 @@ def normalize_root(root: str) -> None:
 
 
 def patch_ensurepip(root: str) -> None:
-    """给 Ubuntu ensurepip 的 pip install 加官方 --no-compile 标志。
+    """给 Ubuntu ensurepip 的 pip 引导加 --no-compile 与 -B，根治标准 venv 超时。
 
-    `python3 -m venv` 默认经 ensurepip 装 pip wheel（505 个 .py）。pip 装包
-    时默认逐文件 compileall 生成 505 个 .pyc；在 ukernel 用户态解释器下
-    这会显著拖慢标准 venv 初始化（真机 45s 超时、host 900s 未完成）。
-    --no-compile 是 pip 官方标志，跳过安装期预编译；Python 首次 import 仍会
-    按需自动生成 .pyc，功能完全等价，只是把编译开销从安装期摊到使用时。
+    `python3 -m venv` 默认经 ensurepip 在子进程里 `runpy.run_module("pip")` 装 pip
+    wheel（505 个 .py）。双重编译开销在 ukernel A64 解释器下拖垮 venv 初始化：
+      1) pip install 逐文件 compileall 生成 505 个 .pyc → 官方 --no-compile 跳过；
+      2) pip 子进程 import 505 个模块时 Python 逐个写 .pyc → 解释器 `-B` 跳过。
+    注意 venv 用 `-Im ensurepip` 启动（隐含 -E 忽略 PYTHON* 环境变量），
+    所以 PYTHONDONTWRITEBYTECODE 无效，必须在 _run_pip 的 cmd 里直接加 -B；
+    -B 是解释器标志，不受 -I/-E 影响。功能完全等价：安装结果相同，
+    首次运行按需生成 .pyc，仅把编译开销从安装期移到使用时。
     """
     p = os.path.join(root, "usr/lib/python3.12/ensurepip/__init__.py")
     if not os.path.isfile(p):
         return
     with open(p, "r", encoding="utf-8") as f:
         s = f.read()
+    changed = False
     old = 'args = ["install", "--no-cache-dir", "--no-index", "--find-links", tmpdir]'
     new = 'args = ["install", "--no-cache-dir", "--no-index", "--find-links", tmpdir, "--no-compile"]'
     if old in s and "--no-compile" not in s:
+        s = s.replace(old, new, 1)
+        changed = True
+    old_cmd = "    cmd = [\n        sys.executable,\n        '-W',"
+    new_cmd = "    cmd = [\n        sys.executable,\n        '-B',\n        '-W',"
+    if old_cmd in s and "'-B'" not in s:
+        s = s.replace(old_cmd, new_cmd, 1)
+        changed = True
+    if changed:
         with open(p, "w", encoding="utf-8") as f:
-            f.write(s.replace(old, new, 1))
-        log("patched ensurepip: pip install --no-compile")
+            f.write(s)
+        log("patched ensurepip: pip install --no-compile + interpreter -B")
 
 
 def make_tar(root: str, out: str) -> None:
