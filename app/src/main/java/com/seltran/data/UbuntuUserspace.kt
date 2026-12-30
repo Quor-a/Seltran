@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit
  * 不是终端页的 Alpine rootfs（[TtyBridge]），也不是 `ukernel --distro ubuntu2404` 的
  * 字符串画像（只改 uname/UK_DISTRO/UK_LIBC）。它把 Ubuntu 24.04.5 (noble) 的
  * **真实用户态二进制 + glibc 运行库 + 官方包管理器**（`assets/ukernel/userspace/ubuntu2404.pkg`，
- * 38.33MiB / 111 个官方 arm64 .deb 解包：ld-linux-aarch64.so.1、libc.so.6 2.39、
+ * 38.51MiB / 112 个官方 arm64 .deb 解包：ld-linux-aarch64.so.1、libc.so.6 2.39、
  * libstdc++6、libapt-pkg6.0t64、libgnutls30t64 等全部运行库；apt/apt-get/apt-cache/
  * apt-config/dpkg/dpkg-deb/dpkg-query + gpgv/ubuntu-keyring/ca-certificates（含合并的
  * /etc/ssl/certs/ca-certificates.crt）+ dash/coreutils/grep/sed/gzip/tar/findutils/
@@ -62,7 +62,7 @@ import java.util.concurrent.TimeUnit
  * 资产不纳入 bash：其 glibc 2.39 FORTIFY `__strcpy_chk` 在 A64 解释器下固定
  * `buffer overflow` 崩溃（exit 134），`/bin/sh` 由 dash 承担（管道/循环/fork 均真跑通）。
  * 包管理（apt/apt-get/apt-cache/dpkg 系列）经 host ukernel 真实 ELF 实测 exit 0 跑通：
- * apt/dpkg 查询、dpkg -l 列出 111 个官方包、apt-config dump 均真执行；python3 3.12
+ * apt/dpkg 查询、dpkg -l 列出 112 个官方包、apt-config dump 均真执行；python3 3.12
  * 与 json/sqlite3/ssl/zlib/hashlib/urllib 等 stdlib 真跑通；apt-get update/install
  * 的完整链路仍受 A64 解释器 fork 沙箱子进程与 GPG keyring 验签限制，属持续修复项。
  */
@@ -544,7 +544,7 @@ object UbuntuUserspace {
             "/etc/resolv.conf 取宿主 net.dns1..4 + /etc/hosts + nsswitch；非 guest 独立协议栈。")
         sb.appendLine("持久：--persist-dir 接入主线持久 overlay（写时拷贝上层在 " + persistDir(ctx).absolutePath +
             "），guest 写 /tmp、/etc、/var/lib/apt/lists 等跨调用保留；ubuntu reset 同步清空。")
-        sb.appendLine("命令（$COMMANDS）：含真实 apt/dpkg 包管理（111 个官方 arm64 包 + /var/lib/dpkg/status）" +
+        sb.appendLine("命令（$COMMANDS）：含真实 apt/dpkg 包管理（112 个官方 arm64 包 + /var/lib/dpkg/status）" +
             "与 Python 3.12 官方包（python3 -V / stdlib / ssl / sqlite3 / json / pip / venv 可真跑）；" +
             "apt-get update/install 完整链路仍受 A64 解释器 fork 沙箱子进程与写 lists 缓存语义限制。" +
             "不含 bash —— 其 glibc 2.39 FORTIFY __strcpy_chk 在 A64 解释器下固定 buffer overflow 崩溃（exit 134），" +

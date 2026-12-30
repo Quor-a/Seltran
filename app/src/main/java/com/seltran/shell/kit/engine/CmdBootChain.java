@@ -267,10 +267,13 @@ public final class CmdBootChain {
         if (csv == null) return "✘ 随包无 assets/aosp/provenance.csv（来源证明未落地）";
         String ver = null;
         for (int i = 1; i < argv.length; i++) {
-            String a = argv[i];
-            if (a.matches("1[2-7](\\.\\d+)*")) ver = a;
+            String a = argv[i].trim();
+            if (a.startsWith("android-")) a = a.substring("android-".length());
+            // 主版本 12~17 → 补全 .0.0；完整版本 16.0.0 原样保留
+            if (a.matches("1[2-7]")) ver = a + ".0.0";
+            else if (a.matches("1[2-7]\\.\\d+(\\.\\d+)*")) ver = a;
             else if (a.matches("\\d{2}")) {
-                // API 号映射到 Android 版本前缀
+                // API 号映射到 Android 版本（与 assets 过滤同口径）
                 switch (a) {
                     case "31": ver = "12.0.0"; break;
                     case "32": ver = "12.1.0"; break;
@@ -287,7 +290,8 @@ public final class CmdBootChain {
         String[] lines = csv.split("\n");
         int n = 0;
         for (String ln : lines) {
-            if (ver == null || ln.contains("\"android-" + ver + "\"")) {
+            // provenance.csv 第一列是裸的 android-16.0.0（无引号），按首列精确匹配
+            if (ver == null || ln.startsWith("android-" + ver + ",")) {
                 sb.append(ln).append('\n');
                 n++;
             }

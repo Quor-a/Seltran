@@ -16995,6 +16995,25 @@ static int uk_arm64_run_native(uk_kernel *k, const uk_arm64_image *img,
         /* 把 pick_plan 判定的真实回落原因透传给 --channel-stats,
          * 不再恒报 reason=0(按 guest 请求) 误导性能评估。 */
         g_chan_stats.fallback_reason = reason;
+        /* reason=3 (PLAN_BLOCKED) 精确诊断: 打印首个不可原生指令的
+         * guest PC、指令字与类别计数, 免得只报一句笼统的"代码块含不可
+         * 原生指令"而无法定位是哪条指令/哪段代码触发回落。 */
+        if (reason == UK_CHAN_WHY_PLAN_BLOCKED) {
+            if (plan.first_priv != 0xffffffffu) {
+                const uint32_t *words = (const uint32_t *)img->data;
+                fprintf(stderr, "ukernel: native 回退首个不可原生指令 "
+                        "pc=0x%x insn=0x%08x (priv=%u sve=%u sme=%u lsui=%u bfclamp=%u)\n",
+                        plan.first_priv * 4u, words[plan.first_priv],
+                        plan.n_priv, plan.n_sve, plan.n_sme,
+                        plan.n_lsui, plan.n_bfclamp);
+            } else {
+                fprintf(stderr, "ukernel: native 回退 (宿主能力不匹配) "
+                        "sve=%u sme=%u svc=%u branch_out=%u need_hwcap=%llx need_hwcap2=%llx\n",
+                        plan.n_sve, plan.n_sme, plan.n_svc, plan.n_branch_out,
+                        (unsigned long long)plan.need_hwcap,
+                        (unsigned long long)plan.need_hwcap2);
+            }
+        }
         return -2;
     }
     if (uk_hw_block_prepare((const uint32_t *)img->data, nwords,

@@ -14,12 +14,12 @@ import java.util.List;
  * <h3>定位（别和别的东西混）</h3>
  * 不是终端页 Alpine（{@code linux} 工具），不是 `ukernel --distro ubuntu2404` 字符串画像，
  * 更不是 rootfs / proot。它把 Ubuntu 24.04.5 的官方 arm64 用户态二进制 + glibc 运行库 +
- * 真实包管理器（38.33MiB / 111 个官方 .deb，随包 assets/ukernel/userspace/ubuntu2404.pkg）
+ * 真实包管理器（38.51MiB / 112 个官方 .deb，随包 assets/ukernel/userspace/ubuntu2404.pkg）
  * 解出，经 [UkernelRunner] 的原生静态二进制在 ukernel 用户态内核 + AArch64 解释器里
  * **真执行 Ubuntu 官方 arm64 glibc ELF**：`ld-linux-aarch64.so.1` + `libc.so.6` 2.39 +
  * apt/apt-get/apt-cache/apt-config/dpkg/dpkg-deb/dpkg-query + dash/coreutils/grep/sed/tar +
  * python3 3.12/pip/venv（含 ssl/sqlite3/json 等 stdlib）等，
- * 含 /etc/apt 配置、CA bundle、/var/lib/dpkg/status（111 包状态库）与 --persist-dir 持久 overlay。
+ * 含 /etc/apt 配置、CA bundle、/var/lib/dpkg/status（112 包状态库）与 --persist-dir 持久 overlay。
  *
  * <h3>网络 / DNS / root 分层（如实标注，别把 guest UID0 当真机 root）</h3>
  * socket 族 syscall 由 uk_net.inc 宿主透传（guest 网络 = 宿主 App 网络，非阻塞 connect +
@@ -50,7 +50,7 @@ public final class CmdUbuntu {
       + "\n"
       + "  真执行 Ubuntu 官方 arm64 glibc ELF（ld-linux-aarch64.so.1 + libc.so.6 2.39），\n"
       + "  /etc/os-release = Ubuntu 24.04.5 LTS、内核画像 6.8.0-31-generic，含真实 apt/dpkg 包管理\n"
-      + "  （111 个官方 arm64 包 + CA bundle + /etc/apt 配置 + /var/lib/dpkg/status 状态库 + python3 3.12）。\n"
+      + "  （112 个官方 arm64 包 + CA bundle + /etc/apt 配置 + /var/lib/dpkg/status 状态库 + python3 3.12）。\n"
       + "  与终端 Alpine（linux 工具）和 `ukernel --distro ubuntu2404` 画像都不同：这是真用户态程序。\n"
       + "  网络：socket 族 syscall 宿主透传（guest 网络 = 宿主 App 网络）+ 宿主 DNS 注入（/etc/resolv.conf）。\n"
       + "  root 分层：guest 内 id=uid0 是 ukernel 模拟的 L3 guest UID0（allow-only），宿主仍是 u0_a* 非真机 root。\n"
@@ -121,12 +121,12 @@ public final class CmdUbuntu {
     private static String status(Context ctx) {
         StringBuilder sb = new StringBuilder();
         sb.append("Ubuntu 24.04 LTS 用户空间（SeltranShell 安卓层）\n");
-        sb.append("  资产随包 : ").append(UbuntuUserspace.available(ctx) ? "✔" : "✘").append(" (38.33MiB / 111 官方 arm64 包)\n");
+        sb.append("  资产随包 : ").append(UbuntuUserspace.available(ctx) ? "✔" : "✘").append(" (38.51MiB / 112 官方 arm64 包)\n");
         sb.append("  已解包   : ").append(UbuntuUserspace.ready(ctx) ? "✔" : "✘")
           .append(" (").append(UbuntuUserspace.root(ctx).getAbsolutePath()).append(")\n");
         sb.append("  执行核心 : libukernel.so（用户态内核 + AArch64 解释器，--guest-mem-mb 1024 --distro ubuntu2404；物理页惰性分配）\n");
         sb.append("  运行时库 : ld-linux-aarch64.so.1 / libc.so.6 2.39 / libstdc++6 / libapt-pkg6.0t64 / libgnutls30t64\n");
-        sb.append("  包管理   : apt/apt-get/apt-cache/apt-config/dpkg/dpkg-deb/dpkg-query + /etc/apt + /var/lib/dpkg/status（111 包）+ CA bundle\n");
+        sb.append("  包管理   : apt/apt-get/apt-cache/apt-config/dpkg/dpkg-deb/dpkg-query + /etc/apt + /var/lib/dpkg/status（112 包）+ CA bundle\n");
         sb.append("  Python   : python3 3.12 / pip3 / venv（json/sqlite3/ssl/zlib/hashlib/urllib 等 stdlib 真跑通）\n");
         sb.append("  持久层   : --persist-dir ").append(UbuntuUserspace.persistDir(ctx).getAbsolutePath()).append("（写时拷贝，跨调用保留；reset 清空）\n");
         sb.append("  可用命令 : ").append(UbuntuUserspace.COMMANDS).append('\n');

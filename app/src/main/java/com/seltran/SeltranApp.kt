@@ -69,6 +69,11 @@ class SeltranApp : Application() {
         runCatching { com.seltran.hooks.HookEngine.init(this) }
         // 长任务自愈：上次"还在跑"但进程已经没了的任务，标成中断（不自动重放，避免重复副作用）。
         runCatching { com.seltran.data.Autonomous.resumeInterrupted(this) }
+        // Forge 源码工作区自愈：ensureSource 此前只在 `ukernel forge` 命令入口触发，
+        // 用户不跑 forge 时 /workspace/ukernel-src 会一直停留在旧 APK 的快照
+        // （真机连续多轮观测到 sv=2 且缺 src/uk_x86.c）。启动时后台比对指纹并同步一次，
+        // 让工作区与当前 APK 同源，不依赖手动执行 forge。
+        com.seltran.core.AppScope.io { runCatching { com.seltran.data.UkernelRunner.ensureSource(applicationContext) } }
         // 历史数据自愈：旧版本"连接"过的 MCP/连接器 toolsJson 恒为 "[]"（当时只写存储
         // 不拉工具表），启动时后台补一次握手，否则用户升级后仍看到"连了但 0 个工具"。
         runCatching { com.seltran.net.McpAutoHeal.healAsync(this) }

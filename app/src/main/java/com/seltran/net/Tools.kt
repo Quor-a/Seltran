@@ -157,7 +157,7 @@ object Tools {
                     "`uid0 ukernel [选项] <程序>` 走 L3，`uid0 method` 看方法矩阵、`uid0 boundary` 看边界。" +
                     "结论口径：无 root 时拿不到真机内核 root，别把 proot -0/ukernel 仿真说成「真机已 root」。" +
                     "内置 `ubuntu` 命令：Ubuntu 24.04 LTS 用户空间（SeltranShell 安卓层，非终端 Alpine、非 rootfs/proot、非 distro 画像）；" +
-                    "随包 111 个官方 arm64 包（ld-linux-aarch64.so.1/libc.so.6 2.39/libstdc++6/libapt-pkg6.0t64 + apt/apt-get/apt-cache/apt-config/dpkg/dpkg-deb/dpkg-query + ca-certificates 合并 CA bundle + dash/coreutils/grep/sed/tar/getent + python3 3.12/pip/venv 含 ssl/sqlite3/json 等 stdlib + /etc/apt 配置 + /var/lib/dpkg/status 111 包状态库 + /etc/os-release + DNS 视图），" +
+                    "随包 112 个官方 arm64 包（ld-linux-aarch64.so.1/libc.so.6 2.39/libstdc++6/libapt-pkg6.0t64 + apt/apt-get/apt-cache/apt-config/dpkg/dpkg-deb/dpkg-query + ca-certificates 合并 CA bundle + dash/coreutils/grep/sed/tar/getent + python3 3.12/pip/venv 含 ssl/sqlite3/json 等 stdlib + /etc/apt 配置 + /var/lib/dpkg/status 112 包状态库 + /etc/os-release + DNS 视图），" +
                     "经 ukernel 用户态内核 + AArch64 解释器真执行 Ubuntu 官方 arm64 glibc ELF（--guest-mem-mb 1024，物理页惰性分配，--distro ubuntu2404）；" +
                     "`ubuntu run <程序> [参数]` 真跑单条（如 `ubuntu run cat /etc/os-release`、`ubuntu run dpkg -l`、`ubuntu run apt --version`、`ubuntu run python3 -V`、`ubuntu run getent hosts localhost`）、" +
                     "`ubuntu sh '<脚本>'` 跑管道/循环/fork、`ubuntu status` 看就绪。" +

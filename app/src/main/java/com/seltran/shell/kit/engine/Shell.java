@@ -157,7 +157,7 @@ public class Shell {
         // 把「真机 root / shell(2000) / proot -0 / ukernel guest」四层讲清，避免 AI 探索一半。
         CmdUid0.register(this);
         // ubuntu（Ubuntu 24.04 LTS 用户空间真执行，含真实 apt/dpkg/python3）：一等公民，走 ukernel 用户态内核 +
-        // AArch64 解释器真跑 Ubuntu 官方 glibc ELF（assets/ukernel/userspace/ubuntu2404.pkg，111 官方包 + --persist-dir 持久层），
+        // AArch64 解释器真跑 Ubuntu 官方 glibc ELF（assets/ukernel/userspace/ubuntu2404.pkg，112 官方包 + --persist-dir 持久层），
         // 无 rootfs / 无 proot，与终端 Alpine 和 --distro 画像严格区分。
         CmdUbuntu.register(this);
         // secpatch（安卓 8–17 公开安全修复对照，275 CVE / 275 份去重原始补丁 / 五方向）：
