@@ -8,7 +8,7 @@
 # Named libukernel.so only so AGP packages it as a native asset (same trick as libanbash.so);
 # it is NOT loaded by System.loadLibrary.
 #
-# Also syncs cpp/ukernel/policies/*.ukp and examples/* into assets/ukernel/.
+# Also syncs cpp/ukernel/policies/*.ukp into assets/ukernel/.
 # Usage: bash scripts/build-ukernel-android.sh [android-26]
 set -euo pipefail
 
@@ -49,12 +49,11 @@ cd "$SRC"
       -pie -fPIE -o "$OUT.tmp" src/ukernel.c src/uk_arm64.c src/uk_arm64_asm.c src/uk_x86.c -lm
 mv "$OUT.tmp" "$OUT"
 
-# Sync policies and examples into assets (shared by terminal + SeltranShell).
-# Copy full policies dir (.ukp/.cil/.json/.bin) and append examples (keeping
-# Seltran-specific .ukl examples that upstream does not carry).
-mkdir -p "$ASSETS/policies" "$ASSETS/examples"
+# Sync policies into assets (shared by terminal + SeltranShell).
+# No examples/ samples: verification uses built-in --selftest / --dump-ksp /
+# --ksp-selftest / --real-seccomp-selftest and real workloads, never sample scripts.
+mkdir -p "$ASSETS/policies"
 cp "$SRC"/policies/* "$ASSETS/policies/"
-cp "$SRC"/examples/* "$ASSETS/examples/"
 
 # Sync full ukernel source tree -> assets/ukernel-src (used by `ukernel forge` on-device
 # self-development). Single source of truth = cpp/ukernel; exclude build artifacts, keep

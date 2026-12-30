@@ -68,8 +68,8 @@ public final class CmdUid0 {
       + "  uid0 status\n"
       + "  uid0 run id\n"
       + "  uid0 proot 'id -u; apk add --no-cache curl; curl -V'\n"
-      + "  uid0 ukernel --api 37 --verbose examples/root_direct.ukl\n"
-      + "  uid0 ukernel --root --api 37 --verbose examples/selinux_demo.ukl";
+      + "  uid0 ukernel --root --verbose --selftest\n"
+      + "  uid0 ukernel --root-direct --api 37 /workspace/<程序>.ukl";
 
     static class CmdUid0Impl implements Shell.Command {
         public String name() { return "uid0"; }
@@ -173,11 +173,11 @@ public final class CmdUid0 {
         if (argv.length <= 1) {
             args.add("--root");
             args.add("--verbose");
-            args.add("examples/root_direct.ukl");
+            args.add("--selftest");
         } else {
             args.addAll(Arrays.asList(argv).subList(1, argv.length));
         }
-        // 复用 CmdsUkernel 的路径映射（examples 短名 / /workspace 绝对路径）
+        // 复用 CmdsUkernel 的终端 guest 路径映射（/workspace 绝对路径）
         args = CmdsUkernel.resolveArgsForUid0(ctx, args);
         UkernelRunner.Result r = UkernelRunner.exec(ctx, args);
         StringBuilder sb = new StringBuilder();

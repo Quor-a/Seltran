@@ -1,5 +1,6 @@
 #!/bin/sh
 # forge/quick-test.sh —— 对 AI 新编译的 ukernel 二进制做精简回归（真机原生 / 自举均可）
+# 本版已移除所有示例样本；验证一律走内建自检与真实程序，不依赖任何样本脚本。
 # 用法: sh forge/quick-test.sh <ukernel 二进制路径>
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -19,23 +20,14 @@ run() { # run <label> <命令...> 期望退出码 0
 
 chk "selftest" "SELFTEST OK" "$UK" --selftest
 [ "$("$UK" --dump | tail -n +2 | wc -l)" -eq 12 ] && { echo "PASS 12 代画像"; p=$((p+1)); } || { echo "FAIL 12 代画像"; f=$((f+1)); }
-chk "hello.ukl" "hello from Android-layer interpreter" "$UK" --api 34 examples/hello.ukl
-chk "cross_version" "api=37 policyvers=33" "$UK" --api 37 --policy policies/android37.ukp examples/cross_version.ukl
-chk "selinux AVC 1400" "type=1400 audit(uk)" "$UK" --api 37 --policy policies/android37.ukp --allow-control examples/selinux_demo.ukl
-chk "条件布尔" "SETBOOL(uk_debug,1)" "$UK" --api 37 --policy policies/android37.ukp --allow-control examples/selinux_demo.ukl
-chk "hooks 安卓专属" "UK_SET_PROP(system_prop)" "$UK" --api 37 --policy policies/android37.ukp --allow-control examples/hooks_demo.ukl
-chk "aosp_hooks" "KEYSTORE2_LOOKUP" "$UK" --api 37 examples/aosp_hooks.ukl
-chk "cross_version 类" "memfd_file_class=9" "$UK" --api 37 --policy policies/android37.ukp examples/cross_version.ukl
-chk "linux_distro" "distro=alpine" "$UK" --distro alpine examples/linux_distro.ukl
-chk "real_seccomp" "cbpf(app,capset)=196608" "$UK" examples/real_seccomp.ukl
-chk "root_direct" "caps=2097350" "$UK" --api 37 examples/root_direct.ukl
-chk "root_direct 三层" "why=SECCOMP(capset,cls=0)=TRAP" "$UK" --api 37 examples/root_direct.ukl
 [ "$("$UK" --dump-ksp | tail -n +2 | wc -l)" -eq 12 ] && { echo "PASS --dump-ksp 12 代"; p=$((p+1)); } || { echo "FAIL --dump-ksp"; f=$((f+1)); }
+[ "$("$UK" --dump-distros | tail -n +2 | wc -l)" -eq 3 ] && { echo "PASS --dump-distros 3 套"; p=$((p+1)); } || { echo "FAIL --dump-distros"; f=$((f+1)); }
 [ "$("$UK" --ksp-selftest | wc -l)" -eq 792 ] && { echo "PASS --ksp-selftest 792 行"; p=$((p+1)); } || { echo "FAIL --ksp-selftest"; f=$((f+1)); }
 [ "$("$UK" --real-seccomp-selftest | wc -l)" -eq 1188 ] && { echo "PASS --real-seccomp-selftest 1188 行"; p=$((p+1)); } || { echo "FAIL --real-seccomp-selftest"; f=$((f+1)); }
-run "arm64_hello.s" "$UK" --api 37 --policy policies/android37.ukp --arm64 examples/arm64_hello.s
-run "arm64_alu.s"   "$UK" --api 37 --policy policies/android37.ukp --arm64 examples/arm64_alu.s
-run "arm64_atomics.s" "$UK" --api 37 --policy policies/android37.ukp --arm64 examples/arm64_atomics.s
+run "--kernel-hash-selftest" "$UK" --kernel-hash-selftest
+run "--channel-arb-selftest" "$UK" --channel-arb-selftest
+run "--identity-attestation-selftest" "$UK" --identity-attestation-selftest
+run "--cap-info" "$UK" --cap-info
 
 echo "---- quick-test: $p passed, $f failed ----"
 [ "$f" -eq 0 ]

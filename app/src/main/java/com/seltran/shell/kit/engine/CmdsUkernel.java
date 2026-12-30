@@ -85,18 +85,18 @@ public final class CmdsUkernel {
       + "  ukernel avc-stats                AVC 缓存命中统计（--avc-stats，allow-only）\n"
       + "  ukernel exec-surface [machine|distro]  执行面切换（--exec-surface）\n"
       + "  ukernel boot [check|doctor|status|init] [目录]  公共存储 rootfs-boot 引导链（--boot-*）\n"
-      + "  ukernel examples                 列出内置示例（.ukl / .s）及其调用方式\n"
+      + "  ukernel examples                 说明：本版已移除示例样本，验证走内建自检\n"
       + "  ukernel policy [API]             列出策略文件（或某个 API 的策略路径/大小）\n"
       + "  ukernel run [选项] <程序>        运行（.ukl 字节码 / .s 汇编 / .elf / --arm64-bin 的 raw）\n"
       + "  ukernel <程序> [选项]            等价于 ukernel run <程序> [选项]\n"
-      + "    <程序> 可写 examples 里的文件名（hello.ukl、arm64_hello.s、arm64_hello 也行），\n"
-      + "    也可写终端 /workspace 里的绝对路径（与终端共用同一份工作区文件）\n"
+      + "    <程序> 写终端 /workspace 里的绝对路径或相对 cwd 路径（与终端共用同一份工作区文件）\n"
+      + "    本版不携带示例样本，验证走 --selftest / --dump-ksp / --ksp-selftest 等内建自检\n"
       + "    注意：run 不是完整 shell，别加 2>&1 / | —— 要重定向/管道/循环请用 exec\n"
       + "  ukernel exec <shell 脚本>        完整 shell 执行（anbash）：2>&1 / 管道 / for 循环 /\n"
       + "    批量回归 / 退出码统计 / 工具链组合；cwd=/workspace，产物默认落工作区\n"
       + "  ukernel exec -f <脚本文件>       执行 /workspace 里的脚本文件\n"
       + "    exec 里可直接用 ukernel run ... / sel ... / api / rga 等全部 SeltranShell 命令；\n"
-      + "    注入 UKERNEL_HOME / UKERNEL_EXAMPLES / UKERNEL_POLICIES / WORKSPACE 环境变量\n"
+      + "    注入 UKERNEL_HOME / UKERNEL_POLICIES / WORKSPACE 环境变量\n"
       + "  ukernel dev <子命令>             AI 持续开发 AArch64 机器码工作台（ukernel dev help 看全表）\n"
       + "    项目落 /workspace/a64/<名>/，与终端同源；init→write(--b64)→build→cycle→install 闭环，\n"
       + "    cycle 一键 build+run+断言并给诊断，install 把机器码注册成常驻命令别名\n"
@@ -115,7 +115,7 @@ public final class CmdsUkernel {
       + "  --x86 <prog.elf>   x86-64 静态 ELF 翻译执行（透传退出码） --x86-dis <prog.elf>  反汇编\n"
       + "  --x86-emit-image <out.bin> <prog.elf>  导出翻译镜像（约 256MiB，注意磁盘）\n"
       + "  --hw-chan interp|native|auto  双通道选择（解释模拟 / 机器码直调 / 自动）\n"
-      + "  --allow-control   允许 guest 声明设备/控制面（hw_gpu_demo.ukl 需此开关）\n"
+      + "  --allow-control   允许 guest 声明设备/控制面（配合真实程序使用）\n"
       + "  --cap-info        能力指纹                            --kernel-hash-selftest  内核哈希自检\n"
       + "  --terminal --rootfs <dir>   Linux 终端会话（PTY+uksh）  --persist-dir <dir>  持久 overlay\n"
       + "  --guest-mem-mb N  guest 地址空间 0..1024（动态增长）   --android17   Android17 boot 画像\n"
@@ -132,25 +132,18 @@ public final class CmdsUkernel {
       + "    --root(uid0+全41caps, 保持原域) / --seccomp-auto(等价 --seccomp app) /\n"
       + "    --seccomp-trace(出口打印决策统计) / --seccomp <f.bpf>(迁移提示+按 app 画像执行)\n"
       + "\n"
-      + "常用:\n"
-      + "  ukernel run hello.ukl\n"
-      + "  ukernel run --api 30 selinux_demo.ukl\n"
-      + "  ukernel run --api 37 --arm64 --arm64-dis arm64_hello.s\n"
-      + "  ukernel run --arm64 --arm64-emit /workspace/hello.bin arm64_hello.s\n"
-      + "  ukernel exec 'for f in \"$UKERNEL_EXAMPLES\"/*.ukl; do ukernel run \"$f\" >/dev/null 2>&1; echo \"$f rc=$?\"; done'\n"
-      + "  ukernel exec -f /workspace/regress.sh\n"
+      + "常用（内建自检，不依赖任何示例样本）:\n"
+      + "  ukernel --selftest / --dump-ksp / --ksp-selftest / --real-seccomp-selftest\n"
+      + "  ukernel --kernel-hash-selftest / --channel-arb-selftest / --identity-attestation-selftest\n"
+      + "  ukernel caps  /  ukernel --cap-info → 能力指纹\n"
       + "  ukernel dev init demo '打印 OK' → dev write demo --b64 <base64> → dev cycle demo --expect 'OK'\n"
       + "  ukernel dev install demo mydemo → 直接敲 mydemo 运行\n"
       + "  ukernel forge env → forge audit → forge patch src/ukernel.c --b64 <base64> → forge build → forge test → forge deploy\n"
-      + "  ukernel run examples/real_seccomp.ukl → 真 Linux 6.6 cBPF 过滤器判定（app/read=ALLOW, app/capset=TRAP）\n"
-      + "  ukernel run --api 37 examples/root_direct.ukl → root 直通三层判定（DAC/MAC/seccomp）\n"
-      + "  ukernel run --distro alpine examples/linux_distro.ukl → 三套发行版画像\n"
-      + "  ukernel caps  /  ukernel --kernel-hash-selftest → 能力指纹与内核哈希自检\n"
-      + "  ukernel run --allow-control --api 37 examples/hw_gpu_demo.ukl → 虚拟 GPU 设备声明/fence/draws\n"
+      + "  ukernel run /workspace/<程序>.ukl 或 <程序>.s → 真实工作区程序\n"
       + "  ukernel run --x86 /workspace/hi64.elf → x86-64 ELF 翻译执行\n"
-      + "  ukernel run --root --api 37 --verbose examples/selinux_demo.ukl → 兼容旧 --root, AVC 在 root 下仍拒绝\n"
+      + "  ukernel exec -f /workspace/regress.sh\n"
       + "\n"
-      + "终端里也内置同一个 ukernel（/usr/local/bin/ukernel，策略/示例在 /usr/local/share/ukernel，\n"
+      + "终端里也内置同一个 ukernel（/usr/local/bin/ukernel，策略在 /usr/local/share/ukernel，\n"
       + "同样支持 exec；/workspace 是两端的文件交汇点）。";
 
     /** 选项里后面还要跟一个值的那几个（做路径补全时不能把它们的值当程序文件）。 */
@@ -237,7 +230,7 @@ public final class CmdsUkernel {
                 return runExec(ctx, argv, sh);
             }
             if (first.equals("dev")) {
-                // dev 的参数含 base64 / 项目名 / --expect，不做 examples 路径补全
+                // dev 的参数含 base64 / 项目名 / --expect，不做路径补全
                 String[] devArgv = argv.length <= 1 ? new String[0]
                         : Arrays.copyOfRange(argv, 1, argv.length);
                 return A64Dev.exec(ctx, devArgv, sh);
@@ -301,7 +294,7 @@ public final class CmdsUkernel {
      */
     private static String runExec(Context ctx, String[] argv, Shell sh) {
         if (argv.length <= 1) {
-            return "用法:\n  ukernel exec <shell 脚本>      例：ukernel exec 'for f in \"$UKERNEL_EXAMPLES\"/*.ukl; do ukernel run \"$f\" >/dev/null 2>&1; echo \"$f rc=$?\"; done'\n"
+            return "用法:\n  ukernel exec <shell 脚本>      例：ukernel exec 'ukernel --selftest; echo rc=$?'\n"
                  + "  ukernel exec -f <脚本文件>     执行 /workspace 里的脚本文件";
         }
         com.seltran.data.AnbashRunner.Result r;
@@ -337,21 +330,18 @@ public final class CmdsUkernel {
     }
 
     // ==================================================================
-    //  参数路径补全：裸文件名 / examples 名 / 终端 guest 路径 都能跑
+    //  参数路径补全：终端 guest 路径映射 + cwd 相对路径
     // ==================================================================
 
     /**
-     * 把用户写的程序路径补成 cwd（filesDir/ukernel）下可读的相对路径，
-     * 并把终端 guest 的 `/workspace` / `/sdcard` / `/mnt/ext` / `/seltran` 映射到宿主真实路径。
-     *
-     * 解析顺序：guest 路径映射 → 原样（绝对路径或相对 cwd）→ examples/&lt;原样&gt; →
-     * examples/&lt;名&gt;.ukl → examples/&lt;名&gt;.s。
+     * 把终端 guest 的 `/workspace` / `/sdcard` / `/mnt/ext` / `/seltran` 映射到宿主真实路径，
+     * 相对路径按 cwd（filesDir/ukernel）解析。本版无示例样本，不做样本短名补全。
      * 都找不到就原样保留 —— 让原生 CLI 自己报 cannot read，而不是替它编一个错误。
      *
      * 带值选项（如 --arm64-emit / --policy / --arm64-entry）的值也做 guest 路径映射，
      * 这样 `--arm64-emit /workspace/hello.bin` 导出的镜像终端立刻可见。
      */
-    /** 供 CmdUid0 复用同一套 examples 短名 / 终端 guest 路径映射（单一事实源）。 */
+    /** 供 CmdUid0 复用同一套终端 guest 路径映射（单一事实源）。 */
     static List<String> resolveArgsForUid0(Context ctx, List<String> in) {
         return resolveArgs(ctx, in);
     }
@@ -386,12 +376,6 @@ public final class CmdsUkernel {
         File direct = new File(tok);
         if (direct.isAbsolute() && direct.isFile()) return tok;
         if (new File(work, tok).isFile()) return tok;
-        File ex = new File(work, "examples");
-        if (new File(ex, tok).isFile()) return "examples/" + tok;
-        if (!tok.contains(".")) {
-            if (new File(ex, tok + ".ukl").isFile()) return "examples/" + tok + ".ukl";
-            if (new File(ex, tok + ".s").isFile()) return "examples/" + tok + ".s";
-        }
         return tok;
     }
 
@@ -413,9 +397,7 @@ public final class CmdsUkernel {
           + "  ukernel --dump-ksp                 12 代 KSP 快照表\n"
           + "  ukernel --ksp-selftest             792 行 KSP 代际判定\n"
           + "  ukernel --real-seccomp-selftest    1188 行真实 cBPF 判定\n"
-          + "  ukernel run --api 37 --verbose examples/root_direct.ukl\n"
-          + "  ukernel run --api 37 --permissive --verbose examples/root_direct.ukl（三层全放行）\n"
-          + "  ukernel run examples/real_seccomp.ukl（app/read=2147418112 ALLOW, app/capset=196608 TRAP）";
+          + "  ukernel --selftest                 完整内建自检";
     }
 
     private static String distroInfo(Context ctx) {
@@ -425,9 +407,7 @@ public final class CmdsUkernel {
           + "  debian13     Debian 13 (trixie)       glibc-2.41       6.12.117+deb13-arm64\n"
           + "  --distro <id> 影响 uname / UK_DISTRO(1081) / UK_LIBC(1082)；不带时仍是 Android 画像串。\n"
           + "验证：\n"
-          + "  ukernel --dump-distros\n"
-          + "  ukernel run --distro alpine examples/linux_distro.ukl\n"
-          + "  ukernel run --distro debian13 examples/linux_distro.ukl";
+          + "  ukernel --dump-distros";
     }
 
     private static String seccompInfo(Context ctx) {
@@ -438,11 +418,9 @@ public final class CmdsUkernel {
           + "  三种过滤器代际：arm64_app_filter / arm64_app_zygote_filter / arm64_system_filter；\n"
           + "  API26 起 seccomp-bpf，API30 起分 APP/APP_ZYGOTE/SYSTEM 三类；在 syscall 分派前、先于 AVC 执行。\n"
           + "  CLI 门禁：--seccomp app|system|none（或兼容旧 --seccomp-auto / --seccomp-trace）\n"
-          + "  真 cBPF 判定：私有 1090(UK_CBPF_RUN) / 1086(UK_SECCOMP_CHECK)，见示例 real_seccomp.ukl。\n"
+          + "  真 cBPF 判定：私有 1090(UK_CBPF_RUN) / 1086(UK_SECCOMP_CHECK)。\n"
           + "验证（x8=syscall nr, x0..x5=args, x0=ret(-errno)）：\n"
-          + "  ukernel run examples/real_seccomp.ukl  (app/read=ALLOW 2147418112, app/capset=TRAP 196608)\n"
-          + "  ukernel --real-seccomp-selftest        (12 代 × 17 syscall × app/zygote/system 矩阵)\n"
-          + "  ukernel --seccomp app --seccomp-trace examples/hello.ukl  (出口打印决策统计)";
+          + "  ukernel --real-seccomp-selftest        (12 代 × 17 syscall × app/zygote/system 矩阵)";
     }
 
     private static String capInfo(Context ctx) {
@@ -457,8 +435,7 @@ public final class CmdsUkernel {
           + "  私有 syscall 1084(UK_ROOT_ENTER) / 1085(UK_ROOT_CAPS) / 1087(UK_ROOT_DOMAIN) /\n"
           + "    1088(UK_ROOT_DIRECT_EXEC) / 1089(UK_ROOT_RESULT)（root 直通三层判定，见 ukernel ksp）\n"
           + "验证：\n"
-          + "  ukernel run --root --api 37 --verbose examples/selinux_demo.ukl\n"
-          + "  ukernel run --api 37 examples/root_direct.ukl  (三层判定：DAC uid0+caps → MAC AVC → seccomp)\n"
+          + "  ukernel --cap-info / --selftest\n"
           + "  ukernel --ksp-selftest  (12 代 KSP 代际判定矩阵)";
     }
 
@@ -471,8 +448,7 @@ public final class CmdsUkernel {
           + "  --allow-control 允许 guest 声明设备/控制面（未声明时 open /dev/uk_gpu 被拒 -ENOENT）。\n"
           + "验证：\n"
           + "  ukernel caps  （cap-info 含 dev-call / priv_max=1091）\n"
-          + "  ukernel run --allow-control --api 37 --hw-chan native examples/hw_gpu_demo.ukl\n"
-          + "    输出 native_present / chan_effective / hal_entries=22 / gpu_declare / submit fence / draws";
+          + "  ukernel gpu-displays / --channel-arb-selftest";
     }
 
     private static String x86Info(Context ctx) {
@@ -511,8 +487,7 @@ public final class CmdsUkernel {
     /**
      * 把新合入的「完整安卓对齐」子命令翻译成原生 CLI 开关。
      * 这些开关全部由 ukernel 二进制直接执行并立即返回，不加载 .ukl/ELF；
-     * 文件参数统一经 [UkernelRunner.mapGuestPath] 映射终端 /workspace 路径，
-     * 不做 examples 短名补全（它们是镜像/清单/脚本路径，不是示例程序）。
+     * 文件参数统一经 [UkernelRunner.mapGuestPath] 映射终端 /workspace 路径。
      */
     private static List<String> newAndroidSwitchArgs(Context ctx, String sub, String[] argv) {
         List<String> a = new ArrayList<>();
@@ -628,46 +603,15 @@ public final class CmdsUkernel {
     }
 
     private static String examples(Context ctx) {
-        File work = UkernelRunner.ensureAssets(ctx);
-        if (work == null) return "✘ ukernel 资产解包失败：" + UkernelRunner.lastError();
-        File ex = new File(work, "examples");
-        String[] names = ex.list();
-        if (names == null || names.length == 0) return "✘ examples 目录为空：" + ex;
-        Arrays.sort(names);
-        List<String> ukl = new ArrayList<>();
-        List<String> asm = new ArrayList<>();
-        List<String> other = new ArrayList<>();
-        for (String n : names) {
-            if (n.endsWith(".ukl")) ukl.add(n);
-            else if (n.endsWith(".s")) asm.add(n);
-            else other.add(n);
-        }
-        StringBuilder sb = new StringBuilder();
-        sb.append("内置示例目录：").append(ex.getAbsolutePath()).append('\n');
-        sb.append("\n· .ukl 字节码 VM（").append(ukl.size()).append(" 个）\n  ");
-        sb.append(join(ukl, 4)).append('\n');
-        sb.append("\n· .s AArch64 (A64) 汇编（").append(asm.size()).append(" 个）\n  ");
-        sb.append(join(asm, 4)).append('\n');
-        if (!other.isEmpty()) {
-            sb.append("\n· 其它（").append(other.size()).append(" 个）\n  ").append(join(other, 4)).append('\n');
-        }
-        sb.append("\n用法:\n")
-          .append("  ukernel run hello.ukl\n")
-          .append("  ukernel run --api 30 selinux_demo.ukl\n")
-          .append("  ukernel run --arm64 --arm64-dis arm64_hello.s\n")
-          .append("  ukernel run --arm64 arm64_alu.s\n")
-          .append("  ukernel run --allow-control --api 37 hw_gpu_demo.ukl   (虚拟 GPU 设备/fence/draws)\n")
-          .append("  ukernel caps  /  ukernel --kernel-hash-selftest        (能力指纹 / 内核哈希自检)\n");
-        return sb.toString();
-    }
-
-    private static String join(List<String> xs, int perLine) {
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < xs.size(); i++) {
-            if (i > 0) sb.append((i % perLine == 0) ? "\n  " : "  ");
-            sb.append(xs.get(i));
-        }
-        return sb.toString();
+        return "本版已移除所有示例样本；验证一律走内建自检与真实程序，不依赖样本脚本。\n"
+          + "\n内建自检:\n"
+          + "  ukernel --selftest / --dump-ksp / --ksp-selftest / --real-seccomp-selftest\n"
+          + "  ukernel --kernel-hash-selftest / --channel-arb-selftest / --identity-attestation-selftest\n"
+          + "  ukernel caps  /  ukernel --cap-info   （能力指纹与私有 syscall 表）\n"
+          + "\n真实程序:\n"
+          + "  ukernel run /workspace/<程序>.ukl 或 <程序>.s\n"
+          + "  ukernel run --x86 /workspace/hi64.elf\n"
+          + "  ukernel dev init ... → dev cycle ... （AI 现场生成 + 断言）\n";
     }
 
     private static String policy(Context ctx, String[] argv) {

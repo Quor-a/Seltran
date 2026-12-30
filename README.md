@@ -317,7 +317,7 @@ PTY 原生库已重写为 Rust（`rust/crates/pty`、`rust/crates/seltran-pty`�
 - **`ukernel`：用户态「解释器 + 内核」（android-ukernel 融合进 SeltranShell，不是独立工具 / 独立 App）**。
   源码 `app/src/main/cpp/ukernel`；静态 arm64 可执行文件 `jniLibs/arm64-v8a/libukernel.so`
   （`bash scripts/build-ukernel-android.sh` 可重编；`e_type=2` 静态 ET_EXEC，免 root / 免刷机 / 免内核模块）；
-  策略与示例随包 `assets/ukernel/{policies,examples}`（24 个策略文件含 `guest_distro.ukp` + 58 个示例，首次用时解到 `filesDir/ukernel`）。
+  策略随包 `assets/ukernel/policies`（24 个策略文件含 `guest_distro.ukp`，首次用时解到 `filesDir/ukernel`）；本版已移除全部示例样本，验证走内建自检与真实程序。
   2026-12-30 主线大升级（`ukernel-complete-noapk_(5).zip`）：54 个 src/.inc（含 `uk_avb.inc`、`uk_apex.inc`、`uk_vintf.inc`、`uk_ota.inc`、`uk_input.inc`、`uk_identity_attestation.inc`、`uk_selinux_api*.inc`、`uk_gpu_render.*`、`uk_rootfs_boot.inc`、`ukernel_api.exports.map` 等），x86-64 翻译 / vgpu / GPU ABI2 / persist overlay / 完整 `uk_sock.inc` / SELinux 专线，动态 memfs 256MiB~1GiB（1GiB 虚拟预留、物理页惰性分配），补 `--dump-ksp`/`--dump-distros` 与 `--distro ubuntu2404` 兼容别名；Seltran 全部独有能力（13 拦截面决策面、best-first 通道仲裁、`--channel-stats`/`--guest-prog`/`--channel-arb-selftest`/`--dump-ksp`、ubuntu2404 画像、execve 宿主回映射、terminal uksh 回退、ELF 139 诊断）逐项移植并接入三处入口。
   两套解释器：`.ukl` 字节码 VM / 标准 AArch64 (A64) 机器码解释器（真实 32 位编码、反汇编、raw 镜像、ELF64 加载）；
   用户态内核：Linux arm64 asm-generic syscall 子集（74 个）+ capability/setuid/capget 权限直通 + memfs + 进程上下文；
@@ -329,18 +329,18 @@ PTY 原生库已重写为 Rust（`rust/crates/pty`、`rust/crates/seltran-pty`�
   真 Linux 6.6 内核锚定增量：`src/uk_ksp_root.inc` + 三个冻结头（`uk_android_ksp.h`/`uk_linux_distros.h`/`uk_real_seccomp.h`），
   12 代 KSP 快照、root 直通三层判定（DAC uid0+caps → MAC SELinux AVC → seccomp 过滤器代际）、
   真实 cBPF 常量/执行器、三套 arm64 发行版画像（Alpine 3.21 / Ubuntu 24.04 / Debian 13），私有 syscall 1081..1090。
-  命令：`ukernel profiles` / `ukernel ksp` / `ukernel distro` / `ukernel selftest` / `ukernel examples` / `ukernel policy [API]` /
+  命令：`ukernel profiles` / `ukernel ksp` / `ukernel distro` / `ukernel selftest` / `ukernel policy [API]` /
   `ukernel seccomp [API]` / `ukernel cap` /
   `ukernel run [--api N] [--permissive] [--root-direct] [--distro alpine|ubuntu2404|debian13] [--seccomp app|system|none] [--arm64 [--arm64-dis|--arm64-trace|--arm64-emit f|--arm64-bin --arm64-entry a]] <程序>`
-  （兼容旧开关 `--root` / `--seccomp-auto` / `--seccomp-trace` / `--seccomp <f.bpf>`；诊断开关 `--dump-distros` / `--dump-ksp` / `--ksp-selftest` / `--real-seccomp-selftest`；示例 `linux_distro.ukl` / `real_seccomp.ukl` / `root_direct.ukl`）。
-  （`ukernel <程序>` 等价 `run`；示例名可省略 `examples/` 与 `.ukl/.s` 后缀）。
+  （兼容旧开关 `--root` / `--seccomp-auto` / `--seccomp-trace` / `--seccomp <f.bpf>`；内建自检 `--selftest` / `--dump-distros` / `--dump-ksp` / `--ksp-selftest` / `--real-seccomp-selftest` / `--kernel-hash-selftest` / `--channel-arb-selftest`）。
+  （`ukernel <程序>` 等价 `run`；`<程序>` 为 `/workspace` 真实路径，本版不携带示例样本）。
   **完整安卓对齐能力面（只读校验/解析/模型，三处入口 SeltranShell / Ubuntu / 终端对等，退出码 0 ok / 2 格式 / 3 不一致 / 4 缺失）**：
   `ukernel avb [info|verify] <镜像> [分区...]`（AVB 2.0 vbmeta 头/描述符/RSA 验签）、`ukernel apex [info|verify] <.apex>`（APEX 四件套 + payload AVB + pubkey 绑定）、
   `ukernel vintf [info|check] <manifest> [matrix]`（VINTF HAL 清单/兼容性）、`ukernel ota <脚本>`（OTA A/B 状态机）、`ukernel input <脚本>`（InputFlinger 派发）、
   `ukernel module <模块> [cert=.. chain=.. crl=.. ocsp=.. policy=..]`（内核模块签名验真）、`ukernel identity selftest|verify|keystore`（身份请求证明 X.509 P-256 自有测试根 + 密钥库，恒 `SOFTWARE(0)` 不伪造 TEE）、
   `ukernel selinux-api <op>`（libselinux 形 API + 策略请求，只放行）、`ukernel gpu-displays`（双显示）、`ukernel avc-stats`（AVC 缓存命中统计）、`ukernel exec-surface machine|distro`（执行面切换）、`ukernel boot [check|doctor|status|init]`（公共 rootfs-boot 引导链）。
   **`ukernel exec` 完整 shell 执行器**：`ukernel exec '<shell 脚本>'` / `ukernel exec -f <脚本文件>` 走 anbash
-  （cwd 固定到终端 `/workspace` 宿主目录，注入 `UKERNEL_HOME`/`UKERNEL_EXAMPLES`/`UKERNEL_POLICIES`/`WORKSPACE`），
+  （cwd 固定到终端 `/workspace` 宿主目录，注入 `UKERNEL_HOME`/`UKERNEL_POLICIES`/`WORKSPACE`），
   支持 `2>&1` / 管道 / for 循环 / 批量回归 / 退出码统计 / 工具链组合；脚本里可直接调 `ukernel run` 与全部 SeltranShell 命令。
   `run` 与 `exec` 都认终端 `/workspace`、`/sdcard`、`/mnt/ext` 等 guest 路径（由 `UkernelRunner.mapGuestPath` 映射到宿主），
   `--arm64-emit /workspace/out.bin` 导出的镜像终端立刻可见 —— `/workspace` 是两端的文件交汇点。
@@ -353,8 +353,7 @@ PTY 原生库已重写为 Rust（`rust/crates/pty`、`rust/crates/seltran-pty`�
   → build(终端 Alpine 原生 gcc -static 编译，验 ELF64 AArch64 + selftest) → test(精简回归) → deploy(全绿才激活+产出可固化 libukernel.so)
   → exec(真 Linux 内核直跑新引擎)`。利用 arm64-v8a 天然环境与真 Linux 内核（终端 proot `--bind=/proc --bind=/sys`，
   `apk add gcc musl-dev python3 binutils` 后原生编译），缺什么自行补齐、有 bug 自行修复并投入使用；
-  协议与判据见 `assets/ukernel-src/forge/PROTOCOL.md`。实证：`lseek`(syscall 62) 由 `forge audit` 发现缺口后补齐，
-  示例 `examples/lseek_demo.ukl` 验证 SEEK_SET/CUR/END 与 `-EINVAL`/`-EBADF`；
+  协议与判据见 `assets/ukernel-src/forge/PROTOCOL.md`。实证：`lseek`(syscall 62) 由 `forge audit` 发现缺口后补齐；
   2026-12-28 并入「真 Linux 6.6 内核锚定」分支增量（34 个新资产文件 + `uk_ksp_root.inc` 无冲突移植），
   `forge quick-test` 19/19 全绿、`--selftest` 0 失败（含 9 项 cBPF/root/AVC 内建断言）、主线回归 791/9（9 项均为环境缺失、零退化）。
   `ensureSource` 按 assets 内容 CRC32 指纹打戳（非安装时间），覆盖安装/同版本重签时 workspace 源码快照强制重释放，杜绝 forge 静默回退。
@@ -371,7 +370,7 @@ PTY 原生库已重写为 Rust（`rust/crates/pty`、`rust/crates/seltran-pty`�
   **边界**：ukernel 不读真机 `/sys/fs/selinux/policy`，回答的是「按该代画像 + 策略，这条访问会不会被拦 / 这个 syscall 返回什么 errno」；
   查真机当前状态仍用 `sysprop` / `dumpsys` / `service` 等命令。
   **终端同样内置**：`TtyBridge.prepareGuestRootfs()` 调 `UkernelRunner.installIntoGuest()` 把同一二进制装进 guest
-  `/usr/local/share/ukernel/{bin,policies,examples}`，`/usr/local/bin/ukernel` 包装脚本自动补 `--policy`、
+  `/usr/local/share/ukernel/{bin,policies}`，`/usr/local/bin/ukernel` 包装脚本自动补 `--policy`、
   并同样支持 `exec`（走 `/bin/bash -c`）；anbash 里找不到的命令经引擎桥转发，也会命中 `ukernel`。
   🔴 运行时要求 Android 9+：bionic 的 `glob(3)` 是 `__INTRODUCED_IN(28)`，
   目标 android-26/27 编译直接 `glob undeclared`，硬跑到低版本会 `cannot locate symbol`。
@@ -846,7 +845,7 @@ app/src/main/jniLibs/arm64-v8a/  libanbash.so / libukernel.so（原创）；libp
 app/src/main/res/raw/            glass_surface.agsl、liquid_wallpaper.agsl（全 App 统一液态玻璃着色器）
 rust/                            Rust 原生库/工具（无 GC）：crates/pty（libpty.so）、crates/seltran-pty（libseltran_pty.so，JNI + 纯 C ABI）、
                                  crates/seltran-js（libseltran_js.so，无 GC arena JS 引擎）、crates/vmfb、crates/seltranbox-runtime（PC 宿主）
-app/src/main/assets/             Alpine rootfs、linux_env、ukernel（24 个策略文件 + 58 示例）、seltranshell/api.idx、
+app/src/main/assets/             Alpine rootfs、linux_env、ukernel（24 个策略文件，无示例样本）、seltranshell/api.idx、
                                  docs（离线文档 5.8M）、pets（桌宠素材 23M）、connectors（连接器清单）、mermaid.min.js、seltran-server.dex
 app/src/main/res/                自适应图标（前景/背景/monochrome）、字体 Noto Sans SC、xml 配置
 

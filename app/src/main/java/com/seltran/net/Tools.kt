@@ -146,8 +146,7 @@ object Tools {
                     "12 代 KSP 快照、root 直通三层判定（DAC uid0+caps → MAC SELinux AVC → seccomp 过滤器代际）、" +
                     "真实 cBPF 常量与执行器、三套 arm64 发行版画像（Alpine 3.21 / Ubuntu 24.04 / Debian 13）；" +
                     "私有 syscall 1081..1090，`--distro <id>` / `--root-direct` / `--dump-ksp` / " +
-                    "`--ksp-selftest` / `--real-seccomp-selftest` / `--dump-distros`，" +
-                    "示例 `linux_distro.ukl` / `real_seccomp.ukl` / `root_direct.ukl`。" +
+                    "`--ksp-selftest` / `--real-seccomp-selftest` / `--dump-distros` / `--selftest`（内建自检，本版不携带示例样本）。" +
                     "ukernel 完整安卓对齐能力面（`ukernel <子命令>` 或 `--开关`，均只读校验/解析/模型，不伪造 TEE/真机 root，退出码 0 ok/2 格式/3 不一致/4 缺失）：" +
                     "`ukernel avb [info|verify] <镜像> [分区...]`（AVB 2.0 vbmeta 解析/签名验真）、" +
                     "`ukernel apex [info|verify] <.apex>`（APEX 包解析/payload AVB 验签+pubkey 绑定）、" +

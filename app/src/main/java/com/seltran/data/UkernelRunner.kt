@@ -22,7 +22,7 @@ import java.util.concurrent.TimeUnit
  * - SeltranShell 命令 `ukernel`（CmdsUkernel）：直接 exec 这个二进制，cwd 固定到
  *   filesDir/ukernel，这样 CLI 默认的 `policies/androidNN.ukp` 相对路径就能命中。
  * - 终端（Alpine + proot）：TtyBridge 在准备完 rootfs 后调 [installIntoGuest]，把同一个
- *   二进制、全部策略与示例写进 guest 的 /usr/local/share/ukernel，并在 /usr/local/bin
+ *   二进制与全部策略写进 guest 的 /usr/local/share/ukernel，并在 /usr/local/bin
  *   放一个包装脚本（自动补 --policy），终端里直接敲 `ukernel` 就能用。
  */
 object UkernelRunner {
@@ -30,11 +30,11 @@ object UkernelRunner {
     /** AGP 把 jniLibs 里的 `libukernel.so` 解到 nativeLibraryDir；它其实是静态可执行文件。 */
     private const val LIB_NAME = "libukernel.so"
 
-    /** assets 下的目录名：assets/ukernel/{policies,examples}。 */
+    /** assets 下的目录名：assets/ukernel/policies。 */
     private const val ASSET_ROOT = "ukernel"
 
     /** 资产布局版本：改 assets 下的组织方式时 +1，触发老设备重新拷贝。 */
-    private const val ASSET_VERSION = 1
+    private const val ASSET_VERSION = 2
 
     /** 单流输出上限（字符）；超出继续排空但不入内存，防程序死循环狂打 stdout。 */
     private const val MAX_OUTPUT_CHARS = 256 * 1024
@@ -67,7 +67,7 @@ object UkernelRunner {
         if (binary(ctx) == null) "APK 里没有 libukernel.so（arm64-v8a 资产未打进包）"
         else "未知原因"
 
-    /** 宿主侧工作目录：filesDir/ukernel（policies/ 与 examples/ 解在这里）。 */
+    /** 宿主侧工作目录：filesDir/ukernel（policies/ 解在这里）。 */
     @JvmStatic
     fun root(ctx: Context): File = File(ctx.filesDir, "ukernel")
 
@@ -180,7 +180,7 @@ object UkernelRunner {
     /**
      * 把终端 guest 逻辑路径映射到宿主真实路径，打通两端文件互通：
      * `/workspace/...`、`/sdcard/...`、`/mnt/ext/...`、`/seltran/...`。
-     * 其它路径原样返回（若已是宿主绝对路径或 examples 短名则不受影响）。
+     * 其它路径原样返回（若已是宿主绝对路径则不受影响）。
      */
     @JvmStatic
     fun mapGuestPath(ctx: Context, tok: String): String {
@@ -201,7 +201,7 @@ object UkernelRunner {
     }
 
     /**
-     * 把 assets/ukernel/{policies,examples} 拷到 filesDir/ukernel。
+     * 把 assets/ukernel/policies 拷到 filesDir/ukernel，并清掉旧版 examples 残留。
      *
      * 按「APK 安装时间 + 资产版本」打戳：App 升级后自动重拷，平时零开销。
      * 返回工作目录；失败返回 null（原因用 [lastError] 取，不静默）。
@@ -224,29 +224,30 @@ object UkernelRunner {
         if (have == want && File(root, "policies/android37.ukp").isFile) return root
         try {
             root.mkdirs()
-            for (sub in listOf("policies", "examples")) {
-                val names = ctx.assets.list("$ASSET_ROOT/$sub")
-                if (names == null || names.isEmpty()) {
-                    lastErrorText = "APK 内缺 assets/$ASSET_ROOT/$sub"
-                    return null
+            // 清掉旧版解出的 examples 样本目录（本版已移除所有示例程序）
+            runCatching { File(root, "examples").deleteRecursively() }
+            val sub = "policies"
+            val names = ctx.assets.list("$ASSET_ROOT/$sub")
+            if (names == null || names.isEmpty()) {
+                lastErrorText = "APK 内缺 assets/$ASSET_ROOT/$sub"
+                return null
+            }
+            val dir = File(root, sub).apply { mkdirs() }
+            val wanted = names.toSet()
+            // 清掉新版本不再携带的旧策略文件
+            dir.listFiles()?.forEach { f ->
+                if (f.isFile && f.name !in wanted) runCatching { f.delete() }
+            }
+            for (n in names) {
+                val tmp = File(dir, "$n.part")
+                ctx.assets.open("$ASSET_ROOT/$sub/$n").use { input ->
+                    tmp.outputStream().use { input.copyTo(it) }
                 }
-                val dir = File(root, sub).apply { mkdirs() }
-                val wanted = names.toSet()
-                // 清掉新版本不再携带的旧文件，避免残留旧策略/旧示例
-                dir.listFiles()?.forEach { f ->
-                    if (f.isFile && f.name !in wanted) runCatching { f.delete() }
-                }
-                for (n in names) {
-                    val tmp = File(dir, "$n.part")
-                    ctx.assets.open("$ASSET_ROOT/$sub/$n").use { input ->
-                        tmp.outputStream().use { input.copyTo(it) }
-                    }
-                    val dst = File(dir, n)
-                    if (dst.exists()) dst.delete()
-                    if (!tmp.renameTo(dst)) {
-                        tmp.copyTo(dst, overwrite = true)
-                        tmp.delete()
-                    }
+                val dst = File(dir, n)
+                if (dst.exists()) dst.delete()
+                if (!tmp.renameTo(dst)) {
+                    tmp.copyTo(dst, overwrite = true)
+                    tmp.delete()
                 }
             }
             stamp.writeText("$want\n")
@@ -258,7 +259,7 @@ object UkernelRunner {
     }
 
     /**
-     * 跑一次 ukernel CLI（如 `["--api", "37", "--arm64", "examples/arm64_hello.s"]`）。
+     * 跑一次 ukernel CLI（如 `["--api", "37", "--selftest"]`）。
      *
      * cwd 固定为 [root]（已确保资产解出）：CLI 不传 `--policy` 时按 API 找
      * `policies/androidNN.ukp` 相对路径，正好落在这里；`--arm64-emit out.bin` 的产物也落这里。
@@ -348,7 +349,6 @@ object UkernelRunner {
         val root = root(ctx)
         val m = HashMap<String, String>()
         m["UKERNEL_HOME"] = root.absolutePath
-        m["UKERNEL_EXAMPLES"] = File(root, "examples").absolutePath
         m["UKERNEL_POLICIES"] = File(root, "policies").absolutePath
         binary(ctx)?.let { m["UKERNEL_BIN"] = it.absolutePath }
         m["WORKSPACE"] = work.absolutePath
@@ -379,7 +379,7 @@ object UkernelRunner {
     //  终端（Alpine + proot guest）安装
     // ==================================================================
 
-    /** guest 里的安装根：/usr/local/share/ukernel（bin/、policies/、examples/）。 */
+    /** guest 里的安装根：/usr/local/share/ukernel（bin/、policies/）。 */
     private const val GUEST_BASE = "usr/local/share/ukernel"
 
     /**
@@ -425,18 +425,19 @@ object UkernelRunner {
                 tmpBin.delete()
             }
             binDst.setExecutable(true, false)
-            for (sub in listOf("policies", "examples")) {
-                val names = ctx.assets.list("$ASSET_ROOT/$sub") ?: continue
-                val dir = File(base, sub).apply { mkdirs() }
-                val wanted = names.toSet()
-                dir.listFiles()?.forEach { f ->
-                    if (f.isFile && f.name !in wanted) runCatching { f.delete() }
-                }
-                for (n in names) {
-                    val dst = File(dir, n)
-                    ctx.assets.open("$ASSET_ROOT/$sub/$n").use { input ->
-                        dst.outputStream().use { input.copyTo(it) }
-                    }
+            // 清掉旧版解出的 examples 样本目录（本版已移除所有示例程序）
+            runCatching { File(base, "examples").deleteRecursively() }
+            val sub = "policies"
+            val names = ctx.assets.list("$ASSET_ROOT/$sub") ?: emptyArray()
+            val dir = File(base, sub).apply { mkdirs() }
+            val wanted = names.toSet()
+            dir.listFiles()?.forEach { f ->
+                if (f.isFile && f.name !in wanted) runCatching { f.delete() }
+            }
+            for (n in names) {
+                val dst = File(dir, n)
+                ctx.assets.open("$ASSET_ROOT/$sub/$n").use { input ->
+                    dst.outputStream().use { input.copyTo(it) }
                 }
             }
             stamp.writeText("$want\n")
@@ -447,18 +448,18 @@ object UkernelRunner {
      * guest 侧 /usr/local/bin/ukernel 包装脚本。
      *
      * 为什么需要它：原生二进制只认 `--dump`/`--selftest`/`--help` 和「程序文件路径」，
-     * 没有 `profiles`/`examples`/`policy`/`run` 子命令（那些是 SeltranShell 侧 CmdsUkernel
-     * 提供的），且缺省按 cwd 找 `policies/androidNN.ukp`。包装脚本因此做三件事：
-     *  1) 分发上述子命令（examples/policy 直接列 $UK 下资源，不再落到二进制报 cannot read）；
-     *  2) 解析 `--api N`（缺省 37），把绝对路径 `--policy` 放在用户参数之前（用户传的覆盖它）；
-     *  3) 把裸示例名（hello.ukl / arm64_hello）补成 $UK/examples 下的路径。
+     * 没有 `profiles`/`policy`/`run` 子命令（那些是 SeltranShell 侧 CmdsUkernel
+     * 提供的），且缺省按 cwd 找 `policies/androidNN.ukp`。包装脚本因此做两件事：
+     *  1) 分发上述子命令（policy 直接列 $UK/policies 下资源，不再落到二进制报 cannot read）；
+     *  2) 解析 `--api N`（缺省 37），把绝对路径 `--policy` 放在用户参数之前（用户传的覆盖它）。
+     * 本版已移除所有示例样本，验证一律走内建自检（--selftest / --dump-ksp /
+     * --ksp-selftest / --real-seccomp-selftest）与真实程序，不依赖任何样本脚本。
      */
     private const val GUEST_WRAPPER = """#!/bin/sh
 # Seltran 终端内置 ukernel（App 生成；用户态内核 / AArch64 解释器 / SELinux 策略）
-# 子命令分发与 SeltranShell 侧 CmdsUkernel 对等：profiles/selftest/examples/policy/run/dev/<程序>
+# 子命令分发与 SeltranShell 侧 CmdsUkernel 对等：profiles/selftest/policy/run/dev/<程序>
 UK=/usr/local/share/ukernel
 BIN="${'$'}UK/bin/ukernel"
-EX="${'$'}UK/examples"
 POL="${'$'}UK/policies"
 
 api=37
@@ -478,8 +479,7 @@ case "${'$'}sub" in
   ksp|kernel)
     "${'$'}BIN" --dump-ksp
     echo ""
-    echo "验证: ukernel run --api 37 examples/root_direct.ukl / examples/real_seccomp.ukl"
-    echo "      ukernel --ksp-selftest / --real-seccomp-selftest"
+    echo "验证: ukernel --ksp-selftest / --real-seccomp-selftest"
     exit 0 ;;
   distro|distros)
     exec "${'$'}BIN" --dump-distros ;;
@@ -487,12 +487,12 @@ case "${'$'}sub" in
     echo "ukernel Seccomp —— 真 Linux 6.6 主线源码锚定的 cBPF 过滤器引擎"
     echo "  动作码 0x7FFF0000=ALLOW / 0x00030000=TRAP；三类过滤器 app/app_zygote/system；"
     echo "  CLI 门禁 --seccomp app|system|none；私有 1090(UK_CBPF_RUN)/1086(UK_SECCOMP_CHECK)。"
-    echo "验证: ukernel run examples/real_seccomp.ukl / ukernel --real-seccomp-selftest"
+    echo "验证: ukernel --real-seccomp-selftest"
     exit 0 ;;
   cap|root)
     echo "ukernel root / capability 直通模型 —— root 绕过 Linux DAC，SELinux AVC 在 root 下仍生效"
     echo "  兼容旧开关 --root(uid0+全41caps 保持原域)；新路线 --root-direct 三层判定见 ukernel ksp。"
-    echo "验证: ukernel run --root --api 37 --verbose examples/selinux_demo.ukl"
+    echo "验证: ukernel --cap-info / --selftest"
     exit 0 ;;
   caps|--cap-info|cap-info)
     exec "${'$'}BIN" --cap-info ;;
@@ -500,7 +500,7 @@ case "${'$'}sub" in
     echo "ukernel 虚拟 GPU / 硬件能力面（软件 vGPU is_real=0，/dev/uk_gpu、GLES/Vulkan HAL、fence/submit）"
     echo "  私有 syscall 1065(UK_HW_CAPS)/1066(UK_HW_HAL)/1068(UK_HW_CHAN)/1091(DEV_CALL)；"
     echo "  --hw-chan interp|native|auto 选双通道；--allow-control 允许 guest 声明设备/控制面。"
-    echo "验证: ukernel run --allow-control --api 37 examples/hw_gpu_demo.ukl"
+    echo "验证: ukernel gpu-displays / --channel-arb-selftest"
     exit 0 ;;
   x86)
     echo "ukernel x86-64 ELF 解释器（把 x86-64 静态 ELF 翻译为 A64 机器码双通道执行，透传退出码）"
@@ -565,22 +565,12 @@ case "${'$'}sub" in
   help|--help|-h|-?)
     exec "${'$'}BIN" --help ;;
   examples|example)
-    echo "内置示例目录：${'$'}EX"
+    echo "本版已移除所有示例样本；验证一律走内建自检与真实程序，不依赖样本脚本。"
     echo ""
-    echo "· .ukl 字节码 VM:"
-    for f in "${'$'}EX"/*.ukl; do [ -f "${'$'}f" ] && echo "  ${'$'}{f##*/}"; done
-    echo ""
-    echo "· .s AArch64 (A64) 汇编:"
-    for f in "${'$'}EX"/*.s; do [ -f "${'$'}f" ] && echo "  ${'$'}{f##*/}"; done
-    echo ""
-    echo "用法:"
-    echo "  ukernel run hello.ukl"
-    echo "  ukernel run examples/hello.ukl        （示例短名/相对路径均可，cwd=~ 也行）"
-    echo "  ukernel run --api 30 selinux_demo.ukl"
-    echo "  ukernel run --arm64 --arm64-dis arm64_hello.s"
-    echo "  ukernel run --arm64 arm64_alu.s"
-    echo "  ukernel run --allow-control --api 37 examples/hw_gpu_demo.ukl  （虚拟 GPU）"
-    echo "  ukernel caps  /  ukernel --kernel-hash-selftest  （能力指纹 / 内核哈希自检）"
+    echo "内建自检:"
+    echo "  ukernel --selftest / --dump-ksp / --ksp-selftest / --real-seccomp-selftest"
+    echo "  ukernel --kernel-hash-selftest / --channel-arb-selftest / --real-seccomp-selftest"
+    echo "  ukernel caps  /  ukernel --cap-info              （能力指纹）"
     echo "  ukernel gpu / x86 / hash / persist               （新能力说明）"
     echo "  ukernel avb [info|verify] <镜像> [分区...]       （AVB 2.0 vbmeta 解析/验真）"
     echo "  ukernel apex [info|verify] <.apex>              （APEX 包解析/payload 验签）"
@@ -619,8 +609,8 @@ case "${'$'}sub" in
   exec)
     # 完整 shell 执行（与 SeltranShell 侧 ukernel exec 对等）：把参数拼成脚本交 bash -c。
     # 支持 2>&1 / 管道 / 循环 / 批量 / 重定向 / 工具链组合；脚本里可直接 ukernel run ...。
-    # 注入与 SeltranShell 侧 UkernelRunner.execEnv 对等的环境变量，脚本里 ${'$'}UKERNEL_EXAMPLES 等可用。
-    export UKERNEL_HOME="${'$'}UK" UKERNEL_EXAMPLES="${'$'}EX" UKERNEL_POLICIES="${'$'}POL" UKERNEL_BIN="${'$'}BIN" WORKSPACE=/workspace
+    # 注入与 SeltranShell 侧 UkernelRunner.execEnv 对等的环境变量。
+    export UKERNEL_HOME="${'$'}UK" UKERNEL_POLICIES="${'$'}POL" UKERNEL_BIN="${'$'}BIN" WORKSPACE=/workspace
     shift
     if [ "${'$'}#" -eq 0 ]; then
       echo "用法: ukernel exec <shell 脚本>  或  ukernel exec -f <脚本文件>"
@@ -662,8 +652,7 @@ case "${'$'}sub" in
 esac
 
 # 重建参数（逐项消费 + set -- 追加，无 eval，引号安全）：
-# 跳过带值选项的值；把裸示例名、examples/ 前缀相对名、短名补成 ${'$'}EX 下的路径，
-# 交回原生二进制执行。修真机复验 P3：cwd=~ 时 `ukernel run examples/xxx.ukl` 不再 cannot read。
+# 跳过带值选项的值，其余原样交回原生二进制执行（本版无示例目录，不做样本短名补全）。
 cnt=${'$'}#
 prev_takes=0
 while [ "${'$'}cnt" -gt 0 ]; do
@@ -687,15 +676,7 @@ while [ "${'$'}cnt" -gt 0 ]; do
     -*)
       set -- "${'$'}@" "${'$'}a" ;;
     *)
-      p="${'$'}a"
-      # 剥掉 examples/ 前缀（文档写法 `ukernel run examples/hello.ukl` 在 cwd=~ 时也能命中）
-      base=${'$'}{p#examples/}
-      if [ -f "${'$'}p" ]; then :
-      elif [ -f "${'$'}EX/${'$'}base" ]; then p="${'$'}EX/${'$'}base"
-      elif [ -f "${'$'}EX/${'$'}base.ukl" ]; then p="${'$'}EX/${'$'}base.ukl"
-      elif [ -f "${'$'}EX/${'$'}base.s" ]; then p="${'$'}EX/${'$'}base.s"
-      fi
-      set -- "${'$'}@" "${'$'}p" ;;
+      set -- "${'$'}@" "${'$'}a" ;;
   esac
 done
 

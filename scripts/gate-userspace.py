@@ -185,9 +185,8 @@ with zipfile.ZipFile(APK) as z:
     rs_src = z.read("assets/ukernel-src/rust/src/asm.rs") if "assets/ukernel-src/rust/src/asm.rs" in names else b""
     check(b"memused = 16384" in c_src and b"16384usize" in rs_src,
           ".str 基址 C/Rust 同源 16384 (避开示例 4096 scratch)")
-    rd = z.read("assets/ukernel/examples/root_direct.ukl") if "assets/ukernel/examples/root_direct.ukl" in names else b""
-    check(b"1082" in rd and b"UK_ROOT_DIRECT_INFO" in rd,
-          "root_direct.ukl 对齐当前能力面 ABI (1081..1089)")
+    check(b"case 1082:" in c_src and b"UK_ROOT_DIRECT_INFO" in c_src,
+          "内核源码能力面含 1082 UK_ROOT_DIRECT_INFO (1081..1089)")
     # fork/exec 子进程: guest argv[0]/sys.executable 须为 guest 路径(去 --rootfs 前缀),
     # 否则 subprocess/pip/venv 传宿主路径 execve ENOENT -> rc255;
     # execve 加宿主路径回映射兜底; 终端默认 uksh 缺失回退 /bin/sh。
@@ -257,8 +256,6 @@ with zipfile.ZipFile(APK) as z:
               "磁盘 libukernel.so 含 best-first 通道仲裁面")
 
     print("=== 2g. rootfs 加载器引导链 (解读 B: guest 用户态自研内核) ===")
-    check("assets/ukernel-src/examples/rootfs_cap_check.ukl" in names,
-          "内核态 capability 校验样例随源码树资产打包")
     rbs = z.read("assets/ukernel-src/src/ukernel.c") if "assets/ukernel-src/src/ukernel.c" in names else b""
     rbr = z.read("assets/ukernel-src/src/uk_rootfs_boot.inc") if "assets/ukernel-src/src/uk_rootfs_boot.inc" in names else b""
     rbe = z.read("assets/ukernel-src/src/uk_sys_extra.inc") if "assets/ukernel-src/src/uk_sys_extra.inc" in names else b""
@@ -390,9 +387,9 @@ with zipfile.ZipFile(APK) as z:
     # 精确诊断: UDF #imm16 (高16位全0) 是与访存区分的永久未定义指令。
     check(b"UDF #%u" in a64_src and b"(insn & 0xFFFF0000u) == 0" in a64_src,
           "UDF #imm16 精确诊断 (取指落零页, 非误导性访存)")
-    # A64 汇编 34->33: AdvSIMD tbx 被误判 SVE/SVE2, old_mn 与 shared 白名单补 tbx。
+    # AdvSIMD tbx 被误判 SVE/SVE2: old_mn 与 shared 白名单补 tbx，与 tbl 对称。
     check(b'"tbl","tbx"' in asm_src and b"tbx AdvSIMD" in asm_src,
-          "AdvSIMD tbx 分派修复 (A64 样本 34/34)")
+          "AdvSIMD tbx 分派修复 (与 tbl 对称)")
 
     print("=== 3. proot loader ===")
     check("assets/linux_env/libproot-loader.so" in names, "libproot-loader.so")

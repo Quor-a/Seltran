@@ -420,7 +420,7 @@ fetch_bash(){
             // 发行版一样给出明确说明并返回非零，脚本能继续跑完。
             if (ok) {
                 writeEnvShims()
-                // ukernel（用户态内核 + 解释器）：宿主侧把静态二进制、12 代策略与示例装进 guest
+                // ukernel（用户态内核 + 解释器）：宿主侧把静态二进制与 12 代策略装进 guest
                 // 的 /usr/local/share/ukernel，并在 /usr/local/bin/ukernel 放包装脚本（自动补 --policy）。
                 // 每次启动都调，内部按「安装时间+资产版本+二进制大小」打戳，戳一致时只刷包装脚本。
                 runCatching {

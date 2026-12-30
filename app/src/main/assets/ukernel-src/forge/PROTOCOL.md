@@ -80,8 +80,8 @@ ALLOW | TRAP | KILL | KILL_PROCESS | ERRNO <errno>      ; 简写 RET
 API30 起分三类），私有 syscall 1081..1090（`UK_DISTRO`/`UK_LIBC`/`UK_KSP_INFO`/`UK_ROOT_ENTER`/
 `UK_ROOT_CAPS`/`UK_SECCOMP_CHECK`/`UK_ROOT_DOMAIN`/`UK_ROOT_DIRECT_EXEC`/`UK_ROOT_RESULT`/`UK_CBPF_RUN`）。
 CLI 门禁 `--seccomp app|system|none`；兼容旧开关 `--seccomp-auto`(等价 app)、`--seccomp-trace`(出口统计)、
-`--seccomp <f.bpf>`(迁移提示)。示例：`examples/real_seccomp.ukl`、`examples/root_direct.ukl`、
-`examples/linux_distro.ukl`；矩阵自检 `--real-seccomp-selftest` / `--ksp-selftest` / `--dump-ksp`。
+`--seccomp <f.bpf>`(迁移提示)。本版已移除示例样本，验证走内建自检：`--selftest` /
+`--real-seccomp-selftest` / `--ksp-selftest` / `--dump-ksp` / `--dump-distros`（或真实 `/workspace` 程序）。
 
 `--root`（兼容旧开关）直通 uid=0 + 全 41 位 capability（`capget(90)/capset(91)/setuid(146)/setresuid(147)` 等），
 保持当前 SELinux 域，绕过 Linux DAC 文件权限位；**SELinux AVC 在 root 下仍生效**，

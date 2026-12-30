@@ -284,7 +284,7 @@ internal fun licenseCatalog(): LicenseCatalog {
                 "仅参考公开规范与事实数据：Arm DDI 0487/0602 指令编码、AOSP system/sepolicy 的 " +
                 "class/权限名与版本常量、FIPS-197/180-4 与 GB/T 32907 标准算法常量；" +
                 "LLVM MC 黄金编码与 QEMU crypto_helper.c 仅作对拍校验，未复制其源码。" +
-                "源码见 app/src/main/cpp/ukernel，assets/ukernel/ 为 24 策略 + 58 示例，assets/ukernel-src/ 为完整源码树。",
+                "源码见 app/src/main/cpp/ukernel，assets/ukernel/ 为 24 策略（无示例样本），assets/ukernel-src/ 为完整源码树。",
         ),
         LibLic(
             "Ubuntu 24.04.5 用户空间", "24.04.5 (noble)", "GPL/LGPL 等（各包自有协议）", kind = LibKind.Linux,
@@ -386,13 +386,13 @@ internal fun licenseCatalog(): LicenseCatalog {
                 "严格只读、不含 PoC，供 `secpatch` 命令核对五方向；协议逐补丁随其来源仓库，不链接进 dex。",
         ),
         LibLic(
-            "ukernel 源码树与策略示例（android-ukernel）", "",
+            "ukernel 源码树与策略（android-ukernel）", "",
             "GPL-3.0-or-later（本项目）/ LICENSES 副本",
             kind = LibKind.Aosp,
             note = "assets/ukernel-src/（54 个 src/.inc + LICENSE / LICENSES/ / LICENSES.md 文件级台账 / " +
                 "LICENSE-SCOPE.md / THIRD-PARTY-NOTICES.md 与 forge/PROTOCOL.md），" +
                 "由 `ukernel forge` 在工作区自主开发内核本身，随包供 GPL 源码义务履行；" +
-                "assets/ukernel/{policies,examples} 为 24 个 .ukp/.cil 策略与 58 个示例，本项目原创。",
+                "assets/ukernel/policies 为 24 个 .ukp/.cil 策略，本项目原创（无示例样本，验证走内建自检）。",
         ),
 
         // ── 素材 ──────────────────────────────────────────────────────────

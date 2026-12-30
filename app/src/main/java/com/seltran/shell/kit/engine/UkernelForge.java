@@ -87,7 +87,7 @@ public final class UkernelForge {
       + "  ukernel forge get src/ukernel.c\n"
       + "  ukernel forge patch src/ukernel.c --b64 <整份文件 base64>\n"
       + "  ukernel forge build → forge test → forge deploy\n"
-      + "  ukernel forge exec --api 37 --arm64 examples/arm64_hello.s\n";
+      + "  ukernel forge exec --api 37 --selftest\n";
 
     /** 由 CmdsUkernel 分发进来；argv 为 forge 之后的全部 token。 */
     public static String exec(Context ctx, String[] argv) {
@@ -425,7 +425,7 @@ public final class UkernelForge {
              + "  SHA256: " + sha + "\n"
              + "  交付 : " + deliver.getAbsolutePath() + "（与 jniLibs/arm64-v8a/libukernel.so 同格式）\n"
              + "\n投入使用：\n"
-             + "  · 真机原生即时运行：ukernel forge exec --api 37 --arm64 examples/arm64_hello.s\n"
+             + "  · 真机原生即时运行：ukernel forge exec --api 37 --selftest（或真实 /workspace 程序）\n"
              + "  · 固化进 APK：把 libukernel.so 同步到项目 app/src/main/jniLibs/arm64-v8a/ 后 assembleRelease\n"
              + "  · 终端里同样可执行 /workspace/ukernel-out/" + F_NEW;
     }
