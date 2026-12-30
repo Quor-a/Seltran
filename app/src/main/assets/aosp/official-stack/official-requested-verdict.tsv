@@ -1,0 +1,17 @@
+# official-requested-verdict.tsv —— 用户点名项的官方归属裁决（只拉安卓官方的）
+# 列: item	verdict	owner	official_or_thirdparty	official_evidence	caveat
+# verdict: PULL(安卓官方,已纳入资产面) | EXCLUDE(非安卓官方,登记边界不拉)
+offsets.json (v1)	EXCLUDE	KernelSU/GhostLock 等第三方 root 项目	thirdparty_opensource	GhostLock README:旧 JSON 报告通过「导入 offsets.json(v1)」在 App 内转换;内核偏移报告由 boot.img/OTA ZIP 提取器生成	第三方开源但不是 AOSP/ACK/kernel.org 官方树;不构造 AOSP 路径、不生成拉取 URL
+HOCON profileoffsets.conf (v2)	EXCLUDE	KernelSU/GhostLock 等第三方 root 项目	thirdparty_opensource	GhostLock README:「导入 offsets.conf(v2):选择 HOCON profile」;提取器 ghostlock-extract --format conf --out profile.conf;App 内导入 profile.conf	HOCON 是第三方配置格式;v2 与 v1 的转换在 App 内完成,不属安卓官方契约
+profile.conf / offsets.conf	EXCLUDE	GhostLock 等第三方 root 项目	thirdparty_opensource	GhostLock README:build/extract/release/ghostlock-extract boot.img --xbl-config xbl_config.img --format conf --out profile.conf;没有 xbl_config.img 时省略 --xbl-config	未验证的候选 profile,生成成功不代表设备已获支持;不拉
+xbl_config.img	EXCLUDE	Qualcomm / 设备厂商	vendor_proprietary	Qualcomm《启动架构》:XBL_CFG 是独立二进制文件,具平台特定配置与设置,XBL 用 XBL_CFG 驱动加载;Qualcomm《启动接口概述》给 xbl_config.elf 承载 XBL 配置 DT 节点与各平台表	镜像本体是高通平台专有二进制/分区副本,不在 AOSP;官方文档只给语义与文件名,不开源镜像
+xbl_config.elf	EXCLUDE	Qualcomm / 设备厂商	vendor_proprietary	Qualcomm《启动接口概述》平台表:xbl_config.elf 在各平台承载 XBL 配置 DT 节点,另有 xbl_config_kvm.elf、uefi_dtbs.elf/.xz	高通文档可核对语义,ELF 本体为厂商专有;不构造 AOSP 路径
+boot.img	PULL	AOSP	android_official	AOSP《分区和映像》:boot 分区含通过 mkbootimg 组合的内核映像与 RAM 磁盘;mkbootimg 实现在 system/core/mkbootimg;《启动映像头文件版本控制》给 system/tools/mkbootimg/include/bootimg/bootimg.h 与 VTS 检查 boot/recovery 头版本	拉的是官方构建/校验链与头格式契约,不含任何厂商 boot.img 镜像本体
+profile (ART 官方义项)	PULL	AOSP / platform/art	android_official	AOSP《基准配置文件概览》:assets/dexopt/baseline.prof、baseline-prof.txt、startup-prof.txt、ART 在安装期间 AOT 编译;AOSP《Boot image profiles》:dalvik.vm.profilebootclasspath/profilesystemserver	仅 ART boot image profile / baseline profile 义项;KernelSU App Profile 与 GhostLock kernel profile 不在此列
+ksud	EXCLUDE	KernelSU (tiann/KernelSU)	thirdparty_opensource	KernelSU《安装》:ksud boot-patch 修补官方韧体;userspace/ksud 下 cargo build;KernelSU《模块配置》:ksud module config get/set/list/delete/clear	第三方 userspace daemon;不属 AOSP;不拉二进制
+apd	EXCLUDE	APatch	thirdparty_opensource	APatch 生态的 AndroidPatch daemon,与 libapd.so 同族;无 AOSP/ACK 官方仓路径	第三方开源 root 方案组件;不构造 AOSP 路径、不生成拉取 URL
+libapd.so	EXCLUDE	APatch 管理器 APK	thirdparty_opensource	APatch 管理器 APK 内原生库形态,与 KernelSU 的 libksud.so 对位;无 AOSP 官方仓路径	第三方 APK 内 so;不拉
+libksud.so	EXCLUDE	KernelSU 管理器 APK	thirdparty_opensource	KernelSU 管理器 APK 原生库目录内;ksud install 把 /proc/self/exe 复制成 /data/adb/ksud 并在 /data/adb/ksu/bin/ 建软链;GhostLock/Cheese 用 libksud.so late-load	第三方 APK 内 so;不拉、不构造 AOSP 路径
+KernelSU App Profile	EXCLUDE	KernelSU	thirdparty_opensource	KernelSU《App Profile》:Root Profile 自定义 su 的 uid/gid/groups/capabilities/SELinux 规则;普通应用控制内核与模块卸载行为	第三方 root 授权配置;与 ART baseline.prof 同名不同物,不混入官方 profile 义项
+/data/adb/ksud 与 /data/adb/ksu/	EXCLUDE	KernelSU	thirdparty_opensource	ksud install 落点为 /data/adb/ksud 与 /data/adb/ksu/bin/;module_configs 在 /data/adb/ksu/module_configs/<module_id>/,含 persist.config 与 tmp.config	设备端第三方运行时路径,非 AOSP 树路径;不登记为官方资产
+u:r:ksu:s0	EXCLUDE	KernelSU	thirdparty_opensource	KernelSU LKM 模块状态 Live 时上下文为 u:r:ksu:s0	第三方 root 方案的 SELinux 域,不在 AOSP sepolicy 树;不与 u:r:init:s0/u:r:untrusted_app:s0 混列

@@ -1,0 +1,37 @@
+# official-closed-boundary.tsv —— 明确闭源、不拉的边界登记（如实登记，不假成功）
+# 列: item	owner	why_closed	official_evidence	caveat	authority
+# 本表只用于界定「只要不是闭源都拉」的边界;不生成拉取 URL,不进唯一资产清单
+Google Mobile Services (GMS)	Google	非 AOSP 开源树,以专有 APK 分发,源码不公开	AOSP Mainline 说明模块可由 Google Play 系统更新分发;GSI 是未修改 AOSP 代码	GSI 明确不含 GMS;不构造 AOSP 路径,不拉	AOSP 通用系统映像;AOSP Mainline
+Google Play 系统更新后端	Google	Mainline 模块分发基础设施为专有服务端	AOSP Mainline 仅描述分发机制,不含后端源码	只记录边界,不构造 URL	AOSP Mainline
+Google 硬件认证根私钥	Google	认证证书链根证书公开,但根私钥不公开	AOSP《使用密钥认证功能来验证由硬件支持的密钥对》:验证根公共证书是否可信	公开的是根证书与吊销状态 JSON,不是私钥	AOSP 使用密钥认证功能来验证由硬件支持的密钥对;AOSP Key and ID attestation
+RKP 后端服务	Google	远程密钥配置的后端服务不在 AOSP 树	AOSP Remote Key Provisioning 只给 com.android.rkpd APEX 与 IRemotelyProvisionedComponent HAL	设备侧 HAL/APEX 开源,后端不开源	AOSP Remote Key Provisioning
+OEM AVB 签名私钥	设备制造商	启动信任根的私钥由厂商持有	AVB 2.0 README:verification keys 代表 root-of-trust,只能由最终用户设置;AOSP 只给公开测试密钥	AOSP testkey 是公开测试密钥,README 明写 NEVER be used for release	Android Verified Boot 2.0;AOSP 对要发布的 build 进行签名
+内核模块签名发布私钥	设备制造商/内核构建方	sign-file 的私钥不随 AOSP/ACK 开源树分发	kernel.org《内核模块签名机制》给 scripts/sign-file 用法与 CONFIG_MODULE_SIG_KEY	只有脚本与 Kconfig 开源,私钥不开源;certs/ 下示例密钥不是发布密钥	AOSP 内核模块签名机制;kernel.org certs/Kconfig
+发布签名密钥 (releasekey.pk8)	设备制造商	AOSP 只给公开测试密钥与 make_key 工具	AOSP《对要发布的 build 进行签名》与 target/product/security/README	测试密钥 NEVER be used for release;不构造私钥路径	AOSP 对要发布的 build 进行签名
+厂商闭源 HAL 实现	芯片/设备厂商	hardware/interfaces 开源的是接口定义,不是厂商实现	AOSP HAL 的 AIDL 要求 @VintfStability 接口冻结在 VINTF manifest;VTS 校验设备侧实现可用	接口与 VTS 开源,实现可闭源;不猜实现路径	AOSP HAL 的 AIDL;AOSP AIDL API 指南
+SoC TrustZone/TEE 固件镜像	芯片厂商	安全世界镜像不随 AOSP/ACK 发布	AOSP Key and ID attestation 把 TrustedEnvironment 与 StrongBox 作为 SecurityLevel 值描述	只记录等级语义,不拉二进制固件	AOSP Key and ID attestation;AOSP 密钥认证和 ID 认证
+GPU/DSP 用户态闭源库	芯片厂商	图形/音频/DSP 的部分用户态驱动为专有 blob	AOSP 媒体框架给 MediaCodec/Codec2/AudioFlinger 接口与 VINTF HAL 契约	接口开源,vendor 实现可闭源;不构造路径	AOSP 媒体框架;AOSP HAL 的 AIDL
+Widevine L1 等专有 DRM 实现	Google/DRM 供应方	AOSP 只给 MediaDrm/ClearKey 开源参考实现	AOSP 媒体框架的 DRM HAL 接口	ClearKey 开源,L1 OEMCrypto 实现不开源	AOSP 媒体框架;AOSP DRM
+运营商专有配置与载波特权	运营商/设备商	部分 carrier config 与 uicc 特权为专有数据	AOSP 特许权限许可名单描述 signature|privileged 与 /etc/permissions 白名单	机制开源,专有配置数据不拉	AOSP 特许权限许可名单
+厂商定制 bootloader blob	设备制造商	LK 开源,但厂商定制/签名后的 bootloader 二进制不开源	AOSP bootable/bootloader/lk 与 AVB 2.0 的 device state LOCKED/UNLOCKED	LK 源码在树内,签名后 blob 不拉	AOSP Android 启动时验证;platform/bootable/bootloader/lk
+Google Play 应用签名托管密钥	Google/应用开发者	应用签名密钥可由 Play 托管,私钥不公开	AOSP APK 签名方案 v3/v3.1 的 proof-of-rotation 与 signing certificate lineage	开源的是 APK 签名分块格式与轮替链,不是托管私钥	AOSP APK 签名方案 v3;AOSP APK 签名方案 v3.1
+Google 移动服务测试套件 GTS	Google	GTS 不是开源 CTS 的一部分,为专有测试套件	AOSP 兼容性常见问题:任何人都能用开放原始码的 Compatibility Test Suite 测试装置;CDD 是政策层	开源的是 CDD 与 CTS,GTS 闭源;不构造路径	AOSP 兼容性常见问题;AOSP Android 兼容性定义说明文件
+Play Integrity / SafetyNet 后端	Google	设备完整性判定的后端服务与判定逻辑闭源	AOSP 只给 KeyMint 认证证书链与 RootOfTrust 的启动状态字段	开源的是认证扩展格式,不是后端判定服务	AOSP 密钥认证和 ID 认证;AOSP 使用密钥认证功能来验证由硬件支持的密钥对
+pKVM 供应商模块与厂商 EL2 固件	芯片/设备厂商	pKVM 供应商模块含装置专属 EL2 功能,IOMMU 驱动等实现可闭源	AOSP AVF 架构给导入及载入 pKVM 供应商模块的参考框架,明确说 Android 提供所有元件参考实作项目	参考实现与接口开源,厂商 EL2 模块实现不开源	AOSP AVF 架构
+Microdroid 与 pvmfw 的发布签名密钥	Google/设备供应商	pVM 映像档只能由 Google 或装置供应商签署后开机,签名私钥不公开	AOSP AVF 安全性:开机载入程序确保只有 Google 或装置供应商签署的 pVM 映像档可以开机	开源的是 pvmfw 流程与 DICE 派生链,不是签名私钥	AOSP AVF 架构;AOSP AVF 安全性
+Google Bluetooth Mainline APEX 分发与签名	Google	com.google.android.btservices 是 Google 分发的 APEX,签名私钥不公开;AOSP 源码在 platform/packages/modules/Bluetooth	AOSP《蓝牙》给模块边界(APK/libbluetooth.so/framework API/HIDL)、从 Android 13 起为可选 Mainline 模块、软件包格式是 APEX	开源的是 Fluoride 源码与 AIDL 接口,闭源的是 Google 分发 APEX 与其签名;不构造私钥路径	AOSP 蓝牙;AOSP Fluoride Bluetooth stack
+厂商 power HAL 与电量文件实现	设备制造商/OEM	POWER_HINT_SUSTAINED_PERFORMANCE 的 HAL 电量文件由 OEM 按设备改,实现可闭源	AOSP《性能管理》明写 OEM 必须针对具体设备更改 HAL 的电量文件以锁定最大 CPU/GPU 频率	powerhint.json 等参考配置开源,厂商 HAL 实现不必开源;不猜实现路径	AOSP 性能管理;AOSP powerhint.json - device/google/bluejay
+厂商 Wi-Fi 驱动与固件 blob	芯片/设备厂商	wpa_supplicant/hostapd 与 HAL AIDL 开源,但无线芯片固件与部分内核驱动为专有 blob	AOSP《Wi-Fi HAL》给供应商/Supplicant/Hostapd 三层 AIDL 与 Android 13 起改用 AIDL	开源的是守护进程与接口契约,固件与驱动实现可闭源;不构造 blob 路径	AOSP Wi-Fi HAL;AOSP Mainline
+OEM OTA 更新包服务端与发布签名	设备制造商/Google	update_engine 与 payload 格式开源,但服务端更新包生成/分发链与发布签名私钥不公开	AOSP《A/B(无缝)系统更新》给 update_engine 使用 HTTPS 网址取更新包、按结果代码向服务器报告、流式更新到未使用槽位	开源的是客户端守护程序与 boot_control 契约,服务端与签名私钥闭源;不构造服务端 URL	AOSP A/B(无缝)系统更新;AOSP OTA 更新
+offsets.json (v1)	KernelSU/GhostLock 等第三方 root 项目	第三方开源但不在 AOSP/ACK/kernel.org 官方树,是内核偏移报告而非安卓官方产物	GhostLock README:旧 JSON 报告通过「导入 offsets.json(v1)」在 App 内转换,由 boot.img/OTA ZIP 提取器生成	开源≠安卓官方;按「只拉安卓官方的」排除,不构造 AOSP 路径、不生成 URL	GhostLock App README;KernelSU 安装
+HOCON profileoffsets.conf (v2)	KernelSU/GhostLock 等第三方 root 项目	HOCON 是第三方配置格式,v2 与 v1 的转换在 App 内完成,不属安卓官方契约	GhostLock README:「导入 offsets.conf(v2):选择 HOCON profile」;ghostlock-extract --format conf --out profile.conf	按「只拉安卓官方的」排除;候选 profile 生成成功不代表设备已获支持	GhostLock App README
+profile.conf / offsets.conf	GhostLock 等第三方 root 项目	提取器产出的候选内核 profile 与偏移配置,非 AOSP 文件	GhostLock README:build/extract/release/ghostlock-extract boot.img --xbl-config xbl_config.img --format conf --out profile.conf;App 导入 profile.conf	排除;若 remove_waiter() 已修复提取器以退出码 6 拒绝该内核,属第三方判定	GhostLock App README
+xbl_config.img	Qualcomm / 设备厂商	高通平台专有二进制/分区副本(XBL_CFG),不在 AOSP 开源树	Qualcomm《启动架构》:XBL_CFG 是独立二进制文件,具平台特定配置与设置,XBL 用 XBL_CFG 驱动加载;XBL 提供 Qualcomm 签名的 ELF 段初始化 xPU	官方文档只给语义与文件名,镜像本体闭源;按「只拉安卓官方的」排除	Qualcomm 启动架构;Qualcomm 启动接口概述
+xbl_config.elf	Qualcomm / 设备厂商	承载 XBL 配置 DT 节点的厂商 ELF,另有 xbl_config_kvm.elf 与 uefi_dtbs.elf/.xz 变体	Qualcomm《启动接口概述》给各平台 XBL 配置文件表:Shikra/Hamoa/Purwa/QCS6490/QCS5430 等	高通文档可核对语义,ELF 本体专有;不构造 AOSP 路径	Qualcomm 启动接口概述
+ksud	KernelSU (tiann/KernelSU)	第三方 userspace daemon,userspace/ksud 下 cargo build,不属 AOSP	KernelSU《安装》:ksud boot-patch 修补官方韧体;KernelSU《模块配置》:ksud module config get/set/list/delete/clear	第三方开源 root 方案组件,含提权/修补能力;排除、不拉二进制	KernelSU 安装;KernelSU 模块配置
+apd	APatch	APatch 的 AndroidPatch daemon,与 libapd.so 同族,无 AOSP/ACK 官方仓路径	APatch 生态组件,与 KernelSU 的 ksud/libksud.so 对位	第三方开源 root 方案组件;排除、不构造 AOSP 路径	APatch 生态;KernelSU 模块配置
+libapd.so	APatch 管理器 APK	APatch 管理器 APK 内原生库形态,非 AOSP 系统库	与 KernelSU 管理器 APK 内 libksud.so 对位	第三方 APK 内 so;排除	APatch 生态
+libksud.so	KernelSU 管理器 APK	KernelSU 管理器 APK 原生库目录内,ksud install 把 /proc/self/exe 复制成 /data/adb/ksud 并在 /data/adb/ksu/bin/ 建软链	GhostLock/Cheese 用 libksud.so late-load 激活 KernelSU;含 finit_module(2) 与 seccomp 相关行为	第三方 APK 内 so,属提权链;排除、不拉	KernelSU 安装;GhostLock App README;Cheese
+KernelSU App Profile	KernelSU	第三方 root 授权配置:Root Profile 自定义 su 的 uid/gid/groups/capabilities/SELinux 规则,普通应用控制内核与模块卸载	KernelSU《App Profile》;与 AOSP 的 baseline.prof / boot image profiles 同名不同物	排除;不与 ART 官方 profile 义项混列	KernelSU App Profile;AOSP 基准配置文件概览
+/data/adb/ksud 与 /data/adb/ksu/	KernelSU	设备端第三方运行时路径:ksud install 落 /data/adb/ksud 与 /data/adb/ksu/bin/,module_configs 在 /data/adb/ksu/module_configs/<module_id>/ 含 persist.config 与 tmp.config	KernelSU《模块配置》:持久配置 persist.config、临时配置 tmp.config 在 post-fs-data 阶段清除	非 AOSP 树路径;排除	KernelSU 模块配置;KernelSU 安装
+u:r:ksu:s0	KernelSU	第三方 root 方案的 SELinux 域,LKM 模块状态 Live 时上下文,不在 AOSP sepolicy 树	KernelSU LKM 模块状态 Live 时上下文为 u:r:ksu:s0	排除;不与 u:r:init:s0/u:r:untrusted_app:s0 混列	KernelSU LKM;AOSP 实现 SELinux

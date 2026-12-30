@@ -57,7 +57,7 @@ public final class CmdBootChain {
       + "  bootchain read <路径>                  真机读取文件（特权通道 cat）\n"
       + "  bootchain write <路径> <内容...>       真机写入文件（特权通道）\n"
       + "  bootchain delete <路径>               真机删除文件（特权通道 rm）\n"
-      + "  bootchain assets [API]                随包真 AOSP 文件清单与身份/来源证明\n"
+      + "  bootchain assets [API|official [文件]]  随包真 AOSP 清单与来源证明 / 官方启动栈清单\n"
       + "  bootchain provenance [版本]           总包 7代×10仓库 70 行钉版来源证明（SOURCES.csv）\n"
       + "  bootchain source [API] <文件名>       回显随包真源码原文（系统怎么造的）\n"
       + "  bootchain avbtool <args...> [--api N] 解包随包真 avbtool.py 并真机执行\n"
@@ -220,6 +220,10 @@ public final class CmdBootChain {
 
     private static String assets(Shell sh, String[] argv) {
         Context ctx = sh.context();
+        // bootchain assets official [文件名]：安卓官方启动栈清单/契约/工具（不含文字文档）
+        if (argv.length >= 2 && argv[1].equals("official")) {
+            return officialStack(ctx, argv.length >= 3 ? argv[2] : null);
+        }
         String api = null;
         for (int i = 1; i < argv.length; i++) {
             if (argv[i].matches("\\d{2}")) api = argv[i];
@@ -261,6 +265,38 @@ public final class CmdBootChain {
         if (count == 0) sb.append("  （API ").append(api).append(" 无匹配真文件）\n");
         else sb.append("  共 ").append(count).append(" 项，均属 API ").append(api).append(" 同一 generation。\n");
         return sb.toString();
+    }
+
+    /** 安卓官方启动栈清单/契约/工具（aosp/official-stack/，仅数据 .tsv 与工具 .sh，不含任何文字文档）。 */
+    private static String officialStack(Context ctx, String name) {
+        final String dir = ASSET_ROOT + "/official-stack";
+        String[] list;
+        try { list = ctx.getAssets().list(dir); }
+        catch (Exception e) { return "✘ 读取 official-stack 失败：" + e; }
+        if (list == null || list.length == 0) return "✘ 随包无 official-stack 官方资产";
+        java.util.Arrays.sort(list);
+        if (name == null) {
+            StringBuilder sb = new StringBuilder("安卓官方启动栈资产清单（AOSP / ACK / kernel.org，12–17 / API 31–37）\n" + "═".repeat(68) + "\n");
+            int tsv = 0, sh = 0;
+            for (String n : list) {
+                if (n.endsWith(".tsv")) tsv++;
+                else if (n.endsWith(".sh")) sh++;
+                sb.append("  ").append(Shell.padW(n, 34)).append(n.endsWith(".tsv") ? "清单/契约数据" : "拉取/校验工具").append('\n');
+            }
+            sb.append("═".repeat(68)).append('\n');
+            sb.append("共 ").append(list.length).append(" 项（").append(tsv).append(" TSV + ").append(sh)
+              .append(" SH），纯官方资产：仓/路径/符号/契约/证据源/开源面/闭源边界；\n")
+              .append("仅代码与数据，不含说明文档、不含 AOSP 源码树本体、不含私钥/提权二进制。\n")
+              .append("查看：bootchain assets official <文件名>  |  校验：随包 verify-official.sh\n");
+            return sb.toString();
+        }
+        // 白名单：只允许已列举的 bare 文件名，禁止路径穿越
+        String target = null;
+        for (String n : list) if (n.equals(name)) { target = n; break; }
+        if (target == null) return "✘ 无此官方资产：" + name + "（bootchain assets official 看清单）";
+        String txt = readAssetText(ctx, dir + "/" + target);
+        if (txt == null) return "✘ 读取失败：" + target;
+        return "官方资产：" + target + "\n" + "═".repeat(68) + "\n" + txt;
     }
 
     /** 回显总包 7代×10仓库 70 行钉版来源证明（provenance.csv 原样，可按版本过滤）。 */

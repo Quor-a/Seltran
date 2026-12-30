@@ -1,0 +1,93 @@
+# Seltran 安卓 12-17 启动栈资产索引
+# 列: api	rel	aosp_tag	kernel_branch	gki	sepolicy	policyvers	component	upstream_repo	upstream_path	branch	license	fetch_method	secpatch_dir	seltran_asset
+# 依据: Seltran v1.0.4 app/src/main/cpp/ukernel/profiles.json (12代画像) + AOSP 官方文档
+# secpatch 五方向: AArch64 / SELinux策略 / seccomp / boot链 / root提权
+31	12 S	android-12.0.0_r1	common-android12-5.4, common-android12-5.10	True	31.0	32	ACK内核源码切片	kernel/common	arch/arm64;virt/kvm;kernel/seccomp.c;mm;fs;net;ipc;drivers	common-android12-5.10	GPL-2.0 WITH Linux-syscall-note	sparse	AArch64;seccomp;root提权	assets/ack-src/api31/
+31	12 S	android-12.0.0_r1	common-android12-5.10	True	31.0	32	GKI构建契约	kernel/common	build.config.gki.aarch64;build.config.common;kernel/configs;abi_gki_aarch64.xml	common-android12-5.10	GPL-2.0	sparse	AArch64	assets/ack-src/api31/build/
+31	12 S	android-12.0.0_r1	common-android12-5.10	True	31.0	32	SELinux策略源	platform/system/sepolicy	.	android-12.0.0_r1	Apache-2.0	repo	SELinux策略	assets/boot-src/sepolicy/api31/
+31	12 S	android-12.0.0_r1	common-android12-5.10	True	31.0	32	AVB与vbmeta	platform/external/avb	avbtool.py;libavb;libavb_ab;test/data	android-12.0.0_r1	BSD-3-Clause	repo	boot链	assets/boot-src/avb/
+31	12 S	android-12.0.0_r1	common-android12-5.10	True	31.0	32	模块签名	kernel/common	scripts/sign-file;certs;include/linux/module.h	common-android12-5.10	GPL-2.0	sparse	boot链;root提权	assets/boot-src/module-sign/
+31	12 S	android-12.0.0_r1	common-android12-5.10	True	31.0	32	Bootloader	platform/bootable/bootloader/lk	app/aboot;platform;lib	android-12.0.0_r1	MIT;Apache-2.0	repo	boot链	assets/boot-src/lk/
+31	12 S	android-12.0.0_r1	common-android12-5.10	True	31.0	32	A/B启动控制	platform/hardware/libhardware	include/hardware/boot_control.h	android-12.0.0_r1	Apache-2.0	repo	boot链	assets/boot-src/bootctrl/
+31	12 S	android-12.0.0_r1	common-android12-5.10	True	31.0	32	init与rc	platform/system/core	init;libcutils;fs_mgr	android-12.0.0_r1	Apache-2.0	repo	boot链	assets/boot-src/init/api31/
+31	12 S	android-12.0.0_r1	common-android12-5.10	True	31.0	32	boot.img样本	platform/build	make/target/product/generic_ramdisk.mk;tools/releasetools	android-12.0.0_r1	Apache-2.0	repo	boot链	assets/boot-images/api31/
+31	12 S	android-12.0.0_r1	common-android12-5.10	True	31.0	32	Binder与AIDL	platform/frameworks/native	libs/binder;include/binder;cmds/servicemanager	android-12.0.0_r1	Apache-2.0	repo	AArch64	assets/binder-src/api31/
+31	12 S	android-12.0.0_r1	common-android12-5.10	True	31.0	32	aidl编译器	platform/system/tools/aidl	.	android-12.0.0_r1	Apache-2.0	repo	AArch64	assets/binder-src/aidl/
+31	12 S	android-12.0.0_r1	common-android12-5.10	True	31.0	32	su与root探测面	platform/system/extras	su	android-12.0.0_r1	Apache-2.0	repo	root提权	assets/root-evidence/api31/
+32	12L S_V2	android-12.1.0_r1	common-android12-5.10	True	32.0	32	ACK内核源码切片	kernel/common	arch/arm64;virt/kvm;kernel/seccomp.c;mm;fs;net;ipc;drivers	common-android12-5.10	GPL-2.0 WITH Linux-syscall-note	sparse	AArch64;seccomp;root提权	assets/ack-src/api32/
+32	12L S_V2	android-12.1.0_r1	common-android12-5.10	True	32.0	32	GKI构建契约	kernel/common	build.config.gki.aarch64;build.config.common;kernel/configs;abi_gki_aarch64.xml	common-android12-5.10	GPL-2.0	sparse	AArch64	assets/ack-src/api32/build/
+32	12L S_V2	android-12.1.0_r1	common-android12-5.10	True	32.0	32	SELinux策略源	platform/system/sepolicy	.	android-12.1.0_r1	Apache-2.0	repo	SELinux策略	assets/boot-src/sepolicy/api32/
+32	12L S_V2	android-12.1.0_r1	common-android12-5.10	True	32.0	32	AVB与vbmeta	platform/external/avb	avbtool.py;libavb;libavb_ab;test/data	android-12.1.0_r1	BSD-3-Clause	repo	boot链	assets/boot-src/avb/
+32	12L S_V2	android-12.1.0_r1	common-android12-5.10	True	32.0	32	模块签名	kernel/common	scripts/sign-file;certs;include/linux/module.h	common-android12-5.10	GPL-2.0	sparse	boot链;root提权	assets/boot-src/module-sign/
+32	12L S_V2	android-12.1.0_r1	common-android12-5.10	True	32.0	32	Bootloader	platform/bootable/bootloader/lk	app/aboot;platform;lib	android-12.1.0_r1	MIT;Apache-2.0	repo	boot链	assets/boot-src/lk/
+32	12L S_V2	android-12.1.0_r1	common-android12-5.10	True	32.0	32	A/B启动控制	platform/hardware/libhardware	include/hardware/boot_control.h	android-12.1.0_r1	Apache-2.0	repo	boot链	assets/boot-src/bootctrl/
+32	12L S_V2	android-12.1.0_r1	common-android12-5.10	True	32.0	32	init与rc	platform/system/core	init;libcutils;fs_mgr	android-12.1.0_r1	Apache-2.0	repo	boot链	assets/boot-src/init/api32/
+32	12L S_V2	android-12.1.0_r1	common-android12-5.10	True	32.0	32	boot.img样本	platform/build	make/target/product/generic_ramdisk.mk;tools/releasetools	android-12.1.0_r1	Apache-2.0	repo	boot链	assets/boot-images/api32/
+32	12L S_V2	android-12.1.0_r1	common-android12-5.10	True	32.0	32	Binder与AIDL	platform/frameworks/native	libs/binder;include/binder;cmds/servicemanager	android-12.1.0_r1	Apache-2.0	repo	AArch64	assets/binder-src/api32/
+32	12L S_V2	android-12.1.0_r1	common-android12-5.10	True	32.0	32	aidl编译器	platform/system/tools/aidl	.	android-12.1.0_r1	Apache-2.0	repo	AArch64	assets/binder-src/aidl/
+32	12L S_V2	android-12.1.0_r1	common-android12-5.10	True	32.0	32	su与root探测面	platform/system/extras	su	android-12.1.0_r1	Apache-2.0	repo	root提权	assets/root-evidence/api32/
+33	13 T	android-13.0.0_r1	common-android13-5.10, common-android13-5.15	True	33.0	32	ACK内核源码切片	kernel/common	arch/arm64;virt/kvm;kernel/seccomp.c;mm;fs;net;ipc;drivers	common-android13-5.15	GPL-2.0 WITH Linux-syscall-note	sparse	AArch64;seccomp;root提权	assets/ack-src/api33/
+33	13 T	android-13.0.0_r1	common-android13-5.15	True	33.0	32	GKI构建契约	kernel/common	build.config.gki.aarch64;build.config.common;kernel/configs;abi_gki_aarch64.xml	common-android13-5.15	GPL-2.0	sparse	AArch64	assets/ack-src/api33/build/
+33	13 T	android-13.0.0_r1	common-android13-5.15	True	33.0	32	SELinux策略源	platform/system/sepolicy	.	android-13.0.0_r1	Apache-2.0	repo	SELinux策略	assets/boot-src/sepolicy/api33/
+33	13 T	android-13.0.0_r1	common-android13-5.15	True	33.0	32	AVB与vbmeta	platform/external/avb	avbtool.py;libavb;libavb_ab;test/data	android-13.0.0_r1	BSD-3-Clause	repo	boot链	assets/boot-src/avb/
+33	13 T	android-13.0.0_r1	common-android13-5.15	True	33.0	32	模块签名	kernel/common	scripts/sign-file;certs;include/linux/module.h	common-android13-5.15	GPL-2.0	sparse	boot链;root提权	assets/boot-src/module-sign/
+33	13 T	android-13.0.0_r1	common-android13-5.15	True	33.0	32	Bootloader	platform/bootable/bootloader/lk	app/aboot;platform;lib	android-13.0.0_r1	MIT;Apache-2.0	repo	boot链	assets/boot-src/lk/
+33	13 T	android-13.0.0_r1	common-android13-5.15	True	33.0	32	EDK2与ABL切片	platform/bootable/bootloader/edk2	.	android-13.0.0_r1	BSD-2-Clause;MIT	repo	boot链	assets/boot-src/edk2/
+33	13 T	android-13.0.0_r1	common-android13-5.15	True	33.0	32	A/B启动控制	platform/hardware/libhardware	include/hardware/boot_control.h	android-13.0.0_r1	Apache-2.0	repo	boot链	assets/boot-src/bootctrl/
+33	13 T	android-13.0.0_r1	common-android13-5.15	True	33.0	32	init_boot与ramdisk	platform/system/core	init;libcutils;fs_mgr	android-13.0.0_r1	Apache-2.0	repo	boot链	assets/boot-src/init/api33/
+33	13 T	android-13.0.0_r1	common-android13-5.15	True	33.0	32	init_boot样本	platform/build	make/target/product/generic_ramdisk.mk;tools/releasetools	android-13.0.0_r1	Apache-2.0	repo	boot链	assets/boot-images/api33/
+33	13 T	android-13.0.0_r1	common-android13-5.15	True	33.0	32	Binder与AIDL	platform/frameworks/native	libs/binder;include/binder;cmds/servicemanager	android-13.0.0_r1	Apache-2.0	repo	AArch64	assets/binder-src/api33/
+33	13 T	android-13.0.0_r1	common-android13-5.15	True	33.0	32	aidl编译器	platform/system/tools/aidl	.	android-13.0.0_r1	Apache-2.0	repo	AArch64	assets/binder-src/aidl/
+33	13 T	android-13.0.0_r1	common-android13-5.15	True	33.0	32	su与root探测面	platform/system/extras	su	android-13.0.0_r1	Apache-2.0	repo	root提权	assets/root-evidence/api33/
+34	14 U	android-14.0.0_r1	common-android14-5.15, common-android14-6.1	True	34.0	33	ACK内核源码切片	kernel/common	arch/arm64;virt/kvm;kernel/seccomp.c;mm;fs;net;ipc;drivers	common-android14-6.1	GPL-2.0 WITH Linux-syscall-note	sparse	AArch64;seccomp;root提权	assets/ack-src/api34/
+34	14 U	android-14.0.0_r1	common-android14-6.1	True	34.0	33	GKI构建契约	kernel/common	build.config.gki.aarch64;build.config.common;kernel/configs;abi_gki_aarch64.xml	common-android14-6.1	GPL-2.0	sparse	AArch64	assets/ack-src/api34/build/
+34	14 U	android-14.0.0_r1	common-android14-6.1	True	34.0	33	SELinux策略源	platform/system/sepolicy	.	android-14.0.0_r1	Apache-2.0	repo	SELinux策略	assets/boot-src/sepolicy/api34/
+34	14 U	android-14.0.0_r1	common-android14-6.1	True	34.0	33	AVB与vbmeta	platform/external/avb	avbtool.py;libavb;libavb_ab;test/data	android-14.0.0_r1	BSD-3-Clause	repo	boot链	assets/boot-src/avb/
+34	14 U	android-14.0.0_r1	common-android14-6.1	True	34.0	33	模块签名	kernel/common	scripts/sign-file;certs;include/linux/module.h	common-android14-6.1	GPL-2.0	sparse	boot链;root提权	assets/boot-src/module-sign/
+34	14 U	android-14.0.0_r1	common-android14-6.1	True	34.0	33	Bootloader	platform/bootable/bootloader/lk	app/aboot;platform;lib	android-14.0.0_r1	MIT;Apache-2.0	repo	boot链	assets/boot-src/lk/
+34	14 U	android-14.0.0_r1	common-android14-6.1	True	34.0	33	EDK2与ABL切片	platform/bootable/bootloader/edk2	.	android-14.0.0_r1	BSD-2-Clause;MIT	repo	boot链	assets/boot-src/edk2/
+34	14 U	android-14.0.0_r1	common-android14-6.1	True	34.0	33	A/B启动控制	platform/hardware/libhardware	include/hardware/boot_control.h	android-14.0.0_r1	Apache-2.0	repo	boot链	assets/boot-src/bootctrl/
+34	14 U	android-14.0.0_r1	common-android14-6.1	True	34.0	33	init_boot与ramdisk	platform/system/core	init;libcutils;fs_mgr	android-14.0.0_r1	Apache-2.0	repo	boot链	assets/boot-src/init/api34/
+34	14 U	android-14.0.0_r1	common-android14-6.1	True	34.0	33	init_boot样本	platform/build	make/target/product/generic_ramdisk.mk;tools/releasetools	android-14.0.0_r1	Apache-2.0	repo	boot链	assets/boot-images/api34/
+34	14 U	android-14.0.0_r1	common-android14-6.1	True	34.0	33	Binder与AIDL	platform/frameworks/native	libs/binder;include/binder;cmds/servicemanager	android-14.0.0_r1	Apache-2.0	repo	AArch64	assets/binder-src/api34/
+34	14 U	android-14.0.0_r1	common-android14-6.1	True	34.0	33	aidl编译器	platform/system/tools/aidl	.	android-14.0.0_r1	Apache-2.0	repo	AArch64	assets/binder-src/aidl/
+34	14 U	android-14.0.0_r1	common-android14-6.1	True	34.0	33	su与root探测面	platform/system/extras	su	android-14.0.0_r1	Apache-2.0	repo	root提权	assets/root-evidence/api34/
+35	15 V	android-15.0.0_r1	common-android14-6.1, common-android15-6.6	True	202404	33	ACK内核源码切片	kernel/common	arch/arm64;virt/kvm;kernel/seccomp.c;mm;fs;net;ipc;drivers	common-android15-6.6	GPL-2.0 WITH Linux-syscall-note	sparse	AArch64;seccomp;root提权	assets/ack-src/api35/
+35	15 V	android-15.0.0_r1	common-android15-6.6	True	202404	33	GKI构建契约	kernel/common	build.config.gki.aarch64;build.config.common;kernel/configs;abi_gki_aarch64.xml	common-android15-6.6	GPL-2.0	sparse	AArch64	assets/ack-src/api35/build/
+35	15 V	android-15.0.0_r1	common-android15-6.6	True	202404	33	SELinux策略源	platform/system/sepolicy	.	android-15.0.0_r1	Apache-2.0	repo	SELinux策略	assets/boot-src/sepolicy/api35/
+35	15 V	android-15.0.0_r1	common-android15-6.6	True	202404	33	AVB与vbmeta	platform/external/avb	avbtool.py;libavb;libavb_ab;test/data	android-15.0.0_r1	BSD-3-Clause	repo	boot链	assets/boot-src/avb/
+35	15 V	android-15.0.0_r1	common-android15-6.6	True	202404	33	模块签名	kernel/common	scripts/sign-file;certs;include/linux/module.h	common-android15-6.6	GPL-2.0	sparse	boot链;root提权	assets/boot-src/module-sign/
+35	15 V	android-15.0.0_r1	common-android15-6.6	True	202404	33	Bootloader	platform/bootable/bootloader/lk	app/aboot;platform;lib	android-15.0.0_r1	MIT;Apache-2.0	repo	boot链	assets/boot-src/lk/
+35	15 V	android-15.0.0_r1	common-android15-6.6	True	202404	33	EDK2与ABL切片	platform/bootable/bootloader/edk2	.	android-15.0.0_r1	BSD-2-Clause;MIT	repo	boot链	assets/boot-src/edk2/
+35	15 V	android-15.0.0_r1	common-android15-6.6	True	202404	33	A/B启动控制	platform/hardware/libhardware	include/hardware/boot_control.h	android-15.0.0_r1	Apache-2.0	repo	boot链	assets/boot-src/bootctrl/
+35	15 V	android-15.0.0_r1	common-android15-6.6	True	202404	33	init_boot与ramdisk	platform/system/core	init;libcutils;fs_mgr	android-15.0.0_r1	Apache-2.0	repo	boot链	assets/boot-src/init/api35/
+35	15 V	android-15.0.0_r1	common-android15-6.6	True	202404	33	init_boot样本	platform/build	make/target/product/generic_ramdisk.mk;tools/releasetools	android-15.0.0_r1	Apache-2.0	repo	boot链	assets/boot-images/api35/
+35	15 V	android-15.0.0_r1	common-android15-6.6	True	202404	33	Binder与AIDL	platform/frameworks/native	libs/binder;include/binder;cmds/servicemanager	android-15.0.0_r1	Apache-2.0	repo	AArch64	assets/binder-src/api35/
+35	15 V	android-15.0.0_r1	common-android15-6.6	True	202404	33	aidl编译器	platform/system/tools/aidl	.	android-15.0.0_r1	Apache-2.0	repo	AArch64	assets/binder-src/aidl/
+35	15 V	android-15.0.0_r1	common-android15-6.6	True	202404	33	su与root探测面	platform/system/extras	su	android-15.0.0_r1	Apache-2.0	repo	root提权	assets/root-evidence/api35/
+36	16 B	android-16.0.0_r1	common-android16-6.12	True	202504	33	ACK内核源码切片	kernel/common	arch/arm64;virt/kvm;kernel/seccomp.c;mm;fs;net;ipc;drivers	common-android16-6.12	GPL-2.0 WITH Linux-syscall-note	sparse	AArch64;seccomp;root提权	assets/ack-src/api36/
+36	16 B	android-16.0.0_r1	common-android16-6.12	True	202504	33	GKI构建契约	kernel/common	build.config.gki.aarch64;build.config.common;kernel/configs;abi_gki_aarch64.xml	common-android16-6.12	GPL-2.0	sparse	AArch64	assets/ack-src/api36/build/
+36	16 B	android-16.0.0_r1	common-android16-6.12	True	202504	33	SELinux策略源	platform/system/sepolicy	.	android-16.0.0_r1	Apache-2.0	repo	SELinux策略	assets/boot-src/sepolicy/api36/
+36	16 B	android-16.0.0_r1	common-android16-6.12	True	202504	33	AVB与vbmeta	platform/external/avb	avbtool.py;libavb;libavb_ab;test/data	android-16.0.0_r1	BSD-3-Clause	repo	boot链	assets/boot-src/avb/
+36	16 B	android-16.0.0_r1	common-android16-6.12	True	202504	33	模块签名	kernel/common	scripts/sign-file;certs;include/linux/module.h	common-android16-6.12	GPL-2.0	sparse	boot链;root提权	assets/boot-src/module-sign/
+36	16 B	android-16.0.0_r1	common-android16-6.12	True	202504	33	Bootloader	platform/bootable/bootloader/lk	app/aboot;platform;lib	android-16.0.0_r1	MIT;Apache-2.0	repo	boot链	assets/boot-src/lk/
+36	16 B	android-16.0.0_r1	common-android16-6.12	True	202504	33	EDK2与ABL切片	platform/bootable/bootloader/edk2	.	android-16.0.0_r1	BSD-2-Clause;MIT	repo	boot链	assets/boot-src/edk2/
+36	16 B	android-16.0.0_r1	common-android16-6.12	True	202504	33	A/B启动控制	platform/hardware/libhardware	include/hardware/boot_control.h	android-16.0.0_r1	Apache-2.0	repo	boot链	assets/boot-src/bootctrl/
+36	16 B	android-16.0.0_r1	common-android16-6.12	True	202504	33	init_boot与ramdisk	platform/system/core	init;libcutils;fs_mgr	android-16.0.0_r1	Apache-2.0	repo	boot链	assets/boot-src/init/api36/
+36	16 B	android-16.0.0_r1	common-android16-6.12	True	202504	33	init_boot样本	platform/build	make/target/product/generic_ramdisk.mk;tools/releasetools	android-16.0.0_r1	Apache-2.0	repo	boot链	assets/boot-images/api36/
+36	16 B	android-16.0.0_r1	common-android16-6.12	True	202504	33	Binder与AIDL	platform/frameworks/native	libs/binder;include/binder;cmds/servicemanager	android-16.0.0_r1	Apache-2.0	repo	AArch64	assets/binder-src/api36/
+36	16 B	android-16.0.0_r1	common-android16-6.12	True	202504	33	aidl编译器	platform/system/tools/aidl	.	android-16.0.0_r1	Apache-2.0	repo	AArch64	assets/binder-src/aidl/
+36	16 B	android-16.0.0_r1	common-android16-6.12	True	202504	33	su与root探测面	platform/system/extras	su	android-16.0.0_r1	Apache-2.0	repo	root提权	assets/root-evidence/api36/
+37	17	android-17.0.0_r1	common-android17-6.18	True	202604	33	ACK内核源码切片	kernel/common	arch/arm64;virt/kvm;kernel/seccomp.c;mm;fs;net;ipc;drivers	common-android17-6.18	GPL-2.0 WITH Linux-syscall-note	sparse	AArch64;seccomp;root提权	assets/ack-src/api37/
+37	17	android-17.0.0_r1	common-android17-6.18	True	202604	33	GKI构建契约	kernel/common	build.config.gki.aarch64;build.config.common;kernel/configs;abi_gki_aarch64.xml	common-android17-6.18	GPL-2.0	sparse	AArch64	assets/ack-src/api37/build/
+37	17	android-17.0.0_r1	common-android17-6.18	True	202604	33	SELinux策略源	platform/system/sepolicy	.	android-17.0.0_r1	Apache-2.0	repo	SELinux策略	assets/boot-src/sepolicy/api37/
+37	17	android-17.0.0_r1	common-android17-6.18	True	202604	33	AVB与vbmeta	platform/external/avb	avbtool.py;libavb;libavb_ab;test/data	android-17.0.0_r1	BSD-3-Clause	repo	boot链	assets/boot-src/avb/
+37	17	android-17.0.0_r1	common-android17-6.18	True	202604	33	模块签名	kernel/common	scripts/sign-file;certs;include/linux/module.h	common-android17-6.18	GPL-2.0	sparse	boot链;root提权	assets/boot-src/module-sign/
+37	17	android-17.0.0_r1	common-android17-6.18	True	202604	33	Bootloader	platform/bootable/bootloader/lk	app/aboot;platform;lib	android-17.0.0_r1	MIT;Apache-2.0	repo	boot链	assets/boot-src/lk/
+37	17	android-17.0.0_r1	common-android17-6.18	True	202604	33	EDK2与ABL切片	platform/bootable/bootloader/edk2	.	android-17.0.0_r1	BSD-2-Clause;MIT	repo	boot链	assets/boot-src/edk2/
+37	17	android-17.0.0_r1	common-android17-6.18	True	202604	33	A/B启动控制	platform/hardware/libhardware	include/hardware/boot_control.h	android-17.0.0_r1	Apache-2.0	repo	boot链	assets/boot-src/bootctrl/
+37	17	android-17.0.0_r1	common-android17-6.18	True	202604	33	init_boot与ramdisk	platform/system/core	init;libcutils;fs_mgr	android-17.0.0_r1	Apache-2.0	repo	boot链	assets/boot-src/init/api37/
+37	17	android-17.0.0_r1	common-android17-6.18	True	202604	33	init_boot样本	platform/build	make/target/product/generic_ramdisk.mk;tools/releasetools	android-17.0.0_r1	Apache-2.0	repo	boot链	assets/boot-images/api37/
+37	17	android-17.0.0_r1	common-android17-6.18	True	202604	33	Binder与AIDL	platform/frameworks/native	libs/binder;include/binder;cmds/servicemanager	android-17.0.0_r1	Apache-2.0	repo	AArch64	assets/binder-src/api37/
+37	17	android-17.0.0_r1	common-android17-6.18	True	202604	33	aidl编译器	platform/system/tools/aidl	.	android-17.0.0_r1	Apache-2.0	repo	AArch64	assets/binder-src/aidl/
+37	17	android-17.0.0_r1	common-android17-6.18	True	202604	33	su与root探测面	platform/system/extras	su	android-17.0.0_r1	Apache-2.0	repo	root提权	assets/root-evidence/api37/
