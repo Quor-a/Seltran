@@ -404,6 +404,13 @@ with zipfile.ZipFile(APK) as z:
                   "当前身份不可读", "ITelephony transact("),
           "sysinfo 电话/属性统一三态 (UNKNOWN 不误报 false/未设置, 纯 Binder 读通道)")
 
+    print("=== 2n. fork 快照扫描范围收敛 (只扫已映射页, zRAM 安全) ===")
+    check(b"uk_mm_sparse_copy_mapped" in c_fix and
+          b"uk_mm_sparse_copy_mapped(cmem, k->mem, k)" in c_fix and
+          b"if (!k->pg_state[pg]) continue;" in c_fix and
+          b"mincore(" not in c_fix,
+          "fork 快照按 pg_state/maps 收敛扫描 (zRAM 换出页仍登记必拷, 不退回 mincore)")
+
     print("=== 3. proot loader ===")
     check("assets/linux_env/libproot-loader.so" in names, "libproot-loader.so")
 

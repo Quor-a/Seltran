@@ -5439,6 +5439,61 @@ static void uk_mm_sparse_copy(uint8_t *dst, const uint8_t *src) {
             }
     }
 }
+/* FORK-SCAN-CONVERGE: fork 快照只逐页扫描 guest 已映射页 (pg_state!=0 或
+ * maps 区覆盖), 跳过 1GiB 稀疏预留中从未映射的空洞零页。与 mincore 快路的
+ * 本质区别: zRAM 换出页仍登记在 pg_state/maps, 必被逐页非零扫描拷走, 不重蹈
+ * mincore "未驻留=零页" 漏拷 (门禁 2k 语义不变); 而空洞零页不再逐页读 4096B
+ * 判零, 降首次 fork 冷扫描与宿主换入成本。dst 须为零页 (fork 新 mmap 满足)。 */
+static void uk_mm_sparse_copy_mapped(uint8_t *dst, const uint8_t *src,
+                                     const uk_kernel *k) {
+    uint32_t pg;
+    int i;
+    if (!k || !k->pg_state) { uk_mm_sparse_copy(dst, src); return; }
+    for (pg = 0; pg < UK_NPG; pg++) {
+        const uint64_t *w;
+        uint32_t j;
+        if (!k->pg_state[pg]) continue;
+        w = (const uint64_t *)(src + (size_t)pg * UK_PG);
+        if (w[0]) {
+            memcpy(dst + (size_t)pg * UK_PG,
+                   src + (size_t)pg * UK_PG, UK_PG);
+            continue;
+        }
+        for (j = 1; j < UK_PG / 8; j++)
+            if (w[j]) {
+                memcpy(dst + (size_t)pg * UK_PG,
+                       src + (size_t)pg * UK_PG, UK_PG);
+                break;
+            }
+    }
+    /* 镜像段登记可能漏标 pg_state (uk_prot_apply 同口径 "以区域为准"):
+     * 补扫 maps 区覆盖但 pg_state==0 的页, 确保已映射非零页不漏拷。 */
+    for (i = 0; i < UK_NMAP; i++) {
+        const uk_mmap_region *r = &k->maps[i];
+        uint32_t lo, hi, p;
+        if (!r->used || !r->len) continue;
+        lo = r->addr / UK_PG;
+        hi = (r->addr + r->len + UK_PG - 1) / UK_PG;
+        if (hi > UK_NPG) hi = UK_NPG;
+        for (p = lo; p < hi; p++) {
+            const uint64_t *w;
+            uint32_t j;
+            if (k->pg_state[p]) continue;
+            w = (const uint64_t *)(src + (size_t)p * UK_PG);
+            if (w[0]) {
+                memcpy(dst + (size_t)p * UK_PG,
+                       src + (size_t)p * UK_PG, UK_PG);
+                continue;
+            }
+            for (j = 1; j < UK_PG / 8; j++)
+                if (w[j]) {
+                    memcpy(dst + (size_t)p * UK_PG,
+                           src + (size_t)p * UK_PG, UK_PG);
+                    break;
+                }
+        }
+    }
+}
 /* 复用 dst (zygote ENTER/LEAVE/恢复): 先丢页清零再稀疏拷入,
  * 旧内容不残留、零页不驻留。 */
 static void uk_mm_sparse_copy_into(uint8_t *dst, const uint8_t *src) {
@@ -28781,7 +28836,7 @@ static int32_t uk_clone_common(uk_kernel *k, uk_arm64_thread_ctx *ctx,
                                PROT_READ | PROT_WRITE | PROT_EXEC,
                                MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (cmem == MAP_FAILED) return -UK_EAGAIN;
-        uk_mm_sparse_copy(cmem, k->mem);
+        uk_mm_sparse_copy_mapped(cmem, k->mem, k);
         /* 第八阶段 C: 不再写 trampoline 页; 子进程 CPU 面在下方
          * arg->snap 种子 (全寄存器保留含 x16/NZCV/V/FPCR/FPSR)。 */
         uk_proc_save_fds(k);
