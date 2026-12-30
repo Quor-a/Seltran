@@ -14572,6 +14572,16 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
     int pacm = (c->pacm_trivial || !c->pacm_en0 ||
                 !c->pacm_en_hcrx) ? 0 : c->pacm; c->pacm = 0;
     if (M->szp && *M->szp > M->sz) M->sz = *M->szp; /* 动态增长即见 */
+    /* af7f7f0 移植: UDF #imm16 (高 16 位全 0, 含 0x00000000) 是 AArch64
+     * 永久未定义指令, 不是访存。旧实现 a64_classify 兜底把它归入 B_LDST,
+     * 报成误导性的 "unsupported load/store", 掩盖了子进程取指落在零页
+     * (代码映射未填充/丢失) 的真实故障。此处精确识别 UDF 并如实报出。 */
+    if ((insn & 0xFFFF0000u) == 0) {
+        fail(err, errcap, c->pc, insn,
+             "UDF #%u: 取指落在零页/未定义编码 (guest 代码映射缺失或未填充, "
+             "非访存指令)", (unsigned)(insn & 0xFFFFu));
+        return -1;
+    }
     if (bucket < 0) {
         unsigned slot = (unsigned)((c->pc >> 2) & (A64_PRE_N - 1u));
         bucket = a64_classify(insn);

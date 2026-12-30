@@ -4996,7 +4996,7 @@ static int asm_sve2_c(as_t *A, const char *mn, const char *rest) {
             "sqadd","uqadd","sqsub","uqsub","aese","aesd","aesmc","aesimc",
             "sm4e","sm4ekey","rax1","fmla","fmls","fnmla","fnmls",
             "fcmeq","fcmge","fcmgt","fcmle","fcmlt","fcmne",
-            "tbl","zip1","zip2","uzp1","uzp2","trn1","trn2",
+            "tbl","tbx","zip1","zip2","uzp1","uzp2","trn1","trn2",
             "revb","revh","revw","ld1b","ld1h","ld1w","ld1d",
             "st1b","st1h","st1w","st1d","pmul","pmull","mla","mls","ins","ld1","st1","umov","smov","ext","zip","uzp","trn","tbl", 0 };
         unsigned si;
@@ -7751,11 +7751,11 @@ bad:
           "sqadd","uqadd","sqsub","uqsub","aese","aesd","aesmc","aesimc",
           "sm4e","sm4ekey","rax1","fmla","fmls","fnmla","fnmls",
           "fcmeq","fcmge","fcmgt","fcmle","fcmlt","fcmne",
-          "tbl","zip1","zip2","uzp1","uzp2","trn1","trn2",
+          "tbl","tbx","zip1","zip2","uzp1","uzp2","trn1","trn2",
           "revb","revh","revw","ld1b","ld1h","ld1w","ld1d",
           "st1b","st1h","st1w","st1d","pmul","pmull","mla","mls","ins","ld1","st1",
           "umov","smov","ext","zip","uzp","trn",
-          "fsubr", 0 };   /* phase129 imm 形交回 asm_sve fbin */
+          "fsubr", 0 };   /* phase129 imm 形交回 asm_sve fbin; tbx AdvSIMD v 形交回 asm_tbl_c */
       unsigned oi;
       for (oi = 0; old_mn[oi]; oi++)
           if (!strcmp(mn, old_mn[oi])) return 1; }

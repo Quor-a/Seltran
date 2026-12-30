@@ -5418,36 +5418,20 @@ static void uk_guest_mem_clear(uint8_t *mem, uint32_t len) {
  * syscall lift 期, 源页可读。 */
 static void uk_mm_sparse_copy(uint8_t *dst, const uint8_t *src) {
     uint32_t pg;
-#if defined(__linux__)
-    {
-        static unsigned char *vec;
-        static uint32_t vec_cap;
-        if (vec_cap < UK_NPG) {
-            unsigned char *nv = (unsigned char *)realloc(vec, UK_NPG);
-            if (nv) { vec = nv; vec_cap = UK_NPG; }
-        }
-        if (vec && vec_cap >= UK_NPG &&
-            mincore((void *)src, UK_MEM, vec) == 0) {
-            for (pg = 0; pg < UK_NPG; pg++) {
-                const uint64_t *w;
-                uint32_t i;
-                if (!(vec[pg] & 1)) continue;  /* 未驻留 = 零页 */
-                w = (const uint64_t *)(src + (size_t)pg * UK_PG);
-                for (i = 0; i < UK_PG / 8; i++)
-                    if (w[i]) {
-                        memcpy(dst + (size_t)pg * UK_PG,
-                               src + (size_t)pg * UK_PG, UK_PG);
-                        break;
-                    }
-            }
-            return;
-        }
-    }
-#endif
+    /* af7f7f0 移植: 不用 mincore '未驻留=零页' 快路 —— Android zRAM 换出页
+     * mincore 返回 0 但内容非零, fork 时跳过即漏拷子进程动态库代码页 -> 全零
+     * -> 取指 UDF #0 (真机 APT gpgv / venv ensurepip / python subprocess
+     * 挂起与 sh 派生 python exit 139 的共同根因)。改逐页非零扫描 (首字非零
+     * 整页拷), 内容对所有换出/驻留页等价, host fork 密集回归无性能退化。 */
     for (pg = 0; pg < UK_NPG; pg++) {
         const uint64_t *w = (const uint64_t *)(src + (size_t)pg * UK_PG);
         uint32_t i;
-        for (i = 0; i < UK_PG / 8; i++)
+        if (w[0]) {                     /* 首字非零: 整页拷, 免扫描 */
+            memcpy(dst + (size_t)pg * UK_PG,
+                   src + (size_t)pg * UK_PG, UK_PG);
+            continue;
+        }
+        for (i = 1; i < UK_PG / 8; i++)
             if (w[i]) {
                 memcpy(dst + (size_t)pg * UK_PG,
                        src + (size_t)pg * UK_PG, UK_PG);
@@ -29640,18 +29624,29 @@ static void uk_de_thread_old_word(uk_kernel *k, uk_mmap_region *maps,
                                   uint32_t val) {
     int i, pi;
     int32_t file = -1; uint32_t foff = 0;
-    memcpy(mem + addr, &val, 4);
+    int writable = 0;
+    /* apt phase2 + CVE phase60 修复: clear/robust 字可能落在 guest 已
+     * munmap 的页 (宿主 PROT_NONE 空洞), 宿主 memcpy 直写 SEGV (真机
+     * sh 派生 python3 exit 139 / 子进程退出崩溃的同源路径)。先按同源
+     * maps 判定 addr 落在可写映射才写, 否则放弃 —— 与 uk_robust_exit
+     * 的 uk_mem_check 同口径, 不冒充。 */
+    if (!mem || !maps || addr >= UK_MEM - 4) return;
     for (i = 0; i < UK_NMAP; i++) {
         uk_mmap_region *r = &maps[i];
-        if (!r->used || !r->shared || r->file < 0 ||
-            addr < r->addr || addr - r->addr >= r->len) continue;
-        file = r->file;
-        foff = r->file_off + (addr - r->addr);
-        if (file < UK_NFILE && k->files[file].data &&
-            foff + 4 <= k->files[file].len)
-            memcpy(k->files[file].data + foff, &val, 4);
+        if (!r->used || addr < r->addr || addr - r->addr >= r->len) continue;
+        if (!(r->prot & 2)) return;   /* 只读/不可写映射, 不写 */
+        writable = 1;
+        if (r->shared && r->file >= 0) {
+            file = r->file;
+            foff = r->file_off + (addr - r->addr);
+        }
         break;
     }
+    if (!writable) return;
+    memcpy(mem + addr, &val, 4);
+    if (file >= 0 && file < UK_NFILE && k->files[file].data &&
+        foff + 4 <= k->files[file].len)
+        memcpy(k->files[file].data + foff, &val, 4);
     if (file < 0) return;
     /* CVE phase58: de_thread 共享面跨进程可观测。旧面只写旧 mm
      * 与文件后备, 父进程 mm 副本仍旧值, 其下一次 syscall 入口

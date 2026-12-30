@@ -372,6 +372,28 @@ with zipfile.ZipFile(APK) as z:
     check(not dex_has("secpatch guide", "priv api"),
           "无幻觉接口 (secpatch guide / priv api 已清除)")
 
+    print("=== 2k. 进程管理回归根治 (fork 快照 / de_thread 写保护 / UDF / tbx) ===")
+    a64_src = z.read("assets/ukernel-src/src/uk_arm64.c") if "assets/ukernel-src/src/uk_arm64.c" in names else b""
+    asm_src = z.read("assets/ukernel-src/src/uk_arm64_asm.c") if "assets/ukernel-src/src/uk_arm64_asm.c" in names else b""
+    # 回归根因 #1: uk_mm_sparse_copy 退回 mincore 快路, Android zRAM 换出页
+    # mincore=0 但非零 -> fork 漏拷子进程代码页 -> UDF/SIGSEGV (subprocess/pip/
+    # sh->python/APT 共同根因)。已恢复 af7f7f0 逐页非零扫描, 禁用 mincore 快路。
+    sparse_body = c_fix.split(b"static void uk_mm_sparse_copy")[1].split(b"static ")[0] if b"static void uk_mm_sparse_copy" in c_fix else b""
+    check(b"zRAM" in sparse_body and b"mincore" not in sparse_body and
+          b"if (w[0])" in sparse_body and b"for (i = 1; i < UK_PG / 8; i++)" in sparse_body,
+          "fork 内存快照逐页非零扫描 (禁 mincore 快路, 修 zRAM 换出页漏拷)")
+    # 回归根因 #2: uk_de_thread_old_word 宿主 memcpy 直写 guest 已 munmap 的
+    # PROT_NONE 页 -> SIGSEGV (sh 派生 python exit 139)。已加 maps 可写保护。
+    check(b"int writable = 0;" in c_fix and b"if (!(r->prot & 2)) return;" in c_fix and
+          b"if (!writable) return;" in c_fix and b"if (!mem || !maps || addr >= UK_MEM - 4) return;" in c_fix,
+          "de_thread 旧字写前按可写映射保护 (修 sh 派生 python exit 139)")
+    # 精确诊断: UDF #imm16 (高16位全0) 是与访存区分的永久未定义指令。
+    check(b"UDF #%u" in a64_src and b"(insn & 0xFFFF0000u) == 0" in a64_src,
+          "UDF #imm16 精确诊断 (取指落零页, 非误导性访存)")
+    # A64 汇编 34->33: AdvSIMD tbx 被误判 SVE/SVE2, old_mn 与 shared 白名单补 tbx。
+    check(b'"tbl","tbx"' in asm_src and b"tbx AdvSIMD" in asm_src,
+          "AdvSIMD tbx 分派修复 (A64 样本 34/34)")
+
     print("=== 3. proot loader ===")
     check("assets/linux_env/libproot-loader.so" in names, "libproot-loader.so")
 
