@@ -391,6 +391,14 @@ with zipfile.ZipFile(APK) as z:
     check(b'"tbl","tbx"' in asm_src and b"tbx AdvSIMD" in asm_src,
           "AdvSIMD tbx 分派修复 (与 tbl 对称)")
 
+    print("=== 2l. A64 块缓存默认关 (修 Python subprocess/pip 超时回归) ===")
+    pc_h = z.read("assets/ukernel-src/src/uk_perf_cache.h") if "assets/ukernel-src/src/uk_perf_cache.h" in names else b""
+    check(b"uk_perf_cache_env_ex" in pc_h and b"int default_on" in pc_h and
+          b"uk_perf_cache_env_ex(memsz, budget_out, 1)" in pc_h,
+          "perf_cache env 支持分通道默认态 (x86 默认开)")
+    check(b"uk_perf_cache_env_ex(M.sz, &budget, 0)" in a64_src,
+          "A64 解释器块缓存默认关 (负优化修复, 显式 UK_PERF_CACHE=1 可开)")
+
     print("=== 3. proot loader ===")
     check("assets/linux_env/libproot-loader.so" in names, "libproot-loader.so")
 

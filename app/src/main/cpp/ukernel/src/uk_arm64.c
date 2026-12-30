@@ -17853,8 +17853,10 @@ int uk_arm64_run(const uk_arm64_conf *cf, uint64_t *steps, int *exitcode,
     wm->rng = 0x9E3779B97F4A7C15ULL;
     /* 性能/JIT 缓存 phase1: 预算随档位 (256MiB-1GiB 动态口径
      * 钳制后 /16), 生效块条目上限为预算/条目字节的 2 的幂
-     * 钳 [16,A64_BLK_N]; env 非法响亮失败不静默降级。 */
-    { uint64_t budget = 0; int on = uk_perf_cache_env(M.sz, &budget);
+     * 钳 [16,A64_BLK_N]; env 非法响亮失败不静默降级。
+     * A64 块缓存对分支密集负载 (Python/subprocess/pip) 负优化,
+     * 默认关走简单 predecode 快路; 显式 UK_PERF_CACHE=1/on 可开。 */
+    { uint64_t budget = 0; int on = uk_perf_cache_env_ex(M.sz, &budget, 0);
       if (on < 0) {
           if (errcap) snprintf(err, errcap,
               "a64: UK_PERF_CACHE/UK_PERF_CACHE_BUDGET_KIB invalid");
