@@ -3022,44 +3022,28 @@ static void uk_guest_mem_clear(uint8_t *mem, uint32_t len) {
 #endif
     memset(mem, 0, len);
 }
-/* 稀疏 mm 拷贝 (内存线收口): 只拷驻留且非零页。dst 须为零页
- * (新匿名 mmap) 或先经 uk_mm_sparse_copy_into 清零。256MiB/1GiB
- * 档全量 memcpy 会把整档驻留宿主 RAM 并拖慢 fork/zygote 孵化
- * (bash 管道高频 fork); mincore 快路不触碰未驻留零页, 无
- * mincore 时退非零页扫描, 内容等价 (零页同值)。调用点在
- * syscall lift 期, 源页可读。 */
+/* 稀疏 mm 拷贝 (内存线收口): 只拷非零页。dst 须为零页 (新匿名 mmap)
+ * 或先经 uk_mm_sparse_copy_into 清零。256MiB/1GiB 档全量 memcpy 会把
+ * 整档驻留宿主 RAM 并拖慢 fork/zygote 孵化 (bash 管道高频 fork)。
+ *
+ * 不能用 mincore 判定 "未驻留 = 零页": Android 内存压力下 guest 匿名页
+ * 会被换出到 zRAM, 换出页 mincore 返回 0 但内容非零, 跳过即漏拷 -> fork
+ * 子进程动态库代码页变全零 -> 子进程取指 UDF #0 (真机 APT gpgv / venv
+ * ensurepip 嵌套子进程 insn=0x00000000 的根因)。改为逐页非零扫描:
+ * 零页只探首字即 break (共享零页, 不触发宿主分配), 非零页整页拷并
+ * 顺带换入; 内容对所有换出/驻留页一律等价, 不依赖 mincore 语义。
+ * 调用点在 syscall lift 期, 源页可读。 */
 static void uk_mm_sparse_copy(uint8_t *dst, const uint8_t *src) {
     uint32_t pg;
-#if defined(__linux__)
-    {
-        static unsigned char *vec;
-        static uint32_t vec_cap;
-        if (vec_cap < UK_NPG) {
-            unsigned char *nv = (unsigned char *)realloc(vec, UK_NPG);
-            if (nv) { vec = nv; vec_cap = UK_NPG; }
-        }
-        if (vec && vec_cap >= UK_NPG &&
-            mincore((void *)src, UK_MEM, vec) == 0) {
-            for (pg = 0; pg < UK_NPG; pg++) {
-                const uint64_t *w;
-                uint32_t i;
-                if (!(vec[pg] & 1)) continue;  /* 未驻留 = 零页 */
-                w = (const uint64_t *)(src + (size_t)pg * UK_PG);
-                for (i = 0; i < UK_PG / 8; i++)
-                    if (w[i]) {
-                        memcpy(dst + (size_t)pg * UK_PG,
-                               src + (size_t)pg * UK_PG, UK_PG);
-                        break;
-                    }
-            }
-            return;
-        }
-    }
-#endif
     for (pg = 0; pg < UK_NPG; pg++) {
         const uint64_t *w = (const uint64_t *)(src + (size_t)pg * UK_PG);
         uint32_t i;
-        for (i = 0; i < UK_PG / 8; i++)
+        if (w[0]) {                     /* 首字非零: 整页拷, 免扫描 */
+            memcpy(dst + (size_t)pg * UK_PG,
+                   src + (size_t)pg * UK_PG, UK_PG);
+            continue;
+        }
+        for (i = 1; i < UK_PG / 8; i++)
             if (w[i]) {
                 memcpy(dst + (size_t)pg * UK_PG,
                        src + (size_t)pg * UK_PG, UK_PG);
@@ -14121,6 +14105,37 @@ typedef struct {
     uint32_t *reg; uint32_t clear_addr;
     void *mm_maps, *mm_pg, *mm_pgprot;
 } uk_fork_child_arg;
+/* 指令故障 pc 映射区诊断: 从 err 里解析 "pc=0x...", 报出该 pc 所属
+ * guest 映射区 (文件/偏移/prot), 使子进程取指落在零页能定位到具体
+ * 共享库/文件映射, 不再只给裸 pc 与误导性的 "unsupported load/store"。 */
+static void uk_diag_fault_pc(uk_kernel *k, const char *err) {
+    const char *p;
+    unsigned long long pc;
+    uk_mmap_region *r;
+    if (!err || !(p = strstr(err, "pc=0x"))) return;
+    pc = strtoull(p + 5, NULL, 16);
+    if (pc >= UK_MEM) {
+        fprintf(stderr, "ukernel: 故障 pc=0x%llx 越界 (UK_MEM=0x%x)\n",
+                pc, UK_MEM);
+        return;
+    }
+    r = uk_region_at(k, (uint32_t)pc);
+    if (!r) {
+        fprintf(stderr, "ukernel: 故障 pc=0x%llx 无映射区 (空洞/未映射)\n", pc);
+        return;
+    }
+    fprintf(stderr, "ukernel: 故障 pc=0x%llx 落在映射区 [0x%x,0x%x) prot=%u "
+            "file=%d off=0x%x obj=%d\n",
+            pc, r->addr, r->addr + r->len, r->prot, r->file,
+            r->file_off, r->host_obj);
+    if (r->file == -3 && r->host_obj >= 0 && r->host_obj < UK_NHOSTF &&
+        k->hostfiles[r->host_obj].used)
+        fprintf(stderr, "ukernel:   映射文件=%s (文件页未填充/被清零)\n",
+                k->hostfiles[r->host_obj].guest);
+    else if (r->file >= 0 && r->file < UK_NFILE && k->files[r->file].used)
+        fprintf(stderr, "ukernel:   映射文件=%s\n", k->files[r->file].path);
+}
+
 static void *uk_fork_child_main(void *p) {
     uk_fork_child_arg *a = (uk_fork_child_arg *)p;
     uk_kernel *k = a->k;
@@ -14146,8 +14161,10 @@ static void *uk_fork_child_main(void *p) {
           if (uk_tls_fault_sig)
               uk_proc_exit(k, pr, uk_tls_fault_sig);
           else if (rc != 0) {
-              if (err[0]) fprintf(stderr, "ukernel: 子进程 %u: %s\n",
-                                  a->pid, err);
+              if (err[0]) {
+                  fprintf(stderr, "ukernel: 子进程 %u: %s\n", a->pid, err);
+                  uk_diag_fault_pc(k, err);
+              }
               uk_proc_exit(k, pr, 127 << 8);
           } else uk_proc_exit(k, pr, (ec & 0xff) << 8);
       }
