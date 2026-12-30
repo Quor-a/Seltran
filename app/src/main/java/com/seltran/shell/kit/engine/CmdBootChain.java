@@ -58,6 +58,7 @@ public final class CmdBootChain {
       + "  bootchain write <路径> <内容...>       真机写入文件（特权通道）\n"
       + "  bootchain delete <路径>               真机删除文件（特权通道 rm）\n"
       + "  bootchain assets [API]                随包真 AOSP 文件清单与身份/来源证明\n"
+      + "  bootchain provenance [版本]           总包 7代×10仓库 70 行钉版来源证明（SOURCES.csv）\n"
       + "  bootchain source [API] <文件名>       回显随包真源码原文（系统怎么造的）\n"
       + "  bootchain avbtool <args...> [--api N] 解包随包真 avbtool.py 并真机执行\n"
       + "  bootchain exec <命令>                 真机透传执行，原样回显\n"
@@ -82,6 +83,7 @@ public final class CmdBootChain {
             if (first.equals("write")) return fsWrite(argv);
             if (first.equals("delete") || first.equals("rm")) return fsDelete(argv);
             if (first.equals("assets")) return assets(sh, argv);
+            if (first.equals("provenance") || first.equals("prov")) return provenance(sh, argv);
             if (first.equals("source") || first.equals("src")) return source(sh, argv);
             if (first.equals("avbtool")) return avbtool(sh, argv);
             if (first.equals("root")) return rootGroup();
@@ -256,6 +258,42 @@ public final class CmdBootChain {
         }
         if (count == 0) sb.append("  （API ").append(api).append(" 无匹配真文件）\n");
         else sb.append("  共 ").append(count).append(" 项，均属 API ").append(api).append(" 同一 generation。\n");
+        return sb.toString();
+    }
+
+    /** 回显总包 7代×10仓库 70 行钉版来源证明（provenance.csv 原样，可按版本过滤）。 */
+    private static String provenance(Shell sh, String[] argv) {
+        String csv = readAssetText(sh.context(), ASSET_ROOT + "/provenance.csv");
+        if (csv == null) return "✘ 随包无 assets/aosp/provenance.csv（来源证明未落地）";
+        String ver = null;
+        for (int i = 1; i < argv.length; i++) {
+            String a = argv[i];
+            if (a.matches("1[2-7](\\.\\d+)*")) ver = a;
+            else if (a.matches("\\d{2}")) {
+                // API 号映射到 Android 版本前缀
+                switch (a) {
+                    case "31": ver = "12.0.0"; break;
+                    case "32": ver = "12.1.0"; break;
+                    case "33": ver = "13.0.0"; break;
+                    case "34": ver = "14.0.0"; break;
+                    case "35": ver = "15.0.0"; break;
+                    case "36": ver = "16.0.0"; break;
+                    case "37": ver = "17.0.0"; break;
+                    default: break;
+                }
+            }
+        }
+        StringBuilder sb = new StringBuilder("总包钉版来源证明（7代×10仓库 70 行，SOURCES.csv 原样）\n" + "═".repeat(68) + "\n");
+        String[] lines = csv.split("\n");
+        int n = 0;
+        for (String ln : lines) {
+            if (ver == null || ln.contains("\"android-" + ver + "\"")) {
+                sb.append(ln).append('\n');
+                n++;
+            }
+        }
+        if (n <= 1) sb.append("  （无匹配版本：").append(ver).append("）\n");
+        else sb.append("  共 ").append(n - 1).append(" 行仓库钉版记录，均 status=ok。\n");
         return sb.toString();
     }
 

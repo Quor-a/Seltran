@@ -354,16 +354,19 @@ internal fun licenseCatalog(): LicenseCatalog {
 
         // ── 真源码与补丁对照：assets/aosp/ 与 assets/secpatch/ ──────────────
         LibLic(
-            "AOSP 真源码与工具（Android 12–17，476 项）", "",
+            "AOSP 真源码与工具（Android 12–17，652 项）", "",
             "各自原协议（Apache-2.0 / GPL-2.0 / LGPL-2.1 / BSD-2 / Public Domain）",
             kind = LibKind.Aosp,
             note = "assets/aosp/ 逐文件从 USTC AOSP 镜像 git show <commit>:<path> 精提原样保留，" +
                 "钉版 commit+sha256 见 manifest.json；覆盖 kernel / avb / binder / aidl / bootloader / " +
-                "root / initboot / partition / build / identity / selinux 共 11 类 × 6 代，" +
+                "root / initboot / partition / build / identity / selinux 共 11 类 × 7 代（API 31–37），" +
+                "含 keymaster / security / update_engine / recovery 四仓库真源码，" +
+                "另有 provenance.csv 承载总包 7代×10仓库 70 行钉版来源证明（status 全 ok），" +
                 "供 `bootchain` / `selinux` 真机执行与源码回显，不链接进 dex。\n" +
                 "按仓库与子目录区分协议：\n" +
                 "· platform/*（system/core、frameworks/native、system/tools/aidl、build/soong、" +
-                "bootable/recovery、system/extras）、external/avb → Apache-2.0；\n" +
+                "bootable/recovery、system/extras、system/keymaster、system/security、" +
+                "system/update_engine）、external/avb → Apache-2.0；\n" +
                 "· kernel/common（GPL-2.0）；\n" +
                 "· external/selinux 按子目录：libselinux = Public Domain（公有领域）、" +
                 "libsepol = LGPL-2.1、secilc = FreeBSD/BSD-2、" +

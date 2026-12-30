@@ -171,9 +171,9 @@ object Tools {
                     "`show <CVE>` 元数据 / `get <CVE>` 原始补丁 diff 全文 / `verify [CVE]` SHA-256 完整性校验 / `search <关键词>` 检索 / `guide` 应用前核对流程（dry-run/git apply/git am）与五方向编译落点。" +
                     "内置 `bootchain` 命令：Android 12–17 真内核 / bootloader / AVB·模块签名 / AIDL Binder / 完整 root / init-boot 引导 / 分区 / 模块加载 / 构建系统 / SPL 真机执行编排（SeltranShell 一等公民）；" +
                     "经特权通道（root/ADB/Shizuku）真机实际执行、原样回显，执行+权限+身份/请求/证明+读写删全能力，不含手写画像/推演，无通道明确报错不退化。" +
-                    "随包 `assets/aosp/` 是真 AOSP 镜像（USTC）按 android-12..17 真标签逐文件精提的 476 项源码/工具/身份材料，原样保留、钉版 commit+sha256 见 manifest.json，零手写，覆盖 11 类：kernel/avb/binder/aidl/bootloader/root/initboot/partition/build/identity/selinux。" +
+                    "随包 `assets/aosp/` 是真 AOSP 镜像（USTC）按 android-12..17 真标签逐文件精提的 652 项源码/工具/身份材料，原样保留、钉版 commit+sha256 见 manifest.json，零手写，覆盖 Android 12.0.0–17.0.0 七代（API 31–37）11 类：kernel/avb/binder/aidl/bootloader/root/initboot/partition/build/identity/selinux（含 keymaster/security/update_engine/recovery 四仓库真源码），另有 provenance.csv 承载总包 7代×10仓库 70 行钉版来源证明。" +
                     "`bootchain status` 通道自检 / `probe` 全链真机执行 / `kernel`·`bootloader`·`avb`·`binder [--service X]`·`root`·`initboot`·`partition`·`modules`·`perm`·`identity`·`patches` 分组真机执行 / " +
-                    "`read`·`write`·`delete <路径>` 真机读写删 / `assets [API]` 查真清单与来源证明 / `source [API] <文件名|分类>` 回显真源码原文 / `avbtool <args> [--api 37]` 解包真 avbtool.py 真机执行 / `exec '<命令>'` 透传。" +
+                    "`read`·`write`·`delete <路径>` 真机读写删 / `assets [API]` 查真清单与来源证明 / `provenance [版本]` 查 70 行钉版来源证明 / `source [API] <文件名|分类>` 回显真源码原文 / `avbtool <args> [--api 37]` 解包真 avbtool.py 真机执行 / `exec '<命令>'` 透传。" +
                     "内置 `selinux` 命令：Android 12–17 SELinux 可执行机制（门+执行+身份+请求+证明+读写删，与 bootchain 共用特权通道与随包真 AOSP 资产）；" +
                     "门 = 特权通道 + 宿主 App 全部权限（Manifest 普通+特殊）+ enforcing/AVC 强制门；" +
                     "请求 = `/sys/fs/selinux/access` 真机 AVC 访问向量计算；证明 = 真机实测回显 + 随包 96 项真 SELinux 源码钉版 commit+sha256（libselinux/checkpolicy/secilc/libsepol/sestatus + 内核 LSM hooks/avc/selinuxfs/policydb/services）。" +

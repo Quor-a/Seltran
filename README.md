@@ -393,10 +393,10 @@ PTY 原生库已重写为 Rust（`rust/crates/pty`、`rust/crates/seltran-pty`�
   apt/dpkg 查询与包管理 ELF 实测 exit 0 跑通。真机 build-1798490138726 复测确认 TCP 透传已通、doctor 13/13、stat/df/du/meminfo SIMD 崩溃修好；build-1798512074682 确认 http 源能下载 256kB InRelease、但仍卡 GPG 验签与 fork 子进程。本轮：全部 /usr/bin ELF 还原 0755 执行位、生成 111 个 `/var/lib/dpkg/info/<pkg>.list`、排除触发语法错的非必需 apt.conf.d、补 `/etc/mtab`、合并 CA bundle（apt https 验签）、默认 envp 加 `PAGER=cat`（修 dpkg -l `pager: not found` 回归、doctor 回 14/14）、过滤 ukernel `guest_policy=` 诊断回显防污染 stdout、内置 python3 3.12/pip/venv、解释器步数上限提到 2e9。同时修复主线 `.ukl` 字节码 VM 退出阶段 139 段错误（`uk_kernel k` 改 static，`atexit` 不再解引用悬空栈帧），x86-64 解释器 / 虚拟 GPU / `--cap-info` / `--hw-chan` 等新能力已完整接入 `ukernel` 命令面与 help。  `apt-get update/install` 完整链路仍受 A64 解释器 fork 子进程并发 mm 竞态限制，不碰真机系统状态；门禁见 `scripts/gate-userspace.py`。
 - **`bootchain`：Android 12–17 真内核 / bootloader / AVB·模块签名 / AIDL Binder / 完整 root / init-boot 引导 / 分区 / 模块加载 / 构建系统 / SPL 真机执行编排**（SeltranShell 一等公民，与 `ukernel` / `ubuntu` / `secpatch` 并列）。
   经特权通道（root / ADB / Shizuku）在真机**实际执行、原样回显**，执行 + 权限 + 身份/请求/证明 + 读取/写入/删除全能力，不含任何手写画像/推演，无通道明确报错不退化。
-  随包 `assets/aosp/` 是真 AOSP 镜像（USTC）按 android-12..17 真标签逐文件 `git show <commit>:<path>` 精提的 **476 项**源码/工具/身份材料，原样保留、钉版 commit+sha256（`manifest.json`），零手写，覆盖 11 类：kernel / avb / binder / aidl / bootloader / root / initboot / partition / build / identity / selinux。
+  随包 `assets/aosp/` 是真 AOSP 镜像（USTC）按 android-12..17 真标签逐文件 `git show <commit>:<path>` 精提的 **652 项**源码/工具/身份材料，原样保留、钉版 commit+sha256（`manifest.json`），零手写，覆盖 **Android 12.0.0–17.0.0 七代（API 31–37）** 与 11 类：kernel / avb / binder / aidl / bootloader / root / initboot / partition / build / identity / selinux，含完整 root、init-boot 引导、模块加载、构建系统、SELinux 可执行机制，以及 keymaster / security / update_engine / recovery 四仓库真源码；另有 `provenance.csv` 承载总包 7代×10仓库 70 行钉版来源证明（commit / commit_date / mirror_url / status）。
   玩法：`bootchain status` 通道与身份自检 → `bootchain probe` 全链真机执行 →
   `bootchain kernel` / `bootloader` / `avb` / `binder [--service X]` / `root` / `initboot` / `partition` / `modules` / `perm` / `identity` / `patches` 分组真机执行 →
-  `bootchain read/write/delete <路径>` 真机读写删 → `bootchain assets [API]` 查随包真清单与来源证明（commit+sha256）→
+  `bootchain read/write/delete <路径>` 真机读写删 → `bootchain assets [API]` 查随包真清单与来源证明（commit+sha256）→ `bootchain provenance [版本]` 查 70 行总包钉版来源证明 →
   `bootchain source [API] <文件名|分类>` 回显随包真源码原文（如 `bootchain source 37 su.cpp` / `bootchain source 37 initboot`）→
   `bootchain avbtool <args> [--api 37]` 解包随包真 `avbtool.py` 真机执行 → `bootchain exec '<命令>'` 真机透传。
   权限：本身经 gateway `run`（SHELL_EXEC）调用；真机执行须开特权通道，宿主 App 全部权限（Manifest 普通+特殊）由 `priv grant` 逐条补授，`bootchain perm` 查全貌。
@@ -921,7 +921,7 @@ Seltran 申请的权限很宽，但**每一条都对应一个具体功能，且�
 | 内嵌 Linux 运行时（guest bash 5.3.9 / readline / ncurses / Alpine / proot loader） | 各自原协议（GPL-3.0 / GPL-2.0 / MIT / X11） |
 | 第三方依赖（AndroidX / Compose / OkHttp / Shizuku / Apache POI / jsoup / Bouncy Castle…） | Apache-2.0 / MIT / Bouncy Castle |
 | 内置网页库与字体（PDF.js / Mammoth / SheetJS / Mermaid / R8 / ECJ / Noto Sans SC…） | Apache-2.0 / BSD / **EPL-2.0** / SIL OFL 1.1 |
-| 随包真 AOSP 源码与 Android 安全补丁对照（`assets/aosp/` 476 项、`assets/secpatch/` 275 CVE、`assets/ukernel-src/`；不链接进 dex，供 `bootchain` / `selinux` / `secpatch` 真机执行与源码回显） | **各自原协议**（Apache-2.0 / GPL-2.0 / LGPL-2.1 / BSD-2 / Public Domain；`ukernel-src` 为本项目的 GPL-3.0-or-later），钉版 commit+sha256 见 `assets/aosp/manifest.json` |
+| 随包真 AOSP 源码与 Android 安全补丁对照（`assets/aosp/` 652 项、7代×10仓库 70 行 provenance、`assets/secpatch/` 275 CVE、`assets/ukernel-src/`；不链接进 dex，供 `bootchain` / `selinux` / `secpatch` 真机执行与源码回显） | **各自原协议**（Apache-2.0 / GPL-2.0 / LGPL-2.1 / BSD-2 / Public Domain；`ukernel-src` 为本项目的 GPL-3.0-or-later），钉版 commit+sha256 见 `assets/aosp/manifest.json` |
 | 「Seltran」名称与图标 | **保留商标权，不随代码授权** |
 
 逐项清单与源码获取方式见 **[LICENSE-SCOPE.md](LICENSE-SCOPE.md)**（作用域判定依据）与 **[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)**（组件 × 版本 × 协议 × 获取地址），协议全文在 `LICENSES/`。
