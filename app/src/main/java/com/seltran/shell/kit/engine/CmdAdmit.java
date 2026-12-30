@@ -255,47 +255,6 @@ public final class CmdAdmit {
         return sb.toString();
     }
 
-    /** 极简 JSON 键值提取（只取顶层字符串字段，够令牌自解析用）。 */
-    private static String jget(String json, String key) {
-        if (json == null) return null;
-        String needle = "\"" + key + "\"";
-        int i = json.indexOf(needle);
-        if (i < 0) return null;
-        int c = json.indexOf(':', i + needle.length());
-        if (c < 0) return null;
-        int q = json.indexOf('"', c + 1);
-        if (q < 0) return null;
-        StringBuilder sb = new StringBuilder();
-        for (int k = q + 1; k < json.length(); k++) {
-            char ch = json.charAt(k);
-            if (ch == '"') break;
-            if (ch == '\\' && k + 1 < json.length()) {
-                char nx = json.charAt(++k);
-                if (nx == 'n') sb.append('\n');
-                else if (nx == 'r') sb.append('\r');
-                else if (nx == 't') sb.append('\t');
-                else sb.append(nx);
-            } else sb.append(ch);
-        }
-        return sb.toString();
-    }
-
-    /** 极简 JSON 数值字段提取（裸数字，如 "uid":10506 / "exp":1798627850）。 */
-    private static String jnum(String json, String key) {
-        if (json == null) return null;
-        String needle = "\"" + key + "\"";
-        int i = json.indexOf(needle);
-        if (i < 0) return null;
-        int c = json.indexOf(':', i + needle.length());
-        if (c < 0) return null;
-        int p = c + 1;
-        while (p < json.length() && Character.isWhitespace(json.charAt(p))) p++;
-        int s = p;
-        if (p < json.length() && (json.charAt(p) == '-' || json.charAt(p) == '+')) p++;
-        while (p < json.length() && json.charAt(p) >= '0' && json.charAt(p) <= '9') p++;
-        return p > s ? json.substring(s, p) : null;
-    }
-
     // ==================================================================
     //  最小 DER / ASN.1 解析器（解析 Key Attestation 扩展 + AAID）
     // ==================================================================
@@ -833,13 +792,15 @@ public final class CmdAdmit {
         } catch (Throwable t) {
             return "✘ 令牌 base64url 解码失败：" + t;
         }
-        String kid = jget(header, "kid");
+        Map<String, Object> hdr = JsonLite.parseObject(header);
+        Map<String, Object> pay = JsonLite.parseObject(payload);
+        String kid = JsonLite.str(hdr, "kid");
         KeyPair kp = kid != null ? keyPair(kid, null, false) : null;
         boolean sigOk = kp != null && verifyEs256(kp.getPublic(), parts[0] + "." + parts[1], parts[2]);
         total++; if (sigOk) pass++;
         sb.append("   ").append(sigOk ? "✔" : "✘").append(" ES256 签名（kid=").append(kid).append("）\n");
 
-        String chal = jget(payload, "chal");
+        String chal = JsonLite.str(pay, "chal");
         String curChal = sp(ctx).getString(K_CHALLENGE, null);
         long issued = sp(ctx).getLong(K_ISSUED_AT, 0L);
         boolean chalOk = chal != null && chal.equals(curChal)
@@ -847,7 +808,7 @@ public final class CmdAdmit {
         total++; if (chalOk) pass++;
         sb.append("   ").append(chalOk ? "✔" : "✘").append(" challenge 与当前握手一致且未过期\n");
 
-        String attChal = jget(payload, "att_chal");
+        String attChal = JsonLite.str(pay, "att_chal");
         if (attChal != null && !attChal.isEmpty()) {
             boolean attOk = chal != null && chal.equalsIgnoreCase(attChal);
             total++; if (attOk) pass++;
@@ -856,33 +817,33 @@ public final class CmdAdmit {
             sb.append("   · 无硬件命牌 challenge 可比对（软件签名，等级如实标 NONE）\n");
         }
 
-        String sigDigest = jget(payload, "sig_sha256");
+        String sigDigest = JsonLite.str(pay, "sig_sha256");
         List<String> mine = appSignatureSha256(ctx);
         boolean sigMatch = sigDigest != null && !sigDigest.isEmpty() && mine.contains(sigDigest);
         total++; if (sigMatch) pass++;
         sb.append("   ").append(sigMatch ? "✔" : "✘").append(" 签名证书 SHA-256 与本机一致（signature2SHA256）\n");
 
-        String uid = jnum(payload, "uid");
+        String uid = JsonLite.num(pay, "uid");
         boolean uidOk = uid != null && String.valueOf(Process.myUid()).equals(uid);
         total++; if (uidOk) pass++;
         sb.append("   ").append(uidOk ? "✔" : "✘").append(" uid 与本机进程一致（令牌 uid=")
           .append(uid == null ? "(缺失)" : uid).append("，本机=").append(Process.myUid()).append("）\n");
 
-        String pkg = jget(payload, "pkg");
+        String pkg = JsonLite.str(pay, "pkg");
         boolean pkgOk = ctx.getPackageName().equals(pkg);
         total++; if (pkgOk) pass++;
         sb.append("   ").append(pkgOk ? "✔" : "✘").append(" 包名与本机一致（").append(pkg).append("）\n");
 
         long now = System.currentTimeMillis() / 1000;
         long exp = 0;
-        String expStr = jnum(payload, "exp");
+        String expStr = JsonLite.num(pay, "exp");
         if (expStr != null) { try { exp = Long.parseLong(expStr); } catch (Throwable ignored) { } }
         boolean timeOk = exp > now;
         total++; if (timeOk) pass++;
         sb.append("   ").append(timeOk ? "✔" : "✘").append(" 令牌未过期（exp=").append(exp)
           .append("，剩余 ").append(Math.max(0, exp - now)).append("s）\n");
 
-        String level = jget(payload, "attest_level");
+        String level = JsonLite.str(pay, "attest_level");
         boolean hw = level != null && (level.contains("TRUSTED_ENVIRONMENT") || level.contains("STRONGBOX"));
         sb.append("\n命牌等级：").append(level).append(hw ? "（硬件验证）" : "（软件签名，无硬件命牌）").append('\n');
         sb.append("放行判定：").append(pass == total ? "✔ 通过（可 admit grant）" : "✘ 未通过 " + (total - pass) + " 项").append('\n');

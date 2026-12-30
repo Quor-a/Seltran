@@ -259,10 +259,26 @@ public final class PackageControl {
     /**
      * 列出已安装应用包名。Android 11+ 需要在 manifest 声明
      * <queries><intent>... 或 QUERY_ALL_PACKAGES 才能看全。
+     *
+     * 优先走标准公开 API PackageManager.getInstalledPackages(int)：
+     * 其在 Android 13+ 内部会按当前版本正确构造 PackageInfoFlags 事务参数；
+     * 而 HiddenApi 直连 IPackageManager.getInstalledPackages(long,int) 的
+     * AIDL 签名已从 long 演进为 PackageInfoFlags，传 0L 会类型错乱被吞成空表。
+     * HiddenApi 仅作为标准 API 不可用时的兜底。
      */
     @SuppressWarnings("unchecked")
     public List<String> listInstalledPackages() {
         List<String> out = new ArrayList<>();
+        try {
+            List<PackageInfo> infos = mCtx.getPackageManager().getInstalledPackages(0);
+            if (infos != null) {
+                for (PackageInfo pi : infos) {
+                    if (pi != null && pi.packageName != null) out.add(pi.packageName);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        if (!out.isEmpty()) return out;
         try {
             Object pm = ipm();
             if (pm == null) return out;
