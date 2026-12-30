@@ -171,13 +171,17 @@ fn strtoull0(s: &str) -> Option<u64> {
     let s = body;
     // C 直接调 strtoull 且只检查 *e/errno: 空串返回 0 且 *e==0, 视为成功
     if s.is_empty() { return Some(0); }
-    let (radix, st) = if s.len() >= 2 && s.starts_with("0x") || s.len() >= 2 && s.starts_with("0X") {
+    // decode phase99: 0b/0B 二进制
+    let (radix, st) = if s.len() >= 2 && (s.starts_with("0x") || s.starts_with("0X")) {
         (16, 2)
+    } else if s.len() >= 2 && (s.starts_with("0b") || s.starts_with("0B")) {
+        (2, 2)
     } else if s.starts_with('0') { (8, 0) } else { (10, 0) };
     let mut i = st; let mut v: u128 = 0;
     for c in s[st..].bytes() {
         let d = match radix {
             16 => (c as char).to_digit(16),
+            2 => if c == b'0' || c == b'1' { Some((c - b'0') as u32) } else { None },
             8 => if (b'0'..=b'7').contains(&c) { Some((c - b'0') as u32) } else { None },
             _ => if c.is_ascii_digit() { Some((c - b'0') as u32) } else { None },
         };

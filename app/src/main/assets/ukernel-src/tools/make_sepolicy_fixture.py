@@ -7,6 +7,8 @@
 完全对称的字段表生成。格式已与官方 libsepol 3.4 做双向交叉验证：官方
 sepol_policydb_from_image 接受 v30~v33 夹具，官方重新写出的二进制也能被本工程
 解析器完整消费（可复现流程见 tools/cross_validate_libsepol.sh）。
+phase71 复测系统 libsepol 3.5: v30~v33 被 policydb_validate 拒绝
+(constraint/type datum), 待真样本定版, 见 policydb.py 诚实边界 2。
 
 用法:
   python3 tools/make_sepolicy_fixture.py build/sepolicy_fixture.bin [--vers 30]

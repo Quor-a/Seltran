@@ -281,10 +281,14 @@ with zipfile.ZipFile(APK) as z:
           b'uk_cap_hook(k, "sys_admin"' in rbf,
           "uid_map/gid_map 合成视图 + mount/chroot/pivot_root capability 校验")
     gpol = z.read("assets/ukernel/policies/guest_distro.ukp") if "assets/ukernel/policies/guest_distro.ukp" in names else b""
-    check(b"ubuntu_loader" in gpol and b"ubuntu_init" in gpol and
-          b"dyntransition" in gpol and b"mounton" in gpol and
-          b"sys_chroot" in gpol,
-          "guest_distro.ukp 含 ubuntu_loader/ubuntu_init 与 dyntransition 授权")
+    gcil = z.read("assets/ukernel/policies/guest_distro.cil") if "assets/ukernel/policies/guest_distro.cil" in names else b""
+    # zip 新策略: ukp 由明文演进为 UKP1 二进制, 域由 ubuntu_init/loader 演进为
+    # guest_init（与新内核 uk_rootfs_boot.inc 的 u:r:guest_init:s0 配套）;
+    # CIL 明文源保留 typetransition/filecon/allow 授权。
+    check(gpol[:4] == b"UKP1" and b"guest_init" in gpol and
+          b"guest_init" in gcil and b"typetransition" in gcil and
+          b"filecon" in gcil and b"allow" in gcil,
+          "guest_distro.ukp(UKP1)/cil 含 guest_init 域与 typetransition/filecon 授权")
     if os.path.exists(disk):
         b = open(disk, "rb").read()
         check(is_aarch64_elf(b) and b"rootfs_boot=OK" in b and

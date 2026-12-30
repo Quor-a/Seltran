@@ -54,19 +54,19 @@ _start:
     ; [REV] rev64 v0.8h, v1.8h (Q=1)
     rev64 v0.8h, v1.8h
     umov x5, v0.d[0]
-    mov x10, #72760731789955362
+    mov x10, #144537950028505617
     cmp x5, x10
     b.ne .Lfail
     umov x5, v0.d[1]
-    mov x10, #3694171492931115434
+    mov x10, #4914384135939140249
     cmp x5, x10
     b.ne .Lfail
     umov w5, v0.h[0]
-    mov w10, #4386
+    mov w10, #8721
     cmp w5, w10
     b.ne .Lfail
     umov w5, v0.h[7]
-    mov w10, #13124
+    mov w10, #17459
     cmp w5, w10
     b.ne .Lfail
     movi v1.16b, #0
@@ -81,19 +81,19 @@ _start:
     ; [REV] rev64 v0.4s, v1.4s (Q=1)
     rev64 v0.4s, v1.4s
     umov x5, v0.d[0]
-    mov x10, #72760731789955362
+    mov x10, #9259121562786852867
     cmp x5, x10
     b.ne .Lfail
     umov x5, v0.d[1]
-    mov x10, #3694171492931115434
+    mov x10, #7373874953585264759
     cmp x5, x10
     b.ne .Lfail
     umov w5, v0.s[0]
-    mov w10, #66064674
+    mov w10, #571600899
     cmp w5, w10
     b.ne .Lfail
     umov w5, v0.s[3]
-    mov w10, #860116326
+    mov w10, #1716864051
     cmp w5, w10
     b.ne .Lfail
     movi v1.16b, #0
@@ -135,7 +135,7 @@ _start:
     ; [REV] rev64 v0.4h, v1.4h (Q=0)
     rev64 v0.4h, v1.4h
     umov x5, v0.d[0]
-    mov x10, #72760731789955362
+    mov x10, #144537950028505617
     cmp x5, x10
     b.ne .Lfail
     umov x5, v0.d[1]
@@ -143,11 +143,11 @@ _start:
     cmp x5, x10
     b.ne .Lfail
     umov w5, v0.h[0]
-    mov w10, #4386
+    mov w10, #8721
     cmp w5, w10
     b.ne .Lfail
     umov w5, v0.h[3]
-    mov w10, #258
+    mov w10, #513
     cmp w5, w10
     b.ne .Lfail
     movi v1.16b, #0
@@ -162,7 +162,7 @@ _start:
     ; [REV] rev64 v0.2s, v1.2s (Q=0)
     rev64 v0.2s, v1.2s
     umov x5, v0.d[0]
-    mov x10, #72760731789955362
+    mov x10, #9259121562786852867
     cmp x5, x10
     b.ne .Lfail
     umov x5, v0.d[1]
@@ -170,11 +170,11 @@ _start:
     cmp x5, x10
     b.ne .Lfail
     umov w5, v0.s[0]
-    mov w10, #66064674
+    mov w10, #571600899
     cmp w5, w10
     b.ne .Lfail
     umov w5, v0.s[1]
-    mov w10, #16940928
+    mov w10, #2155807233
     cmp w5, w10
     b.ne .Lfail
     movi v1.16b, #0
@@ -216,19 +216,19 @@ _start:
     ; [REV] rev32 v0.8h, v1.8h (Q=1)
     rev32 v0.8h, v1.8h
     umov x5, v0.d[0]
-    mov x10, #283745614267842432
+    mov x10, #17294704450476277887
     cmp x5, x10
     b.ne .Lfail
     umov x5, v0.d[1]
-    mov x10, #8613303243629679974
+    mov x10, #9833515886637704789
     cmp x5, x10
     b.ne .Lfail
     umov w5, v0.h[0]
-    mov w10, #32640
+    mov w10, #32895
     cmp w5, w10
     b.ne .Lfail
     umov w5, v0.h[7]
-    mov w10, #30600
+    mov w10, #34935
     cmp w5, w10
     b.ne .Lfail
     movi v1.16b, #0
@@ -270,7 +270,7 @@ _start:
     ; [REV] rev32 v0.4h, v1.4h (Q=0)
     rev32 v0.4h, v1.4h
     umov x5, v0.d[0]
-    mov x10, #283745614267842432
+    mov x10, #17294704450476277887
     cmp x5, x10
     b.ne .Lfail
     umov x5, v0.d[1]
@@ -278,11 +278,11 @@ _start:
     cmp x5, x10
     b.ne .Lfail
     umov w5, v0.h[0]
-    mov w10, #32640
+    mov w10, #32895
     cmp w5, w10
     b.ne .Lfail
     umov w5, v0.h[3]
-    mov w10, #1008
+    mov w10, #61443
     cmp w5, w10
     b.ne .Lfail
     movi v1.16b, #0
@@ -3032,7 +3032,7 @@ _start:
     ins v0.d[0], x3
     mov x3, #1085102592571150095
     ins v0.d[1], x3
-    ; [SQXTN] sqxtun2 v0.16b, v1.8h (Q=1)
+    ; [SQXTUN] sqxtun2 v0.16b, v1.8h (Q=1)
     sqxtun2 v0.16b, v1.8h
     umov x5, v0.d[0]
     mov x10, #1085102592571150095
@@ -3059,7 +3059,7 @@ _start:
     ins v0.d[0], x3
     mov x3, #1085102592571150095
     ins v0.d[1], x3
-    ; [SQXTN] sqxtun2 v0.8h, v1.4s (Q=1)
+    ; [SQXTUN] sqxtun2 v0.8h, v1.4s (Q=1)
     sqxtun2 v0.8h, v1.4s
     umov x5, v0.d[0]
     mov x10, #1085102592571150095
@@ -3086,7 +3086,7 @@ _start:
     ins v0.d[0], x3
     mov x3, #1085102592571150095
     ins v0.d[1], x3
-    ; [SQXTN] sqxtun2 v0.4s, v1.2d (Q=1)
+    ; [SQXTUN] sqxtun2 v0.4s, v1.2d (Q=1)
     sqxtun2 v0.4s, v1.2d
     umov x5, v0.d[0]
     mov x10, #1085102592571150095
@@ -3113,7 +3113,7 @@ _start:
     ins v0.d[0], x3
     mov x3, #1085102592571150095
     ins v0.d[1], x3
-    ; [SQXTN] sqxtun v0.8b, v1.8h (Q=0)
+    ; [SQXTUN] sqxtun v0.8b, v1.8h (Q=0)
     sqxtun v0.8b, v1.8h
     umov x5, v0.d[0]
     mov x10, #281474959933695
@@ -3140,7 +3140,7 @@ _start:
     ins v0.d[0], x3
     mov x3, #1085102592571150095
     ins v0.d[1], x3
-    ; [SQXTN] sqxtun v0.4h, v1.4s (Q=0)
+    ; [SQXTUN] sqxtun v0.4h, v1.4s (Q=0)
     sqxtun v0.4h, v1.4s
     umov x5, v0.d[0]
     mov x10, #281474976645120
@@ -3167,7 +3167,7 @@ _start:
     ins v0.d[0], x3
     mov x3, #1085102592571150095
     ins v0.d[1], x3
-    ; [SQXTN] sqxtun v0.2s, v1.2d (Q=0)
+    ; [SQXTUN] sqxtun v0.2s, v1.2d (Q=0)
     sqxtun v0.2s, v1.2d
     umov x5, v0.d[0]
     mov x10, #4294967295
@@ -3356,14 +3356,14 @@ _start:
     ins v0.d[0], x3
     mov x3, #1085102592571150095
     ins v0.d[1], x3
-    ; [SQXTN] uqxtn2 v0.16b, v1.8h (Q=1)
+    ; [UQXTN] uqxtn2 v0.16b, v1.8h (Q=1)
     uqxtn2 v0.16b, v1.8h
     umov x5, v0.d[0]
     mov x10, #1085102592571150095
     cmp x5, x10
     b.ne .Lfail
     umov x5, v0.d[1]
-    mov x10, #9187201950435737471
+    mov x10, #18446744073709551615
     cmp x5, x10
     b.ne .Lfail
     umov w5, v0.b[0]
@@ -3371,7 +3371,7 @@ _start:
     cmp w5, w10
     b.ne .Lfail
     umov w5, v0.b[15]
-    mov w10, #127
+    mov w10, #255
     cmp w5, w10
     b.ne .Lfail
     movi v1.16b, #0
@@ -3383,14 +3383,14 @@ _start:
     ins v0.d[0], x3
     mov x3, #1085102592571150095
     ins v0.d[1], x3
-    ; [SQXTN] uqxtn2 v0.8h, v1.4s (Q=1)
+    ; [UQXTN] uqxtn2 v0.8h, v1.4s (Q=1)
     uqxtn2 v0.8h, v1.4s
     umov x5, v0.d[0]
     mov x10, #1085102592571150095
     cmp x5, x10
     b.ne .Lfail
     umov x5, v0.d[1]
-    mov x10, #9223231297218904063
+    mov x10, #18446744073709551615
     cmp x5, x10
     b.ne .Lfail
     umov w5, v0.h[0]
@@ -3398,7 +3398,7 @@ _start:
     cmp w5, w10
     b.ne .Lfail
     umov w5, v0.h[7]
-    mov w10, #32767
+    mov w10, #65535
     cmp w5, w10
     b.ne .Lfail
     movi v1.16b, #0
@@ -3410,14 +3410,14 @@ _start:
     ins v0.d[0], x3
     mov x3, #1085102592571150095
     ins v0.d[1], x3
-    ; [SQXTN] uqxtn2 v0.4s, v1.2d (Q=1)
+    ; [UQXTN] uqxtn2 v0.4s, v1.2d (Q=1)
     uqxtn2 v0.4s, v1.2d
     umov x5, v0.d[0]
     mov x10, #1085102592571150095
     cmp x5, x10
     b.ne .Lfail
     umov x5, v0.d[1]
-    mov x10, #9223372034707292159
+    mov x10, #18446744073709551615
     cmp x5, x10
     b.ne .Lfail
     umov w5, v0.s[0]
@@ -3425,7 +3425,7 @@ _start:
     cmp w5, w10
     b.ne .Lfail
     umov w5, v0.s[3]
-    mov w10, #2147483647
+    mov w10, #4294967295
     cmp w5, w10
     b.ne .Lfail
     movi v1.16b, #0
@@ -3437,10 +3437,10 @@ _start:
     ins v0.d[0], x3
     mov x3, #1085102592571150095
     ins v0.d[1], x3
-    ; [SQXTN] uqxtn v0.8b, v1.8h (Q=0)
+    ; [UQXTN] uqxtn v0.8b, v1.8h (Q=0)
     uqxtn v0.8b, v1.8h
     umov x5, v0.d[0]
-    mov x10, #9187201950435737471
+    mov x10, #18446744073709551615
     cmp x5, x10
     b.ne .Lfail
     umov x5, v0.d[1]
@@ -3448,11 +3448,11 @@ _start:
     cmp x5, x10
     b.ne .Lfail
     umov w5, v0.b[0]
-    mov w10, #127
+    mov w10, #255
     cmp w5, w10
     b.ne .Lfail
     umov w5, v0.b[7]
-    mov w10, #127
+    mov w10, #255
     cmp w5, w10
     b.ne .Lfail
     movi v1.16b, #0
@@ -3464,10 +3464,10 @@ _start:
     ins v0.d[0], x3
     mov x3, #1085102592571150095
     ins v0.d[1], x3
-    ; [SQXTN] uqxtn v0.4h, v1.4s (Q=0)
+    ; [UQXTN] uqxtn v0.4h, v1.4s (Q=0)
     uqxtn v0.4h, v1.4s
     umov x5, v0.d[0]
-    mov x10, #9223231297218904063
+    mov x10, #18446744073709551615
     cmp x5, x10
     b.ne .Lfail
     umov x5, v0.d[1]
@@ -3475,11 +3475,11 @@ _start:
     cmp x5, x10
     b.ne .Lfail
     umov w5, v0.h[0]
-    mov w10, #32767
+    mov w10, #65535
     cmp w5, w10
     b.ne .Lfail
     umov w5, v0.h[3]
-    mov w10, #32767
+    mov w10, #65535
     cmp w5, w10
     b.ne .Lfail
     movi v1.16b, #0
@@ -3491,10 +3491,10 @@ _start:
     ins v0.d[0], x3
     mov x3, #1085102592571150095
     ins v0.d[1], x3
-    ; [SQXTN] uqxtn v0.2s, v1.2d (Q=0)
+    ; [UQXTN] uqxtn v0.2s, v1.2d (Q=0)
     uqxtn v0.2s, v1.2d
     umov x5, v0.d[0]
-    mov x10, #9223372034707292159
+    mov x10, #18446744073709551615
     cmp x5, x10
     b.ne .Lfail
     umov x5, v0.d[1]
@@ -3502,11 +3502,11 @@ _start:
     cmp x5, x10
     b.ne .Lfail
     umov w5, v0.s[0]
-    mov w10, #2147483647
+    mov w10, #4294967295
     cmp w5, w10
     b.ne .Lfail
     umov w5, v0.s[1]
-    mov w10, #2147483647
+    mov w10, #4294967295
     cmp w5, w10
     b.ne .Lfail
     movi v1.16b, #0
@@ -6082,19 +6082,19 @@ _start:
     ; [FUN1] urecpe v0.4s, v1.4s (Q=1)
     urecpe v0.4s, v1.4s
     umov x5, v0.d[0]
-    mov x10, #4294967300
+    mov x10, #12285819787761680383
     cmp x5, x10
     b.ne .Lfail
     umov x5, v0.d[1]
-    mov x10, #17179869187
+    mov x10, #18446744073709551615
     cmp x5, x10
     b.ne .Lfail
     umov w5, v0.s[0]
-    mov w10, #4
+    mov w10, #4294967295
     cmp w5, w10
     b.ne .Lfail
     umov w5, v0.s[3]
-    mov w10, #4
+    mov w10, #4294967295
     cmp w5, w10
     b.ne .Lfail
     movi v1.16b, #0
@@ -6109,7 +6109,7 @@ _start:
     ; [FUN1] urecpe v0.2s, v1.2s (Q=0)
     urecpe v0.2s, v1.2s
     umov x5, v0.d[0]
-    mov x10, #4294967300
+    mov x10, #12285819787761680383
     cmp x5, x10
     b.ne .Lfail
     umov x5, v0.d[1]
@@ -6117,11 +6117,11 @@ _start:
     cmp x5, x10
     b.ne .Lfail
     umov w5, v0.s[0]
-    mov w10, #4
+    mov w10, #4294967295
     cmp w5, w10
     b.ne .Lfail
     umov w5, v0.s[1]
-    mov w10, #1
+    mov w10, #2860515328
     cmp w5, w10
     b.ne .Lfail
     movi v1.16b, #0
@@ -6136,19 +6136,19 @@ _start:
     ; [FUN1] ursqrte v0.4s, v1.4s (Q=1)
     ursqrte v0.4s, v1.4s
     umov x5, v0.d[0]
-    mov x10, #325017355288832
+    mov x10, #10628495124889337855
     cmp x5, x10
     b.ne .Lfail
     umov x5, v0.d[1]
-    mov x10, #567399539670721
+    mov x10, #18446744073701163008
     cmp x5, x10
     b.ne .Lfail
     umov w5, v0.s[0]
-    mov w10, #131328
+    mov w10, #4294967295
     cmp w5, w10
     b.ne .Lfail
     umov w5, v0.s[3]
-    mov w10, #132108
+    mov w10, #4294967295
     cmp w5, w10
     b.ne .Lfail
     movi v1.16b, #0
@@ -6163,7 +6163,7 @@ _start:
     ; [FUN1] ursqrte v0.2s, v1.2s (Q=0)
     ursqrte v0.2s, v1.2s
     umov x5, v0.d[0]
-    mov x10, #325017355288832
+    mov x10, #10628495124889337855
     cmp x5, x10
     b.ne .Lfail
     umov x5, v0.d[1]
@@ -6171,11 +6171,11 @@ _start:
     cmp x5, x10
     b.ne .Lfail
     umov w5, v0.s[0]
-    mov w10, #131328
+    mov w10, #4294967295
     cmp w5, w10
     b.ne .Lfail
     umov w5, v0.s[1]
-    mov w10, #75674
+    mov w10, #2474639360
     cmp w5, w10
     b.ne .Lfail
     movi v1.16b, #0

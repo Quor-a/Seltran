@@ -489,6 +489,21 @@ static int32_t uk_a17_register_node(uk_kernel *k, uint8_t dom,
     nd->owner_fd = UK_A17_OWNER_FD; nd->owner_gen = 0;
     nd->ctx = k->curctx;
     snprintf(nd->name, sizeof(nd->name), "%s", name);
+    {   /* android-binder-aidl phase1: 接口描述符入节点,
+         * INTERFACE_TRANSACTION 回真 AIDL 描述符而非服务名。 */
+        int idx = uk_a17_service_index(name);
+        if (idx >= 0)
+            snprintf(nd->iface, sizeof(nd->iface), "%s",
+                     uk_a17_services[idx].iface);
+        else {
+            const char *slash = strchr(name, '/');
+            if (slash && slash != name)
+                snprintf(nd->iface, sizeof(nd->iface), "%.*s",
+                         (int)(slash - name), name);
+            else
+                snprintf(nd->iface, sizeof(nd->iface), "%s", name);
+        }
+    }
     return (int32_t)nd->handle;
 }
 
@@ -509,6 +524,9 @@ static int uk_a17_ensure_ctxmgr(uk_kernel *k, uint8_t dom) {
     nd->owner_fd = UK_A17_OWNER_FD; nd->owner_gen = 0;
     nd->ctx = k->curctx;
     snprintf(nd->name, sizeof(nd->name), "%s", names[dom]);
+    if (dom == 0)
+        snprintf(nd->iface, sizeof(nd->iface), "%s",
+                 "android.os.IServiceManager");
     k->bctxmgr[dom] = (int32_t)(nd - k->bnodes);
     return 0;
 }
@@ -2171,6 +2189,14 @@ static UK_A17_UNUSED int uk_a17_try_dispatch(uk_kernel *k, uint32_t fd, uint8_t 
                             snprintf(k->mounts[slot].guest,
                                      sizeof(k->mounts[slot].guest),
                                      "%s", path);
+                            /* linux_kernel phase35: 创建时
+                             * abs 快照 (chroot 内注册卷 abs
+                             * 身份非视图形, 空回落致根外
+                             * NO_XDEV 误认/漏认)。 */
+                            uk_abs_from_view(
+                                k, path,
+                                k->mounts[slot].guest_abs,
+                                sizeof(k->mounts[slot].guest_abs));
                             snprintf(k->mounts[slot].fstype,
                                      sizeof(k->mounts[slot].fstype),
                                      "tmpfs");

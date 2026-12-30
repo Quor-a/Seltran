@@ -1,0 +1,29 @@
+/* ukernel_api.exports.map — libukernel.so (C 嵌入库) 动态符号收敛。
+ * 模块收口 M3 phase2: Prefab 头 ukernel_api.h 声明的 C API 此前只随
+ * libukernel_jni.so 交付, 而该库导出面被 jni/exports.map 钉死为
+ * 14 个 JNI 符号 (JNI_OnLoad/JNI_OnUnload + 12 个 Java_*), C 消费者 include 头后调用 uk_context_* 必然 undefined
+ * reference。独立嵌入库 libukernel.so 只导出头文件声明的 17 个函数,
+ * 其余全部 local。新增 C API 须同步登记此处与
+ * tests/module_delivery_16kb_phase2_check.py 的派生核对。 */
+{
+  global:
+    uk_context_create;
+    uk_context_create_error;
+    uk_context_destroy;
+    uk_context_is_running;
+    uk_context_run_ukl;
+    uk_context_run_ukl_async;
+    uk_context_run_arm64;
+    uk_context_run_arm64_async;
+    uk_job_wait;
+    uk_job_poll;
+    uk_job_free;
+    uk_context_cancel;
+    uk_context_clear_cancel;
+    uk_context_set_output_sink;
+    uk_context_last_error;
+    uk_error_str;
+    uk_set_output_sink;
+  local:
+    *;
+};

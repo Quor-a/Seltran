@@ -280,7 +280,11 @@ typedef enum {
                            COMPACT/SPLICE/LASTA/LASTB/INSR (INDEX 在 0x04) */
     A64_SVE_INDEX,      /* INDEX (imm/gpr 组合) */
     A64_SVE_INCDEC,     /* INC/DEC/SQINC/UQINC/SQDEC/UQDEC B/H/W/D */
-    A64_SVE_ADDIMM,     /* ADD/SUB/SQADD/UQADD/SQSUB/UQSUB 立即数 (无谓词) */
+    A64_SVE_ADDIMM,     /* phase125 整数立即数整族 (无谓词): op=bits20:16
+                           0 add/1 sub/3 subr/4 sqadd/5 uqadd/6 sqsub/
+                           7 uqsub/8 smax/9 umax/10 smin/11 umin/
+                           16 mul/24 dup(mov); 此前仅看 op=bits18:16,
+                           smax/mul/dup 等误执行为 add */
     A64_SVE_FMLA,       /* FMLA/FMLS/FNMLA/FNMLS 谓词 */
     A64_SVE_FCMP,       /* FCMGE/GT/EQ/NE/LT/LE 谓词 (寄存器/#0.0) */
     /* 第五阶段 B 新增 (编码经 clang 23 --target=aarch64 oracle 逐条核对,
@@ -355,6 +359,26 @@ typedef enum {
                            Zdn /M; 同空间 opc6 20/21/23 反向向量
                            移位 ASRR/LSRR/LSLR (SVE 基础) 亦归此
                            类 (vec=1) */
+    A64_SVE_CADD,       /* phase128 SVE2 CADD/SQCADD 复数加 (0x45
+                           bit21=0, b1510=54/55 rot90/270, bit16=
+                           饱和, Zdn 破坏性, Zn 第二源; 此前整族
+                           未分类 UNIMPL, 0x45 16384 词全扫差) */
+    A64_SVE_MVNARROW,   /* phase128 SVE2p1/SME2 多向量收窄对组
+                           (0x45 bit21=1, Zn 偶对 .s -> Zd .h 交织:
+                           SQRSHRUN/SQRSHRN/UQRSHRN 移位 1..16
+                           b1510=2/10/14 imm7=80..95, SQCVTN/
+                           UQCVTN/SQCVTUN b1510=16/18/20
+                           imm7=17; 此前整族未分类) */
+    A64_SVE_ABAL2,      /* phase124 SVE2p3 SABAL/UABAL 双路绝对差
+                           求和累加长 (0x44 bit21=0 b1510=53/55
+                           size=1..3, 目的双宽, 配对半宽源) */
+    A64_SVE_PERMQ,      /* phase125 SVE2p1 四字置换 ZIPQ1/2 UZPQ1/2
+                           TBLQ (0x44 bit21=0 b1510=56..59/62,
+                           size=0..3, 每 128 位段内操作;
+                           0x44 全表 256 词扫差发现整族缺失) */
+    A64_SVE_ADDVL,      /* phase130 ADDVL/ADDPL (0x04 size0/1
+                           bit21=1 bits15:11=01010 Rn imm6 Rd;
+                           此前 INDEX 宽掩码误捕整族) */
     A64_SVE_UNIMPL      /* SVE 编码空间内未实现形态: 明确 UNDEF, 不降级 */
 } a64_sve_kind;
 /* 特性需求位: 低 9 位与 uk_arm64.h UK_SVE_SUB_* 一一对应 (解码门直接比对),
@@ -520,24 +544,62 @@ static A64_MAYBE_UNUSED int a64_sve_luti_decode(uint32_t w,
  * 谓词按容器判定, 结果低位写入容器其余清零 (QEMU VL256 实测
  * fcvt h<-s/s<-h/scvtf h<-d)。门: 基础 SVE (bfcvt 另 BF16 子门),
  * flogb/fcvtx = FEAT_SME||FEAT_SVE2, frint32/64 =
- * FEAT_SVE2p2||FEAT_SME2p2 (画像无此档, 执行钉版 UNDEF)。 */
+ * FEAT_SVE2p2||FEAT_SME2p2 (画像无此档, 执行钉版 UNDEF)。
+ * phase107: /Z 清零形 (SVE2p2) 整族落地: top=0x64, bit21=0,
+ * b1513=4..7, opc5>=24, 等价 /M opc5=((opc5-24)<<2)|(b1513-4)
+ * (clang armv9.5-a+sve2p2 锚点 frint/frecpx/fsqrt/fcvt/scvtf/
+ * fcvtzs/flogb/frint32 全族同变换); FCVTNT/LT /Z 为 top=0x64
+ * b1513=5 opc5=0..3 (=/M opc5-8)。zeroing=1 时 inactive 容器
+ * 清零, 门 SVE2P2。 */
 typedef struct {
-    const char *mn; unsigned kind, sub, dst, src;
+    const char *mn; unsigned kind, sub, dst, src, zeroing;
 } a64_sve_funary_dec;
 static A64_MAYBE_UNUSED int a64_sve_funary_decode(uint32_t w,
                                                   a64_sve_funary_dec *d) {
-    unsigned size, opc, esz;
+    unsigned size, opc, esz, top, b1513;
     static const char *const frint_nm[8] = {
         "frintn","frintp","frintm","frintz",
         "frinta",NULL,"frintx","frinti"};
-    if ((((w >> 24) & 0xFFu) != 0x65u && ((w >> 24) & 0xFFu) != 0x64u) ||
-        (w & 0x200000u) || ((w >> 13) & 7u) != 5u) return 0;
+    top = (w >> 24) & 0xFFu; b1513 = (w >> 13) & 7u;
     size = (w >> 22) & 3u; opc = (w >> 16) & 31u;
-    if (((w >> 24) & 0xFFu) == 0x64u) {
-        /* phase64: FCVTNT/FCVTLT (SVE2) 同 fcvt 对表, 写/读容器上半 */
+    d->zeroing = 0;
+    if ((top != 0x65u && top != 0x64u) || (w & 0x200000u)) return 0;
+    if (top == 0x64u && size == 0u && opc == 30u && b1513 >= 5u) {
+        /* FLOGB /Z 例外子编码: opc 固定 30, b1513=5/6/7 分 .h/.s/.d
+         * (clang 锚点 641ea000/641ec000/641ee000) */
+        d->mn = "flogb"; d->kind = 11; d->sub = 0; d->zeroing = 1;
+        d->dst = d->src = b1513 == 5u ? 16u : b1513 == 6u ? 32u : 64u;
+        return 1;
+    }
+    if (top == 0x64u && b1513 >= 4u && opc >= 24u) {
+        /* ISA phase129: size0 opc31 变换落 flogb 误收
+         * (641f8020/641fc020, llvm 拒; 真 flogb /Z 走上方
+         * opc30 例外子编码), 响亮拒。 */
+        if (size == 0u && opc == 31u) return 0;
+        /* /Z 形变换为等价 /M opc 后走同一合法表 (保留形同拒) */
+        opc = ((opc - 24u) << 2) | (b1513 - 4u);
+        d->zeroing = 1; top = 0x65u;
+    } else if (b1513 != 5u) return 0;
+    if (top == 0x64u) {
+        if (opc <= 3u) { opc += 8u; d->zeroing = 1; }  /* FCVTNT/LT /Z */
+        if (size == 2u && opc == 10u) {
+            /* BFCVTNT (kind14): /M 由 BFCVT 类先行分类, 此处主要
+             * 承 /Z (6482a000); 结果入容器上半同 FCVTNT */
+            d->mn = "bfcvtnt"; d->kind = 14; d->sub = 0;
+            d->dst = 16; d->src = 32; return 1;
+        }
+        if (size == 0u && opc == 10u) {
+            /* fix7 FCVTXNT (kind15): fcvtx 的 top 形, FP64->FP32
+             * round-to-odd 入容器上半下半保留 (clang sve2 锚点
+             * 640aa462; /Z opc2 经上方 +8 变换同落此处 6402a462) */
+            d->mn = "fcvtxnt"; d->kind = 15; d->sub = 0;
+            d->dst = 32; d->src = 64; return 1;
+        }
+        /* phase64: FCVTNT/FCVTLT (SVE2) 写/读容器上半; 仅相邻宽
+         * (phase111: size3 opc8/9 的 h<->d 跨两档为保留编码
+         * 64c8a020/64c9a020, llvm <unknown>, 此前过收已删) */
         static const struct { unsigned size, opc, dst, src; } nt[] = {
-            {2,8,16,32},{2,9,32,16},{3,8,16,64},
-            {3,9,64,16},{3,10,32,64},{3,11,64,32}};
+            {2,8,16,32},{2,9,32,16},{3,10,32,64},{3,11,64,32}};
         unsigned i;
         for (i = 0; i < sizeof(nt)/sizeof(nt[0]); i++)
             if (nt[i].size == size && nt[i].opc == opc) {
@@ -625,7 +687,14 @@ static A64_MAYBE_UNUSED int a64_sve_funary_decode(uint32_t w,
  *     (+LT opc6=9) FP8 字节->.h 容器 (FEAT_SVE2+FP8,
  *     clang march 矩阵; LT 取容器高字节, 非 LT 低字节)
  * kind: 0 frecpe 1 frsqrte 2 scvtf 3 ucvtf 4 scvtflt
- * 5 ucvtflt 6..9 f1/f2/bf1/bf2cvt 10..13 同 +lt。 */
+ * 5 ucvtflt 6..9 f1/f2/bf1/bf2cvt 10..13 同 +lt。
+ * FIX36: opc6=10, size=0, pgf=4..7 SVE FP8 窄化对组形
+ * (此前整面缺, llvm-mc-23 +sve2,+fp8 锚点 650a30/34/38/3c):
+ *   pgf4 fcvtn .b<-{.h,.h} 交织 / pgf6 bfcvtn 同 BF16 源
+ *   pgf5 fcvtnb .b<-{.s,.s} 偶字节+奇字节清零
+ *   pgf7 fcvtnt .b<-{.s,.s} 奇字节+偶字节保留
+ * kind 14..17 同序; Zn 偶基址 (bit5=0, 奇形保留),
+ * (SVE2||SME2)+FP8 门同 kind>=6。 */
 typedef struct {
     const char *mn; unsigned kind, dst, src;
 } a64_sve_fest_dec;
@@ -656,6 +725,15 @@ static A64_MAYBE_UNUSED int a64_sve_fest_decode(uint32_t w,
         d->mn = fp8_nm[(opc6 - 8u) * 4u + pgf - 4u];
         d->kind = 6u + (opc6 - 8u) * 4u + pgf - 4u;
         d->dst = 16; d->src = 8;
+        return 1;
+    }
+    if (opc6 == 10u && !size && !(w & 0x20u)) {   /* FIX36 */
+        static const char *const narrow_nm[4] = {
+            "fcvtn", "fcvtnb", "bfcvtn", "fcvtnt"};
+        d->mn = narrow_nm[pgf - 4u];
+        d->kind = 14u + pgf - 4u;
+        d->dst = 8;
+        d->src = (pgf & 1u) ? 32u : 16u;
         return 1;
     }
     return 0;
@@ -957,25 +1035,48 @@ static A64_MAYBE_UNUSED int a64_sve_ushift_decode(
  *   f=17 ADDP, 20 SMAXP, 21 UMAXP, 22 SMINP, 23 UMINP
  *     破坏性 Zdn /M, Zm bits9:5; 偶 dest 元素取 Zdn 相邻
  *     对, 奇 dest 元素取 Zm 相邻对 (QEMU sve128 实测交错,
- *     非 AdvSIMD 前后半)。f=16/18/19 保留。
+ *     非 AdvSIMD 前后半)。f=18/19 保留。
+ *   ISA phase128: f=16 SUBP (FEAT_SVE2p3||SME2p3, clang
+ *     sve2 拒/sve2p3 收; 0x44 bit21=0 全扫 8192 词唯一
+ *     差集 32 词), 同 pairwise 交错对差, 门 SVE2P3。
  *   f=4 SADALP, 5 UADALP 长 pairwise 累加: size=dest 尺寸
  *     1..3 (size=00 保留), 源 Zn bits9:5 半宽元素相邻对
  *     有/无符号和累加进 Zd /M (SVE 形为 add long pairwise,
  *     非 AdvSIMD 绝对差)。返回 0 = 非本族/保留。 */
 typedef struct {
-    const char *mn; unsigned f, sz, pg, zd, zm; int lng;
+    const char *mn; unsigned f, sz, pg, zd, zm; int lng, fp;
 } a64_sve_pair_dec;
 static A64_MAYBE_UNUSED int a64_sve_pair_decode(
         uint32_t w, a64_sve_pair_dec *d) {
     unsigned f = (w >> 16) & 31u;
+    /* ISA phase129: FP pairwise (0x64 bit21=0, b1513=4,
+     * size 1..3, f=16 FADDP/20 FMAXNMP/21 FMINNMP/22 FMAXP/
+     * 23 FMINP, FEAT_SVE2||SME, clang sve 拒/sve2 收锚点
+     * faddp .h=64508020; 0x64 全扫此前整族 .word)。同
+     * 交错对形, Zm bits9:5。 */
+    if (((w >> 24) & 0xFFu) == 0x64u && !(w & 0x200000u) &&
+        ((w >> 13) & 7u) == 4u && ((w >> 22) & 3u)) {
+        d->f = f; d->sz = (w >> 22) & 3u; d->pg = (w >> 10) & 7u;
+        d->zm = (w >> 5) & 31u; d->zd = w & 31u; d->lng = 0;
+        d->fp = 1;
+        switch (f) {
+        case 16: d->mn = "faddp"; return 1;
+        case 20: d->mn = "fmaxnmp"; return 1;
+        case 21: d->mn = "fminnmp"; return 1;
+        case 22: d->mn = "fmaxp"; return 1;
+        case 23: d->mn = "fminp"; return 1;
+        default: return 0;
+        }
+    }
     if (((w >> 24) & 0xFFu) != 0x44u || (w & 0x200000u) ||
         ((w >> 13) & 7u) != 5u) return 0;
     d->f = f; d->sz = (w >> 22) & 3u; d->pg = (w >> 10) & 7u;
-    d->zm = (w >> 5) & 31u; d->zd = w & 31u; d->lng = 0;
+    d->zm = (w >> 5) & 31u; d->zd = w & 31u; d->lng = 0; d->fp = 0;
     switch (f) {
     case 4: case 5:
         if (!d->sz) return 0;
         d->lng = 1; d->mn = f == 4u ? "sadalp" : "uadalp"; return 1;
+    case 16: d->mn = "subp"; return 1;   /* ISA phase128 SVE2p3 */
     case 17: d->mn = "addp"; return 1;
     case 20: d->mn = "smaxp"; return 1;
     case 21: d->mn = "umaxp"; return 1;
@@ -1048,6 +1149,95 @@ static A64_MAYBE_UNUSED int a64_sve_lmul_decode(
     d->mn = b < 16u ? (b == 2u ? "sqdmlalbt" : "sqdmlslbt")
                     : nm[b - 16u];
     return 1;
+}
+/* phase119: SVE2 indexed 乘族 (0x44 bit21=1, clang sve2
+ * 锚点 + sz x b1510 0..63 共 256 词 objdump 扫; 此前除
+ * DOT b0/1/6/7 外整空间未分类):
+ *   kind0 同宽 b2/3 MLA/MLS、4/5 SQRDMLAH/SH、
+ *     60/61/62 SQDMULH/SQRDMULH/MUL: sz0/1=.h (idx
+ *     高位在 sz 低位, Zm 三位, idx0..7), sz2=.s
+ *     (Zm 三位 idx0..3), sz3=.d (Zm 四位 idx0..1);
+ *     .b indexed 不存在 (clang 拒)。
+ *   kind1 长累加 b8..15 SQDMLAL/SL B/T、32..47
+ *     S/UMLAL/SL B/T; kind2 长非累加 b48..59
+ *     SMULL/UMULL/SQDMULL B/T: 仅 sz2 (.s<-.h, Zm
+ *     三位, idx=bits20:19<<1|b bit1, 0..7) / sz3
+ *     (.d<-.s, Zm 四位, idx=bit20<<1|b bit1, 0..3);
+ *     .h 目的 indexed 不存在。bottom/top 只选 Zn
+ *     偶/奇元素, Zm 单元素广播。
+ *   kind3 CDOT b16..19 (rot=b&3): sz2 .s<-.b 组
+ *     idx0..3 / sz3 .d<-.h 组 idx0..1 (Zm 三/四位)。
+ *   kind4 CMLA b24..27 / SQRDCMLAH b28..31: sz2
+ *     .h 对 idx0..3 / sz3 .s 对 idx0..1。
+ *   b20..23/63 保留。indexed 元素取 dest 同 128 位
+ *   段内 Zm 组/对/元素 (QEMU sve128 实测钉版)。
+ * 返回 0 = 非本族/保留。 */
+typedef struct {
+    const char *mn; unsigned kind, b, sz, dsz, ssz, rot;
+    unsigned zd, zn, zm, idx;
+} a64_sve_idxmul_dec;
+static A64_MAYBE_UNUSED int a64_sve_idxmul_decode(
+        uint32_t w, a64_sve_idxmul_dec *d) {
+    static const char *const lng[13] = {
+        "sqdmlal","sqdmlsl","smlal","umlal","smlsl","umlsl",
+        "smull","umull","sqdmull",0,0,0,0};
+    unsigned b = (w >> 10) & 63u, sz = (w >> 22) & 3u;
+    if (((w >> 24) & 0xFFu) != 0x44u || !(w & 0x200000u))
+        return 0;
+    d->b = b; d->sz = sz; d->rot = 0;
+    d->zn = (w >> 5) & 31u; d->zd = w & 31u;
+    if (b == 2u || b == 3u || b == 4u || b == 5u ||
+        b >= 60u) {
+        if (b == 63u) return 0;
+        d->kind = 0; d->dsz = sz <= 1u ? 1u : sz;
+        d->ssz = d->dsz;
+        d->mn = b == 2u ? "mla" : b == 3u ? "mls" :
+                b == 4u ? "sqrdmlah" : b == 5u ? "sqrdmlsh" :
+                b == 60u ? "sqdmulh" : b == 61u ? "sqrdmulh"
+                         : "mul";
+        if (d->dsz == 3u) {
+            d->zm = (w >> 16) & 15u; d->idx = (w >> 20) & 1u;
+        } else if (d->dsz == 1u) {
+            d->zm = (w >> 16) & 7u;
+            d->idx = ((sz & 1u) << 2) | ((w >> 19) & 3u);
+        } else {
+            d->zm = (w >> 16) & 7u; d->idx = (w >> 19) & 3u;
+        }
+        return 1;
+    }
+    if (sz < 2u) return 0;
+    if ((b >= 8u && b <= 15u) || (b >= 32u && b <= 59u)) {
+        unsigned g = b < 32u ? (b - 8u) / 4u
+                             : 2u + (b - 32u) / 4u;
+        d->kind = g >= 6u ? 2u : 1u;
+        d->dsz = sz; d->ssz = sz - 1u; d->mn = lng[g];
+        if (sz == 2u) {
+            d->zm = (w >> 16) & 7u;
+            d->idx = (((w >> 19) & 3u) << 1) | ((b >> 1) & 1u);
+        } else {
+            d->zm = (w >> 16) & 15u;
+            d->idx = (((w >> 20) & 1u) << 1) | ((b >> 1) & 1u);
+        }
+        return 1;
+    }
+    if (b >= 16u && b <= 31u && !(b >= 20u && b <= 23u)) {
+        d->rot = b & 3u;
+        if (b < 20u) {
+            d->kind = 3; d->mn = "cdot";
+            d->dsz = sz; d->ssz = sz - 2u;
+        } else {
+            d->kind = 4;
+            d->mn = b < 28u ? "cmla" : "sqrdcmlah";
+            d->dsz = sz - 1u; d->ssz = sz - 1u;
+        }
+        if (sz == 2u) {
+            d->zm = (w >> 16) & 7u; d->idx = (w >> 19) & 3u;
+        } else {
+            d->zm = (w >> 16) & 15u; d->idx = (w >> 20) & 1u;
+        }
+        return 1;
+    }
+    return 0;
 }
 /* decode phase36: SVE2 谓词饱和/减半/舍入移位族 (0x44,
  * bits15:13=4, 破坏性 Zdn /M, Zm bits9:5)。此前仅
@@ -1178,15 +1368,39 @@ static A64_MAYBE_UNUSED a64_sve_kind a64_sve_class(uint32_t w) {
     if ((w & 0xFF3EFC00u) == 0x2518E000u ||
         (w & 0xFFFFFC00u) == 0x2518E400u) return A64_SVE_PTRUE;
     if ((w & 0xFFFFFC00u) == 0x2518F000u ||
+        (w & 0xFFFFFFF0u) == 0x2519F000u ||          /* FIX25 RDFFR 无谓词 */
         (w & 0xFFFFFC1Fu) == 0x25289000u || w == 0x252C9000u ||
         (w & 0xFFFFFC00u) == 0x2558F000u)            /* RDFFRS */
         return A64_SVE_FFR;
     if ((w & 0xFF20E000u) == 0x25200000u) return A64_SVE_WHILE; /* bit10=方向 */
-    if ((w & 0xFF3CE000u) == 0x25208000u &&
+    /* FIX28: bits15:13=001 同空间 CTERMEQ/NE (bits12:10=000,
+     * Pd=0, bit4=NE) 与 WHILEWR/RW (bits12:10=100, bit4=RW);
+     * 其余子形由执行/反汇编 fail-closed。 */
+    if ((w & 0xFF20E000u) == 0x25202000u) return A64_SVE_WHILE;
+    /* phase127: CNTP/FIRSTP/LASTP Pg=bits13:10 四位 (p0..p15),
+     * 固定位仅 bits15:14=10; 旧掩码含 bit13 把 Pg>=8 整面
+     * 误判 UNIMPL (0x25 全扫 GNU 对照)。 */
+    if ((w & 0xFF30C000u) == 0x25208000u &&
         ((w >> 16) & 7u) <= 2u) return A64_SVE_CNTP;
     if ((w & 0xFFFFF800u) == 0x04BF5000u) return A64_SVE_RDVL;
+    /* phase130 ADDVL/ADDPL: size0/1 (bit23=0), bit21=1,
+     * bits15:11=01010; size2/3 保留 (此前 INDEX 误捕)。 */
+    if ((w & 0xFFA0F800u) == 0x04205000u) return A64_SVE_ADDVL;
     if ((w & 0xFF30FC00u) == 0x0420E000u) return A64_SVE_CNT;
     if ((w & 0xFF30E000u) == 0x0430E000u) return A64_SVE_INCDEC;
+    /* phase130 标量 SQ/UQ inc/dec 窄源形 (bit20=0, op60..63:
+     * SQ Xd,Wn / UQ Wd; 此前未分类 UNDEF)。 */
+    if ((w & 0xFF30E000u) == 0x0420E000u &&
+        ((w >> 10) & 63u) >= 60u) return A64_SVE_INCDEC;
+    /* phase124 向量 inc/dec (b1513=6, size!=0 仅 H/W/D,
+     * bit21=1, imm4=bits19:16, pattern=bits9:5): bit20=1
+     * inc/dec (pg0/1), bit20=0 sqinc/uqinc/sqdec/uqdec
+     * (pg0..3); pg 其余保留。0x04 全扫 GNU 对照抓到整族
+     * 未分类 (标量 b1513=7 形此前已有), clang 锚点
+     * inch=0470c020 sqinch=0460c020 uqinch=0460c420。 */
+    if (((w >> 22) & 3u) && (w & 0xFF20E000u) == 0x0420C000u &&
+        ((w >> 10) & 7u) <= ((w & 0x100000u) ? 1u : 3u))
+        return A64_SVE_INCDEC;
     /* SEL: Pg 为 bits13:10 四位 (p0..p15), 固定位仅 bits15:14=11;
      * 旧掩码含 bit13 把 p8..p15 形误判 UNIMPL (decode phase20)。 */
     if ((w & 0xFF20C000u) == 0x0520C000u) return A64_SVE_SEL;
@@ -1222,6 +1436,10 @@ static A64_MAYBE_UNUSED a64_sve_kind a64_sve_class(uint32_t w) {
      * (xx: 00 maxnm 01 minnm 10 max 11 min; size 00 保留;
      * clang sve2p1 锚点 6494a389/6495a789/6496a389/6497a389) */
     if ((w & 0xFF3CE000u) == 0x6414A000u && ((w >> 22) & 3u))
+        return A64_SVE_FQV;
+    /* ISA phase129 FADDQV: opc6=16 同 b1513=5 (clang sve2 拒/
+     * sve2p1 收锚点 6450a020; 0x64 全扫此前 .word)。 */
+    if ((w & 0xFF3FE000u) == 0x6410A000u && ((w >> 22) & 3u))
         return A64_SVE_FQV;
     /* phase20 FCLAMP: 01100100 size(!=00) 0 Zm 001001 Zn Zd
      * (GNU as -march=armv9.2-a+sme2 编码锚点 64a22420=.s);
@@ -1259,13 +1477,23 @@ static A64_MAYBE_UNUSED a64_sve_kind a64_sve_class(uint32_t w) {
          * (锚点 64e2a020/64e2a420, 与 BFMLAL 0x20/0x21 差 bit13) */
         if ((b1510 == 0x28u || b1510 == 0x29u) && sz == 3u)
             return A64_SVE_BF16;
-        if (b1513 == 2u &&
-            ((sz == 1u && ((w >> 10) & 7u) == 0u) ||
-             (sz == 3u && ((w >> 11) & 3u) == 1u)))
-            return A64_SVE_BF16;   /* BFDOT/BFMLAL indexed 保留字段 */
-        /* phase20 BFMLSLB/T indexed: sz=3, bits15:13=3,
-         * bits12:11=1 (锚点 64e26020, BFMLAL indexed 为 bits15:13=2) */
-        if (b1513 == 3u && sz == 3u && ((w >> 11) & 3u) == 1u)
+        if (b1513 == 2u && sz == 1u && ((w >> 10) & 7u) == 0u)
+            return A64_SVE_BF16;   /* BFDOT indexed 保留字段 */
+        /* FIX34 SVE FMLALB/T/FMLSLB/T FP16->FP32 加宽 FMA:
+         * 与 BFMLAL 同形差 sz=2 (BF 为 sz=3), 向量
+         * bits15:10=0x20/0x21 (AL) / 0x28/0x29 (SL),
+         * indexed bits15:13=2/3, bit12=0, bit11=idx[0],
+         * bit10=top (clang 锚点 64a18002/64a18402/
+         * 64a1a002/64a14002/64a94802); 此前 FMLAL 整族
+         * 未分类 UNDEF 且汇编器拒 fmlalb .s 形/fmlslb
+         * 未知。附带真缺陷: 既有 BFMLAL/SL indexed 分类
+         * 误要求 bits12:11=1, idx 偶数形 (64e14002)
+         * 同样 UNDEF, 一并按 bit12=0 修正。 */
+        if (sz == 2u && (b1510 == 0x20u || b1510 == 0x21u ||
+                         b1510 == 0x28u || b1510 == 0x29u))
+            return A64_SVE_BF16;
+        if ((sz == 2u || sz == 3u) &&
+            (b1513 == 2u || b1513 == 3u) && !((w >> 12) & 1u))
             return A64_SVE_BF16;
     }
     /* DOT (0x44): 向量 bits15:10=0/1 (sz1 .h SVE2p3 /
@@ -1283,9 +1511,35 @@ static A64_MAYBE_UNUSED a64_sve_kind a64_sve_class(uint32_t w) {
             return A64_SVE_DOT;
         if (!(w & 0x200000u) && b1510 == 0x1Eu && sz == 2u)
             return A64_SVE_DOT;
+        /* phase120 SDOT/UDOT .s<-.h dot2 (SVE2p1||SME2,
+         * clang 锚点 sdot=4402c820 udot=4402cc20 向量
+         * sz0, indexed sz2 sdot z2.h[1]=448ac820 Zm 三位
+         * idx bits20:19 0..3; sz1/3 保留, usdot/sudot
+         * 无此形 clang 拒; 0x44 b32..63 扫发现整族缺失) */
+        if (!(w & 0x200000u) && (b1510 == 50u || b1510 == 51u) &&
+            (sz == 0u || sz == 2u))
+            return A64_SVE_DOT;
         if ((w & 0x200000u) && b1510 <= 1u) return A64_SVE_DOT;
         if ((w & 0x200000u) && (b1510 == 6u || b1510 == 7u) &&
             sz == 2u) return A64_SVE_DOT;
+        /* phase124 SVE2p3 SABAL/UABAL 双路绝对差求和累加长
+         * (clang sve2p3 锚点 sabal .h=4442d420 .s=4482d420
+         * .d=44c2d420 uabal .s=4482dc20, sve2p2 拒 "requires
+         * sme2p3 or sve2p3"; Arm 索引 Two-way signed/unsigned
+         * absolute difference sum and accumulate long);
+         * b1510=53/55, size=00 保留, 52/54 保留形 .word。
+         * 此前整族未分类 UNIMPL。 */
+        if (!(w & 0x200000u) && (b1510 == 53u || b1510 == 55u) &&
+            sz >= 1u) return A64_SVE_ABAL2;
+        /* phase125 SVE2p1 四字置换 ZIPQ1/2 UZPQ1/2 TBLQ
+         * (clang sve2p1 锚点 zipq1 .b=4402e020 tblq .b=
+         * 4402f820, sve2 拒 "requires sme2p1 or sve2p1";
+         * b1510=56..59/62 全 size, 60/61/63 保留形 .word;
+         * 0x44 bit21=0 sz x b1510 256 词 vs LLVM 反汇编
+         * 全扫差集恰此 20 词, 此前整族未分类 .word)。 */
+        if (!(w & 0x200000u) &&
+            ((b1510 >= 56u && b1510 <= 59u) || b1510 == 62u))
+            return A64_SVE_PERMQ;
     }
     if (top == 0x45u && !(w & 0x200000u)) {
         unsigned b1510 = (w >> 10) & 63u;
@@ -1300,6 +1554,12 @@ static A64_MAYBE_UNUSED a64_sve_kind a64_sve_class(uint32_t w) {
          * 未分类 (phase107 差分登记)。 */
         if (b1510 == 0x24u || b1510 == 0x25u ||
             b1510 == 0x3Eu || b1510 == 0x3Fu) return A64_SVE_BTABA;
+        /* phase128 CADD/SQCADD (clang sve2 锚点 cadd .b=
+         * 4500d840 .s=4580d840 sqcadd .h #270=4541dc40):
+         * b1510=54/55, Zm 字段仅 bit16=饱和标志, 其余
+         * bits20:17 保留 (zm>1 保留形 .word)。 */
+        if ((b1510 == 54u || b1510 == 55u) &&
+            ((w >> 16) & 31u) <= 1u) return A64_SVE_CADD;
         /* phase110 widening 长/宽形 (clang 锚点 saddlb .h=
          * 45420020 saddwb .h=45424020 sqdmullb .h=45426020;
          * size=00 保留, b1510 8..11 保留, 26/27 为 PMULL);
@@ -1335,7 +1595,10 @@ static A64_MAYBE_UNUSED a64_sve_kind a64_sve_class(uint32_t w) {
     }
     /* SVE2 三元位运算: 00000100 op2 1 Zn 00111 op1 Zm Zdn */
     if ((w & 0xFF20F800u) == 0x04203800u) return A64_SVE_TERN;
-    if ((w & 0xFFFC0000u) == 0x05C00000u) return A64_SVE_DUPM;
+    /* phase131 逻辑立即数 AND/ORR/EOR/DUPM: opc=bits23:22
+     * 0 orr 1 eor 2 and 3 dupm, bit21=0 bit20=0, imm13=bits17:5
+     * (此前仅 dupm 分类, and/orr/eor 整族 UNDEF; 0x05 全扫)。 */
+    if ((w & 0xFF3C0000u) == 0x05000000u) return A64_SVE_DUPM;
     if (top == 0x05u && (w & 0x200000u) && b1513 == 1u &&
         ((w >> 10) & 7u) == 2u) return A64_SVE_TBL2;
     /* gather/scatter/LD1R/LDR-STR Z-P/PRF: 0x84/0x85 (.s 索引),
@@ -1354,11 +1617,23 @@ static A64_MAYBE_UNUSED a64_sve_kind a64_sve_class(uint32_t w) {
                                                bit22, st1d 标量+标量
                                                0xe5e14000 被误捕) */
     /* 连续访存: 0xA4/0xA5 读 (b1513=1 LD1RQ,2/3/5/6/7 单/多/FF/NF/NT),
-     * 0xE4/0xE5 写 (2/3/7; 1/4/5/6 为 scatter, 见 GATHER) */
+     * 0xE4/0xE5 写 (2/3/7; 1/4/5/6 为 scatter, 见 GATHER)。
+     * ISA phase134: b1513=0 且 op5&7=0 为 LD1RQ 标量+标量形,
+     * b1513=4 为 .q 标量+标量形 (单 ld1w/ld1d .q 与多
+     * ld2q/3q/4q), 旧面整族未分类 UNDEF; b1513=4 保留编码
+     * 由执行/反汇编 fail-closed。 */
     if ((top == 0xA4u || top == 0xA5u) && b1513 != 0u && b1513 != 4u)
+        return A64_SVE_LDST;
+    if ((top == 0xA4u || top == 0xA5u) &&
+        (b1513 == 4u || (b1513 == 0u && ((w >> 21) & 3u) == 0u)))
         return A64_SVE_LDST;
     if ((top == 0xE4u || top == 0xE5u) &&
         (b1513 == 7u || b1513 == 2u || b1513 == 3u))
+        return A64_SVE_LDST;
+    /* phase133 ST2Q/ST3Q/ST4Q (SVE2p1): top=0xE4 b1513=0,
+     * bits23:22=nreg-1 (1..3), bit21=标量+标量/imm;
+     * bits23:22=0 保留不分类。 */
+    if (top == 0xE4u && b1513 == 0u && ((w >> 22) & 3u))
         return A64_SVE_LDST;
     /* phase113 SVE2 收窄组 (0x45, bit21=1; clang 锚点
      * addhnb .b=45626020 raddhnb .h=45a26820
@@ -1374,6 +1649,27 @@ static A64_MAYBE_UNUSED a64_sve_kind a64_sve_class(uint32_t w) {
             return A64_SVE_NARROW;
         if (b1510 <= 15u && imm7 >= 8u && imm7 <= 63u)
             return A64_SVE_NARROW;
+        /* fix6 SVE xtn b/t (b1510 16..21 sq/uq/squxtn,
+         * clang 锚点 sqxtnb .b=45284020 uqxtnt .s=45604ca4;
+         * imm7=dest 尺寸 8/16/32, 其余保留; 22/23 保留) */
+        if (b1510 >= 16u && b1510 <= 21u &&
+            (imm7 == 8u || imm7 == 16u || imm7 == 32u))
+            return A64_SVE_NARROW;
+        /* phase128 多向量收窄对组 (clang sve2p1 锚点
+         * sqrshrun #8=45b80840 sqrshrn=45b82840
+         * uqrshrn=45b83840 sqcvtn=45314040 uqcvtn=
+         * 45314840 sqcvtun=45315040): Zn 偶对, Zd 任意;
+         * 移位形 size=2 imm5=16..31 (shift=32-imm5),
+         * 转换形 size=0 imm5=17 固定。Zn 奇保留。 */
+        if (!((w >> 5) & 1u)) {
+            unsigned sz2 = (w >> 22) & 3u, imm5 = (w >> 16) & 31u;
+            if (sz2 == 2u && imm5 >= 16u &&
+                (b1510 == 2u || b1510 == 10u || b1510 == 14u))
+                return A64_SVE_MVNARROW;
+            if (sz2 == 0u && imm5 == 17u &&
+                (b1510 == 16u || b1510 == 18u || b1510 == 20u))
+                return A64_SVE_MVNARROW;
+        }
     }
     /* SVE2 子特性家族 (0x45) */
     if ((w & 0xFF20E000u) == 0x45208000u && ((w >> 22) & 3u) < 2u)
@@ -1402,12 +1698,14 @@ static A64_MAYBE_UNUSED a64_sve_kind a64_sve_class(uint32_t w) {
          (w & 0xFFFFFC00u) == 0x4520E400u) &&
         !(w & 0x3E0u)) return A64_SVE_AES;
     /* phase95 FEAT_SVE_AES2 多向量 AESE/AESD: 4522E800 空间
-     * (bit18=4 寄存器/bit10=AESD/bit19=key idx, clang
-     * armv9.6-a+sve-aes+sve-aes2 锚点 4522e840/4526e880);
-     * Zd 对齐 (2 形偶/4 形 %4=0) 否则保留 UNDEF。
-     * phase107: bit23 保留须 0 (45a2e840 llvm-mc 未知),
-     * 旧掩码 FF72 未钉 bit23 过收, 现 FFF2 四处同改。 */
-    if ((w & 0xFFF2F800u) == 0x4522E800u &&
+     * (bit18=4 寄存器/bit10=AESD/bits20:19=key idx 0..3,
+     * clang armv9.6-a+sve-aes+sve-aes2 锚点 4522e840/
+     * 4526e880/4532e840 q[2]); Zd 对齐 (2 形偶/4 形 %4=0)
+     * 否则保留 UNDEF。phase107: bit23 保留须 0 (45a2e840
+     * llvm-mc 未知)。ISA phase127: 旧掩码 FFF2 把 bit20
+     * 钉 0 误拒 q[2]/q[3] (0x45 全扫 16 词差), 现 FFE2
+     * 四处同改, idx 两位全放行。 */
+    if ((w & 0xFFE2F800u) == 0x4522E800u &&
         !((w & 31u) & ((w & 0x40000u) ? 3u : 1u)))
         return A64_SVE_AES;
     /* phase107 PMULLB/T 单向量 size 三形 (clang 锚点
@@ -1434,6 +1732,9 @@ static A64_MAYBE_UNUSED a64_sve_kind a64_sve_class(uint32_t w) {
       if (a64_sve_cmul_decode(w, &cmd)) return A64_SVE_CMUL; }
     { a64_sve_lmul_dec lmd;     /* phase117: 长乘累加 */
       if (a64_sve_lmul_decode(w, &lmd)) return A64_SVE_LMUL; }
+    { a64_sve_idxmul_dec imd;   /* phase119: indexed 乘族 */
+      if (a64_sve_idxmul_decode(w, &imd))
+          return A64_SVE_IDX_MUL; }
     { a64_sve_satpred_dec spd;  /* decode phase36: 0x44 谓词
                                    饱和/减半/舍入移位全族 */
       if (a64_sve_satpred_decode(w, &spd)) return A64_SVE_SAT; }
@@ -1448,15 +1749,37 @@ static A64_MAYBE_UNUSED a64_sve_kind a64_sve_class(uint32_t w) {
     /* 谓词比较: 寄存器 0x24, 有符号立即数 0x25(bit21=0), 无符号立即数 0x24 */
     if (top == 0x24u && (w & 0x200000u))
         return A64_SVE_CMPIMM;   /* 无符号立即数: bit21=1, imm5=bits18:14 */
-    if (top == 0x24u && (b1513 == 0u || b1513 == 4u || b1513 == 5u))
+    if (top == 0x24u && !(w & 0x200000u) &&
+        (b1513 == 0u || b1513 == 4u || b1513 == 5u))
+        return A64_SVE_CMPREG;
+    /* phase127: 宽元素谓词比较 CMPcc Pd.T,Pg/Z,Zn.T,Zm.D
+     * (T=b/h/s, Zm 恒 .d): b1513=1 eq/ne,2 ge/gt,3 lt/le,
+     * 6 hs/hi,7 lo/ls; 此前整面未分类 UNIMPL (0x24 4096 词
+     * GNU 全扫差 960 词)。sz=3 同位保留。 */
+    if (top == 0x24u && !(w & 0x200000u) && ((w >> 22) & 3u) < 3u &&
+        (b1513 == 1u || b1513 == 2u || b1513 == 3u ||
+         b1513 == 6u || b1513 == 7u))
         return A64_SVE_CMPREG;
     if (top == 0x25u && !(w & 0x200000u) &&
         (b1513 == 0u || b1513 == 1u || b1513 == 4u))
         return A64_SVE_CMPIMM;
-    if (top == 0x25u && b1513 == 2u)
+    /* phase126: 谓词逻辑/BRK/BRKP/PTEST 的 Pg 为 bits13:10
+     * 四位 (p0..p15), bit13 是 Pg 高位非固定位: b1513=2/3
+     * (bits15:14=01) 与 6/7 (bits15:14=11) 两面同族, 此前
+     * 仅收 Pg<8 面 (2/6), Pg>=8 整面误判 UNIMPL (0x25
+     * 4096 词 GNU 全扫对照)。bit21=1 同位为 WHILE pn/PSEL/
+     * ADDIMM, 先行判定 + bit21 护栏。opc5>=16 中仅
+     * 16=BRKA/B/PTEST、24=BRKN/PFIRST、25=PNEXT 合法,
+     * 其余保留形由执行/反汇编 fail-closed。 */
+    if (top == 0x25u && !(w & 0x200000u) &&
+        (b1513 == 2u || b1513 == 3u))
         return ((w >> 16) & 31u) >= 16u ? A64_SVE_BRK : A64_SVE_PLOGIC;
-    if (top == 0x25u && !(w & 0x200000u) && b1513 == 6u)
-        return ((w >> 16) & 31u) < 16u ? A64_SVE_BRKP : A64_SVE_BRK; /* PTEST/PFIRST */
+    if (top == 0x25u && !(w & 0x200000u) &&
+        (b1513 == 6u || b1513 == 7u))
+        return ((w >> 16) & 31u) < 16u ? A64_SVE_BRKP : A64_SVE_BRK; /* PTEST/PFIRST/PNEXT */
+    /* phase125: 0x25 整数立即数族 b1513=6/7 (bit13=sh),
+     * op=bits20:16 定操作 (bit21 固定 1) (见 A64_SVE_ADDIMM 注释),
+     * 保留 op/sh 组合由执行/反汇编 fail-closed。 */
     if ((w & 0xFF20E000u) == 0x2520C000u ||
         (w & 0xFF20E000u) == 0x2520E000u) return A64_SVE_ADDIMM;
     /* FP 家族 0x65 (decode phase29 全字段重划, clang 锚点):
@@ -1470,16 +1793,20 @@ static A64_MAYBE_UNUSED a64_sve_kind a64_sve_class(uint32_t w) {
      * b1513=0,opc6=2,Pg 字段 3/6/7: FTSMUL/FRECPS/FRSQRTS 无谓词;
      * b1513=5 谓词一元/转换族 phase43 落地 (合法 74 形, 保留
      * 54 形 UNIMPL; FRINT32/64 SVE2p2 门钉版)。 */
-    if (top == 0x64u && !(w & 0x200000u) && b1513 == 5u) {
-        a64_sve_funary_dec fd;   /* phase64 FCVTNT/FCVTLT */
+    if (top == 0x64u && !(w & 0x200000u) && b1513 >= 4u) {
+        a64_sve_funary_dec fd;   /* phase64 FCVTNT/FCVTLT + phase107 /Z 族 */
         return a64_sve_funary_decode(w, &fd) ? A64_SVE_FUNARY
                                              : A64_SVE_UNIMPL;
     }
     if (top == 0x65u) {
         if (w & 0x200000u) return A64_SVE_FMLA;
         if (b1513 == 4u) {
-            if (opc6 >= 16u && opc6 <= 23u) return A64_SVE_FTERN;
-            if (opc6 == 27u) return A64_SVE_UNIMPL;
+            /* ISA phase129: FTMAD bits12:10 固定 0 (65508420
+             * llvm 拒, 此前误收 168 词); opc6=27 为 FSUBR
+             * 立即数形 (655b8020=#1.0, 此前误登记保留)。 */
+            if (opc6 >= 16u && opc6 <= 23u)
+                return ((w >> 10) & 7u) ? A64_SVE_UNIMPL
+                                        : A64_SVE_FTERN;
             return A64_SVE_FBINOP;
         }
         if (b1513 == 1u) {
@@ -1522,8 +1849,29 @@ static A64_MAYBE_UNUSED a64_sve_kind a64_sve_class(uint32_t w) {
     }
     /* 0x04 整数家族 */
     if (top == 0x04u) {
-        if ((w & 0xFF20E000u) == 0x04204000u) return A64_SVE_INDEX;
+        /* phase130 INDEX 固定位含 bit12=0 (form=bits11:10);
+         * 旧掩码漏 bit12 把 ADDVL/ADDPL/ADDSVL/保留形
+         * (bits12:10=4..7) 整面误判 INDEX。 */
+        if ((w & 0xFF20F000u) == 0x04204000u) return A64_SVE_INDEX;
+        /* phase130 无谓词逻辑 AND/ORR/EOR/BIC (bits15:10=
+         * 001100, opc=size) 与 XAR (001101, SVE2) 此前落
+         * IRED fail-closed UNDEF; bit21=1 与 IRED pg4/5 分。 */
+        if ((w & 0x200000u) &&
+            (((w >> 10) & 63u) == 12u || ((w >> 10) & 63u) == 13u))
+            return A64_SVE_UNPRED;
         if (b1513 == 0u && opc6 < 32u) return A64_SVE_BINOP;
+        /* phase122 谓词 MLA/MLS (b1513=2/3, bit21=0, Zm=
+         * bits20:16; clang/GNU 锚点 mla .h=04424420
+         * mls .b=04026020; 此前整族未分类 UNDEF, 汇编拒)。
+         * bit21=1 同位为无谓词族/保留, 不在此收。 */
+        if (!(w & 0x200000u) && (b1513 == 2u || b1513 == 3u))
+            return A64_SVE_BINOP;
+        /* phase123 MAD/MSB (b1513=6/7, bit21=0, Zm=bits20:16,
+         * Zn=Za; 0x04 全扫 GNU 对照抓到整族未分类, 同
+         * phase122 MLA/MLS)。bit21=1 同位为 inc/dec 族
+         * (opc6>=32), 不在此收。 */
+        if (!(w & 0x200000u) && (b1513 == 6u || b1513 == 7u))
+            return A64_SVE_BINOP;
         if (b1513 == 1u) {      /* decode phase34 整数归约/QV/MOVPRFX 谓词形 */
             a64_sve_ired_dec rd;
             return a64_sve_ired_decode(w, &rd) ? A64_SVE_IRED
@@ -1574,10 +1922,21 @@ static A64_MAYBE_UNUSED unsigned a64_sve_req(uint32_t w) {
     case A64_SVE_SAT: case A64_SVE_MATCH: case A64_SVE_HISTCNT:
     case A64_SVE_HISTSEG: case A64_SVE_TERN: case A64_SVE_ADCL:
     case A64_SVE_BTABA: case A64_SVE_WIDEN: case A64_SVE_NARROW:
-    case A64_SVE_IMMSHIFT: case A64_SVE_PAIR: case A64_SVE_CMUL:
-    case A64_SVE_LMUL:
-    case A64_SVE_TBL2:
+    case A64_SVE_IMMSHIFT: case A64_SVE_CMUL:
+    case A64_SVE_LMUL: case A64_SVE_IDX_MUL:
+    case A64_SVE_TBL2: case A64_SVE_CADD:   /* phase128 SVE2 */
         return A64_SVE_REQ_SVE2;
+    case A64_SVE_PAIR:   /* ISA phase128: SUBP f=16 属 SVE2p3;
+                            phase129 FP pairwise 同 SVE2 */
+        { a64_sve_pair_dec prd;
+          if (a64_sve_pair_decode(w, &prd) && prd.f == 16u &&
+              !prd.fp)
+              return A64_SVE_REQ_SVE2P3;
+          return A64_SVE_REQ_SVE2; }
+    case A64_SVE_MVNARROW:  /* phase128 FEAT_SME2||FEAT_SVE2p1 */
+    case A64_SVE_PERMQ:     /* phase125 FEAT_SME2p1||FEAT_SVE2p1
+                               (画像以 SVE2P1 近似登记, 同 MVNARROW) */
+        return A64_SVE_REQ_SVE2P1;
     case A64_SVE_CLAMP:
         /* BFCLAMP (top=0x64 且 size=00) 属 FEAT_SVE_B16B16 独立门,
          * 不随 SVE2.1/SME2 画像自动放行; 其余 clamp 同 phase20。 */
@@ -1605,18 +1964,48 @@ static A64_MAYBE_UNUSED unsigned a64_sve_req(uint32_t w) {
     case A64_SVE_PNCTR:   /* phase55 FEAT_SME2||FEAT_SVE2p1 */
     case A64_SVE_LDPN:    /* phase56 同上 */
         return A64_SVE_REQ_SVE2P1;
-    case A64_SVE_LDST:
+    case A64_SVE_LDST: {
         /* LD1RO (bit22=0,bit21=1,b1513<=1,imm 形 bit20=0) 属
-         * FEAT_F64MM; 其余连续访存为 SVE 基础。 */
-        if (((w >> 21) & 3u) == 1u && ((w >> 13) & 7u) <= 1u &&
-            (((w >> 13) & 7u) == 0u || !(w & 0x100000u)) &&
-            (((w >> 24) & 0xFFu) == 0xA4u || ((w >> 24) & 0xFFu) == 0xA5u))
+         * FEAT_F64MM; .q 连续形 (ISA phase134: ld/st 单
+         * ld1w/ld1d/st1w/st1d .q 与多 ld2q..4q/st2q..4q)
+         * 属 SVE2p1 (clang sve2 拒/sve2p1 收); 其余 SVE 基础。 */
+        unsigned top = (w >> 24) & 0xFFu, b1513 = (w >> 13) & 7u;
+        unsigned op5 = (w >> 20) & 31u;
+        if (((w >> 21) & 3u) == 1u && b1513 <= 1u &&
+            (b1513 == 0u || !(w & 0x100000u)) &&
+            (top == 0xA4u || top == 0xA5u))
             return A64_SVE_REQ_SVE1 | A64_SVE_REQ_F64MM;
+        if ((top == 0xE4u && b1513 == 0u && ((w >> 22) & 3u)) ||
+            ((top == 0xE4u || top == 0xE5u) &&
+             (b1513 == 2u || b1513 == 7u) &&
+             (op5 == 16u || op5 == 28u)) ||
+            ((top == 0xA4u || top == 0xA5u) &&
+             ((b1513 == 1u && (op5 == 17u || op5 == 25u)) ||
+              (b1513 == 4u && (op5 == 10u || op5 == 11u ||
+                               op5 == 16u || op5 == 17u ||
+                               op5 == 18u || op5 == 19u ||
+                               op5 == 24u || op5 == 25u ||
+                               op5 == 26u || op5 == 27u)) ||
+              (b1513 == 7u && (op5 == 9u || op5 == 17u ||
+                               op5 == 25u)))))
+            return A64_SVE_REQ_SVE2P1;
+        return A64_SVE_REQ_SVE1;
+    }
+    case A64_SVE_GATHER:
+        /* ISA phase134 LD1Q/ST1Q 向量+标量 .q gather/scatter
+         * 属 SVE2p1; 其余 gather/scatter 为 SVE 基础
+         * (LDNT1/STNT1 向量形 SVE2 门未细分登记)。 */
+        if (((w & 0xFF20E000u) == 0xC400A000u) ||
+            ((w & 0xFF20E000u) == 0xE4202000u))
+            return A64_SVE_REQ_SVE2P1;
         return A64_SVE_REQ_SVE1;
     case A64_SVE_BF16: {
         /* BFMLSL 形 (向量 bits15:10=0x28/0x29, indexed bits15:13=3)
          * 属 FEAT_SME2 || FEAT_SVE2p1, 其余 BF16 形为 SVE 基础扩展 */
         unsigned b1510 = (w >> 10) & 63u;
+        /* FIX34 FMLAL/FMLSL (sz=2) 属 SVE2 (clang march 矩阵:
+         * sve+fp16 拒, sve2 收, 不须 BF16 子位) */
+        if (((w >> 22) & 3u) == 2u) return A64_SVE_REQ_SVE2;
         if (b1510 == 0x28u || b1510 == 0x29u ||
             (((w >> 13) & 7u) == 3u && ((w >> 22) & 3u) == 3u))
             return A64_SVE_REQ_SVE2P1 | A64_SVE_REQ_BF16;
@@ -1657,11 +2046,15 @@ static A64_MAYBE_UNUSED unsigned a64_sve_req(uint32_t w) {
                              向量 sz1 / indexed sz0/1);
                              USDOT/SUDOT 属 I8MM */
         { unsigned b1510 = (w >> 10) & 63u, sz = (w >> 22) & 3u;
+          if (b1510 == 50u || b1510 == 51u)
+              return A64_SVE_REQ_SVE2P1;   /* phase120 dot2 */
           if (b1510 == 0x1Eu || b1510 == 6u || b1510 == 7u)
               return A64_SVE_REQ_SVE1 | A64_SVE_REQ_I8MM;
           if ((w & 0x200000u) ? sz <= 1u : sz == 1u)
               return A64_SVE_REQ_SVE2P3;
           return A64_SVE_REQ_SVE1; }
+    case A64_SVE_ABAL2:   /* phase124 FEAT_SVE2p3||SME2p3 */
+        return A64_SVE_REQ_SVE2P3;
     case A64_SVE_LUTI:
         /* phase86: LUTI6 (opc=0x2b) 门 SVE2p3||SME2p3, 不随
          * SVE2+LUT 画像放行; .b 流式 FA64 面执行侧再判。 */
@@ -1678,6 +2071,10 @@ static A64_MAYBE_UNUSED unsigned a64_sve_req(uint32_t w) {
     case A64_SVE_FUNARY: {  /* phase43 门分层 (clang march 矩阵) */
         a64_sve_funary_dec fd;
         if (!a64_sve_funary_decode(w, &fd)) return A64_SVE_REQ_SVE1;
+        if (fd.zeroing)   /* phase107 /Z (BF16 子门不丢) */
+            return A64_SVE_REQ_SVE2P2 |
+                   ((fd.kind == 4u || fd.kind == 14u)
+                        ? A64_SVE_REQ_BF16 : 0u);
         if (fd.kind == 10u) return A64_SVE_REQ_SVE2P2;
         if (fd.kind >= 12u) return A64_SVE_REQ_SVE2;
         if (fd.kind == 5u || fd.kind == 11u)
@@ -1688,7 +2085,7 @@ static A64_MAYBE_UNUSED unsigned a64_sve_req(uint32_t w) {
     case A64_SVE_BITPERM: return A64_SVE_REQ_SVE2 | A64_SVE_REQ_BITPERM;
     case A64_SVE_AES:
         return A64_SVE_REQ_SVE2 | A64_SVE_REQ_AES |
-               ((w & 0xFFF2F800u) == 0x4522E800u
+               ((w & 0xFFE2F800u) == 0x4522E800u
                     ? A64_SVE_REQ_AES2 : 0u); /* phase95 多向量形 */
     case A64_SVE_PMULL:
         return A64_SVE_REQ_SVE2 | A64_SVE_REQ_PMULL |
@@ -1696,10 +2093,17 @@ static A64_MAYBE_UNUSED unsigned a64_sve_req(uint32_t w) {
                     ? A64_SVE_REQ_AES2 : 0u); /* phase97 多向量形 */
     case A64_SVE_RAX1:    return A64_SVE_REQ_SVE2 | A64_SVE_REQ_SHA3;
     case A64_SVE_SM4:     return A64_SVE_REQ_SVE2 | A64_SVE_REQ_SM4;
-    case A64_SVE_WHILE:   /* bit10=0 的 WHILEGE/GT/HS/HI 是 SVE2 */
+    case A64_SVE_WHILE:   /* bit10=0 的 WHILEGE/GT/HS/HI 是 SVE2;
+                             FIX28 CTERM 基础 SVE, WHILEWR/RW SVE2 */
+        if ((w & 0xE000u) == 0x2000u)
+            return (w & 0x1000u) ? A64_SVE_REQ_SVE2 : A64_SVE_REQ_SVE1;
         return (w & 0x400u) ? A64_SVE_REQ_SVE1 : A64_SVE_REQ_SVE2;
-    case A64_SVE_UNPRED:  /* PMUL (b15:13=3, op=1) 是 SVE2 */
-        return (((w >> 13) & 7u) == 3u && ((w >> 10) & 7u) == 1u)
+    case A64_SVE_UNPRED:  /* PMUL/乘高族 (b15:13=3, op1..5)
+                             与 XAR (bits15:10=13) 是 SVE2;
+                             逻辑族 (12) 基础 SVE (phase130) */
+        return (((w >> 13) & 7u) == 3u &&
+                ((w >> 10) & 7u) >= 1u && ((w >> 10) & 7u) <= 5u) ||
+               ((w >> 10) & 63u) == 13u
                ? A64_SVE_REQ_SVE2 : A64_SVE_REQ_SVE1;
     case A64_SVE_UNARY: { /* phase33: SQABS SVE2; /Z 形 SVE2p2 */
         unsigned uop; int umrg;
@@ -1735,19 +2139,57 @@ static A64_MAYBE_UNUSED unsigned a64_sve_req(uint32_t w) {
             return ((w >> 22) & 3u) < 2u ? A64_SVE_REQ_SVE2P2
                                           : A64_SVE_REQ_SVE2;
         if (((w >> 13) & 7u) == 5u &&
-            ((w >> 16) & 63u) >= 36u && ((w >> 16) & 63u) <= 38u)
-            return A64_SVE_REQ_SVE2P2;
+            ((w >> 16) & 63u) >= 36u && ((w >> 16) & 63u) <= 39u)
+            return A64_SVE_REQ_SVE2P2;   /* phase119: +RBIT opc39 /Z */
+        /* phase132: DUPQ (size0/b1513=1/b1210=1/imm5!=0) /
+         * EXTQ (size1/b1513=1/b1210=1/bit20=0) / REVD /M
+         * (size0/opc46/b1513=4) 属 SVE2p1||SME2p1 (llvm
+         * sve2 拒/sve2p1 收; 画像以 SVE2P1 近似登记同
+         * PERMQ); REVD /Z (b1513=5) 属 SVE2p2||SME2p2。 */
+        if ((w & 0x200000u) && ((w >> 13) & 7u) == 1u &&
+            ((w >> 10) & 7u) == 1u &&
+            ((((w >> 22) & 3u) == 0u && ((w >> 16) & 31u)) ||
+             (((w >> 22) & 3u) == 1u && !(w & 0x100000u))))
+            return A64_SVE_REQ_SVE2P1;
+        if ((w & 0x200000u) && ((w >> 22) & 3u) == 0u &&
+            ((w >> 16) & 63u) == 46u &&
+            (((w >> 13) & 7u) == 4u || ((w >> 13) & 7u) == 5u))
+            return ((w >> 13) & 7u) == 5u ? A64_SVE_REQ_SVE2P2
+                                           : A64_SVE_REQ_SVE2P1;
+        /* phase133: ZIP/UZP/TRN .q 四字置换 (size2/bit21=1/
+         * b1513=0/b1210=0,1,2,3,6,7) 属 FEAT_F64MM (llvm
+         * sve/sve2/sve2p1 拒、+f64mm 收; b1210=4,5 保留形
+         * GNU undefined 同本地 .word)。 */
+        if ((w & 0x200000u) && ((w >> 22) & 3u) == 2u &&
+            ((w >> 13) & 7u) == 0u &&
+            (((w >> 10) & 7u) <= 3u || ((w >> 10) & 7u) >= 6u))
+            return A64_SVE_REQ_SVE1 | A64_SVE_REQ_F64MM;
+        /* phase131: EXT 多向量 (size1/b1513=0) / TBX (b1510=11) /
+         * SPLICE 多向量 (opc45) 属 SVE2 (clang march 矩阵) */
+        if ((w & 0x200000u) &&
+            ((((w >> 22) & 3u) == 1u && ((w >> 13) & 7u) == 0u) ||
+             ((w >> 10) & 63u) == 11u ||
+             (((w >> 16) & 63u) == 45u && ((w >> 13) & 7u) == 4u)))
+            return A64_SVE_REQ_SVE2;
         return ((w >> 16) & 63u) == 56u ? A64_SVE_REQ_SVE2
                                         : A64_SVE_REQ_SVE1;
-    case A64_SVE_ADDIMM:  /* SQ/UQ 立即数 (op>=4) 是 SVE2 */
-        return ((w >> 16) & 7u) >= 4u ? A64_SVE_REQ_SVE2 : A64_SVE_REQ_SVE1;
+    case A64_SVE_ADDIMM:  /* phase125: 整族基础 SVE (含 sq/uq
+                             立即数形, clang armv8-a+sve 锚点;
+                             谓词饱和形才是 SVE2) */
+        return A64_SVE_REQ_SVE1;
+    case A64_SVE_CNTP:    /* phase122: CNTP 基础 SVE; FIRSTP/LASTP
+                             (bits18:16=1/2) 属 SVE2p2||SME2p2
+                             (clang sve2p1 拒/sve2p2 收), 此前落
+                             default SVE1 过宣称执行 */
+        return ((w >> 16) & 7u) ? A64_SVE_REQ_SVE2P2
+                                 : A64_SVE_REQ_SVE1;
     default:
         return A64_SVE_REQ_SVE1;
     }
 }
 /* PTRUE pattern (bits[9:5]): 0=pow2, 1..8=vl1..vl8, 9..13=vl16..vl256,
  * 29=mul4, 30=mul3, 31=all。官方 DecodePredCount(pat, esize) 返回元素数;
- * 调用方再 clamp 到 VL/esize。 */
+ * 定数超过 VL/esize 时回 0 (phase124 QEMU 钉版, 非 clamp)。 */
 static A64_MAYBE_UNUSED int a64_sve_pred_count(unsigned pat, unsigned *count) {
     if (pat == 0) { *count = 0; return 1; }        /* pow2: 1<<FloorLog2(elements) */
     if (pat <= 8) { *count = pat; return 1; }
@@ -1955,17 +2397,117 @@ static A64_MAYBE_UNUSED int a64_sme_zerodv_decode(uint32_t w,
  * op4..7 保留, fam000 op5..7/sz1 op4、fam010 op5..7/
  * sz1 op4..7 保留, objdump 全扫核对). 无谓词,
  * 流式+ZA+SME2 三门. QEMU 8.2.2 无 SME2 SIGILL. */
-typedef struct { unsigned fam, op, sz, nreg, zn, zm, rv, off; }
-    a64_sme_za3;
+/* FIX37 单 Zm 形 (bit23=0, llvm-mc-23 sme2 锚点
+ * fmla c1221800/fmlall c1220002/fmlal.h c1220804/
+ * fdot.h c1221008/sumlall c1220014/sudot c1221418):
+ * cnt=bit20, Zm=bits19:16 (z0..z15 受限, 全行广播),
+ * Zn=bits9:5 (任意基址含奇), op'=bits4:3, 低位
+ * bits2:0 为 off/FP8 选择 (fam000: 0/1 smlall 2/3
+ * fmlall 4/5 usmlall, op'2+off4 sumlall 新形;
+ * fam010: off4..7 fmlal.h FP8; fam100 仅 dot 四形
+ * op'0 fdot.s 1 fdot.h 2 bfdot 3 fdot.s FP8, fmla.h
+ * 移 fam111 op'0/1; fam101 op'3 sudot 新形)。
+ * 归一到组形 op/off 口径 (sumlall op6/sudot op3)。
+ * FIX38 fam001/011 单 Zn 宽化形 (llvm-mc-23 锚点
+ * smlall c1220400/fmlall c1320400/smlal c1620c00/
+ * fmlal c1220c00/fmlal.h c1320c00): 单 Zn z0..z31 +
+ * 单 Zm z0..z15, 无 vgx, bit20=FP8 形 (非 cnt),
+ * fam001 归一 fam000 (off 低2=行组 0/4/8/12, usmlall
+ * off bit2, op'1/2/3=smlsll/umlall/umlsll, v12..15/
+ * 20..23/28..31 保留, sumlall 无此形), fam011 归一
+ * fam010 (off 低3=行组/2, op'0..3 全, bit20 仅 sz0
+ * op'0 fmlal.h FP8)。nreg=1。 */
+typedef struct { unsigned fam, op, sz, nreg, zn, zm, rv, off,
+                 single, single_zn; } a64_sme_za3;
 static A64_MAYBE_UNUSED int a64_sme_za3_decode(uint32_t w,
         a64_sme_za3 *d) {
     d->fam = (w >> 10) & 7u; d->op = (w >> 3) & 7u;
     d->sz = (w >> 22) & 1u;
+    d->single = !((w >> 23) & 1u);
+    d->rv = 8u + ((w >> 13) & 3u);
+    d->off = w & 7u;
+    d->single_zn = 0;
+    if (d->single && (d->fam == 1u || d->fam == 3u)) {
+        /* FIX38 单 Zn 宽化: bit20=FP8, nreg=1 */
+        unsigned v = w & 31u, b20 = (w >> 20) & 1u;
+        d->single_zn = 1u; d->nreg = 1u;
+        d->zm = (w >> 16) & 15u;
+        d->zn = (w >> 5) & 31u;
+        if (d->fam == 1u) {
+            d->fam = 0u;
+            if (b20) {
+                if (d->sz || v > 3u) return -1;
+                d->op = 4u; d->off = v; return 0;
+            }
+            if (v <= 3u) { d->op = 0u; d->off = v; }
+            else if (v <= 7u) {
+                if (d->sz) return -1;   /* usmlall 无 .d */
+                d->op = 0u; d->off = 4u | (v - 4u);
+            }
+            else if (v <= 11u) { d->op = 1u; d->off = v - 8u; }
+            else if (v >= 16u && v <= 19u) {
+                d->op = 2u; d->off = v - 16u;
+            }
+            else if (v >= 24u && v <= 27u) {
+                d->op = 3u; d->off = v - 24u;
+            }
+            else return -1;
+            return 0;
+        }
+        d->fam = 2u; d->op = v >> 3; d->off = v & 7u;
+        if (b20) {
+            if (d->sz || d->op) return -1;
+            d->op = 4u;                 /* fmlal.h FP8 */
+        }
+        return 0;
+    }
+    if (d->single) {
+        unsigned v = w & 31u;   /* op'<<3 | low3 */
+        d->nreg = ((w >> 20) & 1u) ? 4u : 2u;
+        d->zm = (w >> 16) & 15u;
+        d->zn = (w >> 5) & 31u;
+        /* FIX39 Zn 组环绕 z31->z0 (llvm-mc 锚点 fmla
+         * {z31,z0} c1221be0 / vgx4 {z30..z1} c1321bc0),
+         * 执行/反汇编索引取模 32 */
+        switch (d->fam) {
+        case 0:
+            if (v <= 1u) { d->op = 0u; d->off = v; }
+            else if (v <= 3u) { d->op = 4u; d->off = v - 2u; }
+            else if (v <= 5u) { d->op = 0u; d->off = v; }
+            else if (v == 8u || v == 9u) { d->op = 1u; d->off = v - 8u; }
+            else if (v == 16u || v == 17u) { d->op = 2u; d->off = v - 16u; }
+            else if (v == 20u || v == 21u) { d->op = 6u; d->off = v - 20u; }
+            else if (v == 24u || v == 25u) { d->op = 3u; d->off = v - 24u; }
+            else return -1;
+            if (d->sz && (d->op == 4u || d->op == 6u ||
+                          d->off >= 4u)) return -1;
+            return 0;
+        case 2:
+            if (v <= 3u) { d->op = 0u; d->off = v; }
+            else if (v <= 7u) { d->op = 4u; d->off = v - 4u; }
+            else if (v >= 8u && v <= 11u) { d->op = 1u; d->off = v - 8u; }
+            else if (v >= 16u && v <= 19u) { d->op = 2u; d->off = v - 16u; }
+            else if (v >= 24u && v <= 27u) { d->op = 3u; d->off = v - 24u; }
+            else return -1;
+            if (d->sz && d->op == 4u) return -1;
+            return 0;
+        case 4:                 /* 仅 dot, fmla.h 在 fam7 */
+            if (d->sz) return -1;
+            d->op = (v >> 3) == 0u ? 0u : (v >> 3) == 1u ? 4u
+                  : (v >> 3) == 2u ? 2u : 6u;
+            return 0;
+        case 5: d->op = v >> 3; return 0;   /* op3 sudot */
+        case 6: d->op = v >> 3; return 0;
+        case 7:                 /* fmla/fmls.h, sz=bf */
+            if ((v >> 3) > 1u) return -1;
+            d->fam = 4u; d->op = (v >> 3) ? 3u : 1u;
+            return 0;
+        default: return -1;     /* fam1/3 已在上单 Zn 面 */
+        }
+    }
     d->nreg = ((w >> 16) & 1u) ? 4u : 2u;
     d->zm = ((w >> 17) & 15u) * 2u;
     d->zn = ((w >> 6) & 15u) * 2u;
-    d->rv = 8u + ((w >> 13) & 3u);
-    d->off = w & 7u;
     if (d->nreg == 4u && ((w & 0x20000u) || (w & 0x40u)))
         return -1;
     switch (d->fam) {
@@ -1973,7 +2515,11 @@ static A64_MAYBE_UNUSED int a64_sme_za3_decode(uint32_t w,
         if (d->op == 4u)                /* phase59 fmlall FP8 */
             return (!d->sz && d->off <= 1u) ? 0 : -1;
         if (d->op > 3u) return -1;
-        if (d->op == 0u) return (d->off & 2u) ? -1 : 0;
+        /* FIX39 usmlall (off bit2) 无 .d 形, 组形旧面
+         * sz1 过接受 (c1f20004 objdump unknown) */
+        if (d->op == 0u)
+            return ((d->off & 2u) || (d->sz && (d->off & 4u)))
+                   ? -1 : 0;
         return d->off <= 1u ? 0 : -1;
     case 2:                     /* phase54 宽化长 ratio2 */
         if (d->op == 4u)                /* phase59 fmlal.h FP8 */
@@ -2498,7 +3044,7 @@ static A64_MAYBE_UNUSED a64_sme_kind a64_sme_class(uint32_t w) {
      * 翻转为三源 ADD 异族, 均不混入; 保留形 decode 拒绝) */
     if ((w & 0xFFBA9C00u) == 0xC1A01C00u) return A64_SME_ZAACC;
     if ((w & 0xFF20E021u) == 0xC1208000u) return A64_SME_SELPN;
-    if ((w & 0xFFA08000u) == 0xC1A00000u) return A64_SME_ZA3;
+    if ((w & 0xFF208000u) == 0xC1200000u) return A64_SME_ZA3;
     /* phase58 SME2p1 MOVAZ/ZERO DV 须在 ZAMOV/MOVA 前
      * (bit9 标记, 此前误执行不清源) */
     if ((w & 0xFF3F1200u) == 0xC0060200u) return A64_SME_MOVAZ;
@@ -2615,7 +3161,8 @@ static A64_MAYBE_UNUSED a64_sme_kind a64_sme_class(uint32_t w) {
      * 保留零。行=(Wv+imm4)%SVLB, 地址=Xn+imm4*SVLB (QEMU 实测)。 */
     if ((w & 0xFFDF8000u) == 0xE1000000u) return A64_SME_ZAARR;
     if ((w & 0xFFFFF800u) == 0x04BF5800u) return A64_SME_RDSVL;
-    if ((w & 0xFF20F800u) == 0x04205800u) return A64_SME_ADDSVL;
+    /* phase130 bit23 须 0 (size2/3 保留, 旧掩码过收) */
+    if ((w & 0xFFA0F800u) == 0x04205800u) return A64_SME_ADDSVL;
     return A64_SME_NONE;
 }
 /* ZA 行内元素读写: 行 r, 元素 e, esize=8<<sz 位, 行宽 svlb 字节 (小端)。 */

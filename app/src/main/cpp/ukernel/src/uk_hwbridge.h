@@ -87,6 +87,68 @@ int uk_route_pick_mask(uint32_t supported_mask, int count);
  * 放行亦直通; 仅 would-deny 且无直通面才落 SIMULATE 档记
  * FINDING granted=1。永不产生拒绝。 */
 int uk_route_selinux_tier(int host_allowed, int policy_ok);
+/* MACHINE-DIRECT phase1: 统一探针决策闭环。调用方先把五档
+ * 证据一次性探完拼 supported_mask (能力同源: 同一份 caps/
+ * plan/宿主证据派生, 不逐档串行试), uk_route_decide 一次
+ * 取最好支持档。requested_tier=-1 自动取最好; 0..4 显式
+ * 请求保留 (显式解释不被更好档覆盖), 显式档不支持时
+ * fallback=1 + why 响亮回落到最好支持档, 无支持 picked=-1。
+ * verified 恒 0: 选中直调 != 已直调, 只有原生块真进入
+ * 宿主 CPU 后调用方才可置 1, 不宣称未验证直调。 */
+typedef struct {
+    uint32_t supported_mask; /* 五档统一探针支持集 (未知位已剥) */
+    int requested_tier;      /* -1 自动 / UK_ROUTE_* 显式 */
+    int picked_tier;         /* UK_ROUTE_* / -1 无支持 */
+    int why;                 /* UK_CHAN_WHY_* 回落/不可用原因 */
+    int fallback;            /* 显式档不支持已回落 */
+    int verified;            /* 决策面恒 0, 执行证据另置 */
+} uk_route_decision;
+int uk_route_decide(int requested_tier, uint32_t supported_mask,
+                    int unsupported_why, uk_route_decision *out);
+const char *uk_route_name(int tier);
+/* MACHINE-DIRECT phase2: guest 1068 decision 明细面。旧形
+ * UK_HW_CHAN(req) 只回载体通道不变; 明细形
+ * UK_HW_CHAN(req, buf, cap, UK_HW_CHAN_DETAIL_MAGIC) 把统一
+ * 探针决策一行机读文本写 guest buf 并回长度 (不含 NUL),
+ * cap 不足 -ERANGE、buf 坏 -EFAULT, 且失败不应用通道切换。
+ * 明细是选择证据不是执行证明: verified 恒按 decision 出
+ * (决策面 0), scope=cpu_generic/plan_checked=0 明示未做
+ * 代码块计划判定, 不冒充直调已发生。magic 作 opt-in 标记,
+ * 旧调用方残留寄存器不会误入明细形。 */
+#define UK_HW_CHAN_DETAIL_MAGIC 0x4d444348u /* 'MDCH' */
+/* MACHINE-DIRECT phase4: guest 1068 块级计划明细形
+ * UK_HW_CHAN(req, buf, cap, UK_HW_CHAN_PLAN_DETAIL_MAGIC,
+ * code, nwords): 内核对 guest 代码字原地做 block plan
+ * (只读校验, 从不执行), 统一探针一次决策后写 phase3
+ * block_plan 明细行 (plan_checked=1) 回长度。code 须
+ * 4 字节对齐、nwords 1..UK_HW_CHAN_PLAN_MAX_WORDS,
+ * 坏面 EINVAL/EFAULT/ERANGE 响亮且不应用通道切换;
+ * phase2 通用形与旧形不变。仍是选择证据不是执行
+ * 证明: verified 决策面恒 0, 不宣称直调已发生。 */
+#define UK_HW_CHAN_PLAN_DETAIL_MAGIC 0x4d444350u /* 'MDCP' */
+#define UK_HW_CHAN_PLAN_MAX_WORDS (1u << 20)
+/* MACHINE-DIRECT phase5: guest 1068 extra 证据单源派生。
+ * x86_personality 进程的代码已真翻译为 arm64, TRANSLATE
+ * 证据入统一支持集 (phase4 恒传 0, x86 guest 明细低报
+ * interp); arm64 guest 无额外证据回 0。直通无 guest
+ * 证据源, 永不在此编造 PASSTHROUGH 位。 */
+uint32_t uk_hw_guest_extra_supported(int x86_personality);
+/* MACHINE-DIRECT phase6: 执行证据账本。note 只认真发生
+ * 的执行 (调用方在陷回/收尾点记), 坏档/NULL 回 -1 响亮
+ * 且账本不变; format 出 executed=0x.. executed_tiers=
+ * 名单 (空=none, 未知位剥除不命名); detail_append 把
+ * 同面追加到 decision 明细行尾 (verified 决策面不变),
+ * cap 不足回 -1 且原文不变。 */
+int uk_route_executed_note(uint32_t *mask, int tier);
+int uk_route_executed_format(uint32_t mask, char *buf, size_t cap);
+int uk_route_detail_append_executed(char *text, size_t cap,
+                                    uint32_t mask);
+/* 返回所需长度 (不含 NUL); cap 不足时截断写并 NUL 收尾,
+ * 调用方以返回值判 ERANGE。NULL/零 cap 回 -1 响亮。 */
+int uk_route_decision_format(const uk_route_decision *d,
+                             int requested_chan, int carrier,
+                             int native_present,
+                             char *buf, size_t cap);
 /* uk_hw_channel_pick 的 reason 出参 */
 enum { UK_CHAN_WHY_REQUESTED = 0,      /* 按 guest 请求 */
        UK_CHAN_WHY_NO_NATIVE = 1,      /* 宿主非 aarch64 / 无原生能力 */
@@ -96,8 +158,81 @@ enum { UK_CHAN_WHY_REQUESTED = 0,      /* 按 guest 请求 */
        UK_CHAN_WHY_SME_BLOCKED = 5,    /* SME ZA/流式态原生未保存, 回落解释模拟 */
        UK_CHAN_WHY_DC_ZVA_BLOCKED = 6, /* 块含 DC ZVA 但宿主 DCZID.DZP=1 (禁用),
                                           直调必陷, 回落解释模拟 (phase19) */
-       UK_CHAN_WHY_EXECMEM = 7,        /* execmem 被 SELinux 拦 (mmap/mprotect RX 失败) */
-       UK_CHAN_WHY_FIRST_FAULT = 8 };  /* 原生块首次进入即异常 (无快照可续跑) */
+       /* NATIVE-FALLBACK-STATS: 此前 uk_arm64_run_native 把下列
+        * 情形与上面六种全折成 -2 + 合并文案 (宿主非 aarch64/
+        * 计划阻断/execmem), 外部报告无法细分回退原因。 */
+       UK_CHAN_WHY_EXECMEM_BLOCKED = 7, /* 可执行内存准备被拦 (W^X 等) */
+       UK_CHAN_WHY_ENTER_FAIL = 8,      /* 原生块首次进入即失败 (未服务陷阱) */
+       UK_CHAN_WHY_MIDFAULT = 9,        /* 原生中途故障 (SIGILL/SIGFPE 等) 快照续跑 */
+       UK_CHAN_WHY_TIMEOUT = 10,        /* 原生看门狗连续超时快照续跑 */
+       UK_CHAN_WHY_RESYNC_BLOCKED = 11, /* SVC 后 resync 被拒 (新特权/数据段 SVC) */
+       UK_CHAN_WHY_IMAGE_INVALID = 12,  /* 镜像代码段为空/越界 */
+       UK_CHAN_WHY_PLAN_INVALID = 13, /* 代码块计划扫描失败 */
+       /* NATIVE-STATS-FIX2: trace/guest-trap 插桩面只能解释模拟,
+        * 请求 native/auto 时原生未尝试即回落, 旧面 why=requested
+        * fallback=0 与实际跑解释器不符 (外部双零报告同形)。 */
+       UK_CHAN_WHY_FORCED_INTERP = 14, /* 插桩面强制解释模拟 */
+       /* NATIVE-STATS-FIX3: 终端 setup 失败未执行 guest 时
+        * interp/native 双零如实标未执行, 不冒充 final=interp
+        * 已跑 (外部双零报告同形面)。 */
+       UK_CHAN_WHY_NOT_EXECUTED = 15 }; /* setup 失败, 未执行 */
+const char *uk_hw_chan_why_name(int why);
+const char *uk_hw_chan_name(int chan);
+/* 通道覆盖率统计 (NATIVE-FALLBACK-STATS): 请求/最终通道、
+ * 原生块段数、解释指令数、回退次数与原因、两通道耗时。
+ * native_insns: 原生段内指令数无逐条计数面 (不插桩不冒充),
+ * 原生真跑过时 = -1 (unknown), 未跑 = 0; native_blocks 为
+ * 真进入的原生段数, native_traps 为陷阱回 ukernel 次数。 */
+typedef struct {
+    int requested;          /* UK_CHAN_* 请求 */
+    int final_chan;         /* UK_CHAN_INTERP/NATIVE 实际完成面 */
+    int why;                /* UK_CHAN_WHY_* 回退/选择原因 */
+    uint64_t native_blocks; /* 真进入原生段数 */
+    uint64_t native_traps;  /* 原生陷阱 (SVC/BRK/故障/超时) 次数 */
+    int64_t native_insns;   /* -1=unknown (真跑过), 0=未跑 */
+    uint64_t interp_insns;  /* 解释器步数 */
+    uint64_t fallback_count;
+    uint64_t native_ns, interp_ns;
+    uint32_t plan_words, n_priv, n_sve, n_sme, first_priv;
+    uint64_t missing_hwcap, missing_hwcap2; /* CAPS_MISSING 缺位 */
+    /* MACHINE-DIRECT phase1: 统一探针决策面同源入统计。
+     * route_picked 是选中档, final_chan 是实际完成面, 两者
+     * 分开: 选中直调后 execmem/enter 失败回落时 picked 仍
+     * native、final=interp、why 细分、verified=0。 */
+    uint32_t route_supported;
+    int route_picked;       /* UK_ROUTE_* / -1 未决策 */
+    int route_verified;     /* 原生块真进入过才 1 */
+    /* MACHINE-DIRECT phase6: 本轮真执行过的档位账本
+     * (UK_ROUTE_BIT 集)。决策 verified 恒 0 是选择证据;
+     * 本面是执行证据: 原生块陷回记 NATIVE、翻译码真跑
+     * 记 TRANSLATE、解释步数>0 记 INTERP。stats reset
+     * 清零 (每轮账本), 直通/模拟无记账点不编造。 */
+    uint32_t route_executed;
+    /* EXTERNAL-REPORT-BUGS phase1: native 回退具体指令面。
+     * why=plan_blocked(3)/caps_missing 等只给类别, 外部报告
+     * 要求具体 PC/指令字/助记符。fallback_idx 为计划词序
+     * 首个限制指令下标 (无=0xffffffff), fallback_pc 为调用
+     * 方基址+idx*4 的 guest PC, fallback_word 指令字,
+     * fallback_kind UK_BLOCKER_*, fallback_disasm 反汇编
+     * 文本 (调用方以 uk_arm64_disasm 填, 空=未填不编造)。 */
+    uint64_t fallback_pc;
+    uint32_t fallback_idx, fallback_word;
+    int fallback_kind;
+    char fallback_disasm[64];
+} uk_hw_chan_stats;
+/* EXTERNAL-REPORT-BUGS phase1: 首个限制指令类别。priv/
+ * branch_out 使 can_native=0 (why=3); lsui/bfclamp 无
+ * EL0 位强制回落; dc_zva/sve/sme 为条件限制 (宿主能力/
+ * VL 不齐时回落), 同面给出具体指令供定位。 */
+enum { UK_BLOCKER_NONE = 0, UK_BLOCKER_PRIV = 1,
+       UK_BLOCKER_BRANCH_OUT = 2, UK_BLOCKER_LSUI = 3,
+       UK_BLOCKER_BFCLAMP = 4, UK_BLOCKER_DC_ZVA = 5,
+       UK_BLOCKER_SVE = 6, UK_BLOCKER_SME = 7 };
+const char *uk_hw_blocker_name(int kind);
+void uk_hw_chan_stats_reset(uk_hw_chan_stats *st, int requested);
+/* 一行机读统计: chan_stats requested=.. final=.. why=name(code) .. */
+int uk_hw_chan_stats_format(const uk_hw_chan_stats *st,
+                            char *buf, size_t cap);
 /* Linux asm/hwcap.h 位 (计划需求派生与画像一致性共用) */
 #define UK_HWCAP_FP        (1ull << 0)
 #define UK_HWCAP_ASIMD     (1ull << 1)
@@ -498,6 +633,17 @@ uint32_t uk_hw_caps_diff(const uk_hw_cpu_caps *native_caps,
 int uk_hw_channel_pick(int requested, const uk_hw_cpu_caps *native_caps,
                        uint64_t need_hwcap, uint64_t need_hwcap2,
                        int plan_ok, int *reason);
+/* MACHINE-DIRECT phase1: extra_supported 是调用方同源证据
+ * (x86 已翻译=TRANSLATE、宿主直通证据=PASSTHROUGH 等) 与
+ * 本函数派生的 native/interp/simulate 一次拼集决策;
+ * decision 出参可空。返回执行载体通道 INTERP/NATIVE:
+ * picked 为 translate/simulate 时载体是解释器 (翻译码经
+ * 解释执行/拦截模拟兜底), 档位真相在 decision。 */
+int uk_hw_channel_pick_route(int requested,
+                             const uk_hw_cpu_caps *native_caps,
+                             uint64_t need_hwcap, uint64_t need_hwcap2,
+                             int plan_ok, uint32_t extra_supported,
+                             int *reason, uk_route_decision *decision);
 /* hwcap<->ID 寄存器自洽校验 (画像一致): SVE 位<->PFR0.SVE、
  * SVE2 位<->ZFR0.SVEver、SME 位<->PFR1.SME、FP/ASIMD 基线、
  * VL/SVL 与扩展位同在同缺。返回不一致项位掩码 (0=一致),
@@ -670,6 +816,11 @@ typedef struct {
     uint32_t n_sme2_luti6; /* phase56: SME2p3 LUTI6 条数
                               (n_sme 子集, 四组另计
                               n_sme2_multi; HWCAP3 未建模) */
+    /* EXTERNAL-REPORT-BUGS phase1 追加 (旧偏移不变): 首个
+     * 限制指令下标/指令字/类别, 无则 idx=0xffffffff。
+     * PC 由调用方基址+idx*4 派生 (plan 本身无基址)。 */
+    uint32_t first_blocker, first_blocker_word;
+    int first_blocker_kind;
 } uk_hw_block_plan_info;
 int uk_hw_block_plan(const uint32_t *words, uint32_t nwords,
                      uk_hw_block_plan_info *info);
@@ -681,6 +832,27 @@ int uk_hw_channel_pick_plan(int requested,
                             const uk_hw_cpu_caps *native_caps,
                             const uk_hw_block_plan_info *plan,
                             uint32_t interp_sve_vl, int *reason);
+/* MACHINE-DIRECT phase1: 计划面同 uk_hw_channel_pick_route。 */
+int uk_hw_channel_pick_plan_route(int requested,
+                                  const uk_hw_cpu_caps *native_caps,
+                                  const uk_hw_block_plan_info *plan,
+                                  uint32_t interp_sve_vl,
+                                  uint32_t extra_supported,
+                                  int *reason,
+                                  uk_route_decision *decision);
+/* MACHINE-DIRECT phase3: 块级计划 decision 明细。phase2 明细
+ * 只有通用 CPU 证据 (plan_checked=0), 说不清具体代码块为何
+ * 回落; 本面同行带计划证据 (plan 计数/need 与 missing hwcap/
+ * SVE VL 两面), scope=block_plan plan_checked=1。仍是选择
+ * 证据不是执行证明: verified 恒按 decision 出 (决策面 0),
+ * 原生真进入后 route_verified 另置。NULL 面回 -1 响亮;
+ * 返回所需长度不含 NUL, cap 不足截断 NUL 收尾。 */
+int uk_route_plan_decision_format(const uk_route_decision *d,
+                                  int requested_chan, int carrier,
+                                  const uk_hw_cpu_caps *caps,
+                                  const uk_hw_block_plan_info *plan,
+                                  uint32_t interp_sve_vl,
+                                  char *buf, size_t cap);
 
 /* guest 寄存器上下文: 两通道共用的切换面。通道切换只允许发生在
  * SVC 边界 (状态 = x/sp/pc/NZCV/V + guest 内存); 指针语义差异

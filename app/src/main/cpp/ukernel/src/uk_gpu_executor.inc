@@ -10,9 +10,31 @@ struct uk_gpu_executor_ctx {
     uk_gpu_host *host;
     uk_gpu_probe_result probe;
     uint64_t surface_handle;
+    uint64_t surface2_handle; /* phase164 第二屏登记 */
     uint32_t vertex_bytes, index_bytes; /* 保留槽已创建容量 */
+    uint32_t display_count; /* phase156 待应用双屏计数, 缺省 1 */
     uk_gpu_executor_stats st;
 };
+
+/* phase156: env 双屏开关解析, 同 phase155 CLI 口径。 */
+int uk_gpu_executor_displays_from_env(int *out) {
+    const char *e = getenv("UK_GPU_DISPLAYS");
+    if (!out) return -UK_HW_EINVAL;
+    *out = 1;
+    if (!e || !*e) return 0;
+    if (!strcmp(e, "1")) { *out = 1; return 0; }
+    if (!strcmp(e, "2")) { *out = 2; return 0; }
+    return -UK_HW_EINVAL; /* 非法响亮, 不静默回落单屏 */
+}
+int uk_gpu_executor_set_display_count(uk_gpu_executor_ctx *x,
+                                      uint32_t n) {
+    if (!x || (n != 1 && n != 2)) return -UK_HW_EINVAL;
+    x->display_count = n;
+    return 0;
+}
+uint32_t uk_gpu_executor_display_count(const uk_gpu_executor_ctx *x) {
+    return x && x->display_count ? x->display_count : 1;
+}
 
 uint32_t uk_gpu_executor_vgpu_params(const uk_gpu_probe_result *probe,
                                      uint32_t *vendor_id,
@@ -74,6 +96,13 @@ uk_gpu_executor_ctx *uk_gpu_executor_create(uint32_t api, int *err_out,
     x = (uk_gpu_executor_ctx *)calloc(1, sizeof(*x));
     if (!x) { if (err_out) *err_out = -UK_HW_ENOMEM; return NULL; }
     x->api = api;
+    { int d = 1; /* phase156 env 双屏, 非法响亮拒建 */
+      if (uk_gpu_executor_displays_from_env(&d)) {
+          if (err_out) *err_out = -UK_HW_EINVAL;
+          free(x);
+          return NULL;
+      }
+      x->display_count = (uint32_t)d; }
     x->host = uk_gpu_host_create(api, &err, NULL, &x->probe);
     if (!x->host) {
         if (probe_out) *probe_out = x->probe;
@@ -101,6 +130,43 @@ uint64_t uk_gpu_executor_set_surface(uk_gpu_executor_ctx *x,
 }
 uint64_t uk_gpu_executor_surface(const uk_gpu_executor_ctx *x) {
     return x ? x->surface_handle : 0;
+}
+/* phase164: 第二屏登记独立于主屏; 更换不关主屏 WSI
+ * 会话 (host 会话单例), 旧句柄回调用方自行释放。 */
+uint64_t uk_gpu_executor_set_surface2(uk_gpu_executor_ctx *x,
+                                      uint64_t surface_handle) {
+    uint64_t old;
+    if (!x) return 0;
+    old = x->surface2_handle;
+    x->surface2_handle = surface_handle;
+    return old;
+}
+uint64_t uk_gpu_executor_surface2(const uk_gpu_executor_ctx *x) {
+    return x ? x->surface2_handle : 0;
+}
+/* phase164: JNI 一步 vsync present, 句柄取登记面;
+ * 未登记 (0) vgpu 离屏 rc=1 不调执行器, 不假装上屏。 */
+int uk_gpu_executor_present_frame(uk_gpu_executor_ctx *x,
+                                  uk_vgpu *v, uint64_t now_ns,
+                                  uint64_t *sched_out,
+                                  uint64_t *frame_seq_out) {
+    int rc;
+    if (!x || !v) return -UK_HW_EINVAL;
+    rc = uk_vgpu_present_vsync(v, x->surface_handle, now_ns,
+                               sched_out, frame_seq_out);
+    if (rc >= 0) x->st.presents_frame++;
+    return rc;
+}
+int uk_gpu_executor_present_frame2(uk_gpu_executor_ctx *x,
+                                   uk_vgpu *v, uint64_t now_ns,
+                                   uint64_t *sched_out,
+                                   uint64_t *frame_seq_out) {
+    int rc;
+    if (!x || !v) return -UK_HW_EINVAL;
+    rc = uk_vgpu_present2_vsync(v, x->surface2_handle, now_ns,
+                                sched_out, frame_seq_out);
+    if (rc >= 0) x->st.presents_frame2++;
+    return rc;
 }
 const uk_gpu_probe_result *uk_gpu_executor_probe(
     const uk_gpu_executor_ctx *x) {
@@ -232,22 +298,40 @@ void uk_gpu_executor_fill(uk_gpu_executor_ctx *x, uk_vgpu_executor *out) {
     out->compute_matmul16 = uk_executor_compute;
     out->present = uk_executor_present;
 }
-uk_vgpu *uk_gpu_executor_create_vgpu(uk_gpu_executor_ctx *x,
-                                     uint64_t vram_view_bytes) {
+uk_vgpu *uk_gpu_executor_create_vgpu_ex(uk_gpu_executor_ctx *x,
+                                        uint64_t vram_view_bytes,
+                                        uint32_t displays) {
     uint32_t vendor = 0, device = 0, backend;
     uint64_t feats = 0; char name[128];
     uk_vgpu *v;
+    if (displays > 2) return NULL; /* phase156 非法响亮拒 */
+    if (!displays) { /* 继承 ctx, x 空读 env (非法拒建) */
+        if (x) displays = uk_gpu_executor_display_count(x);
+        else { int d = 1;
+               if (uk_gpu_executor_displays_from_env(&d))
+                   return NULL;
+               displays = (uint32_t)d; }
+    }
     backend = uk_gpu_executor_vgpu_params(x ? &x->probe : NULL,
                                           &vendor, &device,
                                           name, sizeof(name), &feats);
     v = uk_vgpu_create(backend, vendor, device, name, feats,
                        vram_view_bytes);
+    if (v && displays == 2 &&
+        uk_vgpu_set_display_count(v, 2)) {
+        uk_vgpu_destroy(v); /* 应用失败不冒充双屏 */
+        return NULL;
+    }
     if (v && x) {
         uk_vgpu_executor ex;
         uk_gpu_executor_fill(x, &ex);
         uk_vgpu_set_executor(v, &ex);
     }
     return v;
+}
+uk_vgpu *uk_gpu_executor_create_vgpu(uk_gpu_executor_ctx *x,
+                                     uint64_t vram_view_bytes) {
+    return uk_gpu_executor_create_vgpu_ex(x, vram_view_bytes, 0);
 }
 void uk_gpu_executor_get_stats(const uk_gpu_executor_ctx *x,
                                uk_gpu_executor_stats *out) {
@@ -256,10 +340,12 @@ void uk_gpu_executor_get_stats(const uk_gpu_executor_ctx *x,
     if (!x) return;
     *out = x->st;
     out->surface_handle = x->surface_handle;
+    out->surface2_handle = x->surface2_handle; /* phase164 */
     out->device_present = x->probe.device_present;
     out->wsi_ready = x->probe.wsi_surface &&
                      x->probe.wsi_android_surface &&
                      x->probe.wsi_swapchain;
+    out->display_count = uk_gpu_executor_display_count(x);
 }
 
 #endif /* UK_GPU_EXECUTOR_INC */

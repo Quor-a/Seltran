@@ -266,11 +266,15 @@ fn decide(mn: &str, rest: &str) -> (i32, Vec<u32>, String) {
 /// 对齐 C strtoul(s,&ep,0): 0x/0/10 前缀, 不允许尾随字符, 溢出饱和。
 pub(crate) fn parse_c_ulong(s: &str) -> Option<u64> {
     let b = s.as_bytes(); if b.is_empty() { return None; }
+    // decode phase99: 0b/0B 二进制
     let (radix, st) = if b.len() >= 2 && b[0] == b'0' && (b[1] == b'x' || b[1] == b'X') {
         (16u64, 2usize)
+    } else if b.len() >= 2 && b[0] == b'0' && (b[1] == b'b' || b[1] == b'B') {
+        (2, 2)
     } else if b[0] == b'0' { (8, 0) } else { (10, 0) };
     let valid = |c: u8| -> bool {
         match radix { 16 => c.is_ascii_hexdigit(),
+                      2 => c == b'0' || c == b'1',
                       8 => (b'0'..=b'7').contains(&c),
                       _ => c.is_ascii_digit() }
     };

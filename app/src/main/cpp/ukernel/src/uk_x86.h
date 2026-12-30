@@ -130,8 +130,19 @@ typedef struct {
     uint64_t x86_entry;   /* x86 入口 VA */
     unsigned n_insn;      /* 已翻译 x86 指令数 */
     unsigned n_dispatch;  /* dispatch 表项数 (0=无间接控制流) */
+    /* DIRECT-EXEC-INIT19: 栈上 auxv 快照 (type/val 对, AT_NULL
+     * 收尾), 调用方接线到进程供 /proc/<pid>/auxv 同源返回;
+     * 旧面 x86 直通 proc auxv 回单个 AT_NULL 与栈不一致。 */
+    uint64_t auxv[40];
+    uint32_t auxv_len;    /* 字节数 (含 AT_NULL 对) */
     char info[512];       /* 加载/翻译摘要 */
     char err[512];        /* 失败说明 (含拒绝的指令地址/字节) */
+    /* 性能/JIT 缓存 phase1: 翻译镜像缓存面。perf_cache_hit=1
+     * 本次镜像由缓存复用 (未重翻译); hits/misses/bytes 为进程
+     * 内缓存累计统计同源回填; budget 为生效预算 (档位/16)。 */
+    unsigned perf_cache_hit;
+    uint64_t perf_cache_hits, perf_cache_misses;
+    uint64_t perf_cache_bytes, perf_budget_bytes;
 } uk_x86_image;
 
 /* 加载 x86-64 ELF64 静态二进制子集并翻译。argv[0..argc-1] 为 guest
@@ -162,5 +173,14 @@ void uk_x86_image_free(uk_x86_image *img);
 int uk_x86_decode_one(const uint8_t *code, size_t n, uint64_t addr,
                       int *len, char *cls, size_t clscap,
                       char *err, size_t errcap);
+/* X86DIS-FIX2: 同上 + 控制流面 (递归下降反汇编用)。flow:
+ * 0 fallthrough, 1 branch/call 直接目标 (落穿+target),
+ * 2 jump 直接目标 (仅 target), 3 indirect/ret (停),
+ * 4 none int3/ud/hlt (停), 5 indirect call (落穿, 目标未知)。
+ * target 为 addr 基准的绝对目标地址 (flow 1/2 有效)。 */
+int uk_x86_decode_flow(const uint8_t *code, size_t n, uint64_t addr,
+                       int *len, char *cls, size_t clscap,
+                       int *flow, uint64_t *target,
+                       char *err, size_t errcap);
 
 #endif /* UK_X86_H */

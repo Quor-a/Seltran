@@ -39,7 +39,12 @@ LOGIC = [('and',0,0),('orr',1,0),('eor',2,0),('ands',3,0),
 CONDSEL = [('csel',0,0),('csinc',0,1),('csinv',1,0),('csneg',1,1)]
 LDST = [('str',3,0),('ldr',3,1),('strb',0,0),('ldrb',0,1),
         ('strh',1,0),('ldrh',1,1),('ldrsw',2,2),('ldrsb',0,2),('ldrsh',1,2),
-        ('stur',3,0),('ldur',3,1)]
+        ('stur',3,0),('ldur',3,1),
+        ('sturb',0,0),('ldurb',0,1),('sturh',1,0),('ldurh',1,1),
+        ('ldursw',2,2),('ldursb',0,2),('ldursh',1,2),
+        ('sttr',3,0),('ldtr',3,1),('sttrb',0,0),('ldtrb',0,1),
+        ('sttrh',1,0),('ldtrh',1,1),('ldtrsw',2,2),('ldtrsb',0,2),
+        ('ldtrsh',1,2)]  # decode phase53 与 C/Rust 表同口径
 LSE = [('ldadd',0,0),('ldclr',1,0),('ldeor',2,0),('ldset',3,0),
        ('ldsmax',4,0),('ldsmin',5,0),('ldumax',6,0),('ldumin',7,0),('swp',8,0),
        ('stadd',0,1),('stclr',1,1),('steor',2,1),('stset',3,1),
@@ -48,14 +53,13 @@ EX = [('ldxr',1,0),('ldaxr',1,1),('stxr',0,0),('stlxr',0,1)]
 TABLES = {0:LOGIC, 1:CONDSEL, 2:LSE, 3:EX, 4:LDST}
 
 def suffix(s, sz):
-    acq = rel = fixed = 0
-    for c in s:
-        if c == 'a': acq = 1
-        elif c == 'l': rel = 1
-        elif c == 'b': sz = 0; fixed = 1
-        elif c == 'h': sz = 1; fixed = 1
-        else: return (0, acq, rel, sz, fixed)
-    return (1, acq, rel, sz, fixed)
+    # decode phase55: 文法 [a][l][b|h] 与 C/Rust 同口径
+    acq = rel = fixed = 0; i = 0
+    if i < len(s) and s[i] == 'a': acq = 1; i += 1
+    if i < len(s) and s[i] == 'l': rel = 1; i += 1
+    if i < len(s) and s[i] in 'bh':
+        sz = 0 if s[i] == 'b' else 1; fixed = 1; i += 1
+    return (int(i == len(s)), acq, rel, sz, fixed)
 
 def table(kind, mn):
     """返回 (rc, idx, a0, a1, plen, acq, rel, sz, fixed)。"""

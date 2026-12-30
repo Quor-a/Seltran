@@ -25,6 +25,12 @@ pub struct UkRsAsmLoopCfg {
     pub pos: *const u32,
     pub err: *const c_char,
     pub err_cap: usize,
+    // decode phase73: 布局松弛 (尺寸伪指令向前表达式)。
+    // need_relax/layout_converged 指向 C 侧 as_t 字段, 可为
+    // null (旧调用方单轮 pass1)。pass_cb(3, image_size) 为
+    // 收敛判定回调, layout_converged: 1 收敛/0 继续/-1 错误。
+    pub need_relax: *const c_int,
+    pub layout_converged: *const c_int,
 }
 
 #[repr(C)]
@@ -79,13 +85,20 @@ pub unsafe extern "C" fn uk_rs_asm_loop(
         let t = unsafe { CStr::from_ptr(text).to_bytes() };
         let mut o: UkRsAsmLoopOut = unsafe { std::mem::zeroed() };
         let mut image_size: u32 = 0;
+        // decode phase73: pass1 布局松弛迭代至收敛 (上限同 C
+        // UK_LAYOUT_MAX_ITER=64, 不收敛由 C 回调置错误)
         for pass in 1..=2i32 {
-            (c.pass_cb.unwrap())(c.ctx, pass, image_size);
-            let mut cur = 0usize;
-            while let Some(mut line) = next_line(t, &mut cur) {
-                line.push(0);
-                let r = (c.line_cb.unwrap())(c.ctx, line.as_ptr() as *const c_char);
-                if r != 0 {
+            let mut iter = 0i32;
+            loop {
+                (c.pass_cb.unwrap())(c.ctx, pass, image_size);
+                let mut cur = 0usize;
+                let mut failed = false;
+                while let Some(mut line) = next_line(t, &mut cur) {
+                    line.push(0);
+                    let r = (c.line_cb.unwrap())(c.ctx, line.as_ptr() as *const c_char);
+                    if r != 0 { failed = true; break; }
+                }
+                if failed {
                     o.rc = -1;
                     let e = read_c_err(c);
                     // C: snprintf(img->err, 256, "pass%d: %.235s", pass, err[0]?err:"?")
@@ -98,8 +111,31 @@ pub unsafe extern "C" fn uk_rs_asm_loop(
                     unsafe { *out = o; }
                     return 0;
                 }
+                image_size = unsafe { *c.pos };
+                if pass == 2 { break; }
+                let relax = !c.need_relax.is_null()
+                    && unsafe { *c.need_relax } != 0;
+                if !relax { break; }
+                (c.pass_cb.unwrap())(c.ctx, 3, image_size);
+                let conv = if c.layout_converged.is_null() { 1 }
+                           else { unsafe { *c.layout_converged } };
+                if conv == 1 { break; }
+                if conv < 0 || iter >= 64 {
+                    o.rc = -1;
+                    let e = read_c_err(c);
+                    let body: Vec<u8> = if e.is_empty() {
+                        b"layout does not converge".to_vec()
+                    } else { e };
+                    let mut msg = b"pass1: ".to_vec();
+                    let mut b = body; b.truncate(235);
+                    msg.extend_from_slice(&b);
+                    msg.truncate(255);
+                    for (i, x) in msg.iter().enumerate() { o.err[i] = *x as c_char; }
+                    unsafe { *out = o; }
+                    return 0;
+                }
+                iter += 1;
             }
-            image_size = unsafe { *c.pos };
         }
         o.rc = 0;
         o.size = unsafe { *c.pos };

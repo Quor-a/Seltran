@@ -28,14 +28,17 @@ LOCAL_SRC_FILES  := ukernel_jni.c $(COMMON_SRC)
 LOCAL_C_INCLUDES := $(LOCAL_PATH)/../src $(LOCAL_PATH)/../rust/include
 # 生产 .so 不定义 UK_JNI_DIAG: uk_jni_*_selftest 诊断入口不编入;
 # -fvisibility=hidden 只管本工程 C 单元, Rust staticlib 默认可见性符号
-# 靠 exports.map version script 在链接期收敛: dynsym 只导出 7 个 Java_*
+# 靠 exports.map version script 在链接期收敛: dynsym 只导出
+# JNI_OnLoad + 12 个 Java_* (JNI_OnLoad 缺席会被 local:* 隐藏)
 # (pthread 在 bionic libc 内)。--exclude-libs,ALL 为第二道: 静态库符号
 # 一律不导出, version script 漏登记新 JNI 方法时会链接期显形而非泄漏。
 LOCAL_CFLAGS     += -std=c99 -O2 -Wall -Wextra -D_POSIX_C_SOURCE=200809L \
                     -fvisibility=hidden \
                     -Dmain=ukernel_cli_main -DUK_WITH_RUST_UKP -DUK_WITH_X86
-# 16KB 页对齐钉死 (API35+ 16KB 页设备, batch-60 正交维度): 不依赖 NDK 默认值。
+# 16KB 页对齐钉死 (API35+ 16KB 页设备): NDK r27 及以下官方要求
+# max-page-size 与 common-page-size 双参数齐全, 只写 max 不够 (M3)。
 LOCAL_LDFLAGS    += -Wl,-z,max-page-size=16384 \
+                    -Wl,-z,common-page-size=16384 \
                     -Wl,--version-script=$(LOCAL_PATH)/exports.map \
                     -Wl,--exclude-libs,ALL
 LOCAL_STATIC_LIBRARIES := ukernel_rust_poc

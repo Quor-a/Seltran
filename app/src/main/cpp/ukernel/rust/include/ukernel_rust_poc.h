@@ -88,6 +88,10 @@ typedef struct UkRsAsmLoopCfg {
     const uint32_t *pos;
     const char *err;
     uintptr_t err_cap;
+    /* decode phase73: 布局松弛字段 (与 rust/src/aloop.rs 同步,
+     * cbindgen 重生成时以 Rust 源码为准) */
+    const int *need_relax;
+    const int *layout_converged;
 } UkRsAsmLoopCfg;
 
 typedef struct UkRsAsmLoopOut {

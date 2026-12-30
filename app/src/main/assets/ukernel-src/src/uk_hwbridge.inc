@@ -724,11 +724,18 @@ int uk_hw_sve2_baseline_need(uint32_t w) {
         }
     }
     if (top == 0x44u && b21) {                         /* 元素形 */
-        if (b1510 == 4u || b1510 == 5u) return 1;      /* SQRDMLAH/SH */
-        if (b1510 >= 8u && b1510 <= 11u) return 1;     /* SQDMLAL/SL */
-        if (b1510 >= 16u && b1510 <= 19u) return 1;    /* CDOT */
-        if (b1510 >= 24u && b1510 <= 27u) return 1;    /* CMLA */
-        if (b1510 >= 56u && b1510 <= 59u) return 1;    /* SQDMULL */
+        /* phase119 indexed 乘族全表 (旧漏 MLA/MLS/MUL/
+         * SQDMULH/SQRDMULH/SQDMLSL/S-UMLAL/SL/SMULL/
+         * UMULL/SQRDCMLAH, 且长/复数形 sz<2 保留旧
+         * 过报): 同宽 b2..5/60..62 全 sz; 长形
+         * b8..15/32..59 与复数 b16..19/24..31 仅
+         * sz>=2; DOT b0/1 属 SVE 基础、b6/7 I8MM
+         * 不入基线, b20..23/63 保留。 */
+        if (b1510 >= 2u && b1510 <= 5u) return 1;
+        if (b1510 >= 60u && b1510 <= 62u) return 1;
+        if (sz >= 2u && ((b1510 >= 8u && b1510 <= 19u) ||
+                         (b1510 >= 24u && b1510 <= 59u)))
+            return 1;
     }
     if (top == 0x45u && !b21) {
         if (b1510 == 24u || b1510 == 25u) return 1;    /* SQDMULLB/T 向量 */
@@ -781,6 +788,11 @@ int uk_hw_sve2p1_need(uint32_t w) {
     /* SCLAMP 4402C020/4482C020, UCLAMP 4402C420/44C2C420 */
     if ((w & 0xff20fc00u) == 0x4400c000u ||
         (w & 0xff20fc00u) == 0x4400c400u) return 1;
+    /* phase120 SDOT/UDOT .s<-.h dot2: b1510 50/51,
+     * 向量 sz0 / indexed sz2 (sz1/3 保留不派生) */
+    if ((w >> 24) == 0x44u && !(w & 0x200000u) &&
+        (b1510 == 50u || b1510 == 51u) && (sz == 0u || sz == 2u))
+        return 1;
     /* BFMLSLB/T 向量 64E2A020/64E2A420 (sz=3,b1510=0x28/0x29) */
     if ((w >> 24) == 0x64u && (w & 0x200000u) && sz == 3u &&
         (b1510 == 0x28u || b1510 == 0x29u)) return 1;
@@ -1039,7 +1051,10 @@ int uk_hw_sme2_zaarray_need(uint32_t w) {
             if (op == 4u)               /* fmlall FP8 */
                 return (!sz && (w & 7u) <= 1u) ? 7 : 0;
             if (op > 3u) return 0;
-            if (op == 0u ? (w & 2u) : (w & 7u) > 1u) return 0;
+            /* FIX40 usmlall 无 .d 形 (off bit2+sz 保留,
+             * 与 decode FIX39 同口径, 旧面过派生 I16I64) */
+            if (op == 0u ? ((w & 2u) || (sz && (w & 4u)))
+                         : (w & 7u) > 1u) return 0;
             return sz ? 2 : 1;          /* .d 须 I16I64 */
         }
         if (fam == 2u) {
@@ -1065,6 +1080,57 @@ int uk_hw_sme2_zaarray_need(uint32_t w) {
             return op <= 2u ? 1 : 0;            /* fdot/bfdot */
         }
         return 0;
+    }
+    if ((w & 0xff208000u) == 0xc1200000u && !(w & 0x800000u)) {
+        /* FIX40 单 Zm (FIX37) / 单 Zn (FIX38) 三源 ZA array
+         * 需求派生: 旧面只认组形掩码 ffa08000, 单形计划
+         * 无 SME2/子特性派生靠 SIGILL 兜底。分类与
+         * a64_sme_za3_decode 同口径 (保留形不派生):
+         * fam001/011 单 Zn 宽化 (bit20=FP8), 其余单 Zm
+         * (cnt=bit20, 低5位 op'/off 重排)。 */
+        unsigned fam = (w >> 10) & 7u, sz = (w >> 22) & 1u;
+        unsigned v = w & 31u, b20 = (w >> 20) & 1u;
+        if (fam == 1u) {                /* 单 Zn 宽化长长 */
+            if (b20) return (!sz && v <= 3u) ? 7 : 0;
+            if (v <= 3u) return sz ? 2 : 1;
+            if (v <= 7u) return sz ? 0 : 1;   /* usmlall 无 .d */
+            if (v <= 11u || (v >= 16u && v <= 19u) ||
+                (v >= 24u && v <= 27u)) return sz ? 2 : 1;
+            return 0;
+        }
+        if (fam == 3u) {                /* 单 Zn 宽化长 */
+            if (b20) return (!sz && v <= 7u) ? 6 : 0;
+            return 1;
+        }
+        if (fam == 0u) {                /* 单 Zm 宽化长长 */
+            if (v <= 1u) return sz ? 2 : 1;
+            if (v <= 3u) return sz ? 0 : 7;   /* fmlall FP8 */
+            if (v <= 5u) return sz ? 0 : 1;   /* usmlall 无 .d */
+            if (v == 8u || v == 9u || (v >= 16u && v <= 17u) ||
+                (v >= 24u && v <= 25u)) return sz ? 2 : 1;
+            if (v == 20u || v == 21u) return sz ? 0 : 1;
+            return 0;                         /* sumlall 无 .d */
+        }
+        if (fam == 2u) {                /* 单 Zm 宽化长 */
+            if (v >= 4u && v <= 7u) return sz ? 0 : 6;
+            if (v <= 3u || (v >= 8u && v <= 11u) ||
+                (v >= 16u && v <= 19u) ||
+                (v >= 24u && v <= 27u)) return 1;
+            return 0;
+        }
+        if (fam == 4u) {                /* 单 Zm dot (fmla.h 在 fam7) */
+            if (sz) return 0;
+            return (v >> 3) == 1u ? 6 : (v >> 3) == 3u ? 7 : 1;
+        }
+        if (fam == 5u)                  /* 单 Zm 整数 dot */
+            return sz && !(v & 8u) ? 2 : 1;
+        if (fam == 6u) {                /* 单 Zm 同宽 */
+            if (!sz) return 1;
+            return (v >> 3) >= 2u ? 2 : 3;
+        }
+        /* fam7 单 Zm fmla/fmls .h (sz=BF) */
+        if ((v >> 3) > 1u) return 0;
+        return sz ? 5 : 4;
     }
     if ((w & 0xff3d1000u) == 0xc0040000u) {
         /* phase58 字段修正: Zd=bits4:0 对齐, field=bits7:5,
@@ -1353,93 +1419,605 @@ int uk_route_pick_mask(uint32_t supported_mask, int count) {
     return -1;
 }
 int uk_route_selinux_tier(int host_allowed, int policy_ok) {
+    uk_channel_arbitrate(UK_CD_EXEC, UK_CH_BIT(UK_CH_HOST_DIRECT) | UK_CH_BIT(UK_CH_CPU_NATIVE) | UK_CH_BIT(UK_CH_A64_INTERP), "hw_channel_pick", NULL);
     return (host_allowed || policy_ok) ? UK_ROUTE_PASSTHROUGH
                                       : UK_ROUTE_SIMULATE;
 }
+/* MACHINE-DIRECT phase1: 统一探针决策 (口径见 uk_hwbridge.h)。
+ * 支持集一次给定一次取最好, 不串行试; 显式档不支持响亮
+ * 回落 (fallback=1+why), 无支持 -1; verified 恒 0。 */
+const char *uk_route_name(int tier) {
+    switch (tier) {
+    case UK_ROUTE_PASSTHROUGH: return "passthrough";
+    case UK_ROUTE_NATIVE: return "native";
+    case UK_ROUTE_TRANSLATE: return "translate";
+    case UK_ROUTE_INTERP: return "interp";
+    case UK_ROUTE_SIMULATE: return "simulate";
+    default: return "none";
+    }
+}
+int uk_route_decide(int requested_tier, uint32_t supported_mask,
+                    int unsupported_why, uk_route_decision *out) {
+    uk_route_decision d;
+    memset(&d, 0, sizeof(d));
+    d.supported_mask = supported_mask &
+                       ((1u << UK_ROUTE_COUNT) - 1u);
+    d.requested_tier = requested_tier;
+    d.picked_tier = -1;
+    d.why = unsupported_why;
+    if (requested_tier < -1 || requested_tier >= UK_ROUTE_COUNT) {
+        d.why = UK_CHAN_WHY_PLAN_INVALID;
+        if (out) *out = d;
+        return -1;
+    }
+    if (requested_tier >= 0 &&
+        (d.supported_mask & UK_ROUTE_BIT(requested_tier))) {
+        d.picked_tier = requested_tier;
+        d.why = UK_CHAN_WHY_REQUESTED;
+    } else {
+        d.picked_tier = uk_route_pick(d.supported_mask);
+        if (d.picked_tier < 0) {
+            if (out) *out = d;
+            return -1;
+        }
+        if (requested_tier >= 0) d.fallback = 1;
+        /* 自动取到直通/直调即最好方案达成, 不记不可用原因;
+         * 落到翻译/解释/模拟时 why 说明更好档为何不在集内。 */
+        if (requested_tier < 0 &&
+            d.picked_tier <= UK_ROUTE_NATIVE)
+            d.why = UK_CHAN_WHY_REQUESTED;
+    }
+    if (out) *out = d;
+    return d.picked_tier;
+}
+/* MACHINE-DIRECT phase1: CPU 载体映射。picked=native 才真
+ * 直调载体; passthrough/translate/interp/simulate 在 CPU
+ * 执行面都由解释器承载 (翻译码解释执行/拦截模拟兜底),
+ * 档位真相保留在 decision, 不冒充直调。 */
+static int uk_route_cpu_carrier(const uk_route_decision *d) {
+    return (d && d->picked_tier == UK_ROUTE_NATIVE)
+         ? UK_CHAN_NATIVE : UK_CHAN_INTERP;
+}
+static int uk_route_requested_tier(int requested) {
+    return requested == UK_CHAN_NATIVE ? UK_ROUTE_NATIVE
+         : requested == UK_CHAN_INTERP ? UK_ROUTE_INTERP : -1;
+}
 
+/* NATIVE-FALLBACK-STATS: 回退原因细分命名 + 通道统计一行格式化,
+ * 替代合并文案 (宿主非 aarch64/计划阻断/execmem 三合一)。 */
+const char *uk_hw_chan_why_name(int why) {
+    switch (why) {
+    case UK_CHAN_WHY_REQUESTED: return "requested";
+    case UK_CHAN_WHY_NO_NATIVE: return "no_native";
+    case UK_CHAN_WHY_CAPS_MISSING: return "caps_missing";
+    case UK_CHAN_WHY_PLAN_BLOCKED: return "plan_blocked";
+    case UK_CHAN_WHY_VL_MISMATCH: return "vl_mismatch";
+    case UK_CHAN_WHY_SME_BLOCKED: return "sme_blocked";
+    case UK_CHAN_WHY_DC_ZVA_BLOCKED: return "dc_zva_blocked";
+    case UK_CHAN_WHY_EXECMEM_BLOCKED: return "execmem_blocked";
+    case UK_CHAN_WHY_ENTER_FAIL: return "enter_fail";
+    case UK_CHAN_WHY_MIDFAULT: return "midfault";
+    case UK_CHAN_WHY_TIMEOUT: return "timeout";
+    case UK_CHAN_WHY_RESYNC_BLOCKED: return "resync_blocked";
+    case UK_CHAN_WHY_IMAGE_INVALID: return "image_invalid";
+    case UK_CHAN_WHY_PLAN_INVALID: return "plan_invalid";
+    case UK_CHAN_WHY_FORCED_INTERP: return "forced_interp";
+    case UK_CHAN_WHY_NOT_EXECUTED: return "not_executed";
+    default: return "unknown";
+    }
+}
+/* EXTERNAL-REPORT-BUGS phase1: 首个限制指令类别名。 */
+const char *uk_hw_blocker_name(int kind) {
+    switch (kind) {
+    case UK_BLOCKER_PRIV: return "priv";
+    case UK_BLOCKER_BRANCH_OUT: return "branch_out";
+    case UK_BLOCKER_LSUI: return "lsui";
+    case UK_BLOCKER_BFCLAMP: return "bfclamp";
+    case UK_BLOCKER_DC_ZVA: return "dc_zva";
+    case UK_BLOCKER_SVE: return "sve";
+    case UK_BLOCKER_SME: return "sme";
+    default: return "none";
+    }
+}
+const char *uk_hw_chan_name(int chan) {
+    switch (chan) {
+    case UK_CHAN_INTERP: return "interp";
+    case UK_CHAN_NATIVE: return "native";
+    case UK_CHAN_AUTO: return "auto";
+    default: return "unknown";
+    }
+}
+void uk_hw_chan_stats_reset(uk_hw_chan_stats *st, int requested) {
+    if (!st) return;
+    memset(st, 0, sizeof(*st));
+    st->requested = requested;
+    st->final_chan = UK_CHAN_INTERP;
+    st->why = UK_CHAN_WHY_REQUESTED;
+    st->first_priv = 0xffffffffu;
+    st->route_picked = -1; /* MACHINE-DIRECT phase1 */
+    st->fallback_idx = 0xffffffffu; /* EXTERNAL-REPORT-BUGS p1 */
+}
+/* 手写格式化: freestanding QEMU 垫片无 stdio/snprintf 面 */
+static size_t uk_chan_app(char *buf, size_t cap, size_t n, const char *t) {
+    while (*t && n + 1 < cap) buf[n++] = *t++;
+    if (cap) buf[n < cap ? n : cap - 1] = 0;
+    return n;
+}
+static size_t uk_chan_app_u64(char *buf, size_t cap, size_t n,
+                              uint64_t v, int hex) {
+    char tmp[24]; int i = 0;
+    if (!v) tmp[i++] = '0';
+    while (v) {
+        unsigned d = (unsigned)(v % (hex ? 16u : 10u));
+        tmp[i++] = (char)(d < 10 ? '0' + d : 'a' + d - 10);
+        v /= hex ? 16u : 10u;
+    }
+    while (i > 0) {
+        char c[2] = { tmp[--i], 0 };
+        n = uk_chan_app(buf, cap, n, c);
+    }
+    return n;
+}
+static size_t uk_chan_app_ms(char *buf, size_t cap, size_t n, uint64_t ns) {
+    uint64_t us = ns / 1000;
+    n = uk_chan_app_u64(buf, cap, n, us / 1000, 0);
+    n = uk_chan_app(buf, cap, n, ".");
+    if (us % 1000 < 100) n = uk_chan_app(buf, cap, n, "0");
+    if (us % 1000 < 10) n = uk_chan_app(buf, cap, n, "0");
+    return uk_chan_app_u64(buf, cap, n, us % 1000, 0);
+}
+/* MACHINE-DIRECT phase6: 执行证据账本 (口径见
+ * uk_hwbridge.h)。只记真执行, 不从决策/支持集推导。 */
+int uk_route_executed_note(uint32_t *mask, int tier) {
+    if (!mask || tier < 0 || tier >= UK_ROUTE_COUNT) return -1;
+    *mask |= UK_ROUTE_BIT(tier);
+    return 0;
+}
+static size_t uk_route_executed_app(uint32_t mask, char *buf,
+                                    size_t cap, size_t n,
+                                    const char *hex_key,
+                                    const char *tiers_key) {
+    int tier, first = 1;
+    mask &= (1u << UK_ROUTE_COUNT) - 1u;
+    n = uk_chan_app(buf, cap, n, hex_key);
+    n = uk_chan_app_u64(buf, cap, n, mask, 1);
+    n = uk_chan_app(buf, cap, n, tiers_key);
+    for (tier = 0; tier < UK_ROUTE_COUNT; tier++) {
+        if (!(mask & UK_ROUTE_BIT(tier))) continue;
+        if (!first) n = uk_chan_app(buf, cap, n, ",");
+        n = uk_chan_app(buf, cap, n, uk_route_name(tier));
+        first = 0;
+    }
+    if (first) n = uk_chan_app(buf, cap, n, "none");
+    return n;
+}
+int uk_route_executed_format(uint32_t mask, char *buf, size_t cap) {
+    size_t n;
+    if (!buf || !cap) return -1;
+    buf[0] = 0;
+    n = uk_route_executed_app(mask, buf, cap, 0,
+                              "executed=0x", " executed_tiers=");
+    return (int)n;
+}
+int uk_route_detail_append_executed(char *text, size_t cap,
+                                    uint32_t mask) {
+    char tail[128];
+    size_t len = 0, tlen;
+    int n;
+    if (!text || !cap) return -1;
+    while (len < cap && text[len]) len++;
+    if (len >= cap) return -1; /* 无 NUL 收尾不追加 */
+    n = uk_route_executed_format(mask, tail, sizeof(tail));
+    if (n < 0) return -1;
+    tlen = (size_t)n;
+    if (len + 1 + tlen + 1 > cap) return -1; /* 原文不变 */
+    text[len] = ' ';
+    memcpy(text + len + 1, tail, tlen + 1);
+    return (int)(len + 1 + tlen);
+}
+int uk_hw_chan_stats_format(const uk_hw_chan_stats *st,
+                            char *buf, size_t cap) {
+    size_t n = 0;
+    if (!st || !buf || !cap) return -1;
+    buf[0] = 0;
+    n = uk_chan_app(buf, cap, n, "chan_stats requested=");
+    n = uk_chan_app(buf, cap, n, uk_hw_chan_name(st->requested));
+    n = uk_chan_app(buf, cap, n, " final=");
+    n = uk_chan_app(buf, cap, n, uk_hw_chan_name(st->final_chan));
+    n = uk_chan_app(buf, cap, n, " why=");
+    n = uk_chan_app(buf, cap, n, uk_hw_chan_why_name(st->why));
+    n = uk_chan_app(buf, cap, n, "(");
+    n = uk_chan_app_u64(buf, cap, n, (uint64_t)st->why, 0);
+    n = uk_chan_app(buf, cap, n, ") native_blocks=");
+    n = uk_chan_app_u64(buf, cap, n, st->native_blocks, 0);
+    n = uk_chan_app(buf, cap, n, " native_traps=");
+    n = uk_chan_app_u64(buf, cap, n, st->native_traps, 0);
+    n = uk_chan_app(buf, cap, n, " native_insns=");
+    n = uk_chan_app(buf, cap, n, st->native_insns < 0 ? "unknown" : "0");
+    n = uk_chan_app(buf, cap, n, " interp_insns=");
+    n = uk_chan_app_u64(buf, cap, n, st->interp_insns, 0);
+    n = uk_chan_app(buf, cap, n, " fallback=");
+    n = uk_chan_app_u64(buf, cap, n, st->fallback_count, 0);
+    n = uk_chan_app(buf, cap, n, " fallback_why=");
+    n = uk_chan_app(buf, cap, n, st->fallback_count
+                        ? uk_hw_chan_why_name(st->why) : "none");
+    n = uk_chan_app(buf, cap, n, " native_ms=");
+    n = uk_chan_app_ms(buf, cap, n, st->native_ns);
+    n = uk_chan_app(buf, cap, n, " interp_ms=");
+    n = uk_chan_app_ms(buf, cap, n, st->interp_ns);
+    n = uk_chan_app(buf, cap, n, " plan_words=");
+    n = uk_chan_app_u64(buf, cap, n, st->plan_words, 0);
+    n = uk_chan_app(buf, cap, n, " n_priv=");
+    n = uk_chan_app_u64(buf, cap, n, st->n_priv, 0);
+    n = uk_chan_app(buf, cap, n, " first_priv=");
+    if (st->first_priv == 0xffffffffu)
+        n = uk_chan_app(buf, cap, n, "none");
+    else
+        n = uk_chan_app_u64(buf, cap, n, st->first_priv, 0);
+    n = uk_chan_app(buf, cap, n, " n_sve=");
+    n = uk_chan_app_u64(buf, cap, n, st->n_sve, 0);
+    n = uk_chan_app(buf, cap, n, " n_sme=");
+    n = uk_chan_app_u64(buf, cap, n, st->n_sme, 0);
+    n = uk_chan_app(buf, cap, n, " missing_hwcap=0x");
+    n = uk_chan_app_u64(buf, cap, n, st->missing_hwcap, 1);
+    n = uk_chan_app(buf, cap, n, " missing_hwcap2=0x");
+    n = uk_chan_app_u64(buf, cap, n, st->missing_hwcap2, 1);
+    /* NATIVE-STATS-FIX2: ms 三位小数对亚微秒段显示 0.000,
+     * 附精确 ns 字段区分真零与截断零, 旧字段口径不变。 */
+    n = uk_chan_app(buf, cap, n, " native_ns=");
+    n = uk_chan_app_u64(buf, cap, n, st->native_ns, 0);
+    n = uk_chan_app(buf, cap, n, " interp_ns=");
+    n = uk_chan_app_u64(buf, cap, n, st->interp_ns, 0);
+    /* MACHINE-DIRECT phase1: 统一探针支持集/选中档/已验证
+     * 三字段追加, 旧字段口径不变。 */
+    n = uk_chan_app(buf, cap, n, " route_supported=0x");
+    n = uk_chan_app_u64(buf, cap, n, st->route_supported, 1);
+    n = uk_chan_app(buf, cap, n, " route_picked=");
+    n = uk_chan_app(buf, cap, n, uk_route_name(st->route_picked));
+    n = uk_chan_app(buf, cap, n, " route_verified=");
+    n = uk_chan_app_u64(buf, cap, n,
+                        st->route_verified ? 1u : 0u, 0);
+    /* MACHINE-DIRECT phase6: 执行证据账本追加, 旧字段
+     * 口径不变。 */
+    n = uk_route_executed_app(st->route_executed, buf, cap, n,
+                              " route_executed=0x",
+                              " route_executed_tiers=");
+    /* EXTERNAL-REPORT-BUGS phase1: 回退具体指令面追加,
+     * 旧字段口径不变。无限制指令全 none 不编造 PC。 */
+    n = uk_chan_app(buf, cap, n, " fallback_insn_idx=");
+    if (st->fallback_idx == 0xffffffffu)
+        n = uk_chan_app(buf, cap, n, "none");
+    else
+        n = uk_chan_app_u64(buf, cap, n, st->fallback_idx, 0);
+    n = uk_chan_app(buf, cap, n, " fallback_pc=");
+    if (st->fallback_idx == 0xffffffffu)
+        n = uk_chan_app(buf, cap, n, "none");
+    else {
+        n = uk_chan_app(buf, cap, n, "0x");
+        n = uk_chan_app_u64(buf, cap, n, st->fallback_pc, 1);
+    }
+    n = uk_chan_app(buf, cap, n, " fallback_word=");
+    if (st->fallback_idx == 0xffffffffu)
+        n = uk_chan_app(buf, cap, n, "none");
+    else {
+        int sh;
+        n = uk_chan_app(buf, cap, n, "0x");
+        for (sh = 28; sh >= 0; sh -= 4) {
+            char c[2] = { "0123456789abcdef"
+                          [(st->fallback_word >> sh) & 15u], 0 };
+            n = uk_chan_app(buf, cap, n, c);
+        }
+    }
+    n = uk_chan_app(buf, cap, n, " fallback_kind=");
+    n = uk_chan_app(buf, cap, n,
+                    uk_hw_blocker_name(st->fallback_kind));
+    n = uk_chan_app(buf, cap, n, " fallback_disasm=");
+    if (st->fallback_idx == 0xffffffffu || !st->fallback_disasm[0])
+        n = uk_chan_app(buf, cap, n, "none");
+    else {
+        const char *q;
+        n = uk_chan_app(buf, cap, n, "\"");
+        for (q = st->fallback_disasm; *q; q++) {
+            char c[2] = { (*q == '"' || *q == '\\' ||
+                           (unsigned char)*q < 0x20) ? '_' : *q, 0 };
+            n = uk_chan_app(buf, cap, n, c);
+        }
+        n = uk_chan_app(buf, cap, n, "\"");
+    }
+    return (int)n;
+}
+
+/* MACHINE-DIRECT phase2: decision 明细一行格式化 (guest 1068
+ * 明细形与宿主共用同源)。返回所需长度不含 NUL, cap 不足
+ * 截断写 NUL 收尾; verified 只透传 decision 面 (恒 0),
+ * scope/plan_checked 明示通用 CPU 证据未做块计划判定。 */
+static size_t uk_route_app(char *buf, size_t cap, size_t n,
+                           const char *t) {
+    while (*t) {
+        if (cap && n + 1 < cap) buf[n] = *t;
+        n++; t++;
+    }
+    if (cap) buf[n < cap ? n : cap - 1] = 0;
+    return n;
+}
+static size_t uk_route_app_i64(char *buf, size_t cap, size_t n,
+                               int64_t v) {
+    char tmp[24]; int i = 0;
+    uint64_t u = v < 0 ? (uint64_t)(-(v + 1)) + 1u : (uint64_t)v;
+    if (!u) tmp[i++] = '0';
+    while (u) { tmp[i++] = (char)('0' + (u % 10u)); u /= 10u; }
+    if (v < 0) n = uk_route_app(buf, cap, n, "-");
+    while (i > 0) {
+        char c[2] = { tmp[--i], 0 };
+        n = uk_route_app(buf, cap, n, c);
+    }
+    return n;
+}
+static size_t uk_route_app_hex(char *buf, size_t cap, size_t n,
+                               uint32_t v) {
+    char tmp[8]; int i = 0;
+    if (!v) tmp[i++] = '0';
+    while (v) {
+        unsigned d = v & 15u;
+        tmp[i++] = (char)(d < 10 ? '0' + d : 'a' + d - 10);
+        v >>= 4;
+    }
+    while (i > 0) {
+        char c[2] = { tmp[--i], 0 };
+        n = uk_route_app(buf, cap, n, c);
+    }
+    return n;
+}
+/* MACHINE-DIRECT phase3: 64 位 hwcap 十六进制追加 (need/missing)。 */
+static size_t uk_route_app_hex64(char *buf, size_t cap, size_t n,
+                                 uint64_t v) {
+    char tmp[16]; int i = 0;
+    if (!v) tmp[i++] = '0';
+    while (v) {
+        unsigned d = (unsigned)(v & 15u);
+        tmp[i++] = (char)(d < 10 ? '0' + d : 'a' + d - 10);
+        v >>= 4;
+    }
+    while (i > 0) {
+        char c[2] = { tmp[--i], 0 };
+        n = uk_route_app(buf, cap, n, c);
+    }
+    return n;
+}
+/* MACHINE-DIRECT phase3: 明细格式化单源核心。plan=NULL 为
+ * phase2 通用面 (scope=cpu_generic plan_checked=0); plan
+ * 非空为块级计划面 (scope=block_plan plan_checked=1 + 计划
+ * 证据字段), 两面同决策字段口径不分叉。 */
+static int uk_route_decision_format_core(
+        const uk_route_decision *d, int requested_chan, int carrier,
+        int native_present, const uk_hw_cpu_caps *caps,
+        const uk_hw_block_plan_info *plan, uint32_t interp_sve_vl,
+        char *buf, size_t cap) {
+    size_t n = 0;
+    int tier, first = 1;
+    if (!d || !buf || !cap) return -1;
+    buf[0] = 0;
+    n = uk_route_app(buf, cap, n, "route_decision requested_chan=");
+    n = uk_route_app(buf, cap, n, uk_hw_chan_name(requested_chan));
+    n = uk_route_app(buf, cap, n, " requested_tier=");
+    if (d->requested_tier < 0) {
+        n = uk_route_app(buf, cap, n, "auto");
+    } else {
+        n = uk_route_app(buf, cap, n, uk_route_name(d->requested_tier));
+        n = uk_route_app(buf, cap, n, "(");
+        n = uk_route_app_i64(buf, cap, n, d->requested_tier);
+        n = uk_route_app(buf, cap, n, ")");
+    }
+    n = uk_route_app(buf, cap, n, " supported=0x");
+    n = uk_route_app_hex(buf, cap, n, d->supported_mask);
+    n = uk_route_app(buf, cap, n, " supported_tiers=");
+    for (tier = 0; tier < UK_ROUTE_COUNT; tier++) {
+        if (!(d->supported_mask & UK_ROUTE_BIT(tier))) continue;
+        if (!first) n = uk_route_app(buf, cap, n, ",");
+        n = uk_route_app(buf, cap, n, uk_route_name(tier));
+        first = 0;
+    }
+    if (first) n = uk_route_app(buf, cap, n, "none");
+    n = uk_route_app(buf, cap, n, " picked=");
+    n = uk_route_app(buf, cap, n, uk_route_name(d->picked_tier));
+    n = uk_route_app(buf, cap, n, " picked_tier=");
+    n = uk_route_app_i64(buf, cap, n, d->picked_tier);
+    n = uk_route_app(buf, cap, n, " fallback=");
+    n = uk_route_app_i64(buf, cap, n, d->fallback ? 1 : 0);
+    n = uk_route_app(buf, cap, n, " why=");
+    n = uk_route_app(buf, cap, n, uk_hw_chan_why_name(d->why));
+    n = uk_route_app(buf, cap, n, "(");
+    n = uk_route_app_i64(buf, cap, n, d->why);
+    n = uk_route_app(buf, cap, n, ") carrier=");
+    n = uk_route_app(buf, cap, n, uk_hw_chan_name(carrier));
+    n = uk_route_app(buf, cap, n, " native_present=");
+    n = uk_route_app_i64(buf, cap, n, native_present ? 1 : 0);
+    n = uk_route_app(buf, cap, n,
+                     " verified=");
+    n = uk_route_app_i64(buf, cap, n, d->verified ? 1 : 0);
+    if (!plan) {
+        n = uk_route_app(buf, cap, n,
+                         " scope=cpu_generic plan_checked=0");
+        return (int)n;
+    }
+    n = uk_route_app(buf, cap, n, " scope=block_plan plan_checked=1");
+    n = uk_route_app(buf, cap, n, " plan_words=");
+    n = uk_route_app_i64(buf, cap, n, plan->nwords);
+    n = uk_route_app(buf, cap, n, " can_native=");
+    n = uk_route_app_i64(buf, cap, n, plan->can_native ? 1 : 0);
+    n = uk_route_app(buf, cap, n, " n_priv=");
+    n = uk_route_app_i64(buf, cap, n, plan->n_priv);
+    n = uk_route_app(buf, cap, n, " first_priv=");
+    if (plan->first_priv == 0xffffffffu)
+        n = uk_route_app(buf, cap, n, "none");
+    else
+        n = uk_route_app_i64(buf, cap, n, plan->first_priv);
+    n = uk_route_app(buf, cap, n, " n_svc=");
+    n = uk_route_app_i64(buf, cap, n, plan->n_svc);
+    n = uk_route_app(buf, cap, n, " n_sve=");
+    n = uk_route_app_i64(buf, cap, n, plan->n_sve);
+    n = uk_route_app(buf, cap, n, " n_sme=");
+    n = uk_route_app_i64(buf, cap, n, plan->n_sme);
+    n = uk_route_app(buf, cap, n, " need_hwcap=0x");
+    n = uk_route_app_hex64(buf, cap, n, plan->need_hwcap);
+    n = uk_route_app(buf, cap, n, " need_hwcap2=0x");
+    n = uk_route_app_hex64(buf, cap, n, plan->need_hwcap2);
+    n = uk_route_app(buf, cap, n, " missing_hwcap=0x");
+    n = uk_route_app_hex64(buf, cap, n,
+                           plan->need_hwcap & ~(caps ? caps->hwcap : 0));
+    n = uk_route_app(buf, cap, n, " missing_hwcap2=0x");
+    n = uk_route_app_hex64(buf, cap, n,
+                           plan->need_hwcap2 & ~(caps ? caps->hwcap2 : 0));
+    n = uk_route_app(buf, cap, n, " interp_sve_vl=");
+    n = uk_route_app_i64(buf, cap, n, interp_sve_vl);
+    n = uk_route_app(buf, cap, n, " native_sve_vl=");
+    n = uk_route_app_i64(buf, cap, n, caps ? caps->sve_vl_bits : 0);
+    /* EXTERNAL-REPORT-BUGS phase1: 块级明细同带首个限制
+     * 指令 (下标/字/类别), 与 chan_stats fallback_* 同源;
+     * PC/助记符在 chan_stats 面 (plan 无基址)。 */
+    n = uk_route_app(buf, cap, n, " first_blocker=");
+    if (plan->first_blocker == 0xffffffffu)
+        n = uk_route_app(buf, cap, n, "none");
+    else
+        n = uk_route_app_i64(buf, cap, n, plan->first_blocker);
+    n = uk_route_app(buf, cap, n, " first_blocker_word=");
+    if (plan->first_blocker == 0xffffffffu)
+        n = uk_route_app(buf, cap, n, "none");
+    else {
+        n = uk_route_app(buf, cap, n, "0x");
+        n = uk_route_app_hex(buf, cap, n, plan->first_blocker_word);
+    }
+    n = uk_route_app(buf, cap, n, " first_blocker_kind=");
+    n = uk_route_app(buf, cap, n,
+                     uk_hw_blocker_name(plan->first_blocker_kind));
+    return (int)n;
+}
+int uk_route_decision_format(const uk_route_decision *d,
+                             int requested_chan, int carrier,
+                             int native_present,
+                             char *buf, size_t cap) {
+    return uk_route_decision_format_core(d, requested_chan, carrier,
+                                         native_present, NULL, NULL, 0,
+                                         buf, cap);
+}
+/* MACHINE-DIRECT phase3: 块级计划 decision 明细 (口径见
+ * uk_hwbridge.h); caps/plan 任一 NULL 响亮 -1 不编造证据。 */
+int uk_route_plan_decision_format(const uk_route_decision *d,
+                                  int requested_chan, int carrier,
+                                  const uk_hw_cpu_caps *caps,
+                                  const uk_hw_block_plan_info *plan,
+                                  uint32_t interp_sve_vl,
+                                  char *buf, size_t cap) {
+    if (!caps || !plan) return -1;
+    return uk_route_decision_format_core(
+        d, requested_chan, carrier, caps->native_present,
+        caps, plan, interp_sve_vl, buf, cap);
+}
+
+/* MACHINE-DIRECT phase5: guest extra 证据单源派生 (口径
+ * 见 uk_hwbridge.h); 只认已发生的 x86->arm64 翻译事实。 */
+uint32_t uk_hw_guest_extra_supported(int x86_personality) {
+    return x86_personality ? UK_ROUTE_BIT(UK_ROUTE_TRANSLATE) : 0u;
+}
+
+/* MACHINE-DIRECT phase1: native 证据先一次探完 (caps/plan
+ * 同源), 与调用方 extra_supported (翻译/直通证据) 及恒有
+ * 的解释/拦截模拟拼成统一支持集, uk_route_decide 一次取
+ * 最好档; 不再 native 不支持就提前只剩解释一档的旧面。 */
+int uk_hw_channel_pick_route(int requested,
+                             const uk_hw_cpu_caps *native_caps,
+                             uint64_t need_hwcap, uint64_t need_hwcap2,
+                             int plan_ok, uint32_t extra_supported,
+                             int *reason, uk_route_decision *decision) {
+    int why = UK_CHAN_WHY_REQUESTED;
+    int native_ok = 1;
+    uk_route_decision d;
+    uint32_t supported;
+    if (!native_caps || !native_caps->native_present) {
+        why = UK_CHAN_WHY_NO_NATIVE; native_ok = 0;
+    } else if ((need_hwcap & ~native_caps->hwcap) ||
+               (need_hwcap2 & ~native_caps->hwcap2)) {
+        why = UK_CHAN_WHY_CAPS_MISSING; native_ok = 0;
+    } else if (!plan_ok) {
+        why = UK_CHAN_WHY_PLAN_BLOCKED; native_ok = 0;
+    }
+    supported = extra_supported |
+                UK_ROUTE_BIT(UK_ROUTE_INTERP) |
+                UK_ROUTE_BIT(UK_ROUTE_SIMULATE) |
+                (native_ok ? UK_ROUTE_BIT(UK_ROUTE_NATIVE) : 0u);
+    uk_route_decide(uk_route_requested_tier(requested), supported,
+                    why, &d);
+    if (reason) *reason = d.why;
+    if (decision) *decision = d;
+    return uk_route_cpu_carrier(&d);
+}
 int uk_hw_channel_pick(int requested, const uk_hw_cpu_caps *native_caps,
                        uint64_t need_hwcap, uint64_t need_hwcap2,
                        int plan_ok, int *reason) {
-    int why = UK_CHAN_WHY_REQUESTED;
-    int pick = UK_CHAN_INTERP;
-    if (requested == UK_CHAN_INTERP) {
-        pick = UK_CHAN_INTERP;
-    } else if (!native_caps || !native_caps->native_present) {
-        why = UK_CHAN_WHY_NO_NATIVE; pick = UK_CHAN_INTERP;
-    } else if ((need_hwcap & ~native_caps->hwcap) ||
-               (need_hwcap2 & ~native_caps->hwcap2)) {
-        why = UK_CHAN_WHY_CAPS_MISSING; pick = UK_CHAN_INTERP;
-    } else if (!plan_ok) {
-        why = UK_CHAN_WHY_PLAN_BLOCKED; pick = UK_CHAN_INTERP;
-    } else {
-        /* intercept-coverage phase4: AUTO/NATIVE 请求走分级
-         * 优先路由——统一试全部通道, 直调与解释都支持时
-         * 走最好 (直调); 直调不支持则支持集只有解释, 记
-         * reason 如实回落。 */
-        uint32_t supported = UK_ROUTE_BIT(UK_ROUTE_NATIVE) |
-                             UK_ROUTE_BIT(UK_ROUTE_INTERP);
-        pick = uk_route_pick(supported) == UK_ROUTE_NATIVE
-             ? UK_CHAN_NATIVE : UK_CHAN_INTERP;
-    }
-    uk_channel_arbitrate(UK_CD_EXEC, UK_CH_BIT(UK_CH_HOST_DIRECT) | UK_CH_BIT(UK_CH_CPU_NATIVE) | UK_CH_BIT(UK_CH_A64_INTERP), "hw_channel_pick", NULL);
-    if (reason) *reason = why;
-    return pick;
+    return uk_hw_channel_pick_route(requested, native_caps,
+                                    need_hwcap, need_hwcap2,
+                                    plan_ok, 0, reason, NULL);
 }
 
-int uk_hw_channel_pick_plan(int requested,
-                            const uk_hw_cpu_caps *native_caps,
-                            const uk_hw_block_plan_info *plan,
-                            uint32_t interp_sve_vl, int *reason) {
+int uk_hw_channel_pick_plan_route(int requested,
+                                  const uk_hw_cpu_caps *native_caps,
+                                  const uk_hw_block_plan_info *plan,
+                                  uint32_t interp_sve_vl,
+                                  uint32_t extra_supported,
+                                  int *reason,
+                                  uk_route_decision *decision) {
     int why = UK_CHAN_WHY_REQUESTED;
-    int pick = UK_CHAN_INTERP;
-    if (requested == UK_CHAN_INTERP) {
-        pick = UK_CHAN_INTERP;
-    } else if (!native_caps || !native_caps->native_present) {
-        why = UK_CHAN_WHY_NO_NATIVE;
+    int native_ok = 1;
+    uk_route_decision d;
+    uint32_t supported;
+    if (!native_caps || !native_caps->native_present) {
+        why = UK_CHAN_WHY_NO_NATIVE; native_ok = 0;
     } else if (!plan) {
-        why = UK_CHAN_WHY_PLAN_BLOCKED;
+        why = UK_CHAN_WHY_PLAN_BLOCKED; native_ok = 0;
     } else if (plan->n_sme &&
                (!(native_caps->hwcap2 & UK_HWCAP2_SME) ||
                 !native_caps->sme_svl_bits)) {
         /* phase20: SME 块原生条件 = 宿主 SME + SVL 实测 + ZA
          * 保存面 (ctx.za/trampoline/信号帧捕获); SVL 与 guest
          * 画像一致性在 enter 校验 (ctx.sme_svl), 此处先拦无 SME。 */
-        why = UK_CHAN_WHY_SME_BLOCKED;
+        why = UK_CHAN_WHY_SME_BLOCKED; native_ok = 0;
     } else if ((plan->need_hwcap & ~native_caps->hwcap) ||
                (plan->need_hwcap2 & ~native_caps->hwcap2)) {
-        why = UK_CHAN_WHY_CAPS_MISSING;
+        why = UK_CHAN_WHY_CAPS_MISSING; native_ok = 0;
     } else if (!plan->can_native) {
-        why = UK_CHAN_WHY_PLAN_BLOCKED;
+        why = UK_CHAN_WHY_PLAN_BLOCKED; native_ok = 0;
     } else if (plan->n_dc_zva && (native_caps->dczid_el0 & 16u)) {
-        /* DCZID.DZP=1: DC ZVA 在 EL0 禁用, 直调必陷; 解释通道
-         * 按画像 DCZID 真执行清零, 语义不丢。 */
-        why = UK_CHAN_WHY_DC_ZVA_BLOCKED;
+        why = UK_CHAN_WHY_DC_ZVA_BLOCKED; native_ok = 0;
     } else if (plan->n_lsui) {
-        /* LSUI 为特权级指令, EL0 直调必 SIGILL 且无 HWCAP
-         * 位可查, 保守回落解释 (解释器普通语义执行)。 */
-        why = UK_CHAN_WHY_CAPS_MISSING;
+        why = UK_CHAN_WHY_CAPS_MISSING; native_ok = 0;
     } else if (plan->n_bfclamp) {
-        /* BFCLAMP 无 HWCAP 位可查宿主 B16B16, 保守回落解释
-         * (解释器按画像 B16B16 门执行/UNDEF, 不冒充直调)。 */
-        why = UK_CHAN_WHY_CAPS_MISSING;
+        why = UK_CHAN_WHY_CAPS_MISSING; native_ok = 0;
     } else if (plan->n_psel &&
                !(native_caps->hwcap2 &
                  (UK_HWCAP2_SME | UK_HWCAP2_SVE2P1))) {
-        why = UK_CHAN_WHY_CAPS_MISSING;
+        why = UK_CHAN_WHY_CAPS_MISSING; native_ok = 0;
     } else if (plan->n_sve && interp_sve_vl &&
                native_caps->sve_vl_bits != interp_sve_vl) {
-        why = UK_CHAN_WHY_VL_MISMATCH;
-    } else {
-        /* intercept-coverage phase4: 同 channel_pick, 计划面
-         * 直调支持时分级路由取最好档 (直调优先于解释)。 */
-        uint32_t supported = UK_ROUTE_BIT(UK_ROUTE_NATIVE) |
-                             UK_ROUTE_BIT(UK_ROUTE_INTERP);
-        pick = uk_route_pick(supported) == UK_ROUTE_NATIVE
-             ? UK_CHAN_NATIVE : UK_CHAN_INTERP;
+        why = UK_CHAN_WHY_VL_MISMATCH; native_ok = 0;
     }
+    supported = extra_supported |
+                UK_ROUTE_BIT(UK_ROUTE_INTERP) |
+                UK_ROUTE_BIT(UK_ROUTE_SIMULATE) |
+                (native_ok ? UK_ROUTE_BIT(UK_ROUTE_NATIVE) : 0u);
+    uk_route_decide(uk_route_requested_tier(requested), supported,
+                    why, &d);
+    if (reason) *reason = d.why;
+    if (decision) *decision = d;
+    return uk_route_cpu_carrier(&d);
+}
+int uk_hw_channel_pick_plan(int requested,
+                            const uk_hw_cpu_caps *native_caps,
+                            const uk_hw_block_plan_info *plan,
+                            uint32_t interp_sve_vl, int *reason) {
     uk_channel_arbitrate(UK_CD_EXEC, UK_CH_BIT(UK_CH_HOST_DIRECT) | UK_CH_BIT(UK_CH_CPU_NATIVE) | UK_CH_BIT(UK_CH_A64_INTERP), "hw_channel_pick_plan", NULL);
-    if (reason) *reason = why;
-    return pick;
+    return uk_hw_channel_pick_plan_route(requested, native_caps,
+                                         plan, interp_sve_vl, 0,
+                                         reason, NULL);
 }
 
 int uk_hw_fallback_decide(const uk_hw_ctx *ctx) {
@@ -1513,7 +2091,13 @@ static int uk_hw_mrs_ok(uint32_t base) {
         0xd53bd060u, /* TPIDRRO_EL0 */ 0xd5380000u, /* MIDR_EL1 */
         0xd53800a0u, /* MPIDR_EL1 */   0xd53800c0u, /* REVIDR_EL1 */
         0xd5380400u, /* ID_AA64PFR0 */ 0xd5380420u, /* ID_AA64PFR1 */
-        0xd5380440u, /* ID_AA64DFR0 */ 0xd5380460u, /* ID_AA64AFR0 */
+        0xd5380500u, /* ID_AA64DFR0 (decode phase115 修正) */
+        0xd5380580u, /* ID_AA64AFR0 (phase115 修正) */
+        0xd5380440u, /* ID_AA64PFR2 (phase115) */
+        0xd5380520u, /* ID_AA64DFR1 (decode phase116) */
+        0xd5380540u, /* ID_AA64DFR2 (phase116) */
+        0xd53805a0u, /* ID_AA64AFR1 (phase116) */
+        0xd5380780u, /* ID_AA64MMFR4 (phase116) */
         0xd5380480u, /* ID_AA64ZFR0 */ 0xd53804a0u, /* ID_AA64SMFR0 */
         0xd5380600u, /* ID_AA64ISAR0 */0xd5380620u, /* ID_AA64ISAR1 */
         0xd5380640u, /* ID_AA64ISAR2 */0xd5380700u, /* ID_AA64MMFR0 */
@@ -1591,6 +2175,14 @@ static int64_t uk_hw_branch_target(uint32_t w, uint32_t idx,
     return (int64_t)idx * 4 + imm * 4;
 }
 
+/* EXTERNAL-REPORT-BUGS phase1: 只记首个限制指令。 */
+static void uk_hw_blocker_note(uk_hw_block_plan_info *info,
+                               uint32_t i, uint32_t w, int kind) {
+    if (info->first_blocker != 0xffffffffu) return;
+    info->first_blocker = i;
+    info->first_blocker_word = w;
+    info->first_blocker_kind = kind;
+}
 int uk_hw_block_plan(const uint32_t *words, uint32_t nwords,
                      uk_hw_block_plan_info *info) {
     uint32_t i;
@@ -1599,6 +2191,7 @@ int uk_hw_block_plan(const uint32_t *words, uint32_t nwords,
     memset(info, 0, sizeof(*info));
     info->nwords = nwords;
     info->first_priv = 0xffffffffu;
+    info->first_blocker = 0xffffffffu; /* EXTERNAL-REPORT-BUGS p1 */
     info->need_hwcap = UK_HWCAP_FP | UK_HWCAP_ASIMD;
     for (i = 0; i < nwords; i++) {
         uint32_t w = words[i];
@@ -1613,6 +2206,7 @@ int uk_hw_block_plan(const uint32_t *words, uint32_t nwords,
         if ((w >> 24) == 0xd4u) goto priv;      /* HLT/SMC/HVC/DCPS 等 */
         if ((w & 0xffff0000u) == 0u) goto priv; /* UDF 永久未定义 */
         if (uk_hw_sve_ldpn_need(w)) {
+            uk_hw_blocker_note(info, i, w, UK_BLOCKER_SVE);
             /* phase56: LD/ST pn 在 A0 空间 (不在 SVE 粗分类),
              * 派生 SVE|SVE2|SVE2P1 同谓词计数器口径。 */
             info->n_sve++;
@@ -1684,6 +2278,7 @@ int uk_hw_block_plan(const uint32_t *words, uint32_t nwords,
           }
         }
         if (uk_hw_is_sme(w)) {
+            uk_hw_blocker_note(info, i, w, UK_BLOCKER_SME);
             info->n_sme++;
             info->need_hwcap2 |= UK_HWCAP2_SME;
             continue;
@@ -1852,6 +2447,7 @@ int uk_hw_block_plan(const uint32_t *words, uint32_t nwords,
             continue;
         }
         if (uk_hw_lsui_need(w)) {
+            uk_hw_blocker_note(info, i, w, UK_BLOCKER_LSUI);
             /* phase30: LSUI 无 EL0 HWCAP 位, 不派生需求;
              * 计 n_lsui, channel_pick_plan 强制回落解释。 */
             info->n_lsui++;
@@ -1865,8 +2461,11 @@ int uk_hw_block_plan(const uint32_t *words, uint32_t nwords,
         tgt = uk_hw_branch_target(w, i, &is_branch);
         if (is_branch) {
             info->n_branch++;
-            if (tgt < 0 || tgt >= (int64_t)nwords * 4)
+            if (tgt < 0 || tgt >= (int64_t)nwords * 4) {
+                uk_hw_blocker_note(info, i, w,
+                                   UK_BLOCKER_BRANCH_OUT);
                 info->n_branch_out++;
+            }
             continue;
         }
         if ((w & 0xffc00000u) == 0xd5000000u) { /* 系统指令组 */
@@ -1880,7 +2479,11 @@ int uk_hw_block_plan(const uint32_t *words, uint32_t nwords,
                 base == 0xd50b7b20u ||          /* DC CVAU */
                 base == 0xd50b7520u) {          /* IC IVAU */
                 info->n_dc_el0++;
-                if (base == 0xd50b7420u) info->n_dc_zva++;
+                if (base == 0xd50b7420u) {
+                    uk_hw_blocker_note(info, i, w,
+                                       UK_BLOCKER_DC_ZVA);
+                    info->n_dc_zva++;
+                }
                 continue;
             }
             /* phase47 WFET/WFIT (FEAT_WFxT) 派生 HWCAP2_WFXT;
@@ -1942,6 +2545,9 @@ int uk_hw_block_plan(const uint32_t *words, uint32_t nwords,
             goto priv;
         }
         if (uk_hw_is_sve(w)) {
+            /* bfclamp 子形类别更具体, 在其计数点覆盖类别
+             * (同下标时 note 已记 sve, 下方修正)。 */
+            uk_hw_blocker_note(info, i, w, UK_BLOCKER_SVE);
             info->n_sve++;
             info->need_hwcap |= UK_HWCAP_SVE;
             /* phase20 SVE2 子位派生 (编码 GNU as -march=armv9-a+
@@ -1958,6 +2564,8 @@ int uk_hw_block_plan(const uint32_t *words, uint32_t nwords,
                 if ((w >> 24) == 0x64u && ((w >> 22) & 3u) == 3u)
                     info->need_hwcap2 |= UK_HWCAP2_BF16;
             } else if (uk_hw_bfclamp_need(w)) {
+                if (info->first_blocker == i)
+                    info->first_blocker_kind = UK_BLOCKER_BFCLAMP;
                 info->n_bfclamp++;
             } else if (uk_hw_psel_need(w)) {
                 info->n_psel++;
@@ -2014,6 +2622,7 @@ int uk_hw_block_plan(const uint32_t *words, uint32_t nwords,
          * RMIF BA01840F, SETF8 3A00080D, ST64BV F820B128/
          * LD64B F83FD020/ST64B F83F9020 (须先于 LSE 形判定)。 */
         if ((w & 0x9f20f000u) == 0x0e008000u ||
+            (w & 0xff20f000u) == 0x7e008000u ||  /* 标量形 FIX2 */
             (w & 0x9f00f000u) == 0x0f00d000u)
             info->need_hwcap |= UK_HWCAP_ASIMDRDM;
         else if ((w & 0xffbffc00u) == 0x1e23c000u)
@@ -2124,6 +2733,7 @@ int uk_hw_block_plan(const uint32_t *words, uint32_t nwords,
         continue;
     priv:
         info->n_priv++;
+        uk_hw_blocker_note(info, i, w, UK_BLOCKER_PRIV);
         if (info->first_priv == 0xffffffffu) info->first_priv = i;
     }
     /* 直接分支逃逸代码段 (数据段 SVC 未改写) 不可原生。SME

@@ -29,9 +29,9 @@ for ABI in arm64-v8a; do
   # arm64_tls_align.s 只提供 64 字节对齐的 .tdata 节, 不引入任何代码。
   "$CC" -std=c99 -O2 -Wall -Wextra -D_POSIX_C_SOURCE=200809L -Isrc \
         -DUK_WITH_X86 -static -o "$OUT/ukernel-$ABI" src/ukernel.c src/uk_arm64.c src/uk_arm64_asm.c src/uk_x86.c \
-        tools/arm64_tls_align.s || { echo "警告: 静态链接失败，回退为 PIE 动态可执行文件（产物性质已改变）" >&2; \
+        tools/arm64_tls_align.s -lm || { echo "警告: 静态链接失败，回退为 PIE 动态可执行文件（产物性质已改变）" >&2; \
   "$CC" -std=c99 -O2 -Wall -Wextra -D_POSIX_C_SOURCE=200809L -Isrc \
-        -DUK_WITH_X86 -pie -fPIE -o "$OUT/ukernel-$ABI" src/ukernel.c src/uk_arm64.c src/uk_arm64_asm.c src/uk_x86.c; }
+        -DUK_WITH_X86 -pie -fPIE -o "$OUT/ukernel-$ABI" src/ukernel.c src/uk_arm64.c src/uk_arm64_asm.c src/uk_x86.c -lm; }
 done
 [ -x "$OUT/ukernel-arm64-v8a" ] || { echo "产物缺失，构建失败" >&2; exit 1; }
 echo "产物: $OUT/ukernel-arm64-v8a 与 $OUT/policies/android*.ukp (唯一目标: arm64-v8a)"

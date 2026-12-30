@@ -54,13 +54,14 @@ def parse_num(s):
     if i < len(s) and s[i] in '-+': inner_neg = s[i] == '-'; i += 1  # strtoull 内层符号
     st = i
     if i + 1 < len(s) and s[i] == '0' and s[i+1] in 'xX': radix = 16; i += 2
+    elif i + 1 < len(s) and s[i] == '0' and s[i+1] in 'bB': radix = 2; i += 2  # decode phase99
     elif i < len(s) and s[i] == '0': radix = 8
     else: radix = 10
     ds = i
     while i < len(s):
         c = s[i]
         ok = (c in '0123456789abcdefABCDEF') if radix == 16 else \
-             (c in '01234567') if radix == 8 else c.isdigit() and c.isascii()
+             (c in '01') if radix == 2 else (c in '01234567') if radix == 8 else c.isdigit() and c.isascii()
         if not ok: break
         i += 1
     if i == ds:
@@ -134,6 +135,15 @@ def parse_expr(s0, syms, pass_):
         return (a - b) & M64
     v = parse_num(buf)
     if v is not None: return v
+    # decode phase66: 字符字面量 / "." (合成符号注入)
+    if len(buf) >= 3 and buf[0] == "'" and buf[-1] == "'":
+        inner = buf[1:-1]
+        if len(inner) == 1:
+            return ord(inner)
+        if len(inner) == 2 and inner[0] == '\\':
+            return {'n':10,'r':13,'t':9,'b':8,'f':12}.get(
+                inner[1], ord(inner[1]))
+        return None
     name = trim(buf)
     if name in syms: return syms[name]
     if pass_ == 1: return 0
@@ -192,10 +202,12 @@ def samples():
     conds = ['eq','ne','cs','cc','mi','pl','vs','vc','hi','ls','ge','lt','gt','le','al','nv',
              'hs','lo','zz','', 'EQ','eq ']
     for t in conds: add(4, t)
-    symtab = {'foo':0x100,'bar':0x40,'loop':0x2000,'K':7,'zero':0}
+    symtab = {'foo':0x100,'bar':0x40,'loop':0x2000,'K':7,'zero':0,
+              '.':0x40}  # phase66 合成符号
     exprs = ['#42','0x2a','foo','bar','loop','K','10-3','loop-4','foo-bar','#foo',
              'missing','missing-1','-1','7 - 2','0x100','# 0x2a ','loop-K',
-             'foo-bar-K',' '+('x'*200),'0x10-0x4','#-3','-7-2']
+             'foo-bar-K',' '+('x'*200),'0x10-0x4','#-3','-7-2',
+             "'a'", r"'\n'", "','", '.', '.-.']  # phase66
     for p in (1,2):
         for t in exprs: add(5, t, pass_=p, syms=symtab)
     for p in (1,2):

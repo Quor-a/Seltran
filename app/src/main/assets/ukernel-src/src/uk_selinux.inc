@@ -2099,6 +2099,483 @@ static char *uk_sem_bdd_canon(const struct uk_sem_node *nd,
             /* phase168: seed241 pair18 574/120、
              * dnf14 161/77, seed242 pair18
              * 246/83, 四盆地口径不变 */
+            /* phase169: seed243 pair18 36/6、
+             * dnf14 204/43, seed244 pair18
+             * 430/92, 四盆地口径不变 */
+            /* phase170: seed245 pair18 148/70、
+             * dnf14 186/51, seed246 pair18
+             * 254/96, 四盆地口径不变 */
+            /* phase171: seed247 pair18 298/93、
+             * dnf14 91/24, seed248 pair18
+             * 798/116, 四盆地口径不变 */
+            /* phase172: seed249 pair18 36/6、
+             * dnf14 252/55, seed250 pair18
+             * 100/56, 四盆地口径不变 */
+            /* phase173: seed251 pair18 226/59、
+             * dnf14 216/37, seed252 pair18
+             * 222/70, 四盆地口径不变 */
+            /* phase174: seed253 pair18 36/6、
+             * dnf14 126/55, seed254 pair18
+             * 286/90, 四盆地口径不变 */
+            /* phase175: seed255 pair18 310/151、
+             * dnf14 264/163, seed256 pair18
+             * 362/106, 四盆地口径不变 */
+            /* phase176: seed257 pair18 36/6、
+             * dnf14 208/54, seed258 pair18
+             * 822/51, 四盆地口径不变 */
+            /* phase177: seed259 pair18 450/233、
+             * dnf14 522/89, seed260 pair18
+             * 366/139, 四盆地口径不变 */
+            /* phase178: seed261 pair18 710/77、
+             * dnf14 348/102, seed262 pair18
+             * 36/6, 四盆地口径不变 */
+            /* phase179: seed263 pair18 488/109、
+             * dnf14 433/58, seed264 pair18
+             * 262/122, 四盆地口径不变 */
+            /* phase180: seed265 pair18 750/101、
+             * dnf14 262/94, seed266 pair18
+             * 240/77, 四盆地口径不变 */
+            /* phase181: seed267 pair18 550/122、
+             * dnf14 210/121, seed268 pair18
+             * 36/6, 四盆地口径不变 */
+            /* phase182: seed269 pair18 294/157、
+             * dnf14 171/31, seed270 pair18
+             * 582/105, 四盆地口径不变 */
+            /* phase183: seed271 pair18 510/127、
+             * dnf14 137/33, seed272 pair18
+             * 290/160, 四盆地口径不变 */
+            /* phase184: seed273 pair18 198/72、
+             * dnf14 228/56, seed274 pair18
+             * 36/6, 四盆地口径不变 */
+            /* phase185: seed275 pair18 266/106、
+             * dnf14 249/54, seed276 pair18
+             * 36/6, 四盆地口径不变 */
+            /* phase186: seed277 pair18 382/78、
+             * dnf14 106/39, seed278 pair18
+             * 554/103, 四盆地口径不变 */
+            /* phase187: seed279 pair18 510/82、
+             * dnf14 214/36, seed280 pair18
+             * 256/43, 四盆地口径不变 */
+            /* phase188: seed281 pair18 272/94、
+             * dnf14 264/94, seed282 pair18
+             * 286/99, 四盆地口径不变 */
+            /* phase189: seed283 pair18 322/157、
+             * dnf14 209/96, seed284 pair18
+             * 426/129, 四盆地口径不变 */
+            /* phase190: seed285 pair18 324/152、
+             * dnf14 259/93, seed286 pair18
+             * 36/6, 四盆地口径不变 */
+            /* phase191: seed287 pair18 214/54、
+             * dnf14 175/42, seed288 pair18
+             * 36/6, 四盆地口径不变 */
+            /* phase192: seed289 pair18 36/6、
+             * dnf14 291/118, seed290 pair18
+             * 282/93, 四盆地口径不变 */
+            /* phase193: seed291 pair18 1182/64、
+             * dnf14 230/64, seed292 pair18
+             * 542/64, 四盆地口径不变 */
+            /* phase194: seed293 pair18 576/88、
+             * dnf14 237/42, seed294 pair18
+             * 250/97, 四盆地口径不变 */
+            /* phase195: seed295 pair18 290/139、
+             * dnf14 413/112, seed296 pair18
+             * 262/89, 四盆地口径不变 */
+            /* phase196: seed297 pair18 36/6、
+             * dnf14 194/55, seed298 pair18
+             * 350/87, 四盆地口径不变 */
+            /* phase197: seed299 pair18 36/6、
+             * dnf14 253/31, seed300 pair18
+             * 36/6, 四盆地口径不变 */
+            /* phase198: seed301 pair18 514/109、
+             * dnf14 291/156, seed302 pair18
+             * 422/168, 四盆地口径不变 */
+            /* phase199: seed303 pair18 212/121、
+             * dnf14 304/63, seed304 pair18
+             * 242/55, 四盆地口径不变 */
+            /* phase200: seed305 pair18 580/94、
+             * dnf14 383/97, seed306 pair18
+             * 262/113, 四盆地口径不变 */
+            /* phase201: seed307 pair18 36/6、
+             * dnf14 246/37, seed308 pair18
+             * 494/152, 四盆地口径不变 */
+            /* phase202: seed309 pair18 438/122、
+             * dnf14 370/202, seed310 pair18
+             * 294/191, 四盆地口径不变 */
+            /* phase203: seed311 pair18 36/6、
+             * dnf14 188/87, seed312 pair18
+             * 36/6, 四盆地口径不变 */
+            /* phase204: seed313 pair18 410/119、
+             * dnf14 183/96, seed314 pair18
+             * 486/48, 四盆地口径不变 */
+            /* phase205: seed315 pair18 346/122、
+             * dnf14 216/31, seed316 pair18
+             * 192/64, 四盆地口径不变 */
+            /* phase206: seed317 pair18 406/136、
+             * dnf14 135/33, seed318 pair18
+             * 266/110, 四盆地口径不变 */
+            /* phase207: seed319 pair18 378/122、
+             * dnf14 205/42, seed320 pair18
+             * 350/131, 四盆地口径不变 */
+            /* phase208: seed321 pair18 294/124、
+             * dnf14 177/116, seed322 pair18
+             * 314/124, 四盆地口径不变 */
+            /* phase209: seed323 pair18 238/55、
+             * dnf14 207/144, seed324 pair18
+             * 672/103, 四盆地口径不变 */
+            /* phase210: seed325 pair18 230/52、
+             * dnf14 133/56, seed326 pair18
+             * 36/6, 四盆地口径不变 */
+            /* phase211: seed327 pair18 36/6、
+             * dnf14 305/76, seed328 pair18
+             * 472/81, 四盆地口径不变 */
+            /* phase212: seed329 pair18 36/6、
+             * dnf14 262/114, seed330 pair18
+             * 798/98, 四盆地口径不变 */
+            /* phase213: seed331 pair18 36/6、
+             * dnf14 383/103, seed332 pair18
+             * 334/96, 四盆地口径不变 */
+            /* phase214: seed333 pair18 36/6、
+             * dnf14 483/286, seed334 pair18
+             * 258/88, 四盆地口径不变 */
+            /* phase215: seed335 pair18 354/93、
+             * dnf14 194/46, seed336 pair18
+             * 566/94, 四盆地口径不变 */
+            /* phase216: seed337 pair18 342/105、
+             * dnf14 256/41, seed338 pair18
+             * 182/50, 四盆地口径不变 */
+            /* phase217: seed339 pair18 36/6、
+             * dnf14 199/84, seed340 pair18
+             * 394/142, 四盆地口径不变 */
+            /* phase218: seed341 pair18 36/6、
+             * dnf14 270/132, seed342 pair18
+             * 216/49, 四盆地口径不变 */
+            /* phase219: seed343 pair18 344/126、
+             * dnf14 192/46, seed344 pair18
+             * 286/121, 四盆地口径不变 */
+            /* phase220: seed345 pair18 36/6、
+             * dnf14 200/54, seed346 pair18
+             * 480/60, 四盆地口径不变 */
+            /* phase221: seed347 pair18 36/6、
+             * dnf14 325/94, seed348 pair18
+             * 36/6, 四盆地口径不变 */
+            /* phase222: seed349 pair18 266/113、
+             * dnf14 239/55, seed350 pair18
+             * 36/6, 四盆地口径不变 */
+            /* phase223: seed351 pair18 226/70、
+             * dnf14 242/164, seed352 pair18
+             * 36/6, 四盆地口径不变 */
+            /* phase224: seed353 pair18 358/121、
+             * dnf14 234/54, seed354 pair18
+             * 286/95, 四盆地口径不变 */
+            /* phase225: seed355 pair18 258/231、
+             * dnf14 440/240, seed356 pair18
+             * 308/106, 四盆地口径不变 */
+            /* phase226: seed357 pair18 318/128、
+             * dnf14 130/31, seed358 pair18
+             * 486/41, 四盆地口径不变 */
+            /* phase227: seed359 pair18 330/104、
+             * dnf14 336/88, seed360 pair18
+             * 468/98, 四盆地口径不变 */
+            /* phase228: seed361 pair18 36/6、
+             * dnf14 250/130, seed362 pair18
+             * 230/98, 四盆地口径不变 */
+            /* phase229: seed363 pair18 258/135、
+             * dnf14 276/119, seed364 pair18
+             * 498/91, 四盆地口径不变 */
+            /* phase230: seed365 pair18 582/119、
+             * dnf14 222/182, seed366 pair18
+             * 312/113, 四盆地口径不变 */
+            /* phase231: seed367 pair18 36/6、
+             * dnf14 202/133, seed368 pair18
+             * 36/6, 四盆地口径不变 */
+            /* phase232: seed369 pair18 738/105、
+             * dnf14 235/95, seed370 pair18
+             * 210/101, 四盆地口径不变 */
+            /* phase233: seed371 pair18 534/110、
+             * dnf14 232/90, seed372 pair18
+             * 36/6, 四盆地口径不变 */
+            /* phase234: seed373 pair18 36/6、
+             * dnf14 250/80, seed374 pair18
+             * 342/92, 四盆地口径不变 */
+            /* phase235: seed375 pair18 226/80、
+             * dnf14 282/141, seed376 pair18
+             * 386/138, 四盆地口径不变 */
+            /* phase236: seed377 pair18 698/111、
+             * dnf14 602/85, seed378 pair18
+             * 486/67, 四盆地口径不变 */
+            /* phase237: seed379 pair18 370/140、
+             * dnf14 244/54, seed380 pair18
+             * 230/79, 四盆地口径不变 */
+            /* phase238: seed381 pair18 286/115、
+             * dnf14 232/31, seed382 pair18
+             * 662/123, 四盆地口径不变 */
+            /* phase239: seed383 pair18 272/147、
+             * dnf14 402/95, seed384 pair18
+             * 834/118, 四盆地口径不变 */
+            /* phase240: seed385 pair18 244/71、
+             * dnf14 230/48, seed386 pair18
+             * 36/6 达最优形, 四盆地口径不变 */
+            /* phase241: seed387 pair18 36/6、
+             * dnf14 122/55, seed388 pair18
+             * 36/6 双达最优形, 四盆地口径不变 */
+            /* phase242: seed389 pair18 332/131、
+             * dnf14 276/119, seed390 pair18
+             * 366/115, 四盆地口径不变 */
+            /* phase243: seed391 pair18 36/6、
+             * dnf14 368/84, seed392 pair18
+             * 36/6 双达最优形, 四盆地口径不变 */
+            /* phase244: seed393 pair18 478/135、
+             * dnf14 299/98, seed394 pair18
+             * 598/67 双远离最优形, 四盆地口径不变 */
+            /* phase245: seed395 pair18 1190/99、
+             * dnf14 229/85, seed396 pair18
+             * 314/87 双远离最优形, 四盆地口径不变 */
+            /* phase246: seed397 pair18 218/54、
+             * dnf14 241/101, seed398 pair18
+             * 350/192 双远离最优形, 四盆地口径不变 */
+            /* phase247: seed399 pair18 188/110、
+             * dnf14 235/129, seed400 pair18
+             * 208/54 双远离最优形, 四盆地口径不变 */
+            /* phase248: seed401 pair18 36/6 达最优形、
+             * dnf14 248/77, seed402 pair18
+             * 292/73 一达一远, 四盆地口径不变 */
+            /* phase249: seed403 pair18 130/152、
+             * dnf14 755/90, seed404 pair18
+             * 204/44 双远离最优形, 四盆地口径不变 */
+            /* phase250: seed405 pair18 36/6 达最优形、
+             * dnf14 324/239, seed406 pair18
+             * 370/157 一达一远, 四盆地口径不变 */
+            /* phase251: seed407 pair18 36/6 达最优形、
+             * dnf14 344/113, seed408 pair18
+             * 36/6 双达最优形, 四盆地口径不变 */
+            /* phase252: seed409 pair18 36/6 达最优形、
+             * dnf14 182/71, seed410 pair18
+             * 36/6 双达最优形, 四盆地口径不变 */
+            /* phase253: seed411 pair18 36/6 达最优形、
+             * dnf14 206/56, seed412 pair18
+             * 214/77 一达一远, 四盆地口径不变 */
+            /* phase254: seed413 pair18 242/83、
+             * dnf14 109/56, seed414 pair18
+             * 240/120 双远离最优形, 四盆地口径不变 */
+            /* phase255: seed415 pair18 378/88、
+             * dnf14 389/140, seed416 pair18
+             * 36/6 一远一达最优形, 四盆地口径不变 */
+            /* phase256: seed417 pair18 36/6、
+             * dnf14 169/87, seed418 pair18
+             * 198/135 一达一远, 四盆地口径不变 */
+            /* phase257: seed419 pair18 250/54、
+             * dnf14 367/95, seed420 pair18
+             * 36/6 一远一达, 四盆地口径不变 */
+            /* phase258: seed421 pair18 390/85、
+             * dnf14 197/54, seed422 pair18
+             * 316/110 双远离, 四盆地口径不变 */
+            /* phase259: seed423 pair18 292/97、
+             * dnf14 313/87, seed424 pair18
+             * 294/92 双远离, 四盆地口径不变 */
+            /* phase260: seed425 pair18 36/6、
+             * dnf14 200/25, seed426 pair18
+             * 342/85 一达一远, 四盆地口径不变 */
+            /* phase261: seed427 pair18 258/144、
+             * dnf14 247/54, seed428 pair18
+             * 36/6 一远一达, 四盆地口径不变 */
+            /* phase262: seed429 pair18 386/153、
+             * dnf14 120/55, seed430 pair18
+             * 464/90 双远离, 四盆地口径不变 */
+            /* phase263: seed431 pair18 254/58、
+             * dnf14 438/71, seed432 pair18
+             * 340/132 双远离, 四盆地口径不变 */
+            /* phase264: seed433 pair18 294/103、
+             * dnf14 186/43, seed434 pair18
+             * 366/72 双远离, 四盆地口径不变 */
+            /* phase265: seed435 pair18 218/87、
+             * dnf14 222/21, seed436 pair18
+             * 36/6 一远一达, 四盆地口径不变 */
+            /* phase266: seed437 pair18 200/114、
+             * dnf14 217/49, seed438 pair18
+             * 292/109 双远离, 四盆地口径不变 */
+            /* phase267: seed439 pair18 486/134、
+             * dnf14 351/38, seed440 pair18
+             * 244/89 双远离, 四盆地口径不变 */
+            /* phase268: seed441 pair18 288/124、
+             * dnf14 214/38, seed442 pair18
+             * 390/133 双远离, 四盆地口径不变 */
+            /* phase269: seed443 pair18 36/6、
+             * dnf14 316/102, seed444 pair18
+             * 36/6 双达最优, 四盆地口径不变 */
+            /* phase270: seed445 pair18 366/178、
+             * dnf14 83/39, seed446 pair18
+             * 386/223 双远离, 四盆地口径不变 */
+            /* phase271: seed447 pair18 306/133、
+             * dnf14 392/119, seed448 pair18
+             * 430/115 双远离, 四盆地口径不变 */
+            /* phase272: seed449 pair18 502/48、
+             * dnf14 256/70, seed450 pair18
+             * 218/83 双远离, 四盆地口径不变 */
+            /* phase273: seed451 pair18 1218/141、
+             * dnf14 494/120, seed452 pair18
+             * 278/78 双远离, 四盆地口径不变 */
+            /* phase274: seed453 pair18 228/50、
+             * dnf14 255/36, seed454 pair18
+             * 36/6 一远一达, 四盆地口径不变 */
+            /* phase275: seed455 pair18 36/6、
+             * dnf14 350/227, seed456 pair18
+             * 320/110 一达一远, 四盆地口径不变 */
+            /* phase276: seed457 pair18 148/79、
+             * dnf14 177/128, seed458 pair18
+             * 36/6 一远一达, 四盆地口径不变 */
+            /* phase277: seed459 pair18 212/78、
+             * dnf14 259/151, seed460 pair18
+             * 398/96 双远离, 四盆地口径不变 */
+            /* phase278: seed461 pair18 516/240、
+             * dnf14 213/42, seed462 pair18
+             * 386/127 双远离, 四盆地口径不变 */
+            /* phase279: seed463 pair18 310/131、
+             * dnf14 224/232, seed464 pair18
+             * 362/101 双远离, 四盆地口径不变 */
+            /* phase280: seed465 pair18 204/84、
+             * dnf14 244/126, seed466 pair18
+             * 504/264 双远离, 四盆地口径不变 */
+            /* phase281: seed467 pair18 36/6 达最优、
+             * dnf14 193/76, seed468 pair18
+             * 238/150 一达一远, 四盆地口径不变 */
+            /* phase282: seed469 pair18 36/6 达最优、
+             * dnf14 172/31, seed470 pair18
+             * 218/55 一达一远, 四盆地口径不变 */
+            /* phase283: seed471 pair18 36/6 达最优、
+             * dnf14 174/33, seed472 pair18
+             * 36/6 双达, 四盆地口径不变 */
+            /* phase284: seed473 pair18 374/88、
+             * dnf14 231/25, seed474 pair18
+             * 36/6 一远一达, 四盆地口径不变 */
+            /* phase285: seed475 pair18 188/72、
+             * dnf14 594/90, seed476 pair18
+             * 408/125 双远离, 四盆地口径不变 */
+            /* phase286: seed477 pair18 546/65、
+             * dnf14 323/100, seed478 pair18
+             * 318/89 双远离, 四盆地口径不变 */
+            /* phase287: seed479 pair18 420/172、
+             * dnf14 310/112, seed480 pair18
+             * 386/93 双远离, 四盆地口径不变 */
+            /* phase288: seed481 pair18 36/6 达最优形、
+             * dnf14 281/86, seed482 pair18
+             * 340/113 一达一远, 四盆地口径不变 */
+            /* phase289: seed483 pair18 36/6 达最优形、
+             * dnf14 438/203, seed484 pair18
+             * 284/138 一达一远, 四盆地口径不变 */
+            /* phase290: seed485 pair18 188/119、
+             * dnf14 539/96, seed486 pair18
+             * 514/184 双远离, 四盆地口径不变 */
+            /* phase291: seed487 pair18 462/188、
+             * dnf14 319/145, seed488 pair18
+             * 396/128 双远离, 四盆地口径不变 */
+            /* phase292: seed489 pair18 424/102、
+             * dnf14 180/69, seed490 pair18
+             * 318/130 双远离, 四盆地口径不变 */
+            /* phase293: seed491 pair18 232/54、
+             * dnf14 152/59, seed492 pair18
+             * 366/81 双远离, 四盆地口径不变 */
+            /* phase294: seed493 pair18 36/6、
+             * dnf14 159/55, seed494 pair18
+             * 246/150 一达一远, 四盆地口径不变 */
+            /* phase295: seed495 pair18 258/81、
+             * dnf14 294/102, seed496 pair18
+             * 36/6 一远一达, 四盆地口径不变 */
+            /* phase296: seed497 pair18 166/50、
+             * dnf14 203/54, seed498 pair18
+             * 306/105 双远离, 四盆地口径不变 */
+            /* phase297: seed499 pair18 36/6、
+             * dnf14 209/25, seed500 pair18
+             * 226/77 一达一远, 四盆地口径不变 */
+            /* phase298: seed501 pair18 330/134、
+             * dnf14 312/33, seed502 pair18
+             * 370/91 双远离, 四盆地口径不变 */
+            /* phase299: seed503 pair18 218/67、
+             * dnf14 270/88, seed504 pair18
+             * 300/105 双远离, 四盆地口径不变 */
+            /* phase300: seed505 pair18 36/6、
+             * dnf14 329/88, seed506 pair18
+             * 408/111 一达一远, 四盆地口径不变 */
+            /* phase301: seed507 pair18 334/61、
+             * dnf14 184/31, seed508 pair18
+             * 180/97 双远离, 四盆地口径不变 */
+            /* phase302: seed509 pair18 36/6、
+             * dnf14 233/27, seed510 pair18
+             * 182/161 一达一远, 四盆地口径不变 */
+            /* phase303: seed511 pair18 268/61、
+             * dnf14 181/67, seed512 pair18
+             * 878/45 双远离, 四盆地口径不变 */
+            /* phase304: seed513 pair18 228/70、
+             * dnf14 363/95, seed514 pair18
+             * 302/100 双远离, 四盆地口径不变 */
+            /* phase305: seed515 pair18 238/87、
+             * dnf14 366/113, seed516 pair18
+             * 428/92 双远离, 四盆地口径不变 */
+            /* phase306: seed517 pair18 36/6、
+             * dnf14 289/88, seed518 pair18
+             * 190/64 一达一远, 四盆地口径不变 */
+            /* phase307: seed519 pair18 262/94、
+             * dnf14 334/81, seed520 pair18
+             * 402/91 双远离, 四盆地口径不变 */
+            /* phase308: seed521 pair18 36/6、
+             * dnf14 239/74, seed522 pair18
+             * 36/6 双达, 四盆地口径不变 */
+            /* phase309: seed523 pair18 36/6、
+             * dnf14 176/76, seed524 pair18
+             * 36/6 双达, 四盆地口径不变 */
+            /* phase310: seed525 pair18 382/102、
+             * dnf14 234/85, seed526 pair18
+             * 264/94 双远离, 四盆地口径不变 */
+            /* phase311: seed527 pair18 198/145、
+             * dnf14 586/96, seed528 pair18
+             * 256/164 双远离, 四盆地口径不变 */
+            /* phase312: seed529 pair18 454/92、
+             * dnf14 409/95, seed530 pair18
+             * 36/6 一远一达, 四盆地口径不变 */
+            /* phase313: seed531 pair18 36/6、
+             * dnf14 513/131, seed532 pair18
+             * 1406/48 一达一远, 四盆地口径不变 */
+            /* phase314: seed533 pair18 36/6、
+             * dnf14 292/80, seed534 pair18
+             * 254/103 一达一远, 四盆地口径不变 */
+            /* phase315: seed535 pair18 36/6、
+             * dnf14 193/75, seed536 pair18
+             * 330/130 一达一远, 四盆地口径不变 */
+            /* phase316: seed537 pair18 202/54、
+             * dnf14 125/56, seed538 pair18
+             * 224/74 双远离, 四盆地口径不变 */
+            /* phase317: seed539 pair18 124/59、
+             * dnf14 874/29, seed540 pair18
+             * 582/107 双远离, 四盆地口径不变 */
+            /* phase318: seed541 pair18 284/101、
+             * dnf14 504/77, seed542 pair18
+             * 646/67 双远离, 四盆地口径不变 */
+            /* phase319: seed543 pair18 654/103、
+             * dnf14 247/189, seed544 pair18
+             * 36/6 一远一达, 四盆地口径不变 */
+            /* phase320: seed545 pair18 830/48、
+             * dnf14 281/123, seed546 pair18
+             * 592/81 双远离, 四盆地口径不变 */
+            /* phase321: seed547 pair18 142/95、
+             * dnf14 255/24, seed548 pair18
+             * 514/87 双远离, 四盆地口径不变 */
+            /* phase322: seed549 pair18 386/141、
+             * dnf14 439/53, seed550 pair18
+             * 258/120 双远离, 四盆地口径不变 */
+            /* phase323: seed551 pair18 210/30、
+             * dnf14 314/130, seed552 pair18
+             * 1010/101 双远离, 四盆地口径不变 */
+            /* phase324: seed553 pair18 36/6 达最优、
+             * dnf14 242/30, seed554 pair18
+             * 566/126 一达一远, 四盆地口径不变 */
+            /* phase325: seed555 pair18 218/72 远离、
+             * dnf14 250/55, seed556 pair18
+             * 36/6 一远一达, 四盆地口径不变 */
+            /* phase326: seed557 pair18 390/112 远离、
+             * dnf14 188/54, seed558 pair18
+             * 36/6 一远一达, 四盆地口径不变 */
+            /* phase327: seed559 pair18 350/179 远离、
+             * dnf14 299/73, seed560 pair18
+             * 222/65 双远离, 四盆地口径不变 */
             for (dir = 1; dir != 0;
                  dir = dir == 1 ? -1
                      : dir == -1 ? 3
@@ -3993,7 +4470,7 @@ static const char *uk_filecon_match_idx(const uk_filecon_ent *tab,
     const char *best = NULL, *rbest = NULL;
     int32_t best_idx = -1, rbest_idx = -1;
     size_t bestlen = 0, rplen = 0, rlen = 0, pathlen;
-    int found = 0, rfound = 0;
+    int found = 0, rfound = 0, bestrank = 0;
     uint32_t j;
     if (!path) return NULL;
     pathlen = strlen(path);
@@ -4002,6 +4479,10 @@ static const char *uk_filecon_match_idx(const uk_filecon_ent *tab,
         size_t pl = pat ? strlen(pat) : 0;
         int hit = 0;
         size_t spec = pl;
+        /* 本体 phase35: 同 spec exact>prefix>suffix 定序同
+         * uk_label_for_path_c, 不再登记序决定 */
+        int rank = tab[j].mode == UK_FC_EXACT ? 3 :
+                   tab[j].mode == UK_FC_PREFIX ? 2 : 1;
         if (!pl) continue;
         switch (tab[j].mode) {
         case UK_FC_PREFIX:
@@ -4031,12 +4512,15 @@ static const char *uk_filecon_match_idx(const uk_filecon_ent *tab,
         default:
             continue;                       /* 未知 mode 不冒充 */
         }
-        if (hit && (!found || spec >= bestlen)) {
-            found = 1; bestlen = spec; best = tab[j].ctx;
+        if (hit && (!found || spec > bestlen ||
+                    (spec == bestlen && rank >= bestrank))) {
+            found = 1; bestlen = spec; bestrank = rank;
+            best = tab[j].ctx;
             best_idx = (int32_t)j;
         }
     }
-    if (rfound && (!found || rplen >= bestlen)) {
+    if (rfound && (!found || rplen > bestlen ||
+                   (rplen == bestlen && bestrank < 3))) {
         if (idx_out) *idx_out = rbest_idx;
         return rbest;
     }

@@ -68,6 +68,7 @@ def strtoul_prefix(s, base):
     if i < len(s) and s[i] in b'+-': neg = s[i] == ord('-'); i += 1
     if base == 0:
         if i+1 < len(s) and s[i] == ord('0') and s[i+1] in b'xX': radix, ds = 16, i+2
+        elif i+1 < len(s) and s[i] == ord('0') and s[i+1] in b'bB': radix, ds = 2, i+2  # decode phase99
         elif i < len(s) and s[i] == ord('0'): radix, ds = 8, i
         else: radix, ds = 10, i
     else: radix, ds = base, i
@@ -75,13 +76,15 @@ def strtoul_prefix(s, base):
     while j < len(s):
         c = s[j]
         ok = (48 <= c <= 57) or (radix == 16 and (97 <= c <= 102 or 65 <= c <= 70))
-        if radix == 8: ok = 48 <= c <= 55
+        if radix == 2: ok = 48 <= c <= 49
+        elif radix == 8: ok = 48 <= c <= 55
         elif radix == 10: ok = 48 <= c <= 57
         elif radix == 16: ok = (48 <= c <= 57) or (97 <= c <= 102) or (65 <= c <= 70)
         if not ok: break
         j += 1
     if j == ds:
         if radix == 8 and ds < len(s) and s[ds] == ord('0'): return 0, ds+1
+        if radix == 2: return 0, ds-1  # decode phase99: 0b 无位只消费 0
         return None
     v = 0
     for c in s[ds:j]:

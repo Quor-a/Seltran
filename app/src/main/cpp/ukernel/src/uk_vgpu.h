@@ -36,6 +36,8 @@
 #define UK_VGPU_ENOSYS 38
 #define UK_VGPU_ETIME 62 /* phase61 syncobj wait 超时 (同步模型) */
 #define UK_VGPU_ETIMEDOUT 110
+#define UK_VGPU_ENOENT 2 /* phase162 IN_FENCE 取消无匹配 */
+#define UK_VGPU_ECANCELED 125 /* phase162 排队批取消事件 status */
 
 enum { UK_VGPU_BACKEND_SOFTWARE = 0, /* 软件裁判, is_real=0 */
        UK_VGPU_BACKEND_HOST_VULKAN = 1,
@@ -55,7 +57,33 @@ enum { UK_VGPU_BACKEND_SOFTWARE = 0, /* 软件裁判, is_real=0 */
     UK_VGPU_FEAT_MODESET | UK_VGPU_FEAT_DRM_IOCTL | UK_VGPU_FEAT_VSYNC | \
     UK_VGPU_FEAT_DRM_ATOMIC)
 
-#define UK_VGPU_MAX_CLIENTS 16u
+/* phase141: client 槽 16->32; phase143: 三掩码扩
+ * uint64_t 后 32->64; phase144: 持有表示换多字
+ * 位图 (obj open_mask/open_writable_mask 与
+ * syncobj holder_mask 均为 uint64_t[WORDS],
+ * uk_holder_test/set/clear/any 单源), 槽 64->128
+ * (内核每 open 一 drm_file 无 64 上限, 65 个同时
+ * 活跃 open 此前 ioctl -ENOSPC)。128 仍模型上限,
+ * 再扩只改本宏, 位图字数公式自动跟随。 */
+#define UK_VGPU_MAX_CLIENTS 128u
+#define UK_VGPU_HOLDER_WORDS \
+    ((UK_VGPU_MAX_CLIENTS + 63u) / 64u)
+/* phase142: 物理事件环 per-client 隔离 (phase141
+ * 候选一): 内核 event_space 为 per-file 4096B=
+ * 128 条 DRM 事件 (phase133), 此前物理环全局
+ * 128 格 + 到帧排队槽全局 32, 一 client 填满
+ * DRM 事件即堵他人预留 -ENOMEM、排队 32 即堵
+ * 他人排队, 与 per-file 口径不符。现环与排队
+ * 槽均按 MAX_CLIENTS x 128 定容 (phase144 起
+ * 128x128=16384), 每
+ * client 的 DRM 账本上限仍 128, submit 非 DRM
+ * 事件另设 per-client 128 上限 (满只驱逐自身
+ * 最旧计数); 单 CRTC pending flip 仍全局一格
+ * (显示硬件形态, 非事件账本)。 */
+#define UK_VGPU_EVENT_PER_CLIENT 128u
+#define UK_VGPU_EVENT_RING \
+    (UK_VGPU_MAX_CLIENTS * UK_VGPU_EVENT_PER_CLIENT)
+#define UK_VGPU_VBLANK_EVQ UK_VGPU_EVENT_RING
 #define UK_VGPU_MAX_OBJECTS 256u   /* 全局显存对象上限 */
 #define UK_VGPU_MAX_QUEUES  4u     /* 每 client 队列数 */
 #define UK_VGPU_QUEUE_DEPTH 64u    /* 每队列在途 job 上限 */
@@ -102,6 +130,19 @@ typedef struct {
                    uint32_t w, uint32_t h, uint64_t surface_handle);
 } uk_vgpu_executor;
 
+/* MACHINE-DIRECT phase8: 执行证据记账入口。tier 值同
+ * uk_hwbridge.h UK_ROUTE_* (0=passthrough, 4=simulate);
+ * 集成层登记记账回调 (ukernel.c 登记 phase6 单一账本,
+ * chan_stats 与 guest 1068 明细同源), 未登记默认无
+ * 操作供独立 harness 链接。只认真完成的执行: 宿主
+ * 回调成功且后端真机 (is_real) 记 passthrough, 软件
+ * 后端/离屏回退/软件 draw-compute 记 simulate, 回调
+ * 失败不记。只放行不变, verified 决策面恒 0 不变。 */
+typedef void (*uk_route_note_fn)(int tier);
+/* phase175: 执行器回调内调用 no-op (不换绑/不清除,
+ * 外层记账仍记原登记面); 回调外照常。 */
+void uk_vgpu_set_route_note(uk_route_note_fn fn);
+
 typedef struct uk_vgpu uk_vgpu; /* 不透明, 静态存储版见 .inc 尺寸 */
 
 /* 创建虚拟显卡: host_* 为宿主 probe 实测值 (无 GPU 传
@@ -110,11 +151,57 @@ typedef struct uk_vgpu uk_vgpu; /* 不透明, 静态存储版见 .inc 尺寸 */
 uk_vgpu *uk_vgpu_create(uint32_t backend, uint32_t vendor_id,
                         uint32_t device_id, const char *device_name,
                         uint64_t host_features, uint64_t vram_view_bytes);
+/* phase174: 执行器回调 (present/draw/compute) 内对
+ * 同一 vgpu 调非 ioctl 公开变更入口一律 -EBUSY
+ * (void 入口 destroy/set_executor no-op、
+ * back_buffer 回 NULL、计数入口回 0), 不改状态/
+ * 不写 out; 纯查询与 phase169/170 生命周期面
+ * (fence register/signal、client_close/reset、
+ * device_reset) 放行, 跨实例不受影响。phase177:
+ * int 返回变更入口守卫先于基本参数校验 (坏
+ * client/kind/obj/fd、NULL data/mode/token 等不
+ * 掩盖 -EBUSY, 同 phase176 present 家族口径;
+ * NULL vgpu 仍 -EINVAL)。phase178: 生命周期面坏参
+ * 回调内外同 -EINVAL/-2 零副作用; 活 fence (原号
+ * 未关或 alias 保活) 重登记不降级已 signal 面,
+ * 仅关后无引用同号复用按新 fence。phase179:
+ * void/计数/NULL 返回形逐入口钉版 (destroy/
+ * set_executor no-op 且原执行器保留、back_buffer
+ * NULL stride 不写、expire/range/cloexec 计数 0
+ * 状态保留、跨实例 create/destroy 放行);
+ * poll_event/poll_drm 守卫先于 NULL out, 回调内
+ * poll(v,NULL) -EBUSY 不被 0 掩盖, 回调外 NULL
+ * v/out 仍 0。phase182: guest mem 回调同口径
+ * ——ioctl 进行中与 drain 重放 OUT_FENCE 写回期
+ * mem 回调重入上述变更入口 (含 submit/present/
+ * vsync、嵌套变更 drm_ioctl、prime SYNC/SET_NAME
+ * guest-fd ioctl) 同样 -EBUSY/no-op/NULL/0, 状态
+ * 不动; 纯查询与 fence register/signal 放行
+ * (signal 触发的 drain 延期到 ioctl/drain 收口),
+ * 跨实例不受影响; ioctl 内内部合法调用 (dumb
+ * alloc/free、atomic/legacy set_mode、OUT_FENCE
+ * 写回失败 fence 注销、range/cloexec/dup 内层
+ * close) 走内部直达路径不误伤。phase183:
+ * 破坏性生命周期 client_close/client_reset/
+ * device_reset 在 mem 回调 (ioctl 进行中/drain
+ * 重放期) 内同拒 -EBUSY (device_reset no-op,
+ * 守卫先于校验)——外层 ioctl/重放无 phase170
+ * 代次中止面, 续用已释放态且收口记账落已清/
+ * 复用槽; 执行器回调 (非 ioctl 中) 内维持
+ * phase169/170 代次放行。 */
 void uk_vgpu_destroy(uk_vgpu *v);
 /* 注册/摘除宿主执行器: 注册后 backend 档才宣称 PRESENT/DMABUF
  * (仍须 host_features 含对应位); 摘除回软件档 is_real 不变
  * (is_real 只由创建时宿主实测决定)。 */
 void uk_vgpu_set_executor(uk_vgpu *v, const uk_vgpu_executor *ex);
+/* phase145 显示数: 默认 1 (手机单屏口径); 设 2 开第二
+ * 显示枚举/legacy modeset 面, 设回 1 须 CRTC2 已 disable
+ * 否则 -EBUSY; 其余值 -EINVAL。phase146 atomic/legacy
+ * SETPROPERTY 第二显示已接独立态 (MODE_ID 表内精确/
+ * ACTIVE/connector/plane2/色彩管线分离, 跨屏引用拒,
+ * 不进主屏合成/present)。 */
+int uk_vgpu_set_display_count(uk_vgpu *v, uint32_t n);
+uint32_t uk_vgpu_display_count(const uk_vgpu *v);
 void uk_vgpu_get_caps(const uk_vgpu *v, uk_vgpu_caps *out);
 
 /* ---- client (guest 进程) 与隔离 ---- */
@@ -166,7 +253,11 @@ typedef struct { uint32_t op, a, b, c; uint32_t budget_us; } uk_vgpu_job;
  * 为该队列 fence 序号。执行同步完成 (宿主 sink 同步语义), 完成
  * 事件进通知环 (uk_vgpu_poll_event)。job 超 budget_us 判定
  * 超时: 该队列 reset, fence 以错误完成, 其他 client/队列不受
- * 影响 (抢占/超时恢复语义), 返回 -ETIMEDOUT。 */
+ * 影响 (抢占/超时恢复语义), 返回 -ETIMEDOUT。
+ * phase172: 执行器回调 (present/draw/compute) 内对同一
+ * vgpu 递归 submit -EBUSY 拒绝, 不推进 fence/不记
+ * submits/jobs/不投完成事件/不执行内层 job, 外层恰
+ * 完成一次; 跨实例 submit 与非回调 submit 不受影响。 */
 int uk_vgpu_submit(uk_vgpu *v, int client, uint32_t queue,
                    const uk_vgpu_job *jobs, uint32_t n,
                    uint64_t *fence_out);
@@ -239,10 +330,42 @@ uint8_t *uk_vgpu_back_buffer(uk_vgpu *v, uint32_t *stride_bytes);
  * phase52: front readback 与 writeback 统一口径:
  * present 后改管线/HDR 设置, readback 从线性源按当前
  * 设置重编码 (不回陈旧编码帧, 不改写 front 本身);
- * 签名一致直拷编码帧不变。 */
+ * 签名一致直拷编码帧不变。
+ * phase171: 执行器回调 (present/draw/compute) 内对
+ * 同一 vgpu 再入 present 家族 (present/present2/
+ * present_vsync/present2_vsync) -EBUSY 拒绝, 不
+ * 翻转/计数/记 vsync 账, 外层恰完成一次。
+ * phase176: 全家族守卫先于参数校验 (mode 未设等
+ * 坏参不掩盖 -EBUSY; submit/非查询 ioctl 同口径,
+ * NULL vgpu 仍 -EINVAL)。 */
 int uk_vgpu_present(uk_vgpu *v, uint64_t surface_handle,
                     uint64_t *frame_seq_out);
 int uk_vgpu_readback_front(uk_vgpu *v, uint8_t *rgba8, uint32_t bytes);
+/* phase149 第二显示 scanout: plane2 合成进独立双缓冲
+ * (flip/atomic/SETCRTC2/SETPLANE/DIRTYFB 触发),
+ * get_mode2/readback_front2 为离屏差分面; 无执行器
+ * present 面不冒充上屏。phase150: 合成套 CRTC2
+ * 色彩管线 (degamma2->CTM2->gamma2) 后套 connector2
+ * HDR2 OETF, 线性源快照+签名使 readback_front2 在
+ * 设置变更后按当前设置重编码 (同主屏 phase52)。
+ * phase151: WRITEBACK connector 标准 CRTC_ID 属性
+ * 可附着 CRTC2 (双屏), 捕获 scanout2 front (同
+ * commit plane2 合成帧或末帧按当前管线2/HDR2
+ * 重编码); CRTC_ID=0 维持旧隐式主屏口径。 */
+int uk_vgpu_get_mode2(const uk_vgpu *v, uk_vgpu_mode *out);
+int uk_vgpu_readback_front2(uk_vgpu *v, uint8_t *rgba8,
+                            uint32_t bytes);
+/* phase157 第二屏 present 面: 把当前 scanout2 front
+ * (按当前管线2/HDR2 重编码, 同 readback_front2 口径)
+ * 送宿主执行器 surface; 返回同主屏 present: 0=已上屏
+ * 1=离屏完成 (无 surface/无执行器/执行器 -ENODEV 回退,
+ * 不假装上屏) 负=错误 (单屏/无 mode2/无 scanout
+ * -EINVAL, 执行器其它错误原样传播且不计数)。
+ * 不翻转不合成: 所呈为末次合成 front, fb 直写未合成
+ * 不上屏; frame_seq_out 回 frame2_seq 不推进, 主屏
+ * frame_seq/presents 账本不动, presents2_* 分账。 */
+int uk_vgpu_present2(uk_vgpu *v, uint64_t surface_handle,
+                     uint64_t *frame_seq_out);
 
 /* ---- reset 语义 ---- */
 /* client reset: 清其队列/fence/对象, 其他 client 不受影响。 */
@@ -276,16 +399,53 @@ typedef struct {
     /* phase62 LEASE: 成功创建/直接 revoke 次数 */
     uint64_t lease_creates, lease_revokes;
     /* phase64 atomic OUT_FENCE/WRITEBACK_OUT_FENCE
-     * 发行真 fence fd 次数 (同步完成已 signal) */
-    uint64_t atomic_out_fences;
-    /* phase65 WAIT_VBLANK: 阻塞形成功/EVENT 投递次数 */
+     * 发行真 fence fd 次数 (同步完成已 signal);
+     * phase152 per-CRTC 拆账: atomic_out_fences=
+     * 主屏+writeback 桶, atomic_out_fences2=第二屏桶,
+     * 总发行数 = 两者之和 */
+    uint64_t atomic_out_fences, atomic_out_fences2;
+    /* phase65 WAIT_VBLANK: 阻塞形成功/EVENT 投递次数;
+     * phase153 per-CRTC 拆账: 无后缀为双屏总账 (旧口径
+     * 不变), *2 只计第二屏 (CRTC2), 主屏 = 总账 - *2 */
     uint64_t vblank_waits, vblank_events;
+    uint64_t vblank_waits2, vblank_events2;
     /* phase66 pending flip: 节拍锚定后排队 flip 数 /
      * pending 期间 PAGE_FLIP/atomic EVENT -EBUSY 次数 */
     uint64_t pageflip_queued, pageflip_busy;
+    /* phase148 第二显示 PAGE_FLIP 独立账本 (成功/
+     * EVENT 投递/锚定排队/pending 期 -EBUSY) */
+    uint64_t pageflip2_calls, pageflip2_events,
+             pageflip2_queued, pageflip2_busy;
+    /* phase149 第二屏 scanout: 翻转帧数 (含空白帧)/
+     * plane2 真合成帧数; phase150 合成时管线2/HDR2
+     * 生效帧数 (readback 重编码不计) */
+    uint64_t scanout2_frames, scanout2_composites;
+    uint64_t scanout2_pipe_frames, scanout2_hdr_frames;
+    /* phase157 第二屏 present 分账 (同主屏 presents_*
+     * 口径, ENODEV 回退计 offscreen, 错误不计) */
+    uint64_t presents2_onscreen, presents2_offscreen;
+    /* phase160 per-CRTC IN_FENCE 异步等待队列分账:
+     * 无后缀主屏队列 (双屏批入主队列), *2 第二屏队列;
+     * queued=入队, applied=signal 后真应用,
+     * dropped=注销/reset/应用失败丢弃 */
+    uint64_t in_fence_queued, in_fence_applied, in_fence_dropped;
+    uint64_t in_fence_queued2, in_fence_applied2,
+             in_fence_dropped2;
+    /* phase162 显式取消/看门狗超时分账 (与 dropped
+     * 分开: queued = applied + dropped + cancelled
+     * + 当前深度) */
+    uint64_t in_fence_cancelled, in_fence_cancelled2;
+    /* phase163 dropped 中投了失败事件通知的 EVENT 批数
+     * (注销/回单屏 -ECANCELED, 重放失败带重放 errno;
+     * client 关闭/reset 与 device reset 静默不计) */
+    uint64_t in_fence_drop_notified, in_fence_drop_notified2;
+    /* phase151 writeback 捕获分账: 主屏 (含 CRTC_ID=0
+     * 旧隐式) / 第二屏 (CRTC_ID=CRTC2 附着) */
+    uint64_t writeback_captures, writeback2_captures;
     /* phase67 WAIT_VBLANK EVENT 锚定后排队数 (投递
-     * 仍计 vblank_events, 于到帧投递时计数) */
-    uint64_t vblank_queued;
+     * 仍计 vblank_events, 于到帧投递时计数);
+     * phase153 vblank_queued2 只计第二屏 */
+    uint64_t vblank_queued, vblank_queued2;
     /* phase68 guest close 合成 DRM fd 成功次数
      * (fence/syncobj/lease 三段登记 fd) */
     uint64_t guest_fd_closes;
@@ -293,12 +453,16 @@ typedef struct {
      * (alias fd 0x8000 段, 与原 fd 共享登记对象) */
     uint64_t guest_fd_dups;
     /* phase96 CRTC_GET/QUEUE_SEQUENCE: 成功查询/
-     * 排队登记/事件投递 (missed 立即投递只计投递) */
+     * 排队登记/事件投递 (missed 立即投递只计投递);
+     * phase153 *2 只计第二屏, 无后缀为双屏总账 */
     uint64_t crtc_seq_gets, crtc_seq_queued, crtc_seq_events;
+    uint64_t crtc_seq_gets2, crtc_seq_queued2, crtc_seq_events2;
     /* phase140: guest 阻塞 WAIT_VBLANK 推进节拍次数
-     * (guest 锚定面, delta>0 才计; EVENT 形不锚定) */
-    uint64_t vblank_guest_ticks;
+     * (guest 锚定面, delta>0 才计; EVENT 形不锚定);
+     * phase153 vblank_guest_ticks2 只计第二屏 */
+    uint64_t vblank_guest_ticks, vblank_guest_ticks2;
     uint32_t clients_open, objects_live;
+    uint32_t displays; /* phase145 当前显示数 1|2 */
     /* phase121: 事件环满丢弃事件数 (累计, reset 不清) */
     uint64_t events_dropped;
 } uk_vgpu_stats;
@@ -625,10 +789,11 @@ enum { UK_DRM_MODE_CURSOR_BO = 0x01,
 /* WAIT_VBLANK type (drm.h drm_vblank_seq_type, phase65):
  * ABSOLUTE=目标帧号 (0 沿既有口径=下一帧), RELATIVE=
  * 相对当前帧偏移, HIGH_CRTC_MASK bits1-5 编 CRTC 号
- * (本面仅 CRTC0, 非零 -EINVAL), EVENT=事件投递不阻塞
+ * (phase147: 0 主屏/1 第二显示独立节拍, >1 或单屏
+ * 第二屏 -EINVAL), EVENT=事件投递不阻塞
  * (signal 字段=user_data), FLIP=等 flip 完成 (同步模型
  * flip 已完成, 退化为下一 vblank), NEXTONMISS=目标已
- * 过则等下一帧, SECONDARY=CRTC1 (不存在 -EINVAL),
+ * 过则等下一帧, SECONDARY=CRTC1 (第二显示),
  * SIGNAL 内核不支持 -EINVAL; 未知位 -EINVAL。 */
 enum { UK_DRM_VBLANK_ABSOLUTE = 0x0,
        UK_DRM_VBLANK_RELATIVE = 0x1,
@@ -745,10 +910,26 @@ enum { UK_DRM_PLANE_ID = 4, UK_DRM_CURSOR_PLANE_ID = 5,
  * (>=100), dumb/GEM handle = vgpu 对象 id。模式表同 modesetting。 */
 enum { UK_DRM_CRTC_ID = 1, UK_DRM_ENCODER_ID = 2,
        UK_DRM_CONNECTOR_ID = 3 };
+/* phase145 第二显示 (opt-in, 默认单屏不变): CRTC2/
+ * ENCODER2/CONNECTOR2/primary PLANE2。possible_crtcs
+ * bit1=CRTC2 索引 1, possible_clones encoder2=bit1。 */
+enum { UK_DRM_CRTC2_ID = 8, UK_DRM_ENCODER2_ID = 9,
+       UK_DRM_CONNECTOR2_ID = 10, UK_DRM_PLANE2_ID = 11 };
+/* phase154 writeback encoder 对象: WB connector 自有 encoder
+ * (此前 GETCONNECTOR encoders 恒 0)。注册序在主/第二屏
+ * encoder 之后, possible_clones 为自身索引位 (单屏 bit1/
+ * 双屏 bit2); GETRESOURCES 仅 client 声明 WRITEBACK_
+ * CONNECTORS 时列出, 与 WB connector 可见性同源。 */
+enum { UK_DRM_WRITEBACK_ENCODER_ID = 12 };
 /* DRM ioctl 分发: arg 为 guest 结构体字节缓冲 (读写), arg_bytes
  * 为缓冲长; 指针槽字段指向的 guest 数组经回调读写 (集成层把
  * guest 内存映射进来; NULL 回调时指针槽只计数不写数组)。
- * 返回 0 或负 errno (UK_VGPU_*; 未知 ioctl -25 ENOTTY)。 */
+ * 返回 0 或负 errno (UK_VGPU_*; 未知 ioctl -25 ENOTTY)。
+ * phase173: 执行器回调 (present/draw/compute) 内对同一
+ * vgpu 发非纯查询 ioctl (变更类与未知 nr) -EBUSY 拒绝,
+ * 不改状态/不写 arg/不计 iocs; 纯查询 (VERSION/GET
+ * 家族/OBJ_GETPROPERTIES/SYNCOBJ_QUERY 等) 照常放行, 跨实例
+ * 与非回调 ioctl 不受影响。 */
 typedef int (*uk_vgpu_guest_mem_fn)(void *user, uint64_t guest_addr,
                                     void *buf, uint32_t bytes, int write);
 int uk_vgpu_drm_ioctl(uk_vgpu *v, int client, uint32_t cmd,
@@ -759,7 +940,11 @@ int uk_vgpu_drm_ioctl(uk_vgpu *v, int client, uint32_t cmd,
  * 注入时钟确定性调度 (宿主集成层传 monotonic ns; 测试注入假
  * 时钟): 周期 = 1e9/hz, 相位锚定首次 present。present 节拍:
  * 帧在下一 vsync 时刻上屏 (FIFO 语义), 迟到帧计 missed,
- * 提前提交计 early, 间隔抖动 max_jitter_ns 登记。 */
+ * 提前提交计 early。phase159 jitter 账本 (主/第二屏同
+ * 口径): max_jitter_ns = 已提交帧 (锚定/重锚帧无到期
+ * 节拍不计) |now_ns - 到期节拍 next_vsync_ns| 最大值
+ * (提前 beat-now, 迟到 now-beat 含错失周期); 执行器
+ * 错误零记账不计, ENODEV 离屏回退提交照计。 */
 typedef struct {
     uint32_t hz; uint64_t period_ns;
     uint64_t next_vsync_ns;   /* 下一 vsync 时刻 (注入时钟域) */
@@ -783,6 +968,25 @@ int uk_vgpu_present_vsync(uk_vgpu *v, uint64_t surface_handle,
                           uint64_t now_ns, uint64_t *sched_out,
                           uint64_t *frame_seq_out);
 void uk_vgpu_vsync_get_stats(const uk_vgpu *v, uk_vgpu_vsync_stats *out);
+/* phase158 第二屏 vsync 节拍 present 面 (phase157 候选):
+ * 同主屏 present_vsync 口径走独立 vsync2 节拍 (mode2 hz
+ * 周期/帧号/相位/锚定与主屏分离): 首帧锚定相位, 提前
+ * 计 early 计划下一节拍, 迟到计 missed 跳过错失节拍不
+ * 追赶连发; 执行器非 ENODEV 错误零记账提交 (phase106
+ * 口径, out 哨兵不回写, 重试只计一次); vblank2 off
+ * (单屏外: mode2 未设 -EINVAL, ACTIVE/enable 未齐
+ * -EBUSY 冻结零副作用, phase105 口径) 恢复首帧重锚
+ * 帧号只 +1 inactive 不计 missed。节拍推进完成
+ * pending flip2 并投递排队第二屏 vblank/sequence 事件。
+ * 所呈帧/返回值/分账同 uk_vgpu_present2, frame_seq_out
+ * 回 frame2_seq 不推进, 主屏节拍/present 账本不动。 */
+uint64_t uk_vgpu_vsync2_period_ns(const uk_vgpu *v);
+uint64_t uk_vgpu_vsync2_wait_ns(uk_vgpu *v, uint64_t now_ns);
+int uk_vgpu_present2_vsync(uk_vgpu *v, uint64_t surface_handle,
+                           uint64_t now_ns, uint64_t *sched_out,
+                           uint64_t *frame_seq_out);
+void uk_vgpu_vsync2_get_stats(const uk_vgpu *v,
+                              uk_vgpu_vsync_stats *out);
 /* WAIT_VBLANK 语义核: sequence 目标帧号 (0=下一帧), 返回计划
  * 时刻与帧号; 供 DRM ioctl 与集成层共用。 */
 int uk_vgpu_wait_vblank(uk_vgpu *v, uint64_t now_ns, uint32_t sequence,
@@ -791,16 +995,72 @@ int uk_vgpu_wait_vblank(uk_vgpu *v, uint64_t now_ns, uint32_t sequence,
 /* ---- IN_FENCE sync_file 形态登记 (phase22) ----
  * guest fd 号 -> signaled 状态登记面 (集成层把真 sync_file/
  * dma_fence 状态映射进来; 本模块不持有宿主 fd)。atomic 提交
- * 时 IN_FENCE_FD 指向已登记未 signal 的 fence: 整批 -EAGAIN
- * 不应用 (同步模型不阻塞等待, 不假装已 signal); TEST_ONLY
- * 只校验存在性不查 signal; phase74 合成号段
- * (>=0x4000) 未登记/已关/误用非 fence fd 整批
- * -EINVAL (TEST_ONLY 同), 小号未登记维持 phase21
- * 口径视为已 signal (真 sync_file 未映射兼容)。
- * signal 后可重提。 */
+ * 时 IN_FENCE_FD 指向已登记未 signal 的 fence: 阻塞形整批
+ * -EAGAIN 不应用 (同步模型不阻塞等待, 不假装已 signal);
+ * phase160 NONBLOCK 形整批快照入 per-CRTC FIFO 等待队列
+ * (每屏 cap 4, 双屏批入主队列, 满 -EBUSY) 回 0 不应用,
+ * fence signal 时队首起逐个真应用 (同屏后入不越队首,
+ * 第二屏独立; 应用时整批重校验, 失败丢弃计 dropped;
+ * OUT_FENCE 写回走提交时 guest mem 回调)。其余校验错误
+ * 仍同步整批拒绝不入队; TEST_ONLY 只校验存在性不查
+ * signal 不入队; phase74 合成号段 (>=0x4000) 未登记/已关/
+ * 误用非 fence fd 整批 -EINVAL (TEST_ONLY 同), 小号未登记
+ * 维持 phase21 口径视为已 signal (真 sync_file 未映射
+ * 兼容)。注销 fence/client reset/回单屏 (第二屏队列)/
+ * device reset 丢弃排队批计 dropped, 不假装已应用。 */
 int uk_vgpu_fence_fd_register(uk_vgpu *v, int32_t fd, int signaled);
 int uk_vgpu_fence_fd_signal(uk_vgpu *v, int32_t fd);
 int uk_vgpu_fence_fd_unregister(uk_vgpu *v, int32_t fd);
+/* phase160: per-CRTC IN_FENCE 等待队列当前深度
+ * (second=0 主屏, 1 第二屏; v 空回 0) */
+uint32_t uk_vgpu_in_fence_queue_depth(const uk_vgpu *v, int second);
+/* phase162 IN_FENCE 排队批取消/看门狗超时: 此前 fence
+ * 永不 signal 时排队 EVENT 批永久占 flip 占位与事件
+ * 预留, guest 等 flip 事件无限悬挂且同屏 EVENT 恒
+ * -EBUSY。cancel 按 client+队列 (second)+user_data
+ * 匹配最旧一条, 不应用直接出队计 cancelled (与
+ * dropped 分开), EVENT 批每触及屏投一 PAGE_FLIP
+ * 取消事件 (status=-ECANCELED, user_data 原样) 唤醒
+ * 等待者, 占位/预留随出队释放; 取消队首后已
+ * signal 的后继立即 drain。无匹配 -ENOENT 零副作用,
+ * v 空 -EINVAL。expire 按注入时钟年龄批量取消:
+ * 入队时以该屏 vsync_last_ns 盖 queued_ns (未锚定
+ * 为 0 永不超时, 不冒充有时钟), now-queued_ns >=
+ * timeout_ns (timeout=0 不取消) 者同 cancel 面出队
+ * 投取消事件, 回取消数。phase180: 已老化排队批
+ * (双屏 EVENT 批均过看门狗时限) 在执行器回调内
+ * cancel 一律 -EBUSY (错 user_data 同, 守卫先于
+ * 查找)、expire 回 0, 队列深度/EVENT 占位/
+ * cancelled·applied 分账/事件环全保留, 跨实例
+ * cancel 照常查找 -ENOENT; 回调外同 expire 真
+ * 取消老化批并 drain 年轻已 signal 后继。
+ * phase181: guest mem 回调同口径——ioctl 进行中
+ * (含无关 ioctl 的 mem 读写) 与 drain 重放
+ * OUT_FENCE 写回期 mem 回调内 cancel 一律 -EBUSY
+ * (错 user_data 同, 守卫先于查找)、expire 回 0,
+ * 队列深度/EVENT 占位/cancelled·applied 分账/
+ * 事件环全保留, 跨实例 cancel 照常查找 -ENOENT;
+ * 回调外 expire 真取消老化批、drain 后继, 被拒
+ * 的尾批 signal 后照常 drain。phase182 其余变更
+ * 入口同扩 mem 回调口径 (见 uk_vgpu_destroy
+ * 注释), 内部合法调用走直达路径不受影响。
+ * phase163: 丢弃面同通知——注销 fence (含 guest 关
+ * fd 末引用/槽淘汰) 与回单屏清第二屏队列丢弃的
+ * EVENT 批投 -ECANCELED 失败事件, signal 后重放
+ * 重校验失败投重放 errno 失败事件 (user_data 原样,
+ * 每触及屏一条, 计 in_fence_drop_notified* 与
+ * dropped 分开看); 非 EVENT 批丢弃仍静默。client
+ * 关闭/reset 与 device reset 丢弃维持静默 (事件环
+ * 随之清理/失效, 投取消事件会复活陈旧事件)。
+ * phase165: 排队批等 fence 对象不等待 guest fd 号:
+ * 等待 fd 规范化为登记原号 (alias 摊平), drain/重放
+ * 期身份判定 (关原号 alias 保活、关 alias 原号保活
+ * 均照常应用); 末引用真释放仍 ECANCELED 丢弃,
+ * guest 同步提交直用已关原号仍 -EINVAL。 */
+int uk_vgpu_in_fence_cancel(uk_vgpu *v, int client, int second,
+                            uint64_t user_data);
+uint32_t uk_vgpu_in_fence_expire(uk_vgpu *v, uint64_t now_ns,
+                                 uint64_t timeout_ns);
 /* phase68 guest close 合成 DRM fd: fence 登记 fd
  * (0x4000 OUT_FENCE/0x7000 EXPORT_SYNC_FILE/外部登记)
  * 注销登记并清 syncobj export 跟踪 (关后 IMPORT_
@@ -872,7 +1132,9 @@ int uk_vgpu_guest_fd_set_flags(uk_vgpu *v, int32_t fd,
  * 结尾否则 -EINVAL 零副作用, 三槽独立); 其余
  * 已知合成 fd (fence/syncobj/lease) 与 prime
  * 未知 cmd 回 -ENOTTY, 未知 fd -2, 负 fd
- * -EINVAL。name/cpu 计数查询面供门禁/诊断:
+ * -EINVAL。phase173: 执行器回调内 SYNC/SET_NAME
+ * 变更面 -EBUSY 拒绝不改计数/名字。name/cpu
+ * 计数查询面供门禁/诊断:
  * which 0=name 1=A 2=B, 回字节数 (不含 NUL),
  * cap 不足 -ENOSPC。 */
 #define UK_DMA_BUF_IOCTL_SYNC     0x40086200u

@@ -56,9 +56,10 @@ def parse_num(s):
     if s[0] in '+-': inner = s[0] == '-'; s = s[1:]
     if not s: return 0
     if len(s) >= 2 and s[0] == '0' and s[1] in 'xX': radix, st = 16, 2
+    elif len(s) >= 2 and s[0] == '0' and s[1] in 'bB': radix, st = 2, 2  # decode phase99
     elif s[0] == '0': radix, st = 8, 0
     else: radix, st = 10, 0
-    valid = '0123456789abcdefABCDEF' if radix == 16 else ('01234567' if radix == 8 else '0123456789')
+    valid = '0123456789abcdefABCDEF' if radix == 16 else ('01' if radix == 2 else ('01234567' if radix == 8 else '0123456789'))
     i = st
     while i < len(s) and s[i] in valid: i += 1
     if i != len(s): return None
@@ -625,6 +626,12 @@ def decide(mn, rest, syms=SYMS, pass_=2):
                 if opc == 22 and sz not in (1, 2):
                     raise Bad('%s: SQDMULH/SQRDMULH 仅 4H/8H/2S/4S (官方 size=01/10)' % mn)
                 if opc == 19 and u_ and sz != 0: raise Bad('%s: PMUL 仅支持 8B/16B (官方 size=00)' % mn)
+                if adv3_sub == 1:  # SQRDMLAH/SH bit21=0 类 (FIX2/FIX3)
+                    if sz not in (1, 2):
+                        raise Bad('%s: 仅 4H/8H/2S/4S (官方 size=01/10)' % mn)
+                    return 0, [(q << 30) | (1 << 29) | (0x0E << 24) |
+                               (sz << 22) | (reg[2] << 16) | (opc << 11) |
+                               (1 << 10) | (reg[1] << 5) | reg[0]], ''
                 return 0, [E31([q, u_, sz, opc, reg[2], reg[1], reg[0]])], ''
             if mn not in ('fadd','fsub'):
                 raise Bad("%s: 不支持的向量 FP 排列 '%s'" % (mn, arr[0]))
@@ -925,8 +932,8 @@ def verify(cases, out):
 print('AArch64 SIMD/FP 前置组第十片三方对拍: C / Rust / Python')
 check(os.path.isfile(RS), 'Rust 混合 CLI 已构建')
 check(tuple(len(T[k]) for k in ('adv3','fp2','fp1','cvt','shimm','fppair','fp16red','fp16be','fp16v','fpvec'))
-      == (48,9,11,12,14,5,4,4,23,23),
-      '官方 adv3 48 / fp2 9 / fp1 11 / cvt 12 / shimm 14 / fppair 5 / fp16red 4 / fp16be 4 / fp16v 23 / fpvec 23 共 10 张表完整解析')
+      == (50,9,11,12,18,5,4,4,25,25),
+      '官方 adv3 50 / fp2 9 / fp1 11 / cvt 12 / shimm 18 / fppair 5 / fp16red 4 / fp16be 4 / fp16v 25 / fpvec 25 共 10 张表完整解析')
 if F: sys.exit(1)
 
 cases = samples()

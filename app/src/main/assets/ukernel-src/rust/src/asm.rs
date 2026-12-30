@@ -50,7 +50,9 @@ fn parse_num(s: &str) -> Option<i32> {
     let (neg, t) = if let Some(x) = s.strip_prefix('-') { (true, x) }
                    else if let Some(x) = s.strip_prefix('+') { (false, x) }
                    else { (false, s) };
+    // decode phase99: 0b/0B 二进制
     let (radix, d) = if let Some(x) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) { (16, x) }
+                     else if let Some(x) = t.strip_prefix("0b").or_else(|| t.strip_prefix("0B")) { (2, x) }
                      else if t.len() > 1 && t.starts_with('0') { (8, &t[1..]) }
                      else { (10, t) };
     if d.is_empty() { return None; }
@@ -133,10 +135,10 @@ const OP_NAMES: [(&str, u8, u8); 37] = [
     let mut syms: Vec<Sym> = Vec::new();
     let mut files: Vec<InitFile> = Vec::new();
     let mut mem = vec![0u8; UK_MEM];
-    // S0 (phase20): .str 基址上移 4 页 (16384), 首字符串不再合法占用地址 0,
-    // 且避开所有示例 4096..10043 低址 scratch (printu 以 4096 作数字缓冲,
-    // 旧 4096 基址会覆写 .str 表导致字符串错位/数值全乱/GPU 节点路径损坏)。
-    // (NULL 精确拦截同源; src/ukernel.c uk_assemble_c 同步)
+    // S0 (phase20): .str 基址上移, 首字符串不再合法占用地址 0
+    // (NULL 精确拦截同源; src/ukernel.c uk_assemble_c 同步)。
+    // 真机回归: 基址 4096 与 .ukl printu 缓冲/scratch 重叠踩坏首串,
+    // 布局 [0,4096) NULL 页 / [4096,16384) scratch / .str 自 16384 起。
     let mut memused = 16384usize;
     let mut lineno = 0u32;
 
@@ -365,7 +367,7 @@ mod tests {
     fn str_sym() {
         let r = assemble(".str msg \"hi\\n\"\nloadi r1, @msg\n").unwrap();
         assert_eq!(r.ncode, 1);
-        assert_eq!(r.code[1], 0);   // @msg -> addr 0
-        assert_eq!(&r.mem[..4], b"hi\n\0");
+        assert_eq!(r.code[1], 16384);   // @msg -> .str 基址 16384 (S0)
+        assert_eq!(&r.mem[16384..16388], b"hi\n\0");
     }
 }

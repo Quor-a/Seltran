@@ -1,6 +1,6 @@
 //! 阶段 2 第五步: AArch64 汇编器「操作数切分」搬进 Rust。
 //!
-//! `src/uk_arm64_asm.c` 的 `prep_ops`: 去掉 `[ ] ! =`, 记录 pre/post index,
+//! `src/uk_arm64_asm.c` 的 `prep_ops`: 去掉 `[ ]`, 记录 pre/post index,
 //! 按逗号 `strtok` 切分并 trim, 上限 MAXTOK=12。纯字符串函数, 输入 rest,
 //! 输出 `UkRsPrepOut` (n / pre / post / tok[12][256]); C 侧包装把 tok 指向
 //! 静态缓冲, 保持 `asm_instruction` 的调用约定不变。
@@ -38,26 +38,69 @@ fn skipws(b: &[u8]) -> &[u8] {
 }
 
 /// 对齐 C 的 prep_ops (含 strtok 语义: 连续逗号不产生空 token)。
+// decode phase66: 字符字面量 'x'/'\\x' 长度 (含引号), 非字面量 0
+fn char_lit_len(b: &[u8], i: usize) -> usize {
+    if b.get(i) != Some(&b'\'') { return 0; }
+    if b.get(i + 1).map_or(false, |c| *c != 0)
+        && b.get(i + 2) == Some(&b'\'') { return 3; }
+    if b.get(i + 1) == Some(&b'\\')
+        && b.get(i + 2).map_or(false, |c| *c != 0)
+        && b.get(i + 3) == Some(&b'\'') { return 4; }
+    0
+}
+
 pub(crate) fn prep(rest: &[u8]) -> UkRsPrepOut {
     let mut o = UkRsPrepOut::default();
-    // post: strchr(rest, ']') 之后 skipws, 首字符是 ',' 则置 1
-    if let Some(j) = rest.iter().position(|&c| c == b']') {
-        let q = skipws(&rest[j+1..]);
-        if q.first() == Some(&b',') { o.post = 1; }
+    // post: 首个 ']' (字面量外) 之后 skipws, 首字符是 ',' 则置 1
+    {
+        let mut i = 0;
+        while i < rest.len() {
+            let l = char_lit_len(rest, i);
+            if l > 0 { i += l; continue; }
+            if rest[i] == b']' {
+                let q = skipws(&rest[i+1..]);
+                if q.first() == Some(&b',') { o.post = 1; }
+                break;
+            }
+            i += 1;
+        }
     }
-    // pre: strchr(rest, '!')
-    if rest.contains(&b'!') { o.pre = 1; }
-    // 把 [ ] ! = 全部改成空格
-    let b: Vec<u8> = rest.iter().map(|&c| {
-        if matches!(c, b'[' | b']' | b'!' | b'=') { b' ' } else { c }
-    }).collect();
+    // decode phase64: ! 只在 ] 后 (writeback) 抹掉并置 pre,
+    // = 只在操作数首 (ldr x0, =foo literal 前缀, 且非 ==)
+    // 抹掉; 此前全抹毁表达式 ==/<=/!=/一元 ! (同 C)。
+    let mut b: Vec<u8> = Vec::with_capacity(rest.len());
+    let mut last: u8 = 0;   // 前一非空白原字符
+    let mut i = 0;
+    while i < rest.len() {
+        // decode phase66: 字面量内 []!/= 不抹除
+        let l = char_lit_len(rest, i);
+        if l > 0 {
+            b.extend_from_slice(&rest[i..i + l]);
+            last = b'\'';
+            i += l;
+            continue;
+        }
+        let c = rest[i];
+        let mut out = c;
+        if matches!(c, b'[' | b']') { out = b' '; }
+        else if c == b'!' && last == b']' { o.pre = 1; out = b' '; }
+        else if c == b'=' && rest.get(i + 1) != Some(&b'=')
+                && (last == 0 || last == b',') { out = b' '; }
+        b.push(out);
+        if !is_space(c) { last = c; }
+        i += 1;
+    }
     // strtok(b, ","): 跳过前导 ',', 取到下一个 ',' 或结尾, 最多 12 个
     let mut i = 0;
     while i < b.len() && o.n < 12 {
         while i < b.len() && b[i] == b',' { i += 1; }
         if i >= b.len() { break; }
         let st = i;
-        while i < b.len() && b[i] != b',' { i += 1; }
+        while i < b.len() && b[i] != b',' {
+            // decode phase66: ',' 字面量内逗号不切分
+            let l = char_lit_len(&b, i);
+            i += if l > 0 { l } else { 1 };
+        }
         let t = trim(&b[st..i]);
         let k = o.n as usize;
         let cp = t.len().min(2047);
@@ -105,6 +148,32 @@ mod tests {
         assert_eq!(o.pre, 1);
         let o = prep(b"a,b,c,d,e,f,g,h,i,j,k,l,m,n");
         assert_eq!(o.n, 12);
+    }
+    #[test]
+    fn expr_phase64() {
+        // ==/一元 ! 保留给表达式; ]! writeback 与 =foo 抹掉
+        let o = prep(b"x0, x0, #(1==1)");
+        assert_eq!(o.pre, 0);
+        assert_eq!(toks(&o), vec!["x0", "x0", "#(1==1)"]);
+        let o = prep(b"x0, #!0");
+        assert_eq!(o.pre, 0);
+        assert_eq!(toks(&o), vec!["x0", "#!0"]);
+        let o = prep(b"x0, [x1, #8]!");
+        assert_eq!(o.pre, 1);
+        assert_eq!(toks(&o), vec!["x0", "x1", "#8"]);
+        let o = prep(b"x0, =foo");
+        assert_eq!(toks(&o), vec!["x0", "foo"]);
+    }
+    #[test]
+    fn char_lit_phase66() {
+        let o = prep(b"x0, #','");
+        assert_eq!(toks(&o), vec!["x0", "#','"]);
+        let o = prep(b"x0, [x1, #']'], x2");
+        assert_eq!(o.post, 1);
+        assert_eq!(toks(&o), vec!["x0", "x1", "#']'", "x2"]);
+        let o = prep(b"x0, #'!'");
+        assert_eq!(o.pre, 0);
+        assert_eq!(toks(&o), vec!["x0", "#'!'"]);
     }
     #[test]
     fn strtok_skip_empty() {

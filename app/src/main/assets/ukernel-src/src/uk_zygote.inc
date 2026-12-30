@@ -963,10 +963,12 @@ static UK_ZYG_UNUSED int32_t uk_zygote_preload(uk_kernel *k) {
     z->pid = uk_pid_alloc(k); /* phase7 pid_max 对账 */
     if (!z->pid) { z->used = 0; return -UK_EAGAIN; }
     z->ppid = 1; z->pgid = z->pid; z->sid = z->pid; z->ctty = -1;
+    z->setsid_done = 1; /* DIRECT-EXEC-INIT57 */
     z->uid = z->euid = z->gid = z->egid = UK_ZYG_UID;
     z->curctx = cur->curctx; z->umask_val = 0022;
     z->stdio_closed = 7;          /* zygote 不持 guest stdio */
-    snprintf(z->cwd, sizeof(z->cwd), "/");
+    snprintf(z->cwd, sizeof(z->cwd), "/"); z->cwd_fi = -1;
+    z->cwd_deleted = 0;
     snprintf(z->comm, sizeof(z->comm), "zygote");
     snprintf(z->root_prefix, sizeof(z->root_prefix), "/");
     snprintf(z->exe, sizeof(z->exe), "/system/bin/app_process64");
@@ -1097,6 +1099,8 @@ static UK_ZYG_UNUSED int32_t uk_zygote_spawn(uk_kernel *k,
             ch->umask_val = cur->umask_val;
             ch->stdio_closed = (~keep_mask) & 7u;
             snprintf(ch->cwd, sizeof(ch->cwd), "%s", cur->cwd);
+            ch->cwd_fi = cur->cwd_fi; ch->cwd_gen = cur->cwd_gen;
+            ch->cwd_deleted = cur->cwd_deleted;
             snprintf(ch->comm, sizeof(ch->comm), "zygote");
             snprintf(ch->root_prefix, sizeof(ch->root_prefix), "%s",
                      cur->root_prefix);
@@ -1118,6 +1122,7 @@ static UK_ZYG_UNUSED int32_t uk_zygote_spawn(uk_kernel *k,
             for (fd = 0; fd < UK_NFD && fd < 32; fd++) {
                 if (!(keep_mask & (1u << fd))) continue;
                 ch->fds[fd] = k->fds[fd];
+                uk_fd_link_times_clear(&ch->fds[fd]); /* rwd phase21 */
                 uk_fd_obj_ref(k, &ch->fds[fd], 1);
                 if (ch->fds[fd].ofd >= 0 &&
                     ch->fds[fd].ofd < UK_NFD &&
@@ -1499,7 +1504,8 @@ static int uk_zyg_par_mem_check(uk_kernel *k, uk_proc *p,
         if (p->mm_pg && p->mm_pg[a / UK_PG] == 2) return 11;
         if (r) {
             uint32_t prot = r->prot;
-            if ((access & 1) && !(prot & 3)) return 11;
+            /* RB9-LOADER-FIX phase9: X 蕴含 R (dep LOAD 去 R oracle rc=0); W 蕴含 R 为 arm64 硬件口径 (无只写页, QEMU dep W 崩为模拟分叉登记不追) */
+            if ((access & 1) && !(prot & 7)) return 11;
             if ((access & 2) && !(prot & 2)) return 11;
             if ((access & 4) && !(prot & 4)) return 11;
             if (uk_region_bus(k, r, a)) return 7;
@@ -2724,6 +2730,12 @@ static int32_t uk_zyg_execve_common(uk_kernel *k, uk_zyg_svc_fn svc,
     ec = uk_tls_exec_exit;
     uk_tls_exec_done = 0;
     uk_tls_halted = 0;
+    /* CVE phase24: 新镜像故障 zombie 信号编码 (app_exit 的
+     * exit_code/result 128+sig 口径不变, proc_exit 幂等)。 */
+    if (uk_tls_exec_fault_sig && p->state != 3)
+        uk_proc_exit(k, p, uk_sig_core_status(
+            k, p, uk_tls_exec_fault_sig)); /* CVE phase25 */
+    uk_tls_exec_fault_sig = 0;
     rec->execed = 1;
     /* 新镜像退出即 app 退出 (限域): 复用 exit 收尾切下一/父。 */
     uk_proc_switch(k, rec->pid);

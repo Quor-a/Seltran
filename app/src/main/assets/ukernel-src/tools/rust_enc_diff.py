@@ -63,12 +63,12 @@ def dec_bitmask(n, immr, imms, is64=True):
     if not is64: w &= 0xffffffff
     return w
 
-def enc_bitmask(imm):
-    x = imm & M64
+def enc_bitmask(imm, is64=True):
+    x = imm & M64 if is64 else imm & 0xffffffff
     for n in range(2):
         for imms in range(64):
             for immr in range(64):
-                w = dec_bitmask(n, immr, imms)
+                w = dec_bitmask(n, immr, imms, is64)
                 if w == x: return (n, immr, imms)
     return None
 
@@ -146,23 +146,23 @@ def model(kind, a):
     def S(i): return i64(a[i])
     def ok(w): return (0, w & 0xffffffff, '')
     def bad(e): return (-1, 0, e)
-    if kind == 0:
-        op,sf,rd,rn,imm,shift = U(0),U(1),U(2),U(3),Q(4),U(5)
+    if kind == 0:  # decode phase49: sf 前置
+        sf,op,s_,rd,rn,imm,shift = U(0),U(1),U(2),U(3),U(4),Q(5),U(6)
         # C 的 uint64_t >> >=64 是 UB, 本机 gcc 与 Rust release 都按 &63 处理;
         # 这些超范围 shift 样本专测边界 (真实汇编只生成 0/1)。
         v = imm >> ((shift*12) & 63)
         if v > 0xfff: return bad('immediate 0x%x out of range for ADD/SUB' % imm)
-        return ok(0x80000000 | (op<<30) | (sf<<29) | (0x11<<24) | (shift<<22) | (v<<10) | (rn<<5) | rd)
+        return ok((sf<<31) | (op<<30) | (s_<<29) | (0x11<<24) | (shift<<22) | (v<<10) | (rn<<5) | rd)
     if kind == 1:
-        opc,rd,imm,hw = U(0),U(1),Q(2),U(3)
+        sf,opc,rd,imm,hw = U(0),U(1),U(2),Q(3),U(4)
         if imm > 0xffff: return bad('move-wide immediate 0x%x > 16 bits' % imm)
-        return ok(0x80000000 | (opc<<29) | (0x25<<23) | (hw<<21) | (imm<<5) | rd)
+        return ok((sf<<31) | (opc<<29) | (0x25<<23) | (hw<<21) | (imm<<5) | rd)
     if kind == 2:
-        opc,rd,rn,imm = U(0),U(1),U(2),Q(3)
-        e = enc_bitmask(imm)
+        sf,opc,rd,rn,imm = U(0),U(1),U(2),U(3),Q(4)
+        e = enc_bitmask(imm, sf != 0)
         if e is None: return bad('0x%x is not an AArch64 logical bitmask immediate' % imm)
         n,immr,imms = e
-        return ok(0x80000000 | (opc<<29) | (0x24<<23) | (n<<22) | (immr<<16) | (imms<<10) | (rn<<5) | rd)
+        return ok((sf<<31) | (opc<<29) | (0x24<<23) | (n<<22) | (immr<<16) | (imms<<10) | (rn<<5) | rd)
     if kind == 3:
         sf,opc,rd,rn,immr,imms = (U(i) for i in range(6))
         return ok((sf<<31)|(opc<<29)|(0x26<<23)|(sf<<22)|(immr<<16)|(imms<<10)|(rn<<5)|rd)
@@ -187,17 +187,17 @@ def model(kind, a):
     if kind == 9:
         return ok(0xd6000000 | (U(0)<<21) | (0x1f<<16) | (U(1)<<5))
     if kind == 10:
-        opc,n,sh,imm6,rm,rn,rd = (U(i) for i in range(7))
-        return ok(0x80000000|(opc<<29)|(0x0a<<24)|(sh<<22)|(n<<21)|(rm<<16)|(imm6<<10)|(rn<<5)|rd)
+        sf,opc,n,sh,imm6,rm,rn,rd = (U(i) for i in range(8))
+        return ok((sf<<31)|(opc<<29)|(0x0a<<24)|(sh<<22)|(n<<21)|(rm<<16)|(imm6<<10)|(rn<<5)|rd)
     if kind == 11:
-        op,sf,sh,imm6,rm,rn,rd = (U(i) for i in range(7))
-        return ok(0x80000000|(op<<30)|(sf<<29)|(0x0b<<24)|(sh<<22)|(rm<<16)|(imm6<<10)|(rn<<5)|rd)
+        sf,op,s_,sh,imm6,rm,rn,rd = (U(i) for i in range(8))
+        return ok((sf<<31)|(op<<30)|(s_<<29)|(0x0b<<24)|(sh<<22)|(rm<<16)|(imm6<<10)|(rn<<5)|rd)
     if kind == 12:
-        op,sf,opt,imm3,rm,rn,rd = (U(i) for i in range(7))
-        return ok(0x80000000|(op<<30)|(sf<<29)|(0x0b<<24)|(1<<21)|(rm<<16)|(opt<<13)|(imm3<<10)|(rn<<5)|rd)
-    if kind == 13:
-        op,op2,cond,rm,rn,rd = (U(i) for i in range(6))
-        return ok(0x80000000|(op<<30)|(0xd4<<21)|(rm<<16)|(cond<<12)|(op2<<10)|(rn<<5)|rd)
+        sf,op,s_,opt,imm3,rm,rn,rd = (U(i) for i in range(8))
+        return ok((sf<<31)|(op<<30)|(s_<<29)|(0x0b<<24)|(1<<21)|(rm<<16)|(opt<<13)|(imm3<<10)|(rn<<5)|rd)
+    if kind == 13:  # decode phase45 sf 前置, 本轮补工具模型同步
+        sf,op,op2,cond,rm,rn,rd = (U(i) for i in range(7))
+        return ok((sf<<31)|(op<<30)|(0xd4<<21)|(rm<<16)|(cond<<12)|(op2<<10)|(rn<<5)|rd)
     if kind == 14:
         sf,opcode,rm,rn,rd = (U(i) for i in range(5))
         return ok((sf<<31)|(0xd6<<21)|(rm<<16)|(opcode<<10)|(rn<<5)|rd)
@@ -209,17 +209,19 @@ def model(kind, a):
         base = (size<<30)|(0x38<<24)|(opc<<22)
         if sub == 4:
             v = (off & M64) >> (size & 63)
-            if off < 0 or v > 0xfff: return bad('unsigned offset %d out of range' % off)
+            if off < 0 or (off & ((1<<size)-1)) or v > 0xfff: return bad('unsigned offset %d out of range' % off)  # decode phase53 对齐
             return ok((size<<30)|(0x39<<24)|(opc<<22)|(v<<10)|(rn<<5)|rt)
         if sub == 5: return bad('internal: use e_ldst_reg')
         if off < -256 or off > 255: return bad('ldst immediate %d out of range' % off)
         return ok(base | (((off&M64)&0x1ff)<<12)|(sub<<10)|(rn<<5)|rt)
     if kind == 17:
         size,opc,rt,rn,rm,opt,sb = (U(i) for i in range(7))
-        return ok((size<<30)|(0x38<<24)|(opc<<22)|(rm<<16)|(opt<<13)|(sb<<12)|(2<<10)|(rn<<5)|rt)
+        return ok((size<<30)|(0x38<<24)|(opc<<22)|(1<<21)|(rm<<16)|(opt<<13)|(sb<<12)|(2<<10)|(rn<<5)|rt)  # decode phase53 bit21
     if kind == 18:
         lc,rt,off = U(0),U(1),S(2)
         if off & 3: return bad('literal target not aligned')
+        if off < -(1 << 20) or off >= (1 << 20):
+            return bad('literal offset %d out of range' % off)
         return ok((lc<<30)|(0x18<<24)|((((off&M64)>>2)&0x7ffff)<<5)|rt)
     if kind == 19:
         popc,mode,l,off,rt2,rn,rt = U(0),U(1),U(2),S(3),U(4),U(5),U(6)
@@ -240,7 +242,7 @@ def model(kind, a):
 
 # 50 个 kind 的参数个数: 23 个整数/分支/访存/LSE (阶段 2 第一步)
 # + 27 个 SIMD/FP/SVE/SME 编码族 (阶段 2 第二步)
-NARGS = [6,4,4,6,3,2,2,4,4,2,7,7,7,6,5,7,6,7,3,7,7,6,6,
+NARGS = [7,5,5,6,3,2,2,4,4,2,8,8,8,7,5,7,6,7,3,7,7,6,6,  # decode phase49/45 sf 前置
          7,7,10,3,5,5,6,7,7,6,5,5,4,6,7,8,6,6,4,6,6,5,6,6,7,4,5]
 assert len(NARGS) == 50
 
@@ -260,9 +262,9 @@ def gen_cases():
             out.append((kind, a))
         # 边界/错误专项
         special = {
-            0: [[0,0,0,0,0xfff,0],[0,0,0,0,0x1000,0],[1,1,31,31,0xfff,1],[0,0,0,0,0x100000,1]],
-            1: [[2,0,0xffff,0],[2,31,0x10000,0],[3,0,0,3]],
-            2: [[0,0,0,0xff],[0,0,0,0],[0,0,0,0x5555555555555555],[3,31,31,0xffffffff]],
+            0: [[1,0,0,0,0,0xfff,0],[0,0,0,0,0,0x1000,0],[1,1,1,31,31,0xfff,1],[0,0,0,0,0,0x100000,1]],
+            1: [[1,2,0,0xffff,0],[0,2,31,0x10000,0],[1,3,0,0,3],[0,2,0,5,1]],
+            2: [[1,0,0,0,0xff],[0,0,0,0,0xff],[1,0,0,0,0],[1,0,0,0,0x5555555555555555],[0,3,31,31,0xffffffff]],
             5: [[0,0],[1,4],[0,-4],[0,2],[1,-8]],
             8: [[0,63,0,4],[1,64,0,4],[0,0,31,-4]],
             16:[[2,1,0,1,0,4],[2,1,0,1,4096,4],[2,1,0,1,-1,4],[2,1,0,1,256,0],[2,1,0,1,-257,0],[2,1,0,1,0,5],[2,1,0,1,255,3]],

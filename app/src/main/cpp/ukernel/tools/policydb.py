@@ -45,6 +45,13 @@
    （可复现流程见 tools/cross_validate_libsepol.sh）。系统 libsepol 3.4 的
    版本上限是 33，故 v34/v35 只按 3.12.1 官方源码逐字段对照，未做二进制级
    交叉验证；真机 MLS 策略与 constraints 仍不在支持范围内。
+   phase71 复测 (系统 libsepol 3.5, kern_vers 15..33): v30~v33 夹具被
+   官方 policydb_validate 拒绝 (validate_constraint_nodes /
+   validate_type_datum), v34/v35 为版本范围拒绝。夹具含 attribute 类型
+   与 MLS 形 constraint, 与 3.5 更严的 validate 口径冲突; 哪一侧与真机
+   策略一致仍缺真样本 (secilc 产物 / 真机 precompiled_sepolicy) 定版,
+   不凭猜改夹具语义。差分门禁 tests/selinux_phase71_check.py 钉住
+   「干净拒绝不崩溃 / 若接受则往返语义对账」两条路径。
 3. 只处理 POLICY_KERN、非 MLS（Android 的 sepolicy 即如此）。MLS、class constraints、
    xperms、role/range transitions 的内容、ocontext 的 port/node/ibpkey/ibendport
    具体字段、genfs 之外的默认类型等，解析出来只作统计/标注，不进入 UKP 语义。

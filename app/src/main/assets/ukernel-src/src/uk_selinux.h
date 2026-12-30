@@ -403,7 +403,9 @@ size_t uk_finding_ring_export_page(const uk_finding_ring *r,
  * phase31 (清单 3 余项): mode 扩 exact/suffix/regex, 与标签推导
  * uk_label_for_path_c 同口径具体度 (非 regex 按 pat 长、regex 按
  * stem 长再 pat 长、regex stem >= 非 regex 最长才胜, 不被后到兜底
- * prefix 遮蔽)。mode=0 为 legacy 前缀 (旧 {pat,ctx} 初始化零值
+ * prefix 遮蔽)。本体 phase35: 同长 exact>prefix>suffix 定序、
+ * exact 同长胜 regex (prefix/suffix 同长 regex 胜不变), 登记序
+ * 不再决定标签。mode=0 为 legacy 前缀 (旧 {pat,ctx} 初始化零值
  * 兼容, 尾部 .* 按前缀); 未知 mode 不命中不冒充。 */
 #define UK_FC_PREFIX 0
 #define UK_FC_EXACT  1
@@ -619,27 +621,9 @@ int uk_registry_semantic_check(int kind, const char *a, const char *b,
                                const char *const *users, int nusers,
                                const char *common_perms);
 
-
-/* ---- 拦截面全覆盖决策面 (cross-TU, allow-only) ----
- * 每条执行路径入口均经此做一次策略决策计算并登记。跨翻译单元可达:
- * uk_arm64.c / uk_x86.c / uk_arm64_asm.c 与全部 .inc 均可调用。
- * 只放行铁律: 永不因策略拒绝, 策略计算 would-deny 时记 FINDING
- * (point=surface:<surface>) + 1400 审计; class/perm 未覆盖时只累加
- * 决策计数、不记 FINDING 噪音。surface 为拦截面名, op 为具体操作,
- * detail 可选 (可为 NULL)。返回 0。 */
+/* ---- 拦截面全覆盖决策面 (cross-TU, allow-only) ---- */
 void uk_surface_decision(const char *surface, const char *op, const char *detail);
-/* 导出各拦截面决策计数与连线状态 ("surface=<name> count=<n>" 行),
- * 供 --surface-matrix / 门禁核验每条路径都经过决策记录。返回写入字节数。 */
 size_t uk_surface_matrix_export(char *buf, size_t cap);
-
-/* ---- 最优优先通道仲裁 (cross-TU, allow-only, best-first) ----
- * 全部执行/虚拟/GPU/内核/SELinux 通道按「最好优先」固定分级;
- * 每次操作先按能力判定收集「支持该操作的通道集合」(support_mask),
- * 仲裁器一次选出其中优先级最高者, 不做逐个试错; 真机允许直通时
- * 直通通道恒为最优, 仅当最优不支持才逐级降级到次优。
- * 只择优、不拒绝 (allow-only): 选中真机直通通道不记 FINDING 噪音;
- * 落到模拟/虚拟面时经策略计算登记, would-deny 记 FINDING + 1400 审计。
- * define 在 ukernel.c, 声明在此供独立 TU 与全部 .inc 跨翻译单元调用。 */
 
 /* 通道优先级 (数值越小越优, 一级一级按最好优先) */
 enum {
@@ -676,5 +660,6 @@ int uk_channel_arbitrate(int domain, uint32_t support_mask,
  * / "pick=<name> count=<n>" / "direct_ok=" / "fallback=" 行),
  * 供 --channel-matrix / 门禁核验「最优优先 + 直通优先 + 逐级降级」。 */
 size_t uk_channel_matrix_export(char *buf, size_t cap);
+
 
 #endif /* UK_SELINUX_H */

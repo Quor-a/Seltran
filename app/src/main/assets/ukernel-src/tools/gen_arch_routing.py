@@ -106,10 +106,11 @@ HOST = {19,20,21,22,198,199,200,201,202,203,204,205,206,207,208,209,210,211,212,
         242,243,269,278,441}
 # 显式确定失败(实现为确定 errno, libc/程序走回退): nfsservctl
 # (上游已移除)/kexec/module(guest 内核不可替换, initcall 无载体)/
-# arch_specific 占位/landlock_restrict_self(无强制不假装限制)。
+# arch_specific 占位。syscall FAIL phase21 转 SELF: init_module/
+# delete_module/finit_module(模块登记)/landlock_restrict_self(真强制)。
 # phase21 转 SELF: quotactl/acct/remap_file_pages/rseq/futex_time64/
 # quotactl_fd/futex2/map_shadow_stack/listmount/statmount/mseal。
-FAIL_EXPLICIT = {42,104,105,106,244,273,294,446}
+FAIL_EXPLICIT = {42,104,244,294}
 MAX_NR = 466  # removexattrat; 之外未处理号同样默认 ENOSYS
 # asm-generic 保留空号 (非真实 syscall): 245-259,264,265,295-402,415
 RESERVED = set(range(245,260)) | {264,265} | set(range(295,403)) | {415}

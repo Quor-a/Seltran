@@ -57,21 +57,62 @@ void uk_gpu_executor_destroy(uk_gpu_executor_ctx *x);
 uint64_t uk_gpu_executor_set_surface(uk_gpu_executor_ctx *x,
                                      uint64_t surface_handle);
 uint64_t uk_gpu_executor_surface(const uk_gpu_executor_ctx *x);
+/* phase164 第二屏 surface 登记/注销 (0=注销), 返回旧句柄。
+ * 与主屏独立登记互不串扰; 更换第二屏不关主屏 WSI 会话
+ * (host 会话单例属主屏面, 第二屏 present 经同一执行器
+ * 回调转交句柄)。未登记时 present_frame2 走离屏 rc=1,
+ * 不冒充上屏。 */
+uint64_t uk_gpu_executor_set_surface2(uk_gpu_executor_ctx *x,
+                                      uint64_t surface_handle);
+uint64_t uk_gpu_executor_surface2(const uk_gpu_executor_ctx *x);
+/* phase164 JNI 一步 present: 用已登记 surface/surface2
+ * 句柄走 vsync 节拍 present (uk_vgpu_present_vsync /
+ * present2_vsync), now_ns 为宿主单调钟, sched/seq 可空。
+ * 返回同 vgpu 面 (0 上屏/1 离屏/负 errno); x/v 空
+ * -EINVAL。分账 presents_frame/presents_frame2 只计
+ * 成功 (rc>=0) 调用, 与 vgpu presents 分账同源不双计
+ * 上屏宣称。 */
+int uk_gpu_executor_present_frame(uk_gpu_executor_ctx *x,
+                                  uk_vgpu *v, uint64_t now_ns,
+                                  uint64_t *sched_out,
+                                  uint64_t *frame_seq_out);
+int uk_gpu_executor_present_frame2(uk_gpu_executor_ctx *x,
+                                   uk_vgpu *v, uint64_t now_ns,
+                                   uint64_t *sched_out,
+                                   uint64_t *frame_seq_out);
 const uk_gpu_probe_result *uk_gpu_executor_probe(
     const uk_gpu_executor_ctx *x);
 /* 填 uk_vgpu_executor 回调表 (user=x), 供 uk_vgpu_set_executor。 */
 void uk_gpu_executor_fill(uk_gpu_executor_ctx *x, uk_vgpu_executor *out);
+/* phase156 双屏开关透传 (phase155 CLI/env 开关的 JNI executor
+ * 路径): 宿主授权面, guest 不可翻转。env UK_GPU_DISPLAYS=1|2
+ * 解析 (缺省 1, 非法 -EINVAL 响亮不静默回落); create 时读 env,
+ * setter 显式覆盖。只开枚举/modeset 面, 第二屏仍离屏无
+ * present, 不冒充真双屏输出。 */
+int uk_gpu_executor_displays_from_env(int *out);
+int uk_gpu_executor_set_display_count(uk_gpu_executor_ctx *x,
+                                      uint32_t n);
+uint32_t uk_gpu_executor_display_count(const uk_gpu_executor_ctx *x);
 /* 一步注册: 按 probe 参数创建 vgpu 并注册执行器; x 可空时建
- * 软件档 vgpu (is_real=0)。失败 NULL。vgpu 所有权归调用方。 */
+ * 软件档 vgpu (is_real=0)。失败 NULL。vgpu 所有权归调用方。
+ * 创建时应用 ctx 双屏计数 (phase156)。 */
 uk_vgpu *uk_gpu_executor_create_vgpu(uk_gpu_executor_ctx *x,
                                      uint64_t vram_view_bytes);
+/* phase156: displays=0 继承 ctx 计数 (x 空时读 env), 1|2 显式,
+ * 其余 NULL 响亮拒 (软件档 x 空也可双屏)。 */
+uk_vgpu *uk_gpu_executor_create_vgpu_ex(uk_gpu_executor_ctx *x,
+                                        uint64_t vram_view_bytes,
+                                        uint32_t displays);
 
 typedef struct {
     uint64_t draws, draws_present, computes, presents_enodev,
              errors;
     uint64_t presents_blit; /* phase40 GLES blit 成功计数 */
     uint64_t surface_handle;
+    uint64_t surface2_handle; /* phase164 第二屏登记 */
+    uint64_t presents_frame, presents_frame2; /* phase164 */
     int device_present, wsi_ready;
+    uint32_t display_count; /* phase156 待应用双屏计数 */
 } uk_gpu_executor_stats;
 void uk_gpu_executor_get_stats(const uk_gpu_executor_ctx *x,
                                uk_gpu_executor_stats *out);

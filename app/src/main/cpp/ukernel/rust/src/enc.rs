@@ -70,24 +70,26 @@ fn s(a: &[u64], i: usize) -> i64 { a.get(i).copied().unwrap_or(0) as i64 }
 /// 返回编码字; Err 为与 C 版 aerr 逐字一致的错误文本。
 pub fn encode(kind: u32, a: &[u64]) -> Result<u32, String> {
     let w: u64 = match kind {
-        0 => { // e_arith_imm(op,S,Rd,Rn,imm,shift)
-            let (op, s_, rd, rn, imm, shift) = (u(a,0), u(a,1), u(a,2), u(a,3), q(a,4), u(a,5));
+        0 => { // e_arith_imm(sf,op,S,Rd,Rn,imm,shift) decode phase49 sf 前置
+            let (sf, op, s_, rd, rn, imm, mut shift) = (u(a,0), u(a,1), u(a,2), u(a,3), u(a,4), q(a,5), u(a,6));
+            // decode phase61: #4096 自动移位合成同 C e_arith_imm_c
+            if shift == 0 && imm > 0xfff && imm & 0xfff == 0 && imm >> 12 <= 0xfff { shift = 1; }
             let v = imm >> (shift * 12);
             if v > 0xfff { return Err(format!("immediate 0x{:x} out of range for ADD/SUB", imm)); }
-            0x8000_0000 | ((op as u64) << 30) | ((s_ as u64) << 29) | (0x11 << 24) |
+            ((sf as u64) << 31) | ((op as u64) << 30) | ((s_ as u64) << 29) | (0x11 << 24) |
                 ((shift as u64) << 22) | (v << 10) | ((rn as u64) << 5) | rd as u64
         },
-        1 => { // e_movwide(opc,Rd,imm,hw)
-            let (opc, rd, imm, hw) = (u(a,0), u(a,1), q(a,2), u(a,3));
+        1 => { // e_movwide(sf,opc,Rd,imm,hw) decode phase49
+            let (sf, opc, rd, imm, hw) = (u(a,0), u(a,1), u(a,2), q(a,3), u(a,4));
             if imm > 0xffff { return Err(format!("move-wide immediate 0x{:x} > 16 bits", imm)); }
-            0x8000_0000 | ((opc as u64) << 29) | (0x25 << 23) | ((hw as u64) << 21) |
+            ((sf as u64) << 31) | ((opc as u64) << 29) | (0x25 << 23) | ((hw as u64) << 21) |
                 (imm << 5) | rd as u64
         },
-        2 => { // e_logical_imm(opc,Rd,Rn,imm) — 位掩码反查
-            let (opc, rd, rn, imm) = (u(a,0), u(a,1), u(a,2), q(a,3));
-            let (n, immr, imms) = encode_bitmask(imm, true).ok_or_else(||
+        2 => { // e_logical_imm(sf,opc,Rd,Rn,imm) decode phase49 位掩码按宽度
+            let (sf, opc, rd, rn, imm) = (u(a,0), u(a,1), u(a,2), u(a,3), q(a,4));
+            let (n, immr, imms) = encode_bitmask(imm, sf != 0).ok_or_else(||
                 format!("0x{:x} is not an AArch64 logical bitmask immediate", imm))?;
-            0x8000_0000 | ((opc as u64) << 29) | (0x24 << 23) | (((n as u32) as u64) << 22) |
+            ((sf as u64) << 31) | ((opc as u64) << 29) | (0x24 << 23) | (((n as u32) as u64) << 22) |
                 ((immr as u64) << 16) | ((imms as u64) << 10) | ((rn as u64) << 5) | rd as u64
         },
         3 => { // e_bitfield(sf,opc,Rd,Rn,immr,imms)
@@ -126,27 +128,27 @@ pub fn encode(kind: u32, a: &[u64]) -> Result<u32, String> {
         9 => { // e_br(kind,Rn)
             0xd600_0000 | ((u(a,0) as u64) << 21) | (0x1f << 16) | ((u(a,1) as u64) << 5)
         },
-        10 => { // e_logical_reg(opc,N,shift,imm6,Rm,Rn,Rd)
-            let (opc,n_,shift,imm6,rm,rn,rd) = (u(a,0),u(a,1),u(a,2),u(a,3),u(a,4),u(a,5),u(a,6));
-            0x8000_0000 | ((opc as u64) << 29) | (0x0a << 24) | ((shift as u64) << 22) |
+        10 => { // e_logical_reg(sf,opc,N,shift,imm6,Rm,Rn,Rd) decode phase49
+            let (sf,opc,n_,shift,imm6,rm,rn,rd) = (u(a,0),u(a,1),u(a,2),u(a,3),u(a,4),u(a,5),u(a,6),u(a,7));
+            ((sf as u64) << 31) | ((opc as u64) << 29) | (0x0a << 24) | ((shift as u64) << 22) |
                 ((n_ as u64) << 21) | ((rm as u64) << 16) | ((imm6 as u64) << 10) |
                 ((rn as u64) << 5) | rd as u64
         },
-        11 => { // e_arith_reg(op,S,shift,imm6,Rm,Rn,Rd)
-            let (op,s_,shift,imm6,rm,rn,rd) = (u(a,0),u(a,1),u(a,2),u(a,3),u(a,4),u(a,5),u(a,6));
-            0x8000_0000 | ((op as u64) << 30) | ((s_ as u64) << 29) | (0x0b << 24) |
+        11 => { // e_arith_reg(sf,op,S,shift,imm6,Rm,Rn,Rd) decode phase49
+            let (sf,op,s_,shift,imm6,rm,rn,rd) = (u(a,0),u(a,1),u(a,2),u(a,3),u(a,4),u(a,5),u(a,6),u(a,7));
+            ((sf as u64) << 31) | ((op as u64) << 30) | ((s_ as u64) << 29) | (0x0b << 24) |
                 ((shift as u64) << 22) | ((rm as u64) << 16) | ((imm6 as u64) << 10) |
                 ((rn as u64) << 5) | rd as u64
         },
-        12 => { // e_arith_ext(op,S,option,imm3,Rm,Rn,Rd)
-            let (op,s_,option,imm3,rm,rn,rd) = (u(a,0),u(a,1),u(a,2),u(a,3),u(a,4),u(a,5),u(a,6));
-            0x8000_0000 | ((op as u64) << 30) | ((s_ as u64) << 29) | (0x0b << 24) |
+        12 => { // e_arith_ext(sf,op,S,option,imm3,Rm,Rn,Rd) decode phase49
+            let (sf,op,s_,option,imm3,rm,rn,rd) = (u(a,0),u(a,1),u(a,2),u(a,3),u(a,4),u(a,5),u(a,6),u(a,7));
+            ((sf as u64) << 31) | ((op as u64) << 30) | ((s_ as u64) << 29) | (0x0b << 24) |
                 (1u64 << 21) | ((rm as u64) << 16) | ((option as u64) << 13) |
                 ((imm3 as u64) << 10) | ((rn as u64) << 5) | rd as u64
         },
-        13 => { // e_csel(op,op2,cond,Rm,Rn,Rd)
-            let (op,op2,cond,rm,rn,rd) = (u(a,0),u(a,1),u(a,2),u(a,3),u(a,4),u(a,5));
-            0x8000_0000 | ((op as u64) << 30) | (0xd4 << 21) | ((rm as u64) << 16) |
+        13 => { // e_csel(sf,op,op2,cond,Rm,Rn,Rd) decode phase45
+            let (sf,op,op2,cond,rm,rn,rd) = (u(a,0),u(a,1),u(a,2),u(a,3),u(a,4),u(a,5),u(a,6));
+            ((sf as u64) << 31) | ((op as u64) << 30) | (0xd4 << 21) | ((rm as u64) << 16) |
                 ((cond as u64) << 12) | ((op2 as u64) << 10) | ((rn as u64) << 5) | rd as u64
         },
         14 => { // e_dp2(sf,opcode,Rm,Rn,Rd)
@@ -165,7 +167,8 @@ pub fn encode(kind: u32, a: &[u64]) -> Result<u32, String> {
             let base = ((size as u64) << 30) | (0x38 << 24) | ((opc as u64) << 22);
             if sub == 4 {
                 let v = (off as u64) >> size;
-                if off < 0 || v > 0xfff {
+                // decode phase53: 未对齐此前静默截断 (同 C)
+                if off < 0 || (off & ((1i64 << size) - 1)) != 0 || v > 0xfff {
                     return Err(format!("unsigned offset {} out of range", off));
                 }
                 ((size as u64) << 30) | (0x39 << 24) | ((opc as u64) << 22) |
@@ -182,13 +185,20 @@ pub fn encode(kind: u32, a: &[u64]) -> Result<u32, String> {
         },
         17 => { // e_ldst_reg(size,opc,Rt,Rn,Rm,option,Sbit)
             let (size,opc,rt,rn,rm,option,sb) = (u(a,0),u(a,1),u(a,2),u(a,3),u(a,4),u(a,5),u(a,6));
+            // decode phase53: bit21 此前缺失, 寄存器偏移误编
+            // unscaled 形 (C e_ldst_reg_c 有此位)
             ((size as u64) << 30) | (0x38 << 24) | ((opc as u64) << 22) |
+                (1u64 << 21) |
                 ((rm as u64) << 16) | ((option as u64) << 13) | ((sb as u64) << 12) |
                 (2u64 << 10) | ((rn as u64) << 5) | rt as u64
         },
         18 => { // e_literal(lc,Rt,off)
             let (lc,rt,off) = (u(a,0),u(a,1),s(a,2));
             if off & 3 != 0 { return Err("literal target not aligned".into()); }
+            // decode phase52: imm19 范围 (此前越界截断回绕)
+            if !(-(1 << 20)..(1 << 20)).contains(&off) {
+                return Err(format!("literal offset {} out of range", off));
+            }
             ((lc as u64) << 30) | (0x18 << 24) |
                 (((((off as u64) >> 2) as u32 & 0x7ffff) as u64) << 5) | rt as u64
         },
@@ -261,8 +271,8 @@ mod tests {
     use super::*;
     #[test]
     fn known_words() {
-        assert_eq!(encode(0, &[0,0,0,1,0x2a,0]).unwrap(), 0x9100a820); // add x0,x1,#0x2a (估算位拼装)
-        assert_eq!(encode(1, &[2,0,0x1234,0]).unwrap(), 0xd2824680);  // movz x0,#0x1234
+        assert_eq!(encode(0, &[1,0,0,0,1,0x2a,0]).unwrap(), 0x9100a820); // add x0,x1,#0x2a (估算位拼装)
+        assert_eq!(encode(1, &[1,2,0,0x1234,0]).unwrap(), 0xd2824680);  // movz x0,#0x1234
     }
     #[test]
     fn bitmask_roundtrip() {

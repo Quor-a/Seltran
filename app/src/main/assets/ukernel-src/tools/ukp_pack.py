@@ -54,6 +54,7 @@ UKP_FLAG_KS2CTX = 0x8
 UKP_FLAG_NAMETRANS = 0x10
 UKP_FLAG_RBAC = 0x20
 UKP_FLAG_REGISTRY = 0x40  # 尾段 6: common/MLS/roletransition 登记表 (phase20)
+UKP_FLAG_NETCON = 0x80    # 尾段 7: portcon/nodecon (本体 phase18)
 REG_KIND = {'common':1,'classcommon':2,'sensitivity':3,'category':4,'sensitivityalias':3,'categoryalias':4,'level':5,'range':6,'roletransition':7,'roleallow':8,'constraint':9,'validatetrans':10}
 PCKIND = {"exact": 0, "prefix": 1, "catchall": 2}
 PTYPE_CODE = {"bool": 1, "int": 2, "uint": 3, "double": 4, "string": 5, "enum": 6}
@@ -112,6 +113,7 @@ class Builder:
         self.rules, self.ctxs, self.paths, self.xperms, self.propcons, self.keystore2cons, self.nametrans = [], [], [], [], [], [], []
         self.roles, self.users, self.roletype, self.userrole, self.typebounds = [], [], [], [], []
         self.registry = []  # (kind, a, b, c, d) 尾段 6 登记
+        self.portcons, self.nodecons = [], []  # 尾段 7 (本体 phase18)
         self.attrmap = {}          # type -> set(attr index)
         self.perms = []            # 全局权限名池 (<=64)
         self.policyvers = 30
@@ -414,11 +416,75 @@ class Builder:
         if mode is None:
             raise ValueError("filecon: 无 POSIX ERE 等价构造 (语法错误/PCRE 专有): %s" % pat)
         self.paths.append((p, ci, mode))
+    def _netcon_ctx(self, ctxname, what):
+        ctxname = self._resolve_ctx(ctxname)
+        ci = next((i for i, (n, _) in enumerate(self.ctxs)
+                   if n == ctxname), None)
+        if ci is None:
+            if not ctxname.startswith('u:object_r:'):
+                raise ValueError("%s: unknown context %s"
+                                 % (what, ctxname))
+            ty = ctxname[len('u:object_r:'):].split(':')[0]
+            self.type(ty); self.context(ctxname, ty)
+            ci = len(self.ctxs) - 1
+        return ci
+    def portcon(self, proto, lo, hi, ctxname):
+        # 本体 phase18: (portcon tcp|udp PORT|(LO HI) CTX)
+        pn = {'tcp': 6, 'udp': 17}.get(proto)
+        if pn is None or not 0 <= lo <= hi <= 65535:
+            raise ValueError("portcon: bad proto/range %s %d-%d"
+                             % (proto, lo, hi))
+        ci = self._netcon_ctx(ctxname, 'portcon')
+        for op, olo, ohi, oci in self.portcons:
+            if op == pn and oci != ci and olo <= hi and lo <= ohi:
+                raise ValueError("portcon: 重叠区间异 ctx 冲突")
+        rec = (pn, lo, hi, ci)
+        if rec not in self.portcons:
+            self.portcons.append(rec)
+    def nodecon(self, addr, mask, ctxname):
+        # 本体 phase18: (nodecon ADDR MASK CTX), v4/v6 字面
+        import ipaddress
+        try:
+            a = ipaddress.ip_address(addr)
+            m = ipaddress.ip_address(mask)
+        except ValueError:
+            raise ValueError("nodecon: bad addr/mask %s %s"
+                             % (addr, mask))
+        if a.version != m.version:
+            raise ValueError("nodecon: addr/mask 版本不一致")
+        fam = 2 if a.version == 4 else 10
+        ab = a.packed.ljust(16, b'\x00')
+        mb = m.packed.ljust(16, b'\x00')
+        ci = self._netcon_ctx(ctxname, 'nodecon')
+        # 本体 phase34: 同掩码位数匹配集相交异 ctx 冲突
+        # (含主机位相异同掩码网络/非连续掩码同长相交),
+        # 与加载器/Python check 同口径打包期响亮报错;
+        # 同匹配集同 ctx 按既有精确去重面跳过不双份
+        n = 4 if fam == 2 else 16
+        for of, oa, om, oci in self.nodecons:
+            if of != fam:
+                continue
+            if oa == ab and om == mb and oci != ci:
+                raise ValueError("nodecon: 同键异 ctx 冲突")
+            same = all(om[j] == mb[j] and
+                       (oa[j] & om[j]) == (ab[j] & mb[j])
+                       for j in range(n))
+            if same and oci == ci:
+                return
+            inter = all(not ((oa[j] ^ ab[j]) & om[j] & mb[j])
+                        for j in range(n))
+            obits = sum(bin(om[j]).count("1") for j in range(n))
+            qbits = sum(bin(mb[j]).count("1") for j in range(n))
+            if inter and obits == qbits and oci != ci:
+                raise ValueError("nodecon: 同长相交异 ctx 冲突")
+        rec = (fam, ab, mb, ci)
+        if rec not in self.nodecons:
+            self.nodecons.append(rec)
 
 def apply_form(B, f, cond=UK_NOCOND):
     if not isinstance(f, list) or not f: return
     head = sym(f[0])
-    if head in ("type", "attribute", "class", "boolean", "policyvers", "flags", "context", "filecon", "propertycon", "keystore2keycon", "role", "user", "roletype", "userrole", "typebounds", "common", "classcommon", "sensitivity", "category", "sensitivityalias", "categoryalias", "level", "range", "roletransition", "roleallow", "constraint", "validatetrans"):
+    if head in ("type", "attribute", "class", "boolean", "policyvers", "flags", "context", "filecon", "propertycon", "keystore2keycon", "portcon", "nodecon", "role", "user", "roletype", "userrole", "typebounds", "common", "classcommon", "sensitivity", "category", "sensitivityalias", "categoryalias", "level", "range", "roletransition", "roleallow", "constraint", "validatetrans"):
         return  # 声明仅在顶层处理
     if head == "typeattributeset":
         aname = sym(f[1])
@@ -533,6 +599,14 @@ def build_from_text(text, cfg):
                           sym(f[4]) if len(f) > 4 else None,
                           [sym(x) for x in f[5:]] if len(f) > 5 else [])
         elif h == "keystore2keycon": B.keystore2keycon(int(sym(f[1])), sym(f[2]))
+        elif h == "portcon":
+            if isinstance(f[2], list):
+                B.portcon(sym(f[1]), int(sym(f[2][0])),
+                          int(sym(f[2][1])), sym(f[3]))
+            else:
+                B.portcon(sym(f[1]), int(sym(f[2])),
+                          int(sym(f[2])), sym(f[3]))
+        elif h == "nodecon": B.nodecon(sym(f[1]), sym(f[2]), sym(f[3]))
         elif h == "role": B.role(sym(f[1]))
         elif h == "user": B.user(sym(f[1]))
         elif h == "typetransition":
@@ -773,7 +847,7 @@ def build_from_text(text, cfg):
                 raise ValueError(err)
             B.add_registry(h, sym(f[1]), reg, tree)
     for f in forms:
-        if isinstance(f, list) and f and sym(f[0]) not in ("type","attribute","class","boolean","policyvers","flags","context","filecon","typeattributeset","role","user","roletype","userrole","typebounds","common","classcommon","sensitivity","category","sensitivityalias","categoryalias","level","range","roletransition","roleallow","constraint","validatetrans"):
+        if isinstance(f, list) and f and sym(f[0]) not in ("type","attribute","class","boolean","policyvers","flags","context","filecon","portcon","nodecon","typeattributeset","role","user","roletype","userrole","typebounds","common","classcommon","sensitivity","category","sensitivityalias","categoryalias","level","range","roletransition","roleallow","constraint","validatetrans"):
             apply_form(B, f)
     return B
 
@@ -995,6 +1069,17 @@ def pack(B, path):
             out += struct.pack('<B', kind)
             for t in (a, b, c, d):
                 tb = t.encode(); out += struct.pack('<H', len(tb)) + tb
+    # ---- 可选尾段 7: portcon/nodecon (本体 phase18) ----
+    if B.portcons or B.nodecons:
+        flags = struct.unpack_from('<I', out, 12)[0] | UKP_FLAG_NETCON
+        struct.pack_into('<I', out, 12, flags)
+        out += struct.pack('<I', len(B.portcons))
+        for proto, lo, hi, ci in B.portcons:
+            out += struct.pack('<BBHHHI', proto, 0, lo, hi, 0, ci)
+        out += struct.pack('<I', len(B.nodecons))
+        for fam, ab, mb, ci in B.nodecons:
+            out += struct.pack('<B3x', fam) + ab + mb
+            out += struct.pack('<I', ci)
     os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
     with open(path, 'wb') as f: f.write(out)
     return len(out)

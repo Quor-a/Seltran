@@ -112,11 +112,110 @@
  * 清理同口径强制面)。phase40: RemainAfterExit 主退后
  * remain 快照 (旧主 pid/pgid) 载体, systemctl stop 组面
  * 可达剩余子进程并转 inactive (此前 main_pid 已清不可达)。
- * 未知服务确定失败 (systemctl 5/
+ * phase42: cgroup 成员标记载体 (uk_proc.svc_cg, spawn
+ * 盖章/fork 继承/setsid 不清/代次编码), 组收集按标记达
+ * setsid/双 fork 孤儿 (phase37 登记边界销账); 旧代标记
+ * 不入新代组面。phase43: NotifyAccess=all cgroup 全员
+ * 口径 (本代成员孤儿通知接受, exec/main 拒孤儿, 旧代
+ * 标记拒, phase30 登记边界销账) + MAINPID= 目标为本代
+ * cgroup 成员可换主。phase44: .timer 单元真落地
+ * (OnActiveSec/OnBootSec 单调触发、Unit= 目标默认同名
+ * service、RemainAfterElapse、list-timers, timer/service
+ * 同名注册表分 kind 不串; OnCalendar/Persistent 仍登记)。
+ * phase45: timer OnStartupSec/OnUnitActiveSec/
+ * OnUnitInactiveSec 重复触发 + AccuracySec 解析展示。未知服务确定失败 (systemctl 5/
  * status 4), 不假成功。SELinux 只放行不变。
+ * phase47: RandomizedDelaySec/FixedRandomDelay 真延迟
+ * (名字哈希抽 [0,值], fixed 每轮同值) + AccuracySec
+ * 合并窗口取末端 + OnCalendar ~月末倒数/@epoch/UTC
+ * 后缀。命名时区/guest TZ 仍登记。
+ * phase48: OnCalendar 命名时区真落地 (自有 TZif v1-v4
+ * 解析, 转换表+DST 偏移, 别名+时区形, 未知区/穿越响亮
+ * 拒; 区数据 $UK_TZDIR/$TZDIR//usr/share/zoneinfo,
+ * Android 单文件 tzdata 与 guest TZ 仍登记)。
+ * phase49: TZif POSIX 尾串末转后真求值 + 固定年份搜索
+ * 基点跳转。
+ * phase50: DST 空缺墙钟跳过不平移、重叠取首次出现
+ * (systemd-analyze 实测口径), 本地时区同口径往返校验。
+ * phase51: guest 本地时区真建模 (无时区后缀 OnCalendar
+ * 按 guest /etc/localtime TZif 副本/符号链接目标, 次
+ * /etc/timezone 区名求值; 坏文件回 UTC 不继承宿主;
+ * 全无才回宿主 localtime。TZ 环境不影响 system timer,
+ * 同 systemd; Android 单文件 tzdata 仍登记)。
+ * phase52: guest 自带 zoneinfo 优先 + localtime 任意
+ * guest TZif 链接跟随。
+ * phase53: OnCalendar 命名区解析期校验同 guest 优先
+ * (uk_cal_parse/uk_svc_parse 透传 kernel 上下文, guest
+ * 独有区名不再因宿主无同名被拒; 坏/缺仍响亮拒)。
+ * phase54: Android 单文件 tzdata 真解析 (guest
+ * /system/usr/share/zoneinfo/tzdata、APEX etc/tz/tzdata、
+ * /usr/share/zoneinfo/tzdata, 首个存在者权威坏/缺区
+ * 响亮拒不回落宿主; 宿主 $UK_TZDATA 与同路径单文件面)。
+ * phase55: /data 更新覆盖序 (current/直放更新优先于
+ * 出厂面, 首个存在者权威, 删更新后低层恢复)。
+ * phase56: tzdata 索引严格升序校验 + zonetab 文本真
+ * 解析校验 (zone.tab 形行第三字段区名须在索引内,
+ * 坏 zonetab/未排序索引整库响亮拒不回落)。
+ * phase57: zonetab 国家码/坐标形 + 重复区校验
+ * (第一字段恰 2 位大写、第二字段坐标形与范围、
+ * 第三字段区名 zonetab 内不重复)。
+ * phase58: zonetab 第四字段注释形校验 (数据行至多
+ * 四字段, 第四字段在场须非空且首尾非空格)。
+ * phase59: tzdata 索引区名 + zonetab 第三字段区名形
+ * 校验 (同 uk_tz_name_ok: 无穿越/双斜杠/首尾斜杠/
+ * 空格/反斜杠等不可达名, 任一坏整库响亮拒)。
+ * phase60: tzdata 全索引区本体 TZif 校验 (每条索引
+ * 本体同 uk_tz_parse_buf 解析, 非目标区本体坏亦整库
+ * 响亮拒, 不因目标区本体完好放行)。
+ * phase61: TZif 本体尾部/缩写面严格校验 (v1 恰 need
+ * 结束, v2+ 恰 \n<POSIX footer>\n 结束无尾随垃圾,
+ * ttinfo abbrind 在 charcnt 内、abbrev 末字节 NUL、
+ * isdst 恰 0/1、头保留字节全零、第二头版本同首头;
+ * 任一坏整库/整文件响亮拒)。
+ * phase62: TZif leap 秒记录与 std/wall、UT 指示面
+ * 严格校验 (RFC 8536/9636 公开格式面): isstd/isut
+ * 计数恰 0 或 typcnt, 指示字节恰 0/1, UT 指示为 1
+ * 须同型 std 指示为 1; leap occurrence 首条非负且
+ * 严格升序, correction 首条恰 +-1 (v4 截断表除外),
+ * 相邻恰差 +-1 (v4 末条同 correction 为表过期形
+ * 除外)。宿主 zoneinfo 499 文件两遍实证指示面同形
+ * (leap 面宿主无 right/ 文件, 按规范形合成门禁)。
+ * 任一坏整库/整文件响亮拒。
+ * phase63: leap occurrence 月末对齐校验——occurrence
+ * 为 leap 计时面时刻: 正 leap occ=次月首 POSIX 时刻
+ * +corr-1, 负 leap occ=次月首+corr (宿主 zic -L
+ * leapseconds 实证: 78796800/1、94694401/2, 负形
+ * 94694400/0); 反推次月首须恰 UTC 月首 00:00:00。
+ * v4 截断表首条 delta 未知双候选任一对齐放行, v4
+ * 末条同 correction 过期形 occurrence 为过期时刻
+ * 豁免对齐。任一坏整库/整文件响亮拒。
+ * phase64: tzdata 数据段条目几何与 raw 偏移对账——
+ * 条目区间除完全相同 (别名共享同一本体) 外不得重叠
+ * (部分重叠/包含/同起异长皆拒), 唯一区间并集须恰
+ * 满数据段 (首/中/尾间隙皆拒); 每条 raw UTC 偏移
+ * 须等于其本体某个 ttinfo 类型偏移 (旧面只验范围,
+ * 与本体无关的 raw 仍整库放行)。任一坏整库响亮拒。
  */
 #define UK_NSVC 32
+/* init-boot phase35: 单 .socket 各型监听合计上限
+ * (stream/datagram/FIFO 同表, 旧上限 4 扩至 8) */
+#define UK_SOCK_LISTEN_MAX 8
 #define UK_INIT_LOG_LINES 128
+/* phase46 OnCalendar 规格掩码: dow 0=Sun..6, mon 1..12,
+ * dom 1..31, hour 0..23, min/sec 0..59; year 闭区间 */
+typedef struct {
+    uint32_t dow, dom, hour;
+    uint16_t mon;
+    uint64_t min, sec;
+    int year_lo, year_hi;
+    /* phase47: dom_end bit N = 月末倒数第 N 天 (~01=月末);
+     * utc=1 按 UTC 求值; epoch>0 为 @epoch 绝对时刻形;
+     * phase48: tz 非空为命名时区 (TZif 求值, 优先于 utc) */
+    uint32_t dom_end;
+    int utc;
+    int64_t epoch;
+    char tz[64];
+} uk_cal_spec;
 typedef struct {
     int used, state; /* 0 inactive 1 active 2 failed */
     int enabled, remain, stopping, restarts, starting;
@@ -165,6 +264,9 @@ typedef struct {
     uint32_t main_pid, helper_pid;
     /* phase40 RemainAfterExit 主退快照: stop 组面载体 */
     uint32_t remain_main_pid, remain_pgid;
+    /* phase42 cgroup 成员代次 (start 入口递增, 编入
+     * uk_proc.svc_cg 标记; 旧代孤儿不入新代组面) */
+    uint32_t cg_gen;
     int exit_status, helper_exit, helper_done;
     char name[64], desc[128], exec_start[512], exec_stop[512];
     char exec_pre[512], wants[256], requires[256], after[256];
@@ -173,9 +275,340 @@ typedef struct {
     char failure_action[32], success_action[32];
     char conflicts[256], before[256];
     char wanted_by[128]; /* init-boot phase1: [Install] WantedBy= */
+    /* phase44 .timer: 与同名 .service 分 kind 注册;
+     * deadline/last 为单调 ms, gen 取消在途等待线程 */
+    int is_timer, timer_on_active_ms, timer_on_boot_ms;
+    int timer_on_startup_ms, timer_on_unit_active_ms;
+    int timer_on_unit_inactive_ms, timer_accuracy_ms;
+    int timer_remain;
+    /* phase46 OnCalendar (至多 4 条, 空赋值重置) + Persistent */
+    int timer_persistent, timer_cal_n;
+    /* phase47 RandomizedDelaySec/FixedRandomDelay:
+     * random_delay_ms 为本轮已抽延迟 (show 展示),
+     * elapse_n 为已到期次数 (非 fixed 每轮换抽) */
+    int timer_randomized_ms, timer_fixed_random;
+    int timer_random_delay_ms, timer_elapse_n;
+    int64_t timer_raw_deadline_ms;
+    uk_cal_spec timer_cal[4];
+    char timer_cal_text[160];
+    uint32_t timer_gen;
+    int64_t timer_deadline_ms, timer_last_ms;
+    char timer_unit[64];
+    /* init-boot phase18 .socket: 与同名 .service/.timer
+     * 分 kind 注册; ListenStream unix 路径/abstract 真监听
+     * (guest AF_UNIX 对象 + memfs socket 文件), 连接到达
+     * 触发 Service= 目标 (默认同名 service)。sock_obj 为
+     * k->socks 索引 (-1 无), gen 取消 watcher 线程,
+     * seen_pending 防未 accept 连接重复触发。 */
+    /* phase20: 多 ListenStream (重复行追加,
+     * 空赋值全清) + RemoveOnStop/SocketMode。
+     * phase21: ListenDatagram 同表混排 (sock_type 1=stream
+     * 2=datagram), 空赋值只清本型。
+     * init-boot phase35: 各型合计上限 4 -> 8
+     * (UK_SOCK_LISTEN_MAX 单源, 平行数组同宽)。 */
+    int is_socket, sock_backlog, sock_nlisten;
+    int sock_obj[UK_SOCK_LISTEN_MAX],
+        sock_seen_pending[UK_SOCK_LISTEN_MAX],
+        sock_type[UK_SOCK_LISTEN_MAX];
+    /* init-boot phase32: ListenFIFO 同表 type=3, sock_obj
+     * 为 k->pipes 索引, sock_file 为 FIFO 节点 memfs
+     * 条目 (-1 无); 其余型 sock_file 恒 -1。 */
+    int sock_file[UK_SOCK_LISTEN_MAX];
+    /* phase25: inet 形 family 2/10 + port (unix 形 1/0) */
+    int sock_family[UK_SOCK_LISTEN_MAX],
+        sock_port[UK_SOCK_LISTEN_MAX];
+    int sock_remove_on_stop, sock_mode; /* mode -1=缺省0666 */
+    /* phase26: BindIPv6Only 0=default 1=both 2=ipv6-only;
+     * FreeBind/ReusePort 布尔 (缺省 no, systemd 口径) */
+    int sock_bind_v6only, sock_free_bind, sock_reuse_port;
+    /* phase27: Broadcast/KeepAlive/NoDelay 布尔 (缺省 no);
+     * BindToDevice 设备名 (空=不限, IFNAMSIZ 内) */
+    int sock_broadcast, sock_keep_alive, sock_no_delay;
+    char sock_bind_device[16];
+    /* phase28: SendBuffer/ReceiveBuffer 字节 (0=未设);
+     * KeepAliveTimeSec 秒 (0=未设); IPTTL 1..255 (0=未设);
+     * IPTOS 0..255 / Priority 0..15 (-1=未设) */
+    int sock_send_buffer, sock_recv_buffer;
+    int sock_keep_alive_time, sock_ip_ttl;
+    int sock_ip_tos, sock_priority;
+    /* phase29: KeepAliveIntervalSec 秒/KeepAliveProbes
+     * 1..32767/DeferAcceptSec 秒 (0=未设); TCPCork/
+     * Transparent 布尔; Mark 0..4294967295 (-1=未设) */
+    int sock_keep_alive_interval, sock_keep_alive_probes;
+    int sock_tcp_cork, sock_defer_accept;
+    int sock_transparent;
+    long long sock_mark;
+    /* init-boot phase30: TCPCongestion 算法名 (空=未设);
+     * PassCredentials/PassSecurity 布尔 (AF_UNIX 面);
+     * Timestamping 0=off 1=us 2=ns; SocketProtocol
+     * 0=default 1=udplite 2=sctp 3=mptcp 4=mptcp-auto */
+    char sock_tcp_congestion[16];
+    int sock_pass_credentials, sock_pass_security;
+    int sock_timestamping, sock_protocol;
+    /* init-boot phase31: PassPacketInfo/
+     * SELinuxContextFromNet 布尔; SmackLabel/IPIn/IPOut
+     * 标签 (空=未设); PipeSize 字节 (0=未设) */
+    int sock_pass_packet_info, sock_selinux_from_net;
+    char sock_smack_label[64], sock_smack_ip_in[64],
+         sock_smack_ip_out[64];
+    long long sock_pipe_size;
+    /* phase22: SocketUser/SocketGroup (名字或数字, 空=缺省
+     * root); sock_uid/gid 启动期解析值, -1=未解析 */
+    char sock_user[32], sock_group[32];
+    int sock_uid, sock_gid;
+    /* phase23: [Service] User=/Group=/SupplementaryGroups=
+     * 服务进程凭据 (名字或数字, 空=缺省 root); svc_uid/gid
+     * 启动期解析值 (-1=未解析), Group 未设时取 passwd 主组;
+     * supp_gids 解析后补充组 (上限 32 同 uk_proc.groups);
+     * svc_home/svc_shell passwd 同源供 env HOME/SHELL。 */
+    char user[32], group[32], supp_groups[256];
+    /* phase24: DynamicUser= 动态凭据: dyn_id 为已分配
+     * uid=gid (61184..65519, -1=未分配, 重启稳定);
+     * svc_user_name 解析后有效用户名供 env/show 同源。 */
+    int dynamic_user, dyn_id;
+    char svc_user_name[32];
+    int svc_uid, svc_gid, supp_n;
+    int supp_gids[32];
+    char svc_home[128], svc_shell[64];
+    uint32_t sock_gen;
+    /* init-boot phase37 Accept=yes: sock_accept 每 stream
+     * 连接 spawn 同名模板实例, sock_accept_seq 实例序号,
+     * sock_max_conn 同时实例上限 (缺省 64 同 systemd);
+     * accept_conn_obj 为待传已接受连接对象 (watcher 持
+     * pending 引用, spawn 安装 +ref 后 watcher 放引用),
+     * accept_conn_name 为 FDNAMES 名, remote_* 为 inet
+     * 对端 REMOTE_ADDR/REMOTE_PORT 注入面。 */
+    int sock_accept, sock_accept_seq, sock_max_conn;
+    /* init-boot phase38: MaxConnectionsPerSource= 每源 IP
+     * 同时实例上限 (0=不限, 缺省 0 同 systemd); 实例侧
+     * accept_remote_addr 为计数同源面。 */
+    int sock_max_conn_per_source;
+    /* init-boot phase39: CollectMode= 0=inactive-or-failed
+     * (缺省同 systemd) 1=inactive (failed 保留不回收);
+     * 模板实例槽位压力下按此回收已退出实例。 */
+    int collect_mode;
+    /* init-boot phase40: 已应用 drop-in 路径表 (空格分隔,
+     * 文件名升序, show/status DropInPaths 同源) */
+    char dropins[768];
+    int accept_conn_obj;
+    char accept_conn_name[64], accept_remote_addr[64];
+    int accept_remote_port;
+    char sock_listen[UK_SOCK_LISTEN_MAX][128],
+         sock_service[64];
+    /* init-boot phase19: FileDescriptorName= (LISTEN_FDNAMES
+     * 对应名, 空=缺省 <名>.socket) */
+    char sock_fdname[64];
     char type[16], restart[16], unit_path[160];
 } uk_svc;
 static uk_svc uk_svcs[UK_NSVC];
+/* init-boot phase12: FDSTORE 存 fd 占用 automount idle
+ * 卸载 (ukernel.c uk_automount_busy 前置声明): 服务存
+ * fd 副本独立于进程 fd 表持有引用, 同 fd 面口径判定。 */
+static const char *uk_init_fdstore_busy(uk_kernel *k,
+                                        const uk_mount *m) {
+    int i, j;
+    for (i = 0; i < UK_NSVC; i++) {
+        if (!uk_svcs[i].used) continue;
+        for (j = 0; j < uk_svcs[i].fdstore_n && j < 8; j++)
+            if (uk_automount_busy_one(k, m,
+                                      &uk_svcs[i].fdstore[j]))
+                return "fdstore";
+    }
+    return NULL;
+}
+/* init-boot phase18: kind 0=service 1=timer 2=socket */
+static int uk_svc_kind(uk_svc *s) {
+    return s->is_socket ? 2 : s->is_timer ? 1 : 0;
+}
+static const char *uk_svc_kind_name(int kind) {
+    return kind == 2 ? "socket" : kind == 1 ? "timer" : "service";
+}
+static const char *uk_svc_kind_suffix(int kind) {
+    return kind == 2 ? ".socket" : kind == 1 ? ".timer" : "";
+}
+/* init-boot phase39: CollectMode 名与模板实例可回收判定
+ * (systemd.unit(5)): inactive-or-failed 回收 inactive 与
+ * failed, inactive 只回收 inactive (failed 保留供检查);
+ * 仅模板实例 (<前缀>@<实例>)、非 active/starting/
+ * stopping、无 main_pid、无 FDSTORE 存 fd 者可回收。 */
+static const char *uk_collect_mode_name(uk_svc *s) {
+    return s->collect_mode == 1 ? "inactive"
+                                : "inactive-or-failed";
+}
+static int uk_svc_collectable(uk_svc *o) {
+    const char *at;
+    if (!o->used || uk_svc_kind(o) != 0) return 0;
+    at = strchr(o->name, '@');
+    if (!at || at == o->name || !at[1]) return 0;
+    if (o->state == 1 || o->starting || o->stopping ||
+        o->main_pid || o->fdstore_n > 0)
+        return 0;
+    if (o->state == 2 && o->collect_mode == 1) return 0;
+    return o->state == 0 || o->state == 2;
+}
+/* phase21: 按型计数/首址 (show/status 展示同源) */
+static int uk_sock_count_type(uk_svc *s, int type) {
+    int q, n = 0;
+    for (q = 0; q < s->sock_nlisten; q++)
+        if (s->sock_type[q] == type) n++;
+    return n;
+}
+/* phase26: BindIPv6Only 展示名同源 (status/show) */
+static const char *uk_sock_v6only_name(uk_svc *s) {
+    return s->sock_bind_v6only == 1 ? "both" :
+           s->sock_bind_v6only == 2 ? "ipv6-only" : "default";
+}
+/* init-boot phase30: Timestamping/SocketProtocol 展示名
+ * (status/show 同源) */
+static const char *uk_sock_timestamping_name(uk_svc *s) {
+    return s->sock_timestamping == 1 ? "us" :
+           s->sock_timestamping == 2 ? "ns" : "off";
+}
+static const char *uk_sock_protocol_name(uk_svc *s) {
+    return s->sock_protocol == 1 ? "udplite" :
+           s->sock_protocol == 2 ? "sctp" :
+           s->sock_protocol == 3 ? "mptcp" :
+           s->sock_protocol == 4 ? "mptcp-auto" : "default";
+}
+static const char *uk_sock_first_type(uk_svc *s, int type) {
+    int q;
+    for (q = 0; q < s->sock_nlisten; q++)
+        if (s->sock_type[q] == type) return s->sock_listen[q];
+    return "";
+}
+/* init-boot phase19 socket activation 数据面: active .socket
+ * 的监听对象归属其 Service= 目标 (缺省同名 service), 服务
+ * 主进程 spawn 时快照装入 fd 3.. (socket fd 在前, FDSTORE
+ * 存 fd 随后, 同 systemd LISTEN_FDS 序)。快照只构造 uk_fd
+ * 描述 (ofd=-1, 安装面另分配), 引用计数由安装面 +ref,
+ * socket 单元 stop 只放自身引用, 服务副本续持监听对象。
+ * 名 = FileDescriptorName= 或缺省 <名>.socket。 */
+/* init-boot phase36: 聚合上限 32 -> 64 (多 .socket 各 8 条
+ * 聚合面), eligible 全计数经 total_out 回报, 超限调用方
+ * journal 响亮登记不静默截断。 */
+#define UK_LISTEN_MAX 64
+static int uk_svc_listen_snapshot(uk_kernel *k, uk_svc *s,
+                                  uk_fd *out,
+                                  char names[][64], int max,
+                                  int *total_out) {
+    int i, j, n = 0, total = 0;
+    if (total_out) *total_out = 0;
+    if (uk_svc_kind(s) != 0) return 0;
+    /* init-boot phase37: Accept=yes 实例只得已接受连接
+     * fd (不传监听 socket, 同 systemd.socket(5)); 快照
+     * 消费 accept_conn_obj 防 Restart 重装已关连接。 */
+    if (s->accept_conn_obj >= 0) {
+        int ao = s->accept_conn_obj;
+        s->accept_conn_obj = -1;
+        if (ao >= UK_NSOCK || !k->socks[ao].used ||
+            !k->socks[ao].connected || max < 1) {
+            if (total_out) *total_out = 1;
+            return 0;
+        }
+        memset(&out[0], 0, sizeof(uk_fd));
+        out[0].used = 1; out[0].kind = UK_FD_SOCK;
+        out[0].obj = ao; out[0].ofd = -1;
+        out[0].flags = 2u;
+        out[0].ctx = k->pol ? uk_label_for_path(k->pol,
+                                                "/dev/socket")
+                            : k->curctx;
+        snprintf(names[0], 64, "%s",
+                 s->accept_conn_name[0] ? s->accept_conn_name
+                                        : "connection");
+        if (total_out) *total_out = 1;
+        return 1;
+    }
+    for (i = 0; i < UK_NSVC; i++) {
+        uk_svc *ss = &uk_svcs[i];
+        const char *target;
+        if (!ss->used || !ss->is_socket || ss->state != 1)
+            continue;
+        target = ss->sock_service[0] ? ss->sock_service
+                                     : ss->name;
+        if (strcmp(target, s->name)) continue;
+        for (j = 0; j < ss->sock_nlisten; j++) {
+        /* init-boot phase32: FIFO 条目装 pipe fd (RDWR,
+         * 同 systemd O_RDWR|O_NONBLOCK 持有面; 服务真读
+         * 消费, fstat 回 FIFO 节点 mode/属主) */
+        if (ss->sock_type[j] == 3) {
+            if (ss->sock_obj[j] < 0 ||
+                ss->sock_obj[j] >= UK_NPIPE ||
+                !k->pipes[ss->sock_obj[j]].used)
+                continue;
+            total++; if (n >= max) continue; /* init-boot phase36 */
+            memset(&out[n], 0, sizeof(uk_fd));
+            out[n].used = 1; out[n].kind = UK_FD_PIPE;
+            out[n].obj = ss->sock_obj[j]; out[n].ofd = -1;
+            out[n].file = ss->sock_file[j] >= 0
+                              ? (uint32_t)ss->sock_file[j] : 0;
+            out[n].flags = 2u; /* O_RDWR */
+            out[n].ctx = k->pol ? uk_label_for_path(
+                                      k->pol, ss->sock_listen[j])
+                                : k->curctx;
+            if (ss->sock_fdname[0])
+                snprintf(names[n], 64, "%s", ss->sock_fdname);
+            else
+                snprintf(names[n], 64, "%s.socket", ss->name);
+            n++;
+            continue;
+        }
+        if (ss->sock_obj[j] < 0 || ss->sock_obj[j] >= UK_NSOCK ||
+            !k->socks[ss->sock_obj[j]].used ||
+            !(k->socks[ss->sock_obj[j]].listening ||
+              (k->socks[ss->sock_obj[j]].type == 2 &&
+               k->socks[ss->sock_obj[j]].bound)))
+            continue;
+        total++; if (n >= max) continue; /* init-boot phase36 */
+        memset(&out[n], 0, sizeof(uk_fd));
+        out[n].used = 1; out[n].kind = UK_FD_SOCK;
+        out[n].obj = ss->sock_obj[j]; out[n].ofd = -1;
+        out[n].flags = 2u; /* O_RDWR, 无 CLOEXEC/NONBLOCK */
+        out[n].ctx = k->pol ? uk_label_for_path(k->pol,
+                                                "/dev/socket")
+                            : k->curctx;
+        if (ss->sock_fdname[0])
+            snprintf(names[n], 64, "%s", ss->sock_fdname);
+        else
+            snprintf(names[n], 64, "%s.socket", ss->name);
+        n++;
+        }
+    }
+    if (total_out) *total_out = total; /* init-boot phase36 */
+    return n;
+}
+static char uk_boot_order[UK_NSVC][64];
+static int uk_boot_order_kind[UK_NSVC];
+static int uk_boot_order_n;
+/* init-boot phase16: 真启动序登记 (phase15 边界销账:
+ * 非 boot 自启服务补停序为注册表逆序非真实启动序)。
+ * 全部 uk_svc_start 成功面 move-to-end: systemctl 拉起、
+ * 依赖拉起、重启后均按最新启动完成序登记, 关机逆序
+ * 停即后启动先停。停服不删登记 (关机按 state 过滤,
+ * 重启 move-to-end 自然更新), 免关机迭代中改表。
+ * phase17: 登记带 kind (timer/service 并行数组), 同名
+ * .timer/.service 不再互相覆盖, 关机按 kind 查找逆停,
+ * timer 以 name.timer 入登记行, service 裸名不变。
+ * phase18: kind 扩 socket, 同名三 kind 各占一位。 */
+static void uk_svc_order_record(uk_svc *s) {
+    int i;
+    for (i = 0; i < uk_boot_order_n; i++)
+        if (!strcmp(uk_boot_order[i], s->name) &&
+            uk_boot_order_kind[i] == uk_svc_kind(s)) {
+            memmove(uk_boot_order[i], uk_boot_order[i + 1],
+                    (size_t)(uk_boot_order_n - i - 1) * 64);
+            memmove(&uk_boot_order_kind[i],
+                    &uk_boot_order_kind[i + 1],
+                    (size_t)(uk_boot_order_n - i - 1) *
+                        sizeof(int));
+            uk_boot_order_n--;
+            break;
+        }
+    if (uk_boot_order_n < UK_NSVC) {
+        snprintf(uk_boot_order[uk_boot_order_n], 64, "%s",
+                 s->name);
+        uk_boot_order_kind[uk_boot_order_n++] = uk_svc_kind(s);
+    }
+}
 static char uk_init_log[UK_INIT_LOG_LINES][192];
 /* phase31 journal 字段绑定: 每行并行记录 unit 名与记录
  * 时刻的 invocation_id 快照 (换代后旧行仍属旧代, 同真
@@ -186,6 +619,7 @@ static char uk_init_log_unit[UK_INIT_LOG_LINES][64];
 static char uk_init_log_inv[UK_INIT_LOG_LINES][33];
 static int uk_init_log_head, uk_init_log_len;
 static int uk_init_adopted_total, uk_init_reaped_total;
+static int64_t uk_init_boot_ms; /* phase44 OnBootSec 基准 */
 
 static void uk_init_reset(void) {
     memset(uk_svcs, 0, sizeof(uk_svcs));
@@ -193,7 +627,11 @@ static void uk_init_reset(void) {
     memset(uk_init_log_unit, 0, sizeof(uk_init_log_unit));
     memset(uk_init_log_inv, 0, sizeof(uk_init_log_inv));
     uk_init_log_head = uk_init_log_len = 0;
+    uk_boot_order_n = 0;
     uk_init_adopted_total = uk_init_reaped_total = 0;
+    { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+      uk_init_boot_ms = (int64_t)ts.tv_sec * 1000 +
+                        ts.tv_nsec / 1000000; }
 }
 static void uk_init_logf(const char *fmt, ...) {
     char buf[192]; va_list ap; struct timespec ts;
@@ -507,6 +945,1235 @@ static int64_t uk_svc_now_ms(void) {
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
+
+/* phase46 OnCalendar 解析 (systemd 子集, clean-room 自有
+ * 实现): 别名 minutely/hourly/daily/weekly/monthly/
+ * quarterly/semiannually/yearly/annually; [周几] [日期]
+ * [时间], 组件 *, 数, a..b, 逗号列表, /步长 (含 a/步长
+ * 与星号/步长)。非法形回 -1 由调用方 config_bad 拒绝。
+ * 时区用宿主 localtime (guest TZ 未建模, 登记边界)。 */
+static int uk_cal_comp(const char *tok, int lo, int hi,
+                       uint64_t *mask) {
+    char buf[96]; char *save = NULL, *item;
+    *mask = 0;
+    if (!tok[0] || strlen(tok) >= sizeof(buf)) return -1;
+    snprintf(buf, sizeof(buf), "%s", tok);
+    for (item = strtok_r(buf, ",", &save); item;
+         item = strtok_r(NULL, ",", &save)) {
+        char *slash = strchr(item, '/'), *dots;
+        int step = 1, a, b, v; char *end;
+        if (slash) {
+            *slash = 0;
+            step = (int)strtol(slash + 1, &end, 10);
+            if (end == slash + 1 || *end || step <= 0) return -1;
+        }
+        if (!strcmp(item, "*")) { a = lo; b = hi; }
+        else if ((dots = strstr(item, "..")) != NULL) {
+            *dots = 0;
+            a = (int)strtol(item, &end, 10);
+            if (end == item || *end) return -1;
+            b = (int)strtol(dots + 2, &end, 10);
+            if (end == dots + 2 || *end) return -1;
+        } else {
+            a = (int)strtol(item, &end, 10);
+            if (end == item || *end) return -1;
+            b = slash ? hi : a;
+        }
+        if (a < lo || b > hi || a > b) return -1;
+        for (v = a; v <= b; v += step) *mask |= 1ULL << v;
+    }
+    return *mask ? 0 : -1;
+}
+static int uk_cal_dow(const char *tok, uint32_t *mask) {
+    static const char *names[7] = { "Sun", "Mon", "Tue", "Wed",
+                                    "Thu", "Fri", "Sat" };
+    char buf[96]; char *save = NULL, *item;
+    *mask = 0;
+    if (!tok[0] || strlen(tok) >= sizeof(buf)) return -1;
+    snprintf(buf, sizeof(buf), "%s", tok);
+    for (item = strtok_r(buf, ",", &save); item;
+         item = strtok_r(NULL, ",", &save)) {
+        char *dots = strstr(item, "..");
+        int a = -1, b = -1, i;
+        if (dots) *dots = 0;
+        for (i = 0; i < 7; i++) {
+            if (!strcmp(item, names[i])) a = i;
+            if (dots && !strcmp(dots + 2, names[i])) b = i;
+        }
+        if (a < 0 || (dots && b < 0)) return -1;
+        if (!dots) b = a;
+        if (a > b) return -1;
+        for (i = a; i <= b; i++) *mask |= 1u << i;
+    }
+    return *mask ? 0 : -1;
+}
+/* phase48 命名时区: 自有 TZif (v1-v4) 解析, clean-room。
+ * 区数据查找 $UK_TZDIR/$TZDIR//usr/share/zoneinfo/
+ * /system/usr/share/zoneinfo 下同名文件; 名字严格校验
+ * (无穿越/绝对路径)。转换表外 (首转前) 取首个非 DST
+ * 类型偏移 (TZif 口径); 末转后沿用末类型 (POSIX 尾串
+ * 规则未解析, 登记边界)。 */
+typedef struct {
+    int64_t *trans; uint8_t *tidx; int ntrans;
+    int32_t *off; uint8_t *isdst; int ntype;
+    char posix[160]; /* phase49 TZif POSIX 尾串 */
+} uk_tzdata;
+static uint32_t uk_tz_be32(const uint8_t *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+static int uk_tz_name_ok(const char *n) {
+    size_t i, len = strlen(n);
+    if (!len || len >= 64 || n[0] == '/' || n[len - 1] == '/')
+        return 0;
+    for (i = 0; i < len; i++) {
+        char ch = n[i];
+        if (!((ch >= 'A' && ch <= 'Z') ||
+              (ch >= 'a' && ch <= 'z') ||
+              (ch >= '0' && ch <= '9') || ch == '/' ||
+              ch == '_' || ch == '-' || ch == '+' || ch == '.'))
+            return 0;
+        if (ch == '.' && i + 1 < len && n[i + 1] == '.') return 0;
+        if (ch == '/' && i + 1 < len && n[i + 1] == '/') return 0;
+    }
+    return 1;
+}
+static void uk_tz_free(uk_tzdata *z) {
+    free(z->trans); free(z->tidx); free(z->off); free(z->isdst);
+    memset(z, 0, sizeof(*z));
+}
+/* phase51: TZif 本体解析抽出, 命名区文件与 guest
+ * /etc/localtime 副本共用同一解析面。
+ * phase61: 本体须恰在数据块 (v1) 或 \n<POSIX footer>\n
+ * (v2+) 处结束, 尾随/缺失/未终止 footer 响亮拒;
+ * ttinfo abbrind 须 < charcnt, abbrev 末字节须 NUL,
+ * isdst 恰 0/1, 头 15B 保留字节全零, 第二头版本
+ * 字节同首头。宿主 zoneinfo 499 文件实证同形。
+ * phase62: isstd/isut 计数恰 0 或 typcnt, 指示字节
+ * 恰 0/1 且 UT=1 须同型 std=1; leap occurrence 首条
+ * 非负严格升序, correction 首条 +-1 (v4 截断除外),
+ * 相邻差 +-1 (v4 末条同值过期形除外)。
+ * phase63: leap occurrence 月末对齐 (正 occ=次月首
+ * POSIX+corr-1, 负 occ=次月首+corr; v4 截断首条
+ * 双候选, 过期末条豁免)。 */
+/* phase63: POSIX 时刻恰 UTC 月首 00:00:00 (civil
+ * from days 通用历法换算, 负时刻向下取整除法) */
+static int uk_tz_month_start(int64_t t) {
+    int64_t days, z, era, doe, yoe, doy, mp, d;
+    if (t % 86400) return 0;
+    days = t / 86400;
+    z = days + 719468;
+    era = (z >= 0 ? z : z - 146096) / 146097;
+    doe = z - era * 146097;
+    yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    mp = (5 * doy + 2) / 153;
+    d = doy - (153 * mp + 2) / 5 + 1;
+    return d == 1;
+}
+static int uk_tz_parse_buf(const uint8_t *buf, long fsz,
+                           uk_tzdata *z) {
+    int ver, pass; size_t pos = 0, need = 0;
+    memset(z, 0, sizeof(*z));
+    if (!buf || fsz < 44 || fsz > 1048576) return -1;
+    {
+      if (memcmp(buf, "TZif", 4)) goto bad;
+      ver = buf[4] ? buf[4] - '0' : 1;
+      if (ver < 1 || ver > 4) goto bad;
+      for (pass = 0; pass < (ver >= 2 ? 2 : 1); pass++) {
+          uint32_t isut, isstd, leap, tcnt, typcnt, charcnt;
+          int wide = (pass == 1);
+          if (pos + 44 > (size_t)fsz ||
+              memcmp(buf + pos, "TZif", 4)) goto bad;
+          /* phase61: 第二头版本同首头, 保留字节全零 */
+          if (buf[pos + 4] != buf[4]) goto bad;
+          { int r; for (r = 5; r < 20; r++)
+              if (buf[pos + r]) goto bad; }
+          isut = uk_tz_be32(buf + pos + 20);
+          isstd = uk_tz_be32(buf + pos + 24);
+          leap = uk_tz_be32(buf + pos + 28);
+          tcnt = uk_tz_be32(buf + pos + 32);
+          typcnt = uk_tz_be32(buf + pos + 36);
+          charcnt = uk_tz_be32(buf + pos + 40);
+          /* phase62: 指示计数恰 0 或 typcnt (每型一字节
+           * 或整面缺席), 旧面任意 <=64 计数全接受 */
+          if (tcnt > 4096 || !typcnt || typcnt > 64 ||
+              charcnt > 4096 || leap > 1024 ||
+              (isut && isut != typcnt) ||
+              (isstd && isstd != typcnt)) goto bad;
+          need = 44 + (size_t)tcnt * (wide ? 9 : 5) +
+                 (size_t)typcnt * 6 + charcnt +
+                 (size_t)leap * (wide ? 12 : 8) + isstd + isut;
+          if (pos + need > (size_t)fsz) goto bad;
+          /* phase61: 两遍 ttinfo/abbrev 面同校验——
+           * isdst 恰 0/1, abbrind < charcnt, abbrev
+           * 非空且末字节 NUL (引用串必在段内终止) */
+          { size_t q = pos + 44 + (size_t)tcnt * (wide ? 9 : 5);
+            uint32_t i;
+            if (!charcnt ||
+                buf[q + (size_t)typcnt * 6 + charcnt - 1])
+                goto bad;
+            for (i = 0; i < typcnt; i++) {
+                if (buf[q + (size_t)i * 6 + 4] > 1 ||
+                    buf[q + (size_t)i * 6 + 5] >= charcnt)
+                    goto bad;
+            }
+          }
+          /* phase62: 两遍 leap/指示面同校验——leap
+           * occurrence 首条非负、严格升序, correction
+           * 首条恰 +-1 (v4 表可截断在前除外), 相邻恰
+           * 差 +-1 (v4 末条同 correction 为过期形除外);
+           * std/wall 与 UT 指示字节恰 0/1, UT=1 须同型
+           * std 指示在场且为 1。旧面整段不看全接受。 */
+          { size_t q = pos + 44 + (size_t)tcnt * (wide ? 9 : 5) +
+                       (size_t)typcnt * 6 + charcnt;
+            uint32_t i; int64_t pocc = 0, pcorr = 0;
+            for (i = 0; i < leap; i++, q += wide ? 12 : 8) {
+                int64_t occ, corr;
+                if (wide) {
+                    occ = (int64_t)(((uint64_t)uk_tz_be32(buf + q) << 32) |
+                                    uk_tz_be32(buf + q + 4));
+                    corr = (int32_t)uk_tz_be32(buf + q + 8);
+                } else {
+                    occ = (int32_t)uk_tz_be32(buf + q);
+                    corr = (int32_t)uk_tz_be32(buf + q + 4);
+                }
+                if (!i) {
+                    if (occ < 0) goto bad;
+                    if (ver < 4 && corr != 1 && corr != -1)
+                        goto bad;
+                } else {
+                    int64_t d = corr - pcorr;
+                    if (occ <= pocc) goto bad;
+                    if (d != 1 && d != -1 &&
+                        !(ver >= 4 && i + 1 == leap && d == 0))
+                        goto bad;
+                }
+                /* phase63: occurrence 月末对齐——正 leap
+                 * occ=次月首 POSIX+corr-1, 负 leap
+                 * occ=次月首+corr (zic 实证); v4 截断
+                 * 首条 delta 未知双候选任一对齐放行,
+                 * v4 过期末条 (d=0) 豁免。旧面任意
+                 * occurrence 全接受。 */
+                { int64_t delta = !i ? (ver < 4 ? corr : 0)
+                                      : corr - pcorr;
+                  if (delta == 1) {
+                      if (!uk_tz_month_start(occ - corr + 1))
+                          goto bad;
+                  } else if (delta == -1) {
+                      if (!uk_tz_month_start(occ - corr))
+                          goto bad;
+                  } else if (!i) {
+                      if (!uk_tz_month_start(occ - corr + 1) &&
+                          !uk_tz_month_start(occ - corr))
+                          goto bad;
+                  }
+                }
+                pocc = occ; pcorr = corr;
+            }
+            for (i = 0; i < isstd; i++)
+                if (buf[q + i] > 1) goto bad;
+            for (i = 0; i < isut; i++) {
+                if (buf[q + isstd + i] > 1) goto bad;
+                if (buf[q + isstd + i] &&
+                    (!isstd || !buf[q + i])) goto bad;
+            }
+          }
+          if (pass == 0 && ver >= 2) { pos += need; continue; }
+          z->ntrans = (int)tcnt; z->ntype = (int)typcnt;
+          z->trans = (int64_t *)calloc(tcnt ? tcnt : 1, 8);
+          z->tidx = (uint8_t *)calloc(tcnt ? tcnt : 1, 1);
+          z->off = (int32_t *)calloc(typcnt, 4);
+          z->isdst = (uint8_t *)calloc(typcnt, 1);
+          if (!z->trans || !z->tidx || !z->off || !z->isdst)
+              goto bad;
+          { size_t q = pos + 44; uint32_t i;
+            for (i = 0; i < tcnt; i++) {
+                if (wide) {
+                    uint64_t v = ((uint64_t)uk_tz_be32(buf + q) << 32) |
+                                 uk_tz_be32(buf + q + 4);
+                    z->trans[i] = (int64_t)v; q += 8;
+                } else {
+                    z->trans[i] = (int32_t)uk_tz_be32(buf + q);
+                    q += 4;
+                }
+            }
+            for (i = 0; i < tcnt; i++) {
+                z->tidx[i] = buf[q++];
+                if (z->tidx[i] >= typcnt) goto bad;
+                if (i && z->trans[i] <= z->trans[i - 1]) goto bad;
+            }
+            for (i = 0; i < typcnt; i++, q += 6) {
+                z->off[i] = (int32_t)uk_tz_be32(buf + q);
+                z->isdst[i] = buf[q + 4] ? 1 : 0;
+                if (z->off[i] < -86400 || z->off[i] > 86400)
+                    goto bad;
+            }
+          }
+      }
+      /* phase49: v2+ 尾部 \n<POSIX TZ 串>\n, 末转后规则求值。
+       * phase61: 本体恰在此结束——v1 无尾随字节; v2+
+       * footer 必在场且以 \n 终止、无尾随垃圾, footer
+       * 字节可打印无空格, 超 posix 缓冲响亮拒不静默
+       * 丢末转后规则。空 footer (\n\n) 放行。 */
+      if (ver < 2) {
+          if (pos + need != (size_t)fsz) goto bad;
+      } else {
+          size_t a = pos + need, b;
+          if (a + 2 > (size_t)fsz || buf[a] != '\n' ||
+              buf[fsz - 1] != '\n') goto bad;
+          for (b = a + 1; b + 1 < (size_t)fsz; b++)
+              if (buf[b] < 33 || buf[b] > 126) goto bad;
+          if ((size_t)fsz - a - 2 >= sizeof(z->posix))
+              goto bad;
+          if ((size_t)fsz - a - 2 > 0) {
+              memcpy(z->posix, buf + a + 1,
+                     (size_t)fsz - a - 2);
+              z->posix[(size_t)fsz - a - 2] = 0;
+          }
+      }
+      return 0;
+    }
+bad:
+    uk_tz_free(z);
+    return -1;
+}
+/* phase54: Android 单文件 tzdata 解析 (clean-room, 格式
+ * 公开面): 12B 头 "tzdata"+5B 版本+NUL, BE int
+ * index/data/zonetab 三偏移; 索引条目 52B = 40B 区名
+ * NUL 填充 + BE int 数据偏移 (相对 data 段) + BE int
+ * 长度 + BE int raw UTC 偏移; 数据段各区 TZif 本体
+ * 拼接, 尾 zonetab 文本。头/索引全条目几何与
+ * 填充校验, 任一坏/区不在索引/重名响亮失败回 -1,
+ * 不挑好条目冒充整库可用。
+ * phase56: 索引区名须严格升序 (真读者二分查找前提,
+ * 未排序即整库坏); zonetab 真解析校验——zone.tab 形
+ * 文本 (空行/# 注释行跳过, 其余行 tab 分字段 >=3,
+ * 第三字段区名须在索引内), 字节只认 tab/LF/可打印,
+ * 行数/段长封顶防畸形放大; 坏 zonetab 整库响亮拒,
+ * 不因目标区本体完好就放行。zonetab 不要求覆盖全部
+ * 索引区 (展示面子集合法), 空 zonetab 维持放行登记。
+ * phase57: 第一字段国家码恰 2 位大写字母; 第二字段
+ * 坐标 +-DDMM+-DDDMM 或带秒 +-DDMMSS+-DDDMMSS,
+ * 纬度 <=90、经度 <=180、分秒 <60 且极值分秒须 0;
+ * 第三字段区名在 zonetab 内不重复 (宿主 zone.tab
+ * 实证形)。任一坏整库响亮拒。
+ * phase58: 第四字段注释形——数据行至多四字段 (宿主
+ * zone.tab 418 数据行 216 三字段/202 四字段), 第四
+ * 字段在场须非空且首尾非空格, 第五字段整库响亮拒;
+ * 区集合不要求与索引全等 (展示面子集), 空/comment-
+ * only zonetab 维持放行登记。
+ * phase59: 索引每条区名与 zonetab 第三字段区名须过
+ * uk_tz_name_ok 同口径 (字符集 [A-Za-z0-9/_+-.]、无
+ * ".."、无 "//"、不以 "/" 开头或结尾); 旧面只验
+ * 可打印, "../x"、"/x"、"x//y"、"x/"、反斜杠名入
+ * 索引+zonetab 仍整库放行, 但 OnCalendar 命名区
+ * 解析期 name_ok 永拒、属不可达条目。任一坏整库
+ * 响亮拒, 不挑目标区完好冒充。
+ * phase60: 全索引区本体逐条同 uk_tz_parse_buf 校验
+ * (魔数/版本/计数几何/转换升序/类型索引/偏移范围);
+ * 旧面只解析目标区本体, 其余区本体为垃圾/截断/
+ * 越界仍整库放行, 与 phase56-59 整库校验口径分叉。
+ * 任一本体坏整库响亮拒, 目标区本体完好不冒充。
+ * phase64: 数据段条目区间除完全相同共享外不得重叠,
+ * 唯一区间并集恰满数据段无间隙; raw UTC 偏移须
+ * 等于本体某个 ttinfo 类型偏移。 */
+static int uk_tz_parse_android(const uint8_t *buf, long fsz,
+                               const char *name, uk_tzdata *z) {
+    uint32_t idx, data, zone, count, i;
+    long foff = -1, flen = 0; size_t nlen = strlen(name);
+    uint64_t covered = 0; /* phase64: 唯一区间覆盖字节 */
+    memset(z, 0, sizeof(*z));
+    if (!buf || fsz < 24 || fsz > 4194304 ||
+        memcmp(buf, "tzdata", 6) || buf[11])
+        return -1;
+    for (i = 6; i < 11; i++)
+        if (buf[i] < 33 || buf[i] > 126) return -1;
+    idx = uk_tz_be32(buf + 12);
+    data = uk_tz_be32(buf + 16);
+    zone = uk_tz_be32(buf + 20);
+    if (idx < 24 || idx > data || data > zone ||
+        zone > (uint32_t)fsz || (data - idx) % 52)
+        return -1;
+    count = (data - idx) / 52;
+    if (!count || count > 4096) return -1;
+    for (i = 0; i < count; i++) {
+        /* phase56: 索引严格升序 (重名亦在此拒) */
+        const uint8_t *e = buf + idx + (size_t)i * 52;
+        uint32_t off = uk_tz_be32(e + 40);
+        uint32_t len = uk_tz_be32(e + 44);
+        int32_t raw = (int32_t)uk_tz_be32(e + 48);
+        size_t j, elen = 0;
+        while (elen < 40 && e[elen]) elen++;
+        if (!elen || len < 44 || len > 1048576 ||
+            off > zone - data || len > (zone - data) - off ||
+            raw < -86400 || raw > 86400)
+            return -1;
+        for (j = 0; j < elen; j++)
+            if (e[j] < 33 || e[j] > 126) return -1;
+        for (j = elen + 1; j < 40; j++)
+            if (e[j]) return -1;
+        { /* phase59: 索引区名形同 uk_tz_name_ok */
+            char nm[41];
+            if (elen >= sizeof(nm)) return -1;
+            memcpy(nm, e, elen); nm[elen] = 0;
+            if (!uk_tz_name_ok(nm)) return -1;
+        }
+        { /* phase60: 全索引区本体 TZif 校验 (同目标区
+           * uk_tz_parse_buf 口径), 非目标区本体坏亦整库拒 */
+            uk_tzdata tmp; int t, raw_ok = 0;
+            if (uk_tz_parse_buf(buf + data + off, (long)len,
+                                &tmp))
+                return -1;
+            /* phase64: raw UTC 偏移须等于本体某个 ttinfo
+             * 类型偏移 (含 DST 型, 不冒充标准偏移判定);
+             * 旧面任意 +-86400 内 raw 全接受 */
+            for (t = 0; t < tmp.ntype; t++)
+                if (tmp.off[t] == raw) raw_ok = 1;
+            uk_tz_free(&tmp);
+            if (!raw_ok) return -1;
+        }
+        { /* phase64: 条目区间几何——与先前条目除完全
+           * 相同 (别名共享同一本体, 不重复计覆盖) 外
+           * 不得重叠 (部分重叠/包含/同起异长皆拒);
+           * 唯一区间覆盖累计, 段尾对账无间隙 */
+            uint32_t k; int dup = 0;
+            for (k = 0; k < i; k++) {
+                const uint8_t *p = buf + idx + (size_t)k * 52;
+                uint32_t poff = uk_tz_be32(p + 40);
+                uint32_t plen = uk_tz_be32(p + 44);
+                if (poff == off && plen == len) { dup = 1; continue; }
+                if (off < poff + plen && poff < off + len)
+                    return -1;
+            }
+            if (!dup) covered += len;
+        }
+        if (i) {
+            const uint8_t *p = e - 52; size_t plen = 0, m;
+            int cmp;
+            while (plen < 40 && p[plen]) plen++;
+            m = plen < elen ? plen : elen;
+            cmp = memcmp(p, e, m);
+            if (cmp > 0 || (cmp == 0 && plen >= elen))
+                return -1; /* phase56 未排序/重名 */
+        }
+        if (elen == nlen && !memcmp(e, name, elen)) {
+            if (foff >= 0) return -1; /* 重名索引坏 */
+            foff = (long)off; flen = (long)len;
+        }
+    }
+    /* phase64: 唯一区间并集恰满数据段——覆盖不足即
+     * 首/中/尾存在无条目间隙 (生成器顺序拼接无填充),
+     * 整库响亮拒; 重叠已在条目循环内拒, 覆盖不可能
+     * 超出段长 */
+    if (covered != (uint64_t)(zone - data)) return -1;
+    /* phase56: zonetab 文本真解析校验 (见函数头口径);
+     * phase57: 国家码/坐标形 + 重复区校验;
+     * phase58: 第四字段注释形校验;
+     * phase59: 第三字段区名形校验 */
+    {
+        uint32_t zt = (uint32_t)fsz - zone, pos = 0, lines = 0;
+        uint8_t seen[4096];
+        memset(seen, 0, sizeof(seen));
+        if (zt > 1048576) return -1;
+        while (pos < zt) {
+            uint32_t ls = pos, le, tabs = 0, f1e = 0, f2s = 0,
+                     f3s = 0, f3e = 0, f4s = 0, q;
+            while (pos < zt && buf[zone + pos] != '\n') {
+                uint8_t ch = buf[zone + pos];
+                if (ch != '\t' && (ch < 32 || ch > 126))
+                    return -1;
+                pos++;
+            }
+            le = pos;
+            if (pos < zt) pos++; /* 吃 LF */
+            if (++lines > 8192) return -1;
+            if (le == ls || buf[zone + ls] == '#') continue;
+            for (q = ls; q < le; q++) {
+                if (buf[zone + q] != '\t') continue;
+                tabs++;
+                if (tabs == 1) { f1e = q; f2s = q + 1; }
+                else if (tabs == 2) f3s = q + 1;
+                else if (tabs == 3) { f3e = q; f4s = q + 1; }
+            }
+            if (tabs < 2 || tabs > 3) return -1; /* phase58 */
+            if (!f3e) f3e = le;
+            if (f3e <= f3s || f3e - f3s >= 40) return -1;
+            { /* phase59: 第三字段区名形同 uk_tz_name_ok */
+                char nm[40];
+                memcpy(nm, buf + zone + f3s, f3e - f3s);
+                nm[f3e - f3s] = 0;
+                if (!uk_tz_name_ok(nm)) return -1;
+            }
+            /* phase58: 第四字段注释在场须非空且首尾非空格 */
+            if (tabs == 3 && (f4s >= le ||
+                buf[zone + f4s] == ' ' ||
+                buf[zone + le - 1] == ' '))
+                return -1;
+            /* phase57: 国家码恰 2 位大写字母 */
+            if (f1e - ls != 2 ||
+                buf[zone + ls] < 'A' || buf[zone + ls] > 'Z' ||
+                buf[zone + ls + 1] < 'A' ||
+                buf[zone + ls + 1] > 'Z')
+                return -1;
+            /* phase57: 坐标 +-DDMM+-DDDMM (11) 或带秒
+             * +-DDMMSS+-DDDMMSS (15); 纬 <=90 经 <=180,
+             * 分秒 <60, 极值分秒须 0 */
+            {
+                const uint8_t *c = buf + zone + f2s;
+                uint32_t cl = f3s - 1 - f2s, k, lat, lon,
+                         lmin, omin, lsec = 0, osec = 0, so;
+                if (cl != 11 && cl != 15) return -1;
+                if ((c[0] != '+' && c[0] != '-') ||
+                    (c[cl == 11 ? 5 : 7] != '+' &&
+                     c[cl == 11 ? 5 : 7] != '-'))
+                    return -1;
+                for (k = 0; k < cl; k++) {
+                    if (k == 0 || k == (cl == 11 ? 5u : 7u))
+                        continue;
+                    if (c[k] < '0' || c[k] > '9') return -1;
+                }
+                lat = (c[1] - '0') * 10u + (c[2] - '0');
+                lmin = (c[3] - '0') * 10u + (c[4] - '0');
+                so = cl == 11 ? 6 : 8;
+                if (cl == 15)
+                    lsec = (c[5] - '0') * 10u + (c[6] - '0');
+                lon = (c[so] - '0') * 100u +
+                      (c[so + 1] - '0') * 10u + (c[so + 2] - '0');
+                omin = (c[so + 3] - '0') * 10u + (c[so + 4] - '0');
+                if (cl == 15)
+                    osec = (c[so + 5] - '0') * 10u +
+                           (c[so + 6] - '0');
+                if (lat > 90 || lon > 180 || lmin >= 60 ||
+                    omin >= 60 || lsec >= 60 || osec >= 60 ||
+                    (lat == 90 && (lmin || lsec)) ||
+                    (lon == 180 && (omin || osec)))
+                    return -1;
+            }
+            for (i = 0; i < count; i++) {
+                const uint8_t *e = buf + idx + (size_t)i * 52;
+                size_t elen = 0;
+                while (elen < 40 && e[elen]) elen++;
+                if (elen == f3e - f3s &&
+                    !memcmp(e, buf + zone + f3s, elen))
+                    break;
+            }
+            if (i == count) return -1; /* zonetab 区不在索引 */
+            if (seen[i]) return -1; /* phase57 zonetab 重复区 */
+            seen[i] = 1;
+        }
+    }
+    if (foff < 0) return -1;
+    return uk_tz_parse_buf(buf + data + foff, flen, z);
+}
+static int uk_tz_load(const char *name, uk_tzdata *z) {
+    const char *dirs[4]; char path[256];
+    uint8_t *buf = NULL; long fsz = 0; FILE *f = NULL; int d, rc;
+    memset(z, 0, sizeof(*z));
+    if (!uk_tz_name_ok(name)) return -1;
+    dirs[0] = getenv("UK_TZDIR"); dirs[1] = getenv("TZDIR");
+    dirs[2] = "/usr/share/zoneinfo";
+    dirs[3] = "/system/usr/share/zoneinfo";
+    for (d = 0; d < 4 && !f; d++) {
+        if (!dirs[d] || !dirs[d][0]) continue;
+        snprintf(path, sizeof(path), "%s/%s", dirs[d], name);
+        f = fopen(path, "rb");
+    }
+    if (!f) {
+        /* phase54: 宿主 Android 单文件面 ($UK_TZDATA 优先,
+         * 次 /system 与 APEX 固定路径); 文件在但坏/缺区
+         * 响亮失败, 不再试其它面冒充。
+         * phase55: 宿主面同更新覆盖序 (/data 更新在
+         * /system 出厂面之前)。 */
+        const char *singles[5];
+        singles[0] = getenv("UK_TZDATA");
+        singles[1] = "/data/misc/zoneinfo/current/tzdata";
+        singles[2] = "/data/misc/zoneinfo/tzdata";
+        singles[3] = "/system/usr/share/zoneinfo/tzdata";
+        singles[4] = "/apex/com.android.tzdata/etc/tz/tzdata";
+        for (d = 0; d < 5 && !f; d++) {
+            if (!singles[d] || !singles[d][0]) continue;
+            f = fopen(singles[d], "rb");
+        }
+        if (!f) return -1;
+        if (fseek(f, 0, SEEK_END) || (fsz = ftell(f)) < 24 ||
+            fsz > 4194304 || fseek(f, 0, SEEK_SET)) {
+            fclose(f); return -1;
+        }
+        buf = (uint8_t *)malloc((size_t)fsz);
+        if (!buf || fread(buf, 1, (size_t)fsz, f) != (size_t)fsz) {
+            free(buf); fclose(f); return -1;
+        }
+        fclose(f);
+        rc = uk_tz_parse_android(buf, fsz, name, z);
+        free(buf);
+        return rc;
+    }
+    if (fseek(f, 0, SEEK_END) || (fsz = ftell(f)) < 44 ||
+        fsz > 1048576 || fseek(f, 0, SEEK_SET)) { fclose(f); return -1; }
+    buf = (uint8_t *)malloc((size_t)fsz);
+    if (!buf || fread(buf, 1, (size_t)fsz, f) != (size_t)fsz) {
+        free(buf); fclose(f); return -1;
+    }
+    fclose(f);
+    rc = uk_tz_parse_buf(buf, fsz, z);
+    free(buf);
+    return rc;
+}
+/* phase52: guest 自带 zoneinfo 优先于宿主区数据。
+ * guest /usr/share/zoneinfo/<区> (次 /etc/zoneinfo/<区>)
+ * 存在即以其为准: TZif 坏响亮失败不回落宿主同名区冒充;
+ * guest 无此文件才查宿主 uk_tz_load 面。回 0 成功。 */
+static int uk_tz_load_guest_first(uk_kernel *k, const char *name,
+                                  uk_tzdata *z) {
+    static const char *dirs[2] = { "/usr/share/zoneinfo",
+                                   "/etc/zoneinfo" };
+    char path[192]; char *buf; int d;
+    memset(z, 0, sizeof(*z));
+    if (!k || !uk_tz_name_ok(name)) return uk_tz_load(name, z);
+    buf = (char *)malloc(262144);
+    if (!buf) return uk_tz_load(name, z);
+    for (d = 0; d < 2; d++) {
+        size_t len = 0; int trunc = 0, rc;
+        snprintf(path, sizeof(path), "%s/%s", dirs[d], name);
+        rc = uk_init_read_guest_len2(k, path, buf, 262144,
+                                     &len, &trunc);
+        if (rc != 0) continue;
+        if (trunc || len < 44 || memcmp(buf, "TZif", 4)) {
+            free(buf); return -1;
+        }
+        rc = uk_tz_parse_buf((const uint8_t *)buf, (long)len, z);
+        free(buf);
+        return rc;
+    }
+    free(buf);
+    /* phase54: guest Android 单文件面 (逐文件面之后、
+     * 宿主面之前); 首个存在者权威, 坏/缺区响亮失败
+     * 不回落宿主同名区。单文件上限 4MiB。
+     * phase55: 更新覆盖序——/data/misc/zoneinfo/current
+     * 更新包与直放形优先于出厂 /system/APEX 面, 首个
+     * 存在者权威不回落低层同名区, 删更新后低层恢复;
+     * 版本串不比对, 覆盖只认位置。 */
+    {
+        static const char *singles[5] = {
+            "/data/misc/zoneinfo/current/tzdata",
+            "/data/misc/zoneinfo/tzdata",
+            "/system/usr/share/zoneinfo/tzdata",
+            "/apex/com.android.tzdata/etc/tz/tzdata",
+            "/usr/share/zoneinfo/tzdata" };
+        char *big = (char *)malloc(4194305);
+        if (big) {
+            for (d = 0; d < 5; d++) {
+                size_t len = 0; int trunc = 0, rc;
+                rc = uk_init_read_guest_len2(k, singles[d], big,
+                                             4194305, &len, &trunc);
+                if (rc != 0) continue;
+                if (trunc || len < 24) { free(big); return -1; }
+                rc = uk_tz_parse_android((const uint8_t *)big,
+                                         (long)len, name, z);
+                free(big);
+                return rc;
+            }
+            free(big);
+        }
+    }
+    return uk_tz_load(name, z);
+}
+/* phase52: guest 路径规范化 (相对 dir 或绝对, ./ ../
+ * 逐段折叠, 不越根)。成功回 0, out 为绝对 guest 路径。 */
+static int uk_tz_guest_norm(const char *dir, const char *tgt,
+                            char *out, size_t cap) {
+    char joined[384]; char *parts[32]; int np = 0;
+    char *save = NULL, *tok; size_t used = 0; int i;
+    if (!tgt[0] || strlen(tgt) >= 200) return -1;
+    if (tgt[0] == '/')
+        snprintf(joined, sizeof(joined), "%s", tgt);
+    else
+        snprintf(joined, sizeof(joined), "%s/%s", dir, tgt);
+    for (tok = strtok_r(joined, "/", &save); tok;
+         tok = strtok_r(NULL, "/", &save)) {
+        if (!strcmp(tok, ".")) continue;
+        if (!strcmp(tok, "..")) { if (np) np--; continue; }
+        if (np >= 32) return -1;
+        parts[np++] = tok;
+    }
+    if (!np || cap < 2) return -1;
+    out[0] = 0;
+    for (i = 0; i < np; i++) {
+        size_t l = strlen(parts[i]);
+        if (used + l + 2 > cap) return -1;
+        out[used++] = '/';
+        memcpy(out + used, parts[i], l); used += l;
+        out[used] = 0;
+    }
+    return 0;
+}
+/* phase52: /etc/localtime 非 zoneinfo 形链接目标跟随:
+ * 任意 guest TZif 文件路径 (绝对或相对 /etc), 目标本身
+ * 再为链接文本时逐跳跟随 (上限 4 跳防环), 相对目标按
+ * 其所在目录解析。坏/缺失/成环回 -1 (调用方回 UTC)。 */
+static int uk_tz_guest_link_follow(uk_kernel *k, const char *tgt,
+                                   uk_tzdata *z, char *name_out,
+                                   size_t cap) {
+    char dir[192] = "/etc", cur[224];
+    char *buf; int hop;
+    snprintf(cur, sizeof(cur), "%s", tgt);
+    buf = (char *)malloc(262144);
+    if (!buf) return -1;
+    for (hop = 0; hop < 4; hop++) {
+        char path[224]; size_t len = 0; int trunc = 0, rc;
+        if (uk_tz_guest_norm(dir, cur, path, sizeof(path))) {
+            free(buf); return -1;
+        }
+        rc = uk_init_read_guest_len2(k, path, buf, 262144,
+                                     &len, &trunc);
+        if (rc != 0) { free(buf); return -1; }
+        if (!trunc && len >= 44 && !memcmp(buf, "TZif", 4)) {
+            rc = uk_tz_parse_buf((const uint8_t *)buf,
+                                 (long)len, z);
+            free(buf);
+            if (rc) return -1;
+            if (name_out && cap)
+                snprintf(name_out, cap, "%s", path);
+            return 0;
+        }
+        if (trunc || !len || len >= 200) { free(buf); return -1; }
+        buf[len] = 0;
+        while (len && (buf[len - 1] == '\n' || buf[len - 1] == '\r' ||
+                       buf[len - 1] == ' ' || buf[len - 1] == '\t'))
+            buf[--len] = 0;
+        { size_t i; char *slash;
+          for (i = 0; i < len; i++)
+              if (buf[i] < 33 || buf[i] > 126) break;
+          if (!len || i != len) { free(buf); return -1; }
+          snprintf(dir, sizeof(dir), "%s", path);
+          slash = strrchr(dir, '/');
+          if (slash && slash != dir) *slash = 0;
+          else snprintf(dir, sizeof(dir), "/");
+          snprintf(cur, sizeof(cur), "%s", buf);
+        }
+    }
+    free(buf);
+    return -1;
+}
+/* phase51 guest 本地时区: 回 1 已载 (name_out 为区名或
+ * "/etc/localtime"), 0 guest 无时区文件 (调用方回宿主
+ * localtime), -1 文件在但坏/未知区 (调用方回 UTC, 同
+ * glibc 坏 /etc/localtime 口径, 不继承宿主时区冒充)。
+ * 序: /etc/localtime (TZif 副本本体, 或 memfs 符号链接
+ * 目标文本 ../usr/share/zoneinfo/<区> 等形) 优先, 次
+ * /etc/timezone 区名文本 (Debian/Ubuntu 形)。读走
+ * uk_init_read_guest 上下层同源 (memfs 写/删即时生效,
+ * rootfs 下层链接由 host resolve 跟随)。 */
+static int uk_tz_guest_local(uk_kernel *k, uk_tzdata *z,
+                             char *name_out, size_t cap) {
+    char *buf; size_t len = 0; int trunc = 0, rc;
+    if (name_out && cap) name_out[0] = 0;
+    memset(z, 0, sizeof(*z));
+    buf = (char *)malloc(262144);
+    if (!buf) return 0;
+    rc = uk_init_read_guest_len2(k, "/etc/localtime", buf,
+                                 262144, &len, &trunc);
+    if (rc == 0) {
+        if (!trunc && len >= 44 && !memcmp(buf, "TZif", 4)) {
+            int pr = uk_tz_parse_buf((const uint8_t *)buf,
+                                     (long)len, z);
+            free(buf);
+            if (pr) return -1;
+            if (name_out && cap)
+                snprintf(name_out, cap, "/etc/localtime");
+            return 1;
+        }
+        /* memfs 符号链接: 内容即目标路径文本 */
+        if (!trunc && len > 0 && len < 200) {
+            char tgt[224], *zi;
+            size_t i;
+            memcpy(tgt, buf, len); tgt[len] = 0;
+            while (len && (tgt[len - 1] == '\n' ||
+                           tgt[len - 1] == '\r' ||
+                           tgt[len - 1] == ' ' ||
+                           tgt[len - 1] == '\t'))
+                tgt[--len] = 0;
+            for (i = 0; i < len; i++)
+                if (tgt[i] < 33 || tgt[i] > 126) break;
+            zi = strstr(tgt, "zoneinfo/");
+            free(buf);
+            if (i != len) return -1;
+            if (zi && zi[9]) {
+                /* phase52: guest 自带 zoneinfo 优先 */
+                if (uk_tz_load_guest_first(k, zi + 9, z))
+                    return -1;
+                if (name_out && cap)
+                    snprintf(name_out, cap, "%s", zi + 9);
+                return 1;
+            }
+            /* phase52: 非 zoneinfo 形任意 guest TZif 路径跟随 */
+            if (uk_tz_guest_link_follow(k, tgt, z, name_out, cap))
+                return -1;
+            return 1;
+        }
+        free(buf);
+        return -1;
+    }
+    rc = uk_init_read_guest_len2(k, "/etc/timezone", buf,
+                                 262144, &len, &trunc);
+    if (rc != 0) { free(buf); return 0; }
+    if (trunc || len == 0 || len >= 64) { free(buf); return -1; }
+    buf[len] = 0;
+    while (len && (buf[len - 1] == '\n' || buf[len - 1] == '\r' ||
+                   buf[len - 1] == ' ' || buf[len - 1] == '\t'))
+        buf[--len] = 0;
+    if (!len || uk_tz_load_guest_first(k, buf, z)) {
+        free(buf); return -1;
+    }
+    if (name_out && cap) snprintf(name_out, cap, "%s", buf);
+    free(buf);
+    return 1;
+}
+/* phase49 POSIX TZ 尾串求值 (clean-room, POSIX.1 形):
+ * std offset [dst [offset][,start[/time],end[/time]]];
+ * offset 为本地加至 UTC 之值 (与 gmtoff 反号)。规则日
+ * Jn / n / Mm.w.d; time 后缀 w(缺省,跳变前墙钟)/s/u。
+ * 末转换之后由此求值, 远期 DST 真切换。解析失败回 -2
+ * 由调用方沿用末类型, 不冒充。 */
+static int64_t uk_days_civil(int y, int m, int d) {
+    int era, yoe, doy, doe;
+    y -= m <= 2;
+    era = (y >= 0 ? y : y - 399) / 400;
+    yoe = y - era * 400;
+    doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return (int64_t)era * 146097 + doe - 719468;
+}
+static const char *uk_tz_pname(const char *p) {
+    if (*p == '<') { p++; while (*p && *p != '>') p++;
+        return *p == '>' ? p + 1 : NULL; }
+    if (!((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z')))
+        return NULL;
+    while ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z'))
+        p++;
+    return p;
+}
+static const char *uk_tz_phms(const char *p, int32_t *out,
+                              int maxh) {
+    int sign = 1, h = 0, m = 0, sec = 0, nd = 0;
+    if (*p == '-') { sign = -1; p++; } else if (*p == '+') p++;
+    while (*p >= '0' && *p <= '9') { h = h * 10 + (*p++ - '0');
+        if (++nd > 3) return NULL; }
+    if (!nd || h > maxh) return NULL;
+    if (*p == ':') { p++; if (!(*p >= '0' && *p <= '9'))
+            return NULL;
+        while (*p >= '0' && *p <= '9') m = m * 10 + (*p++ - '0');
+        if (m > 59) return NULL;
+        if (*p == ':') { p++; if (!(*p >= '0' && *p <= '9'))
+                return NULL;
+            while (*p >= '0' && *p <= '9')
+                sec = sec * 10 + (*p++ - '0');
+            if (sec > 59) return NULL; } }
+    *out = sign * (h * 3600 + m * 60 + sec);
+    return p;
+}
+/* 规则日 -> 该年日序 epoch (UTC 午夜); -1 失败 */
+static int uk_tz_prule(const char *p, const char **next,
+                       int year, int64_t *day) {
+    int leap = (year % 4 == 0 && year % 100 != 0) ||
+               year % 400 == 0;
+    if (*p == 'J') { int n = 0, nd = 0; p++;
+        while (*p >= '0' && *p <= '9') { n = n * 10 + (*p++ - '0');
+            nd++; }
+        if (!nd || n < 1 || n > 365) return -1;
+        *day = uk_days_civil(year, 1, 1) + (n - 1) +
+               (leap && n > 59 ? 1 : 0);
+    } else if (*p == 'M') { int mo = 0, wk = 0, wd = 0, dim, first_wd, d;
+        static const int mdim[12] = {31,28,31,30,31,30,31,31,30,31,30,31};
+        p++;
+        while (*p >= '0' && *p <= '9') mo = mo * 10 + (*p++ - '0');
+        if (*p++ != '.') return -1;
+        while (*p >= '0' && *p <= '9') wk = wk * 10 + (*p++ - '0');
+        if (*p++ != '.') return -1;
+        while (*p >= '0' && *p <= '9') wd = wd * 10 + (*p++ - '0');
+        if (mo < 1 || mo > 12 || wk < 1 || wk > 5 || wd > 6)
+            return -1;
+        dim = mdim[mo - 1] + (mo == 2 && leap ? 1 : 0);
+        first_wd = (int)((uk_days_civil(year, mo, 1) + 4) % 7);
+        if (first_wd < 0) first_wd += 7;
+        d = 1 + ((wd - first_wd + 7) % 7) + (wk - 1) * 7;
+        if (d > dim) d -= 7;
+        *day = uk_days_civil(year, mo, d);
+    } else { int n = 0, nd = 0;
+        while (*p >= '0' && *p <= '9') { n = n * 10 + (*p++ - '0');
+            nd++; }
+        if (!nd || n > 365) return -1;
+        *day = uk_days_civil(year, 1, 1) + n;
+    }
+    *next = p;
+    return 0;
+}
+static int32_t uk_tz_posix_offset(const char *s, int64_t epoch) {
+    const char *p = uk_tz_pname(s);
+    int32_t soff, doff, tstart = 7200, tend = 7200;
+    int have_dst = 0, sbasis = 'w', ebasis = 'w', y, i;
+    const char *srule, *erule;
+    time_t tt = (time_t)epoch; struct tm tmv;
+    int64_t best = INT64_MIN; int best_dst = -1;
+    if (!p || !(p = uk_tz_phms(p, &soff, 24))) return INT32_MIN;
+    soff = -soff;
+    if (!*p) return soff;
+    if (!(p = uk_tz_pname(p))) return INT32_MIN;
+    have_dst = 1; doff = soff + 3600;
+    if (*p && *p != ',') {
+        if (!(p = uk_tz_phms(p, &doff, 24))) return INT32_MIN;
+        doff = -doff;
+    }
+    if (*p != ',') return INT32_MIN; /* 无规则不冒充默认 */
+    srule = p + 1;
+    { const char *q; int64_t d0;
+      if (uk_tz_prule(srule, &q, 2001, &d0)) return INT32_MIN;
+      p = q; }
+    if (*p == '/') { if (!(p = uk_tz_phms(p + 1, &tstart, 167)))
+            return INT32_MIN;
+        if (*p == 's' || *p == 'u' || *p == 'g' || *p == 'z' ||
+            *p == 'w') sbasis = *p++; }
+    if (*p != ',') return INT32_MIN;
+    erule = p + 1;
+    { const char *q; int64_t d0;
+      if (uk_tz_prule(erule, &q, 2001, &d0)) return INT32_MIN;
+      p = q; }
+    if (*p == '/') { if (!(p = uk_tz_phms(p + 1, &tend, 167)))
+            return INT32_MIN;
+        if (*p == 's' || *p == 'u' || *p == 'g' || *p == 'z' ||
+            *p == 'w') ebasis = *p++; }
+    if (*p) return INT32_MIN;
+    (void)have_dst;
+    if (!gmtime_r(&tt, &tmv)) return INT32_MIN;
+    for (y = tmv.tm_year + 1899; y <= tmv.tm_year + 1901; y++) {
+        int64_t sd, ed, se, ee; const char *q;
+        if (uk_tz_prule(srule, &q, y, &sd) ||
+            uk_tz_prule(erule, &q, y, &ed)) return INT32_MIN;
+        se = sd * 86400 + tstart -
+             (sbasis == 'w' ? soff : sbasis == 's' ? soff : 0);
+        ee = ed * 86400 + tend -
+             (ebasis == 'w' ? doff : ebasis == 's' ? soff : 0);
+        if (se <= epoch && se > best) { best = se; best_dst = 1; }
+        if (ee <= epoch && ee > best) { best = ee; best_dst = 0; }
+    }
+    if (best_dst < 0) return INT32_MIN;
+    (void)i;
+    return best_dst ? doff : soff;
+}
+static int32_t uk_tz_offset(const uk_tzdata *z, int64_t epoch) {
+    int lo, hi, i;
+    if (z->posix[0] &&
+        (!z->ntrans || epoch >= z->trans[z->ntrans - 1])) {
+        int32_t po = uk_tz_posix_offset(z->posix, epoch);
+        if (po != INT32_MIN) return po;
+    }
+    if (!z->ntrans || epoch < z->trans[0]) {
+        for (i = 0; i < z->ntype; i++)
+            if (!z->isdst[i]) return z->off[i];
+        return z->off[0];
+    }
+    lo = 0; hi = z->ntrans - 1;
+    while (lo < hi) {
+        int mid = lo + (hi - lo + 1) / 2;
+        if (z->trans[mid] <= epoch) lo = mid; else hi = mid - 1;
+    }
+    return z->off[z->tidx[lo]];
+}
+/* 墙钟 (tm 字段) -> epoch (phase50 DST 空缺/重叠归一化,
+ * 宿主 systemd-analyze 实测口径): 候选偏移取墙钟 +-48h
+ * 内出现过的区偏移逐个校验 (ep=墙钟-偏移 且该时刻区
+ * 偏移确为此值)。无有效候选 = 春跳空缺墙钟, 回
+ * INT64_MIN 由调用方跳过该候选 (固定日期 never、每日
+ * 形整日跳过, 不平移触发); 双有效 = 秋回重叠, 取较
+ * 早的首次出现 (DST 侧), 只触发一次。 */
+static int64_t uk_tz_wall_epoch(const uk_tzdata *z, struct tm *tmv) {
+    int64_t cand = (int64_t)timegm(tmv), best = INT64_MIN;
+    int32_t seen[8]; int nseen = 0, i, j;
+    for (i = -8; i <= 8; i++) {
+        int32_t o = uk_tz_offset(z, cand + (int64_t)i * 21600);
+        int64_t ep;
+        for (j = 0; j < nseen; j++) if (seen[j] == o) break;
+        if (j < nseen) continue;
+        if (nseen < 8) seen[nseen++] = o;
+        ep = cand - o;
+        if (uk_tz_offset(z, ep) == o &&
+            (best == INT64_MIN || ep < best))
+            best = ep;
+    }
+    return best;
+}
+/* phase47 dom 组件: 普通形走 uk_cal_comp, ~N (N=1..31)
+ * 为月末倒数第 N 天入 dom_end, 可逗号混排 (~01,15)。 */
+static int uk_cal_dom(const char *tok, uk_cal_spec *c) {
+    char buf[96]; char *save = NULL, *item;
+    c->dom = 0; c->dom_end = 0;
+    if (!tok[0] || strlen(tok) >= sizeof(buf)) return -1;
+    snprintf(buf, sizeof(buf), "%s", tok);
+    for (item = strtok_r(buf, ",", &save); item;
+         item = strtok_r(NULL, ",", &save)) {
+        if (item[0] == '~') {
+            char *end; long n = strtol(item + 1, &end, 10);
+            if (end == item + 1 || *end || n < 1 || n > 31)
+                return -1;
+            c->dom_end |= 1u << n;
+        } else {
+            uint64_t m;
+            if (uk_cal_comp(item, 1, 31, &m)) return -1;
+            c->dom |= (uint32_t)m;
+        }
+    }
+    return (c->dom || c->dom_end) ? 0 : -1;
+}
+static int uk_cal_parse(uk_kernel *k, const char *text,
+                        uk_cal_spec *c) {
+    static const struct { const char *alias, *spec; } al[] = {
+        { "minutely", "*-*-* *:*:00" },
+        { "hourly", "*-*-* *:00:00" },
+        { "daily", "*-*-* 00:00:00" },
+        { "weekly", "Mon *-*-* 00:00:00" },
+        { "monthly", "*-*-01 00:00:00" },
+        { "quarterly", "*-01,04,07,10-01 00:00:00" },
+        { "semiannually", "*-01,07-01 00:00:00" },
+        { "yearly", "*-01-01 00:00:00" },
+        { "annually", "*-01-01 00:00:00" },
+    };
+    char buf[160]; char *save = NULL, *tok;
+    int i, seen_date = 0, seen_time = 0, seen_dow = 0;
+    uint64_t m;
+    memset(c, 0, sizeof(*c));
+    c->dow = 0x7f; c->mon = 0x1ffe; c->dom = 0xfffffffeu;
+    c->hour = 0; c->min = 1; c->sec = 1;
+    c->year_lo = 1970; c->year_hi = 9999;
+    if (!text[0] || strlen(text) >= sizeof(buf)) return -1;
+    /* phase47 @epoch 绝对时刻形 (systemd 同形) */
+    if (text[0] == '@') {
+        char *end; long long e = strtoll(text + 1, &end, 10);
+        if (end == text + 1 || *end || e <= 0) return -1;
+        c->epoch = (int64_t)e;
+        return 0;
+    }
+    snprintf(buf, sizeof(buf), "%s", text);
+    for (i = 0; i < 9; i++) {
+        /* phase48: 别名可带时区后缀 (daily Asia/Shanghai) */
+        size_t alen = strlen(al[i].alias);
+        if (!strncmp(buf, al[i].alias, alen) &&
+            (!buf[alen] || buf[alen] == ' ' || buf[alen] == '\t')) {
+            char nb[160];
+            snprintf(nb, sizeof(nb), "%s%s", al[i].spec, buf + alen);
+            snprintf(buf, sizeof(buf), "%s", nb);
+            break;
+        }
+    }
+    for (tok = strtok_r(buf, " \t", &save); tok;
+         tok = strtok_r(NULL, " \t", &save)) {
+        if (!strcmp(tok, "UTC")) {
+            /* phase47 UTC 后缀; phase48 命名时区见下 */
+            if (c->utc || c->tz[0]) return -1;
+            c->utc = 1;
+        } else if (strchr(tok, '/') && !strchr(tok, ':') &&
+                   ((tok[0] >= 'A' && tok[0] <= 'Z') ||
+                    (tok[0] >= 'a' && tok[0] <= 'z') ||
+                    tok[0] == '.')) {
+            /* phase48 命名时区: 解析期真载 TZif 校验,
+             * 未知区/穿越/坏文件 config_bad 响亮拒;
+             * phase53 同求值期 guest zoneinfo 优先 */
+            uk_tzdata z;
+            if (c->utc || c->tz[0]) return -1;
+            if (uk_tz_load_guest_first(k, tok, &z)) return -1;
+            uk_tz_free(&z);
+            snprintf(c->tz, sizeof(c->tz), "%s", tok);
+        } else if (strchr(tok, ':')) {
+            char *p1 = strchr(tok, ':'), *p2;
+            if (seen_time) return -1;
+            seen_time = 1; *p1 = 0; p2 = strchr(p1 + 1, ':');
+            if (p2) *p2 = 0;
+            if (uk_cal_comp(tok, 0, 23, &m)) return -1;
+            c->hour = (uint32_t)m;
+            if (uk_cal_comp(p1 + 1, 0, 59, &c->min)) return -1;
+            if (p2) {
+                if (uk_cal_comp(p2 + 1, 0, 59, &c->sec)) return -1;
+            } else c->sec = 1;
+        } else if (strchr(tok, '-') &&
+                   (tok[0] == '*' || (tok[0] >= '0' && tok[0] <= '9'))) {
+            char *p1 = strchr(tok, '-'), *p2;
+            if (seen_date || !p1) return -1;
+            seen_date = 1; *p1 = 0; p2 = strchr(p1 + 1, '-');
+            if (!p2) return -1;
+            *p2 = 0;
+            if (!strcmp(tok, "*")) { /* 年任意 */ }
+            else {
+                char *dots = strstr(tok, ".."), *end;
+                long a = strtol(tok, &end, 10);
+                if (end == tok) return -1;
+                if (dots) {
+                    long b = strtol(dots + 2, &end, 10);
+                    if (end == dots + 2 || *end || a > b) return -1;
+                    c->year_lo = (int)a; c->year_hi = (int)b;
+                } else {
+                    if (*end) return -1;
+                    c->year_lo = c->year_hi = (int)a;
+                }
+                if (c->year_lo < 1970 || c->year_hi > 9999) return -1;
+            }
+            if (uk_cal_comp(p1 + 1, 1, 12, &m)) return -1;
+            c->mon = (uint16_t)m;
+            if (uk_cal_dom(p2 + 1, c)) return -1;
+        } else {
+            uint32_t dm;
+            if (!seen_dow && !uk_cal_dow(tok, &dm)) {
+                seen_dow = 1; c->dow = dm;
+            } else {
+                /* phase48 单词时区 (CET/EST5EDT/GMT 等):
+                 * 非周几词按区名真载校验, 载不到响亮拒 */
+                uk_tzdata z;
+                if (c->utc || c->tz[0]) return -1;
+                /* phase53 单词区名同 guest 优先 */
+                if (uk_tz_load_guest_first(k, tok, &z))
+                    return -1;
+                uk_tz_free(&z);
+                snprintf(c->tz, sizeof(c->tz), "%s", tok);
+            }
+        }
+    }
+    return (seen_date || seen_time || seen_dow) ? 0 : -1;
+}
+/* 下次 (dir=1, 严格大于 after) / 上次 (dir=-1, 严格小于
+ * after) 到期墙钟 epoch; 5 年内无匹配回 0。逐日查
+ * dow/mon/dom/year, 日内 h/m/s 掩码序枚举。 */
+static int64_t uk_cal_elapse(uk_kernel *k, const uk_cal_spec *c,
+                             int64_t after, int dir) {
+    int off; int64_t result = 0;
+    uk_tzdata z; int have_tz = 0;
+    /* phase47 @epoch: 单次绝对时刻, 过后无下次 */
+    if (c->epoch > 0)
+        return (dir > 0 ? c->epoch > after : c->epoch < after)
+                   ? c->epoch : 0;
+    /* phase48 命名时区: 区数据求值期真载, 载不到回 0
+     * (解析期已校验, 文件后消失不假装本地时) */
+    memset(&z, 0, sizeof(z));
+    if (c->tz[0]) {
+        /* phase52/53: 命名区解析+求值 guest 优先 */
+        if (uk_tz_load_guest_first(k, c->tz, &z)) return 0;
+        have_tz = 1;
+    } else if (!c->utc && k) {
+        /* phase51: 无后缀按 guest 本地时区求值 (DST 空缺/
+         * 重叠同命名区口径); 坏文件合成 UTC 区, 全无才
+         * 落下方宿主 localtime 面。 */
+        int gr = uk_tz_guest_local(k, &z, NULL, 0);
+        if (gr > 0) have_tz = 1;
+        else if (gr < 0) {
+            z.ntrans = 0; z.ntype = 1;
+            z.trans = (int64_t *)calloc(1, 8);
+            z.tidx = (uint8_t *)calloc(1, 1);
+            z.off = (int32_t *)calloc(1, 4);
+            z.isdst = (uint8_t *)calloc(1, 1);
+            if (!z.trans || !z.tidx || !z.off || !z.isdst) {
+                uk_tz_free(&z); return 0;
+            }
+            have_tz = 1;
+        }
+    }
+    /* phase49: 固定年份在 5 年窗外时搜索基点跳至该年,
+     * 否则远期固定日期恒回 0 (systemd 真给出下次) */
+    { int64_t base_after = after;
+      if (dir > 0 && c->year_lo > 1970) {
+          int64_t j = uk_days_civil(c->year_lo, 1, 1) * 86400 - 172800;
+          if (j > base_after) base_after = j;
+      } else if (dir < 0 && c->year_hi < 9999) {
+          int64_t j = uk_days_civil(c->year_hi, 12, 31) * 86400 + 172800;
+          if (j < base_after) base_after = j;
+      }
+      after = base_after; }
+    for (off = 0; off < 366 * 5 && !result; off++) {
+        time_t base = (time_t)after;
+        struct tm tmv; int hi, mi, si, dim;
+        static const int mdays[12] = {31,28,31,30,31,30,
+                                      31,31,30,31,30,31};
+        if (have_tz) {
+            time_t bl = (time_t)(after + uk_tz_offset(&z, after));
+            gmtime_r(&bl, &tmv);
+        } else if (c->utc) gmtime_r(&base, &tmv);
+        else localtime_r(&base, &tmv);
+        tmv.tm_mday += dir * off;
+        tmv.tm_hour = 12; tmv.tm_min = 0; tmv.tm_sec = 0;
+        tmv.tm_isdst = -1;
+        if (have_tz || c->utc) {
+            time_t norm = timegm(&tmv);
+            if (norm == (time_t)-1) continue;
+            gmtime_r(&norm, &tmv);
+        } else if (mktime(&tmv) == (time_t)-1) continue;
+        if (!(c->dow & (1u << tmv.tm_wday))) continue;
+        if (!(c->mon & (1u << (tmv.tm_mon + 1)))) continue;
+        dim = mdays[tmv.tm_mon] +
+              (tmv.tm_mon == 1 &&
+               ((tmv.tm_year + 1900) % 4 == 0 &&
+                ((tmv.tm_year + 1900) % 100 != 0 ||
+                 (tmv.tm_year + 1900) % 400 == 0)) ? 1 : 0);
+        if (!(c->dom & (1u << tmv.tm_mday)) &&
+            !(c->dom_end & (1u << (dim - tmv.tm_mday + 1))))
+            continue;
+        if (tmv.tm_year + 1900 < c->year_lo ||
+            tmv.tm_year + 1900 > c->year_hi) continue;
+        for (hi = 0; hi < 24; hi++) {
+            int h = dir > 0 ? hi : 23 - hi;
+            if (!(c->hour & (1u << h))) continue;
+            for (mi = 0; mi < 60; mi++) {
+                int mn = dir > 0 ? mi : 59 - mi;
+                if (!(c->min & (1ULL << mn))) continue;
+                for (si = 0; si < 60; si++) {
+                    int sc = dir > 0 ? si : 59 - si;
+                    struct tm cand = tmv; time_t ct;
+                    if (!(c->sec & (1ULL << sc))) continue;
+                    cand.tm_hour = h; cand.tm_min = mn;
+                    cand.tm_sec = sc; cand.tm_isdst = -1;
+                    if (have_tz) {
+                        int64_t we = uk_tz_wall_epoch(&z, &cand);
+                        /* phase50 空缺墙钟跳过该候选 */
+                        if (we == INT64_MIN) continue;
+                        ct = (time_t)we;
+                    } else if (c->utc) ct = timegm(&cand);
+                    else {
+                        struct tm back;
+                        ct = mktime(&cand);
+                        if (ct == (time_t)-1) continue;
+                        /* phase50 本地时区空缺墙钟: mktime
+                         * 平移落点往返字段不符则跳过, 同
+                         * systemd 不平移触发口径 */
+                        if (!localtime_r(&ct, &back) ||
+                            back.tm_year != cand.tm_year ||
+                            back.tm_mon != cand.tm_mon ||
+                            back.tm_mday != cand.tm_mday ||
+                            back.tm_hour != cand.tm_hour ||
+                            back.tm_min != cand.tm_min ||
+                            back.tm_sec != cand.tm_sec)
+                            continue;
+                    }
+                    if (ct == (time_t)-1) continue;
+                    if (dir > 0 && (int64_t)ct > after)
+                        result = (int64_t)ct;
+                    if (dir < 0 && (int64_t)ct < after)
+                        result = (int64_t)ct;
+                    if (result) break;
+                }
+                if (result) break;
+            }
+            if (result) break;
+        }
+    }
+    if (have_tz) uk_tz_free(&z);
+    return result;
+}
+static int64_t uk_cal_next_svc(uk_kernel *k, uk_svc *s,
+                               int64_t after, int dir) {
+    int64_t best = 0; int i;
+    for (i = 0; i < s->timer_cal_n; i++) {
+        int64_t e = uk_cal_elapse(k, &s->timer_cal[i], after, dir);
+        if (!e) continue;
+        if (!best || (dir > 0 ? e < best : e > best)) best = e;
+    }
+    return best;
+}
 /* RestartSteps 退避: 第 n 次重启 (restarts 已自增) 延迟
  * RestartSec << min(n-1, steps), RestartMaxDelaySec 封顶;
  * steps=0 不增长 (同 systemd 默认), maxdelay 单独设只封顶。 */
@@ -520,7 +2187,232 @@ static int uk_svc_restart_delay_ms(uk_svc *s) {
     if (d > 3600000) d = 3600000;
     return (int)d;
 }
-static void uk_svc_parse(uk_svc *s, const char *text) {
+/* init-boot phase33: Listen 主机名解析。只查 guest
+ * /etc/hosts 真文件 (memfs 优先/rootfs 下层, 同 unit
+ * 读取口径) + 内置名 (localhost/ukernel/ip6-*,
+ * 同 netview 生成 hosts 口径), 不走宿主 DNS (不冒充
+ * guest 解析、不泄漏查询)。want6 (方括号形) 只取
+ * v6; 无括号优先 v4、无 v4 取 v6。成功回 family,
+ * ip_out 填数值地址串; 未知/坏名回 -1。 */
+static int uk_sock_hostname_valid(const char *h) {
+    size_t i, n = strlen(h);
+    if (!n || n > 63 || h[0] == '.' || h[0] == '-' ||
+        h[n - 1] == '.' || h[n - 1] == '-')
+        return 0;
+    for (i = 0; i < n; i++) {
+        char c = h[i];
+        if (!((c >= 'a' && c <= 'z') ||
+              (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '-' || c == '.'))
+            return 0;
+        if (c == '.' && (h[i + 1] == '.' || h[i + 1] == '-'))
+            return 0;
+        if (c == '-' && h[i + 1] == '.') return 0;
+    }
+    return 1;
+}
+static int uk_sock_resolve_host(uk_kernel *k, const char *host,
+                                int want6, char *ip_out,
+                                size_t cap) {
+    char text[8192]; size_t len = 0;
+    char best4[64] = "", best6[64] = "";
+    if (!uk_sock_hostname_valid(host)) return -1;
+    if (uk_init_read_guest_len(k, "/etc/hosts", text,
+                               sizeof(text), &len) == 0) {
+        char *save = NULL, *line;
+        for (line = strtok_r(text, "\n", &save); line;
+             line = strtok_r(NULL, "\n", &save)) {
+            char *hash = strchr(line, '#'), *lsave = NULL;
+            char *ip, *name;
+            if (hash) *hash = 0;
+            ip = strtok_r(line, " \t\r", &lsave);
+            if (!ip) continue;
+            for (name = strtok_r(NULL, " \t\r", &lsave); name;
+                 name = strtok_r(NULL, " \t\r", &lsave)) {
+                struct in_addr a4; struct in6_addr a6;
+                if (strcasecmp(name, host)) continue;
+                if (!best4[0] &&
+                    inet_pton(AF_INET, ip, &a4) == 1)
+                    snprintf(best4, sizeof(best4), "%s", ip);
+                else if (!best6[0] &&
+                         inet_pton(AF_INET6, ip, &a6) == 1)
+                    snprintf(best6, sizeof(best6), "%s", ip);
+            }
+        }
+    }
+    if (!best4[0] && !best6[0]) {
+        if (!strcasecmp(host, "localhost")) {
+            snprintf(best4, sizeof(best4), "127.0.0.1");
+            snprintf(best6, sizeof(best6), "::1");
+        } else if (!strcasecmp(host, "ukernel"))
+            snprintf(best4, sizeof(best4), "127.0.1.1");
+        else if (!strcasecmp(host, "ip6-localhost") ||
+                 !strcasecmp(host, "ip6-loopback"))
+            snprintf(best6, sizeof(best6), "::1");
+        else if (!strcasecmp(host, "ip6-allnodes"))
+            snprintf(best6, sizeof(best6), "ff02::1");
+        else if (!strcasecmp(host, "ip6-allrouters"))
+            snprintf(best6, sizeof(best6), "ff02::2");
+    }
+    if (want6) {
+        if (!best6[0]) return -1;
+        snprintf(ip_out, cap, "%s", best6);
+        return 10;
+    }
+    if (best4[0]) {
+        snprintf(ip_out, cap, "%s", best4);
+        return 2;
+    }
+    if (best6[0]) {
+        snprintf(ip_out, cap, "%s", best6);
+        return 10;
+    }
+    return -1;
+}
+/* init-boot phase34: Listen 服务名端口解析。只查
+ * guest /etc/services 真文件 (memfs 优先/rootfs 下层,
+ * 同 unit 读取口径; name port/proto aliases 形,
+ * 注释/别名/大小写不敏感, proto 须与监听型匹配:
+ * stream=tcp/datagram=udp, 不匹配条目不冒充) +
+ * 内置熟知表 (文件无此名时兜底, 同 phase33 内置
+ * 主机名口径), 不走宿主 getservbyname (不冒充
+ * guest 解析)。数字端口 1..65535 原口径。成功回
+ * 端口, 未知服务名/坏名形回 -1。 */
+static int uk_sock_parse_port(uk_kernel *k, const char *ps,
+                              const char *proto) {
+    char *end; long port; size_t i, n = strlen(ps);
+    static const struct { const char *name; int port;
+                          const char *proto; } builtin[] = {
+        { "ssh", 22, "tcp" }, { "smtp", 25, "tcp" },
+        { "domain", 53, "tcp" }, { "domain", 53, "udp" },
+        { "http", 80, "tcp" }, { "pop3", 110, "tcp" },
+        { "imap", 143, "tcp" }, { "ldap", 389, "tcp" },
+        { "ldap", 389, "udp" }, { "https", 443, "tcp" },
+        { "submission", 587, "tcp" },
+        { "imaps", 993, "tcp" }, { "pop3s", 995, "tcp" },
+    };
+    if (!n || n > 63) return -1;
+    port = strtol(ps, &end, 10);
+    if (end != ps && !*end)
+        return (port >= 1 && port <= 65535) ? (int)port : -1;
+    if (ps[0] == '-' || ps[n - 1] == '-') return -1;
+    for (i = 0; i < n; i++) {
+        char c = ps[i];
+        if (!((c >= 'a' && c <= 'z') ||
+              (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '-'))
+            return -1;
+    }
+    { char text[65536]; size_t len = 0;
+      if (uk_init_read_guest_len(k, "/etc/services", text,
+                                 sizeof(text), &len) == 0) {
+          char *save = NULL, *line;
+          for (line = strtok_r(text, "\n", &save); line;
+               line = strtok_r(NULL, "\n", &save)) {
+              char *hash = strchr(line, '#'), *lsave = NULL;
+              char *name, *pp, *alias, *slash;
+              long p2; int match;
+              if (hash) *hash = 0;
+              name = strtok_r(line, " \t\r", &lsave);
+              pp = name ? strtok_r(NULL, " \t\r", &lsave)
+                        : NULL;
+              if (!pp) continue;
+              slash = strchr(pp, '/');
+              if (!slash || strcasecmp(slash + 1, proto))
+                  continue;
+              p2 = strtol(pp, &end, 10);
+              if (end != slash || p2 < 1 || p2 > 65535)
+                  continue;
+              match = !strcasecmp(name, ps);
+              while (!match &&
+                     (alias = strtok_r(NULL, " \t\r",
+                                       &lsave)) != NULL)
+                  match = !strcasecmp(alias, ps);
+              if (match) return (int)p2;
+          }
+      } }
+    for (i = 0; i < sizeof(builtin) / sizeof(builtin[0]); i++)
+        if (!strcasecmp(builtin[i].name, ps) &&
+            !strcmp(builtin[i].proto, proto))
+            return builtin[i].port;
+    return -1;
+}
+/* phase25: ListenStream/ListenDatagram 地址形解析。
+ * unix 路径/abstract(@) family=1; 裸端口 (通配 v4)、
+ * IPv4:端口 family=2; [IPv6]:端口 family=10。
+ * init-boot phase33: name:端口/[name]:端口主机名形
+ * 经 uk_sock_resolve_host 解析, canon_out 填规范化
+ * 数值形, bind/status/show/重复判定同源数值面。
+ * init-boot phase34: 端口位可为服务名 (裸服务名/
+ * host:服务名/[host]:服务名均可), 经
+ * uk_sock_parse_port 按 proto 解析, canon 端口位
+ * 规范化为数字 (与同址数字形重复判定同源)。
+ * 坏地址/坏端口/未知主机名/未知服务名回 -1 响亮
+ * 拒。成功回 family, port_out 填端口。 */
+static int uk_sock_parse_addr(uk_kernel *k, const char *v,
+                              const char *proto,
+                              int *port_out, char *canon,
+                              size_t canon_cap) {
+    const char *colon, *ps;
+    char host[64], ip[64]; int port;
+    *port_out = 0;
+    snprintf(canon, canon_cap, "%s", v);
+    if (v[0] == '/' || v[0] == '@') return 1;
+    if (v[0] == '[') {
+        const char *rb = strchr(v, ']');
+        struct in6_addr a6; int fam;
+        if (!rb || rb[1] != ':' || (size_t)(rb - v - 1) >=
+                sizeof(host) || rb == v + 1)
+            return -1;
+        memcpy(host, v + 1, (size_t)(rb - v - 1));
+        host[rb - v - 1] = 0;
+        ps = rb + 2;
+        port = uk_sock_parse_port(k, ps, proto);
+        if (port < 0) return -1;
+        if (inet_pton(AF_INET6, host, &a6) == 1) {
+            snprintf(canon, canon_cap, "[%s]:%d", host, port);
+            *port_out = port;
+            return 10;
+        }
+        fam = uk_sock_resolve_host(k, host, 1, ip, sizeof(ip));
+        if (fam != 10) return -1;
+        snprintf(canon, canon_cap, "[%s]:%d", ip, port);
+        *port_out = port;
+        return 10;
+    }
+    colon = strrchr(v, ':');
+    if (!colon) {
+        port = uk_sock_parse_port(k, v, proto);
+        if (port < 0) return -1;
+        snprintf(canon, canon_cap, "%d", port);
+        *port_out = port;
+        return 2;
+    }
+    if (colon == v || (size_t)(colon - v) >= sizeof(host))
+        return -1;
+    memcpy(host, v, (size_t)(colon - v));
+    host[colon - v] = 0;
+    ps = colon + 1;
+    port = uk_sock_parse_port(k, ps, proto);
+    if (port < 0) return -1;
+    { struct in_addr a4;
+      if (inet_pton(AF_INET, host, &a4) == 1) {
+          snprintf(canon, canon_cap, "%s:%d", host, port);
+          *port_out = port;
+          return 2;
+      } }
+    { int fam = uk_sock_resolve_host(k, host, 0, ip,
+                                     sizeof(ip));
+      if (fam < 0) return -1;
+      if (fam == 10)
+          snprintf(canon, canon_cap, "[%s]:%d", ip, port);
+      else
+          snprintf(canon, canon_cap, "%s:%d", ip, port);
+      *port_out = port;
+      return fam; }
+}
+static void uk_svc_parse(uk_kernel *k, uk_svc *s,
+                         const char *text) {
     const char *p = text;
     while (*p) {
         char line[320]; size_t ln = 0;
@@ -706,26 +2598,913 @@ static void uk_svc_parse(uk_svc *s, const char *text) {
                          "%s", line + 8);
             else uk_svc_config_bad(s, "PIDFile", line + 8);
         }
+        else if (!strncmp(line, "OnActiveSec=", 12)) {
+            int ms = uk_svc_parse_time_ms(line + 12);
+            if (ms > 0) s->timer_on_active_ms = ms;
+            else uk_svc_config_bad(s, "OnActiveSec", line + 12);
+        }
+        else if (!strncmp(line, "OnBootSec=", 10)) {
+            int ms = uk_svc_parse_time_ms(line + 10);
+            if (ms > 0) s->timer_on_boot_ms = ms;
+            else uk_svc_config_bad(s, "OnBootSec", line + 10);
+        }
+        else if (!strncmp(line, "OnStartupSec=", 13)) {
+            int ms = uk_svc_parse_time_ms(line + 13);
+            if (ms > 0) s->timer_on_startup_ms = ms;
+            else uk_svc_config_bad(s, "OnStartupSec", line + 13);
+        }
+        else if (!strncmp(line, "OnUnitActiveSec=", 16)) {
+            int ms = uk_svc_parse_time_ms(line + 16);
+            if (ms > 0) s->timer_on_unit_active_ms = ms;
+            else uk_svc_config_bad(s, "OnUnitActiveSec", line + 16);
+        }
+        else if (!strncmp(line, "OnUnitInactiveSec=", 18)) {
+            int ms = uk_svc_parse_time_ms(line + 18);
+            if (ms > 0) s->timer_on_unit_inactive_ms = ms;
+            else uk_svc_config_bad(s, "OnUnitInactiveSec", line + 18);
+        }
+        else if (!strncmp(line, "AccuracySec=", 12)) {
+            int ms = uk_svc_parse_time_ms(line + 12);
+            /* phase47: 0 关闭合并窗口 (parse_time 0 回 -1) */
+            if (ms > 0) s->timer_accuracy_ms = ms;
+            else if (ms == -1 && strcmp(line + 12, "infinity"))
+                s->timer_accuracy_ms = 0;
+            else uk_svc_config_bad(s, "AccuracySec", line + 12);
+        }
+        else if (!strncmp(line, "RandomizedDelaySec=", 19)) {
+            /* phase47: 每轮到期前 [0,值] 伪随机延迟,
+             * 0 关闭; infinity/坏值响亮拒 */
+            int ms = uk_svc_parse_time_ms(line + 19);
+            if (ms > 0) s->timer_randomized_ms = ms;
+            else if (ms == -1 && strcmp(line + 19, "infinity"))
+                s->timer_randomized_ms = 0;
+            else uk_svc_config_bad(s, "RandomizedDelaySec",
+                                   line + 19);
+        }
+        else if (!strncmp(line, "FixedRandomDelay=", 17)) {
+            /* phase47: yes=同单元每轮同延迟 (名字哈希),
+             * no=每轮换抽 (混入到期次数) */
+            if (!strcmp(line + 17, "yes") ||
+                !strcmp(line + 17, "true"))
+                s->timer_fixed_random = 1;
+            else if (!strcmp(line + 17, "no") ||
+                     !strcmp(line + 17, "false"))
+                s->timer_fixed_random = 0;
+            else uk_svc_config_bad(s, "FixedRandomDelay",
+                                   line + 17);
+        }
+        else if (!strncmp(line, "OnCalendar=", 11)) {
+            /* phase46: 多条累积 (上限 4), 空赋值重置整表 */
+            if (!line[11]) {
+                s->timer_cal_n = 0; s->timer_cal_text[0] = 0;
+            } else if (s->timer_cal_n >= 4 ||
+                       uk_cal_parse(k, line + 11,
+                                    &s->timer_cal[s->timer_cal_n]))
+                uk_svc_config_bad(s, "OnCalendar", line + 11);
+            else {
+                s->timer_cal_n++;
+                if (s->timer_cal_text[0])
+                    strncat(s->timer_cal_text, ";",
+                            sizeof(s->timer_cal_text) -
+                            strlen(s->timer_cal_text) - 1);
+                strncat(s->timer_cal_text, line + 11,
+                        sizeof(s->timer_cal_text) -
+                        strlen(s->timer_cal_text) - 1);
+            }
+        }
+        else if (!strncmp(line, "Persistent=", 11)) {
+            if (!strcmp(line + 11, "yes") ||
+                !strcmp(line + 11, "true"))
+                s->timer_persistent = 1;
+            else if (!strcmp(line + 11, "no") ||
+                     !strcmp(line + 11, "false"))
+                s->timer_persistent = 0;
+            else uk_svc_config_bad(s, "Persistent", line + 11);
+        }
+        else if (!strncmp(line, "Unit=", 5)) {
+            /* phase44 timer 目标: 空赋值清 (回默认同名) */
+            snprintf(s->timer_unit, sizeof(s->timer_unit),
+                     "%s", line + 5);
+        }
+        else if (!strncmp(line, "RemainAfterElapse=", 18))
+            s->timer_remain = strcmp(line + 18, "no") &&
+                              strcmp(line + 18, "false");
         else if (!strncmp(line, "RemainAfterExit=", 16))
             s->remain = !strcmp(line + 16, "yes") ||
                         !strcmp(line + 16, "true");
+        else if (!strncmp(line, "ListenStream=", 13) ||
+                 !strncmp(line, "ListenDatagram=", 15) ||
+                 !strncmp(line, "ListenFIFO=", 11)) {
+            /* phase18/20/21 .socket: unix 路径/abstract(@)
+             * stream 真监听 / datagram 真绑定收报。
+             * phase25: inet 形 (裸端口/IPv4:端口/[IPv6]:
+             * 端口) TCP/UDP 真 bind/listen, 坏形 config_bad。
+             * init-boot phase32: ListenFIFO= 绝对路径 type=3
+             * 同表 (相对/@/inet 形 config_bad)。
+             * init-boot phase33: 主机名形 name:端口/
+             * [name]:端口解析为规范化数值形存表 (重复
+             * 判定与数值形同源), 未知主机名 config_bad。
+             * init-boot phase34: 端口位服务名经 guest
+             * /etc/services+内置表按 proto 解析, canon
+             * 端口规范化数字, 未知服务名 config_bad。
+             * 重复行追加 (同址重复/超限 config_bad),
+             * 空赋值只清本型 (systemd 口径)。
+             * init-boot phase35: 各型合计至多 8
+             * (UK_SOCK_LISTEN_MAX), 第 9 条 config_bad;
+             * 空赋值压缩平行数组 (obj/file/seen 同步,
+             * 不串位到保留条目)。 */
+            int is_fifo = line[6] == 'F';
+            int is_dg = line[6] == 'D';
+            int ltype = is_fifo ? 3 : is_dg ? 2 : 1;
+            const char *v = line + (is_fifo ? 11
+                                    : is_dg ? 15 : 13);
+            const char *key = is_fifo ? "ListenFIFO"
+                              : is_dg ? "ListenDatagram"
+                                      : "ListenStream";
+            int fam = 0, port = 0;
+            char canon[128];
+            snprintf(canon, sizeof(canon), "%s", v);
+            if (!*v) {
+                int q, w = 0;
+                for (q = 0; q < s->sock_nlisten; q++)
+                    if (s->sock_type[q] != ltype) {
+                        /* init-boot phase35: w==q 自拷贝先清
+                         * 首字节会抹空保留地址 (真缺陷),
+                         * 同位不拷贝; 平行数组同压缩。 */
+                        if (w != q) {
+                            snprintf(s->sock_listen[w],
+                                     sizeof(s->sock_listen[0]),
+                                     "%s", s->sock_listen[q]);
+                            s->sock_type[w] = s->sock_type[q];
+                            s->sock_family[w] =
+                                s->sock_family[q];
+                            s->sock_port[w] = s->sock_port[q];
+                            s->sock_obj[w] = s->sock_obj[q];
+                            s->sock_file[w] = s->sock_file[q];
+                            s->sock_seen_pending[w] =
+                                s->sock_seen_pending[q];
+                        }
+                        w++;
+                    }
+                s->sock_nlisten = w;
+            }
+            else if ((is_fifo
+                          ? (v[0] == '/' && v[1] &&
+                             (fam = 0, 1))
+                          : (fam = uk_sock_parse_addr(
+                                 k, v, is_dg ? "udp" : "tcp",
+                                 &port, canon,
+                                 sizeof(canon))) > 0) &&
+                     strlen(canon) <
+                         sizeof(s->sock_listen[0]) &&
+                     s->sock_nlisten < UK_SOCK_LISTEN_MAX) {
+                int dup = 0, q;
+                for (q = 0; q < s->sock_nlisten; q++)
+                    if (!strcmp(s->sock_listen[q], canon) &&
+                        (fam == 1 || is_fifo ||
+                         s->sock_type[q] == ltype))
+                        dup = 1;
+                if (dup)
+                    uk_svc_config_bad(s, key, v);
+                else {
+                    int idx = s->sock_nlisten;
+                    snprintf(s->sock_listen[idx],
+                             sizeof(s->sock_listen[0]),
+                             "%s", canon);
+                    s->sock_type[idx] = ltype;
+                    s->sock_family[idx] = fam;
+                    s->sock_port[idx] = port;
+                    s->sock_nlisten++;
+                }
+            }
+            else uk_svc_config_bad(s, key, v);
+        }
+        else if (!strncmp(line, "Service=", 8)) {
+            /* phase18 socket 激活目标, 空清回默认同名;
+             * 存裸名 (去 .service 后缀, 展示面统一拼) */
+            size_t vl;
+            snprintf(s->sock_service, sizeof(s->sock_service),
+                     "%s", line + 8);
+            vl = strlen(s->sock_service);
+            if (vl > 8 &&
+                !strcmp(s->sock_service + vl - 8, ".service"))
+                s->sock_service[vl - 8] = 0;
+        }
+        else if (!strncmp(line, "Accept=", 7)) {
+            /* init-boot phase37: Accept=yes 每 stream 连接
+             * spawn 同名模板实例只传连接 fd; datagram/FIFO
+             * 忽略此值单服务 (systemd.socket(5))。 */
+            if (!strcmp(line + 7, "yes") ||
+                !strcmp(line + 7, "true") ||
+                !strcmp(line + 7, "1"))
+                s->sock_accept = 1;
+            else if (!strcmp(line + 7, "no") ||
+                     !strcmp(line + 7, "false") ||
+                     !strcmp(line + 7, "0"))
+                s->sock_accept = 0;
+            else uk_svc_config_bad(s, "Accept", line + 7);
+        }
+        else if (!strncmp(line, "MaxConnectionsPerSource=", 24)) {
+            /* init-boot phase38: 每源 IP 同时实例上限
+             * (0=不限缺省, systemd.socket(5)), 超限拒绝。 */
+            char *end; long n = strtol(line + 24, &end, 10);
+            if (end != line + 24 && !*end && n >= 0 &&
+                n <= 1024)
+                s->sock_max_conn_per_source = (int)n;
+            else uk_svc_config_bad(s,
+                                   "MaxConnectionsPerSource",
+                                   line + 24);
+        }
+        else if (!strncmp(line, "CollectMode=", 12)) {
+            /* init-boot phase39: [Unit] CollectMode=
+             * inactive / inactive-or-failed (缺省后者同
+             * systemd), 坏形 config_bad 响亮拒。 */
+            if (!strcmp(line + 12, "inactive"))
+                s->collect_mode = 1;
+            else if (!strcmp(line + 12, "inactive-or-failed"))
+                s->collect_mode = 0;
+            else uk_svc_config_bad(s, "CollectMode", line + 12);
+        }
+        else if (!strncmp(line, "MaxConnections=", 15)) {
+            /* init-boot phase37: Accept=yes 同时实例上限
+             * (缺省 64 同 systemd), 超限连接拒绝。 */
+            char *end; long n = strtol(line + 15, &end, 10);
+            if (end != line + 15 && !*end && n >= 1 &&
+                n <= 1024)
+                s->sock_max_conn = (int)n;
+            else uk_svc_config_bad(s, "MaxConnections",
+                                   line + 15);
+        }
+        else if (!strncmp(line, "Backlog=", 8)) {
+            char *end; long n = strtol(line + 8, &end, 10);
+            if (end != line + 8 && !*end && n >= 0 && n <= 4096)
+                s->sock_backlog = (int)n;
+            else uk_svc_config_bad(s, "Backlog", line + 8);
+        }
+        else if (!strncmp(line, "RemoveOnStop=", 13)) {
+            /* phase20: 缺省 no (systemd 口径, 旧面无条件
+             * 删 socket 文件纠正); yes 停时删文件 */
+            if (!strcmp(line + 13, "yes") ||
+                !strcmp(line + 13, "true"))
+                s->sock_remove_on_stop = 1;
+            else if (!strcmp(line + 13, "no") ||
+                     !strcmp(line + 13, "false"))
+                s->sock_remove_on_stop = 0;
+            else uk_svc_config_bad(s, "RemoveOnStop", line + 13);
+        }
+        else if (!strncmp(line, "SocketMode=", 11)) {
+            /* phase20: 八进制权限 (缺省 0666), 坏形响亮拒 */
+            char *end; long m = strtol(line + 11, &end, 8);
+            if (end != line + 11 && !*end && m >= 0 && m <= 07777)
+                s->sock_mode = (int)m;
+            else uk_svc_config_bad(s, "SocketMode", line + 11);
+        }
+        else if (!strncmp(line, "BindIPv6Only=", 13)) {
+            /* phase26: default/both/ipv6-only (systemd 口径),
+             * 坏形响亮拒; default 不设 IPV6_V6ONLY 随内核 */
+            if (!strcmp(line + 13, "default"))
+                s->sock_bind_v6only = 0;
+            else if (!strcmp(line + 13, "both"))
+                s->sock_bind_v6only = 1;
+            else if (!strcmp(line + 13, "ipv6-only"))
+                s->sock_bind_v6only = 2;
+            else uk_svc_config_bad(s, "BindIPv6Only", line + 13);
+        }
+        else if (!strncmp(line, "FreeBind=", 9) ||
+                 !strncmp(line, "ReusePort=", 10)) {
+            /* phase26: 布尔选项, 坏形响亮拒 */
+            int is_rp = line[0] == 'R';
+            const char *v = line + (is_rp ? 10 : 9);
+            int *dst = is_rp ? &s->sock_reuse_port
+                             : &s->sock_free_bind;
+            if (!strcmp(v, "yes") || !strcmp(v, "true"))
+                *dst = 1;
+            else if (!strcmp(v, "no") || !strcmp(v, "false"))
+                *dst = 0;
+            else uk_svc_config_bad(s,
+                     is_rp ? "ReusePort" : "FreeBind", v);
+        }
+        else if (!strncmp(line, "Broadcast=", 10) ||
+                 !strncmp(line, "KeepAlive=", 10) ||
+                 !strncmp(line, "NoDelay=", 8)) {
+            /* phase27: 布尔选项, 坏形响亮拒 */
+            const char *v = strchr(line, '=') + 1;
+            int *dst = line[0] == 'B' ? &s->sock_broadcast :
+                       line[0] == 'K' ? &s->sock_keep_alive
+                                      : &s->sock_no_delay;
+            if (!strcmp(v, "yes") || !strcmp(v, "true"))
+                *dst = 1;
+            else if (!strcmp(v, "no") || !strcmp(v, "false"))
+                *dst = 0;
+            else uk_svc_config_bad(s,
+                     line[0] == 'B' ? "Broadcast" :
+                     line[0] == 'K' ? "KeepAlive" : "NoDelay", v);
+        }
+        else if (!strncmp(line, "BindToDevice=", 13)) {
+            /* phase27: 设备名 [A-Za-z0-9_.-] 且 < IFNAMSIZ,
+             * 空清回不限, 坏形响亮拒; 不存在设备启动期
+             * setsockopt ENODEV 响亮失败 */
+            const char *v = line + 13;
+            size_t vl = strlen(v), q; int ok = vl > 0 && vl < 16;
+            for (q = 0; ok && q < vl; q++) {
+                char c = v[q];
+                if (!((c >= 'a' && c <= 'z') ||
+                      (c >= 'A' && c <= 'Z') ||
+                      (c >= '0' && c <= '9') ||
+                      c == '_' || c == '.' || c == '-'))
+                    ok = 0;
+            }
+            if (!*v) s->sock_bind_device[0] = 0;
+            else if (ok)
+                snprintf(s->sock_bind_device, 16, "%s", v);
+            else uk_svc_config_bad(s, "BindToDevice", v);
+        }
+        else if (!strncmp(line, "SendBuffer=", 11) ||
+                 !strncmp(line, "ReceiveBuffer=", 14)) {
+            /* phase28: 字节数 + 可选 K/M/G 后缀 (1024 进),
+             * 空清回未设, 坏形/超 1GiB 响亮拒 */
+            int is_send = line[0] == 'S';
+            const char *v = strchr(line, '=') + 1;
+            int *dst = is_send ? &s->sock_send_buffer
+                               : &s->sock_recv_buffer;
+            if (!*v) *dst = 0;
+            else {
+                char *end; long long n = strtoll(v, &end, 10);
+                long long mult = 1;
+                if (end != v && *end && !end[1]) {
+                    if (*end == 'K') mult = 1024LL;
+                    else if (*end == 'M') mult = 1024LL * 1024;
+                    else if (*end == 'G')
+                        mult = 1024LL * 1024 * 1024;
+                    else mult = 0;
+                    end++;
+                }
+                if (end != v && !*end && mult && n >= 1 &&
+                    n <= (1024LL * 1024 * 1024) / mult)
+                    *dst = (int)(n * mult);
+                else uk_svc_config_bad(s,
+                         is_send ? "SendBuffer"
+                                 : "ReceiveBuffer", v);
+            }
+        }
+        else if (!strncmp(line, "KeepAliveTimeSec=", 17)) {
+            /* phase28: 时间跨度转秒 (TCP_KEEPIDLE), 空清;
+             * 0/infinity/不足 1s 响亮拒 */
+            const char *v = line + 17;
+            if (!*v) s->sock_keep_alive_time = 0;
+            else {
+                int ms = uk_svc_parse_time_ms(v);
+                if (ms >= 1000)
+                    s->sock_keep_alive_time = ms / 1000;
+                else uk_svc_config_bad(s,
+                         "KeepAliveTimeSec", v);
+            }
+        }
+        else if (!strncmp(line, "IPTTL=", 6) ||
+                 !strncmp(line, "IPTOS=", 6) ||
+                 !strncmp(line, "Priority=", 9)) {
+            /* phase28: IPTTL 1..255, IPTOS 0..255 或
+             * low-delay/throughput/reliability/low-cost 名,
+             * Priority 0..15; 空清回未设, 坏形响亮拒 */
+            const char *v = strchr(line, '=') + 1;
+            const char *what = line[0] == 'P' ? "Priority" :
+                               line[2] == 'T' && line[3] == 'T'
+                                   ? "IPTTL" : "IPTOS";
+            int *dst = line[0] == 'P' ? &s->sock_priority :
+                       !strcmp(what, "IPTTL") ? &s->sock_ip_ttl
+                                              : &s->sock_ip_tos;
+            int lo = !strcmp(what, "IPTTL") ? 1 : 0;
+            int hi = line[0] == 'P' ? 15 : 255;
+            if (!*v) *dst = line[0] == 'P' ||
+                            !strcmp(what, "IPTOS") ? -1 : 0;
+            else if (!strcmp(what, "IPTOS") &&
+                     (!strcmp(v, "low-delay") ||
+                      !strcmp(v, "throughput") ||
+                      !strcmp(v, "reliability") ||
+                      !strcmp(v, "low-cost")))
+                *dst = !strcmp(v, "low-delay") ? 0x10 :
+                       !strcmp(v, "throughput") ? 0x08 :
+                       !strcmp(v, "reliability") ? 0x04 : 0x02;
+            else {
+                char *end; long n = strtol(v, &end, 10);
+                if (end != v && !*end && n >= lo && n <= hi)
+                    *dst = (int)n;
+                else uk_svc_config_bad(s, what, v);
+            }
+        }
+        else if (!strncmp(line, "KeepAliveIntervalSec=", 21) ||
+                 !strncmp(line, "DeferAcceptSec=", 15)) {
+            /* phase29: 时间跨度转秒 (TCP_KEEPINTVL/
+             * TCP_DEFER_ACCEPT), 空清; Interval 0/infinity/
+             * 不足 1s 响亮拒, Defer 0 合法 (关) */
+            int is_intvl = line[0] == 'K';
+            const char *v = strchr(line, '=') + 1;
+            int *dst = is_intvl ? &s->sock_keep_alive_interval
+                                : &s->sock_defer_accept;
+            if (!*v) *dst = 0;
+            else if (!is_intvl && !strcmp(v, "0")) *dst = 0;
+            else {
+                int ms = uk_svc_parse_time_ms(v);
+                if (ms >= 1000) *dst = ms / 1000;
+                else uk_svc_config_bad(s,
+                         is_intvl ? "KeepAliveIntervalSec"
+                                  : "DeferAcceptSec", v);
+            }
+        }
+        else if (!strncmp(line, "KeepAliveProbes=", 16)) {
+            /* phase29: TCP_KEEPCNT 1..32767 (宿主探针
+             * 0/32768 EINVAL), 空清回未设, 坏形响亮拒 */
+            const char *v = line + 16;
+            if (!*v) s->sock_keep_alive_probes = 0;
+            else {
+                char *end; long n = strtol(v, &end, 10);
+                if (end != v && !*end && n >= 1 && n <= 32767)
+                    s->sock_keep_alive_probes = (int)n;
+                else uk_svc_config_bad(s,
+                         "KeepAliveProbes", v);
+            }
+        }
+        else if (!strncmp(line, "TCPCork=", 8) ||
+                 !strncmp(line, "Transparent=", 12)) {
+            /* phase29: 布尔选项, 坏形响亮拒 */
+            int is_cork = line[0] == 'T' && line[1] == 'C';
+            const char *v = strchr(line, '=') + 1;
+            int *dst = is_cork ? &s->sock_tcp_cork
+                               : &s->sock_transparent;
+            if (!strcmp(v, "yes") || !strcmp(v, "true"))
+                *dst = 1;
+            else if (!strcmp(v, "no") || !strcmp(v, "false"))
+                *dst = 0;
+            else uk_svc_config_bad(s,
+                     is_cork ? "TCPCork" : "Transparent", v);
+        }
+        else if (!strncmp(line, "Mark=", 5)) {
+            /* phase29: SO_MARK 0..4294967295, 空清回未设,
+             * 负数/溢出/坏形响亮拒 */
+            const char *v = line + 5;
+            if (!*v) s->sock_mark = -1;
+            else if (v[0] >= '0' && v[0] <= '9') {
+                char *end;
+                unsigned long long n = strtoull(v, &end, 10);
+                if (end != v && !*end && n <= 4294967295ULL)
+                    s->sock_mark = (long long)n;
+                else uk_svc_config_bad(s, "Mark", v);
+            } else uk_svc_config_bad(s, "Mark", v);
+        }
+        else if (!strncmp(line, "TCPCongestion=", 14)) {
+            /* init-boot phase30: TCP_CONGESTION 算法名
+             * (内核 TCP_CA_NAME_MAX 16 含 NUL, 名长 1..15,
+             * 字符集 [A-Za-z0-9_-]), 空清回未设, 坏形
+             * 响亮拒; 未知算法应用期宿主 ENOENT 响亮失败 */
+            const char *v = line + 14;
+            size_t vl = strlen(v), q; int ok = vl > 0 && vl < 16;
+            for (q = 0; ok && q < vl; q++) {
+                char c = v[q];
+                if (!((c >= 'a' && c <= 'z') ||
+                      (c >= 'A' && c <= 'Z') ||
+                      (c >= '0' && c <= '9') ||
+                      c == '_' || c == '-'))
+                    ok = 0;
+            }
+            if (!*v) s->sock_tcp_congestion[0] = 0;
+            else if (ok)
+                snprintf(s->sock_tcp_congestion, 16, "%s", v);
+            else uk_svc_config_bad(s, "TCPCongestion", v);
+        }
+        else if (!strncmp(line, "PassCredentials=", 16) ||
+                 !strncmp(line, "PassSecurity=", 13)) {
+            /* init-boot phase30: SO_PASSCRED/SO_PASSSEC
+             * 布尔 (AF_UNIX 面), 坏形响亮拒 */
+            int is_cred = line[4] == 'C';
+            const char *v = strchr(line, '=') + 1;
+            int *dst = is_cred ? &s->sock_pass_credentials
+                               : &s->sock_pass_security;
+            if (!strcmp(v, "yes") || !strcmp(v, "true"))
+                *dst = 1;
+            else if (!strcmp(v, "no") || !strcmp(v, "false"))
+                *dst = 0;
+            else uk_svc_config_bad(s,
+                     is_cred ? "PassCredentials"
+                             : "PassSecurity", v);
+        }
+        else if (!strncmp(line, "Timestamping=", 13)) {
+            /* init-boot phase30: off/us(usec)/ns(nsec),
+             * SO_TIMESTAMP/SO_TIMESTAMPNS, 空清回 off,
+             * 坏形响亮拒 */
+            const char *v = line + 13;
+            if (!*v || !strcmp(v, "off"))
+                s->sock_timestamping = 0;
+            else if (!strcmp(v, "us") || !strcmp(v, "usec") ||
+                     !strcmp(v, "\xc2\xb5s"))
+                s->sock_timestamping = 1;
+            else if (!strcmp(v, "ns") || !strcmp(v, "nsec"))
+                s->sock_timestamping = 2;
+            else uk_svc_config_bad(s, "Timestamping", v);
+        }
+        else if (!strncmp(line, "SocketProtocol=", 15)) {
+            /* init-boot phase30: udplite/sctp/mptcp/
+             * mptcp-auto (后二新 systemd 面), 空清回
+             * default, 坏形响亮拒 */
+            const char *v = line + 15;
+            if (!*v) s->sock_protocol = 0;
+            else if (!strcmp(v, "udplite"))
+                s->sock_protocol = 1;
+            else if (!strcmp(v, "sctp"))
+                s->sock_protocol = 2;
+            else if (!strcmp(v, "mptcp"))
+                s->sock_protocol = 3;
+            else if (!strcmp(v, "mptcp-auto"))
+                s->sock_protocol = 4;
+            else uk_svc_config_bad(s, "SocketProtocol", v);
+        }
+        else if (!strncmp(line, "PassPacketInfo=", 15) ||
+                 !strncmp(line, "SELinuxContextFromNet=", 22)) {
+            /* init-boot phase31: 布尔选项, 坏形响亮拒 */
+            int is_pkt = line[0] == 'P';
+            const char *v = strchr(line, '=') + 1;
+            int *dst = is_pkt ? &s->sock_pass_packet_info
+                              : &s->sock_selinux_from_net;
+            if (!strcmp(v, "yes") || !strcmp(v, "true"))
+                *dst = 1;
+            else if (!strcmp(v, "no") || !strcmp(v, "false"))
+                *dst = 0;
+            else uk_svc_config_bad(s,
+                     is_pkt ? "PassPacketInfo"
+                            : "SELinuxContextFromNet", v);
+        }
+        else if (!strncmp(line, "SmackLabelIPIn=", 15) ||
+                 !strncmp(line, "SmackLabelIPOut=", 16) ||
+                 !strncmp(line, "SmackLabel=", 11)) {
+            /* init-boot phase31: Smack 标签 1..63 字符集
+             * [A-Za-z0-9_.:-], 空清回未设, 坏形响亮拒;
+             * 只登记只放行, 宿主无 Smack 不冒充下发 */
+            const char *v = strchr(line, '=') + 1;
+            const char *what = line[10] == 'I' && line[12] == 'I'
+                                   ? "SmackLabelIPIn"
+                               : line[10] == 'I'
+                                   ? "SmackLabelIPOut"
+                                   : "SmackLabel";
+            char *dst = !strcmp(what, "SmackLabelIPIn")
+                            ? s->sock_smack_ip_in
+                        : !strcmp(what, "SmackLabelIPOut")
+                            ? s->sock_smack_ip_out
+                            : s->sock_smack_label;
+            size_t vl = strlen(v), q; int ok = vl > 0 && vl < 64;
+            for (q = 0; ok && q < vl; q++) {
+                char c = v[q];
+                if (!((c >= 'a' && c <= 'z') ||
+                      (c >= 'A' && c <= 'Z') ||
+                      (c >= '0' && c <= '9') ||
+                      c == '_' || c == '.' || c == ':' ||
+                      c == '-'))
+                    ok = 0;
+            }
+            if (!*v) dst[0] = 0;
+            else if (ok) snprintf(dst, 64, "%s", v);
+            else uk_svc_config_bad(s, what, v);
+        }
+        else if (!strncmp(line, "PipeSize=", 9)) {
+            /* init-boot phase31: 字节数 (后缀 K/M/G 二进制,
+             * systemd 口径), 1..1GiB, 空清回未设, 坏形
+             * 响亮拒; ListenFIFO 未建只登记不冒充已设 */
+            const char *v = line + 9;
+            if (!*v) s->sock_pipe_size = 0;
+            else if (v[0] >= '0' && v[0] <= '9') {
+                char *end;
+                unsigned long long n = strtoull(v, &end, 10);
+                unsigned long long mul = 1;
+                if (end && *end && !end[1] &&
+                    (*end == 'K' || *end == 'M' ||
+                     *end == 'G'))
+                    mul = *end == 'K' ? 1024ULL
+                          : *end == 'M' ? 1048576ULL
+                                        : 1073741824ULL;
+                else if (end && *end) n = 0;
+                n *= mul;
+                if (n >= 1 && n <= 1073741824ULL)
+                    s->sock_pipe_size = (long long)n;
+                else uk_svc_config_bad(s, "PipeSize", v);
+            } else uk_svc_config_bad(s, "PipeSize", v);
+        }
+        else if (!strncmp(line, "SocketUser=", 11) ||
+                 !strncmp(line, "SocketGroup=", 12)) {
+            /* phase22: 属主名字或数字 id, 空清回缺省 root;
+             * 名字字符集 [A-Za-z0-9_.-], 坏形响亮拒, 解析
+             * (guest passwd/group) 在启动期 */
+            int is_grp = line[6] == 'G';
+            const char *v = line + (is_grp ? 12 : 11);
+            char *dst = is_grp ? s->sock_group : s->sock_user;
+            size_t vl = strlen(v), q; int ok = vl > 0 && vl < 32;
+            for (q = 0; ok && q < vl; q++) {
+                char c = v[q];
+                if (!((c >= 'a' && c <= 'z') ||
+                      (c >= 'A' && c <= 'Z') ||
+                      (c >= '0' && c <= '9') ||
+                      c == '_' || c == '.' || c == '-'))
+                    ok = 0;
+            }
+            if (!*v) dst[0] = 0;
+            else if (ok) snprintf(dst, 32, "%s", v);
+            else uk_svc_config_bad(s,
+                     is_grp ? "SocketGroup" : "SocketUser", v);
+            if (is_grp) s->sock_gid = -1; else s->sock_uid = -1;
+        }
+        else if (!strncmp(line, "User=", 5) ||
+                 !strncmp(line, "Group=", 6)) {
+            /* phase23: 服务凭据名字或数字 id, 空清回缺省
+             * root; 字符集同 SocketUser, 坏形响亮拒, 解析
+             * (guest passwd/group) 在启动期 */
+            int is_grp = line[0] == 'G';
+            const char *v = line + (is_grp ? 6 : 5);
+            char *dst = is_grp ? s->group : s->user;
+            size_t vl = strlen(v), q; int ok = vl > 0 && vl < 32;
+            for (q = 0; ok && q < vl; q++) {
+                char c = v[q];
+                if (!((c >= 'a' && c <= 'z') ||
+                      (c >= 'A' && c <= 'Z') ||
+                      (c >= '0' && c <= '9') ||
+                      c == '_' || c == '.' || c == '-'))
+                    ok = 0;
+            }
+            if (!*v) dst[0] = 0;
+            else if (ok) snprintf(dst, 32, "%s", v);
+            else uk_svc_config_bad(s,
+                     is_grp ? "Group" : "User", v);
+            s->svc_uid = -1; s->svc_gid = -1;
+        }
+        else if (!strncmp(line, "SupplementaryGroups=", 20)) {
+            /* phase23: 空格分隔名字/数字列表追加 (上限 32),
+             * 空赋值清表; 坏 token/超限响亮拒 */
+            const char *v = line + 20;
+            if (!*v) { s->supp_groups[0] = 0; s->supp_n = 0; }
+            else {
+                char buf[256], *save = NULL, *tok;
+                int cnt = 0; const char *q;
+                for (q = s->supp_groups; *q; q++)
+                    if (*q == ' ') cnt++;
+                if (s->supp_groups[0]) cnt++;
+                snprintf(buf, sizeof(buf), "%s", v);
+                for (tok = strtok_r(buf, " \t", &save); tok;
+                     tok = strtok_r(NULL, " \t", &save)) {
+                    size_t vl = strlen(tok), j;
+                    int ok = vl > 0 && vl < 32 && cnt < 32;
+                    for (j = 0; ok && j < vl; j++) {
+                        char c = tok[j];
+                        if (!((c >= 'a' && c <= 'z') ||
+                              (c >= 'A' && c <= 'Z') ||
+                              (c >= '0' && c <= '9') ||
+                              c == '_' || c == '.' || c == '-'))
+                            ok = 0;
+                    }
+                    if (!ok ||
+                        strlen(s->supp_groups) + vl + 2 >
+                            sizeof(s->supp_groups)) {
+                        uk_svc_config_bad(s,
+                            "SupplementaryGroups", tok);
+                        break;
+                    }
+                    if (s->supp_groups[0])
+                        strncat(s->supp_groups, " ",
+                            sizeof(s->supp_groups) -
+                            strlen(s->supp_groups) - 1);
+                    strncat(s->supp_groups, tok,
+                        sizeof(s->supp_groups) -
+                        strlen(s->supp_groups) - 1);
+                    cnt++;
+                }
+            }
+            s->svc_uid = -1; s->svc_gid = -1;
+        }
+        else if (!strncmp(line, "DynamicUser=", 12)) {
+            /* phase24: 布尔面, 坏值响亮拒; 关闭释放分配 */
+            const char *v = line + 12;
+            if (!strcmp(v, "yes") || !strcmp(v, "true") ||
+                !strcmp(v, "1"))
+                s->dynamic_user = 1;
+            else if (!strcmp(v, "no") || !strcmp(v, "false") ||
+                     !strcmp(v, "0")) {
+                s->dynamic_user = 0; s->dyn_id = -1;
+            } else uk_svc_config_bad(s, "DynamicUser", v);
+            s->svc_uid = -1; s->svc_gid = -1;
+        }
+        else if (!strncmp(line, "FileDescriptorName=", 19)) {
+            /* phase19: LISTEN_FDNAMES 对应名, 空清回缺省;
+             * 冒号为分隔符不可入名, 空格/超长响亮拒 */
+            const char *v = line + 19;
+            if (!*v) s->sock_fdname[0] = 0;
+            else if (strlen(v) < sizeof(s->sock_fdname) &&
+                     !strchr(v, ':') && !strchr(v, ' ') &&
+                     !strchr(v, '\t'))
+                snprintf(s->sock_fdname,
+                         sizeof(s->sock_fdname), "%s", v);
+            else uk_svc_config_bad(s, "FileDescriptorName", v);
+        }
     }
     /* 多行命令 '-' 前缀逐行判定 (uk_svc_run_multi / 服务线程),
      * 解析期不剥首行前缀 (phase22 首行 '-' 误剥口径已修) */
 }
-static uk_svc *uk_svc_find(uk_kernel *k, const char *name, int create) {
+/* init-boot phase37 模板实例 specifier 展开: %i/%I 实例名,
+ * %n 全名 (含后缀), %N 去后缀名, %p/%P 前缀, %% 百分号;
+ * 未知 %x 原样保留不冒充全 specifier 表。 */
+static void uk_svc_expand_spec(char *dst, size_t cap,
+                               const char *prefix,
+                               const char *inst,
+                               const char *full,
+                               const char *bare) {
+    char src[512]; size_t o = 0, i;
+    snprintf(src, sizeof(src), "%s", dst);
+    for (i = 0; src[i] && o + 1 < cap; i++) {
+        const char *rep = NULL; char one[2] = {0, 0};
+        if (src[i] == '%' && src[i + 1]) {
+            switch (src[++i]) {
+            case 'i': case 'I': rep = inst; break;
+            case 'n': rep = full; break;
+            case 'N': rep = bare; break;
+            case 'p': case 'P': rep = prefix; break;
+            case '%': rep = "%"; break;
+            default: one[0] = '%'; rep = one; i--; break;
+            }
+        } else { one[0] = src[i]; rep = one; }
+        { size_t rl = strlen(rep);
+          if (o + rl >= cap) rl = cap - o - 1;
+          memcpy(dst + o, rep, rl); o += rl; }
+    }
+    dst[o] = 0;
+}
+/* init-boot phase40: unit drop-in 合并 (systemd.unit(5)):
+ * 主 unit 后读 <unit>.d/*.conf, 文件名升序解析 (后者覆盖
+ * 标量、列表追加、空赋值重置同 uk_svc_parse 口径); 同名
+ * 文件高优先级目录遮蔽低优先级 (/etc > /run > /lib >
+ * /usr/lib, 空文件即遮蔽); 模板实例同时读模板
+ * <前缀>@.<kind>.d 与实例 .d, 同名同目录实例胜模板;
+ * 非 .conf 忽略。枚举宿主 rootfs 目录 + memfs 上层同源,
+ * 上限 32 个。仅主 unit 已找到时应用 (drop-in 不能单独
+ * 定义 unit, 同 systemd)。 */
+static void uk_svc_apply_dropins(uk_kernel *k, uk_svc *s,
+                                 const char *base, int kind) {
+    static const char *dirs[] = { "/etc/systemd/system",
+        "/run/systemd/system", "/lib/systemd/system",
+        "/usr/lib/systemd/system", NULL };
+    struct { char name[64]; char path[192]; int score; }
+        ents[32];
+    char variants[2][64]; int nvar = 1, n = 0, d, v, i, j;
+    const char *at = strchr(base, '@');
+    snprintf(variants[0], sizeof(variants[0]), "%s", base);
+    if (at && at != base && at[1]) {
+        size_t pl = (size_t)(at - base);
+        if (pl >= sizeof(variants[1]) - 2)
+            pl = sizeof(variants[1]) - 3;
+        memcpy(variants[1], base, pl);
+        variants[1][pl] = '@'; variants[1][pl + 1] = 0;
+        nvar = 2;
+    }
+    for (v = 0; v < nvar; v++)
+    for (d = 0; dirs[d]; d++) {
+        char gdir[192], host[512], mdir[192];
+        int score = d * 2 + v;
+        snprintf(gdir, sizeof(gdir), "%s/%s.%s.d", dirs[d],
+                 variants[v], uk_svc_kind_name(kind));
+        /* 宿主 rootfs 下层枚举 */
+        if (uk_host_resolve(k, gdir, host, sizeof(host), 1) == 0) {
+            DIR *dp = opendir(host);
+            if (dp) {
+                struct dirent *de;
+                while ((de = readdir(dp)) != NULL) {
+                    size_t nl = strlen(de->d_name);
+                    if (nl < 6 || nl >= 64 ||
+                        strcmp(de->d_name + nl - 5, ".conf"))
+                        continue;
+                    for (i = 0; i < n; i++)
+                        if (!strcmp(ents[i].name, de->d_name))
+                            break;
+                    if (i < n) {
+                        if (score < ents[i].score) {
+                            ents[i].score = score;
+                            snprintf(ents[i].path,
+                                     sizeof(ents[i].path),
+                                     "%s/%s", gdir, de->d_name);
+                        }
+                    } else if (n < 32) {
+                        snprintf(ents[n].name,
+                                 sizeof(ents[n].name), "%s",
+                                 de->d_name);
+                        snprintf(ents[n].path,
+                                 sizeof(ents[n].path), "%s/%s",
+                                 gdir, de->d_name);
+                        ents[n].score = score; n++;
+                    }
+                }
+                closedir(dp);
+            }
+        }
+        /* memfs 上层枚举 (guest 写/删即时同源) */
+        uk_memfs_path(k, gdir, mdir, sizeof(mdir));
+        { size_t ml = strlen(mdir);
+          for (i = 0; i < UK_NFILE; i++) {
+              const char *rest; size_t nl;
+              if (!k->files[i].used) continue;
+              if (strncmp(k->files[i].path, mdir, ml) ||
+                  k->files[i].path[ml] != '/')
+                  continue;
+              rest = k->files[i].path + ml + 1;
+              nl = strlen(rest);
+              if (nl < 6 || nl >= 64 || strchr(rest, '/') ||
+                  strcmp(rest + nl - 5, ".conf"))
+                  continue;
+              for (j = 0; j < n; j++)
+                  if (!strcmp(ents[j].name, rest)) break;
+              if (j < n) {
+                  if (score <= ents[j].score) {
+                      ents[j].score = score;
+                      snprintf(ents[j].path,
+                               sizeof(ents[j].path), "%s/%s",
+                               gdir, rest);
+                  }
+              } else if (n < 32) {
+                  snprintf(ents[n].name, sizeof(ents[n].name),
+                           "%s", rest);
+                  snprintf(ents[n].path, sizeof(ents[n].path),
+                           "%s/%s", gdir, rest);
+                  ents[n].score = score; n++;
+              }
+          } }
+    }
+    for (i = 0; i < n; i++)
+        for (j = i + 1; j < n; j++)
+            if (strcmp(ents[j].name, ents[i].name) < 0) {
+                char tn[64], tp[192]; int ts;
+                snprintf(tn, sizeof(tn), "%s", ents[i].name);
+                snprintf(tp, sizeof(tp), "%s", ents[i].path);
+                ts = ents[i].score;
+                snprintf(ents[i].name, sizeof(ents[i].name),
+                         "%s", ents[j].name);
+                snprintf(ents[i].path, sizeof(ents[i].path),
+                         "%s", ents[j].path);
+                ents[i].score = ents[j].score;
+                snprintf(ents[j].name, sizeof(ents[j].name),
+                         "%s", tn);
+                snprintf(ents[j].path, sizeof(ents[j].path),
+                         "%s", tp);
+                ents[j].score = ts;
+            }
+    for (i = 0; i < n; i++) {
+        char text[4096];
+        if (uk_init_read_guest(k, ents[i].path, text,
+                               sizeof(text)) != 0)
+            continue;
+        uk_svc_parse(k, s, text);
+        if (s->dropins[0])
+            strncat(s->dropins, " ",
+                    sizeof(s->dropins) - strlen(s->dropins) - 1);
+        strncat(s->dropins, ents[i].path,
+                sizeof(s->dropins) - strlen(s->dropins) - 1);
+    }
+}
+static uk_svc *uk_svc_find_kind(uk_kernel *k, const char *name,
+                                int create, int kind) {
     char base[64]; int i; uk_svc *s = NULL;
     snprintf(base, sizeof(base), "%s", name);
-    { char *dot = strstr(base, ".service"); if (dot) *dot = 0; }
+    { const char *suf = kind == 2 ? ".socket" :
+                        kind == 1 ? ".timer" : ".service";
+      char *dot = strstr(base, suf);
+      if (dot) *dot = 0; }
     for (i = 0; i < UK_NSVC; i++)
-        if (uk_svcs[i].used && !strcmp(uk_svcs[i].name, base))
+        if (uk_svcs[i].used && uk_svc_kind(&uk_svcs[i]) == kind &&
+            !strcmp(uk_svcs[i].name, base))
             return &uk_svcs[i];
     if (!create) return NULL;
     for (i = 0; i < UK_NSVC; i++)
         if (!uk_svcs[i].used) { s = &uk_svcs[i]; break; }
+    if (!s) {
+        /* init-boot phase39: 槽位压力下回收已退出模板
+         * 实例 (CollectMode 口径), journal 登记被回收
+         * 实例名; 无可回收者仍 NULL 由调用方响亮登记。 */
+        for (i = 0; i < UK_NSVC; i++)
+            if (uk_svc_collectable(&uk_svcs[i])) {
+                uk_init_logf("collected %s.service "
+                             "(CollectMode=%s)",
+                             uk_svcs[i].name,
+                             uk_collect_mode_name(&uk_svcs[i]));
+                s = &uk_svcs[i];
+                break;
+            }
+    }
     if (!s) return NULL;
     memset(s, 0, sizeof(*s));
-    s->used = 1; snprintf(s->name, sizeof(s->name), "%s", base);
+    s->used = 1; s->is_timer = kind == 1;
+    s->is_socket = kind == 2; s->timer_remain = 1;
+    { int q; for (q = 0; q < UK_SOCK_LISTEN_MAX; q++)
+          s->sock_obj[q] = s->sock_file[q] = -1; }
+    /* phase32 / init-boot phase35 上限 8 同宽初始化 */
+    s->sock_backlog = 128; s->sock_mode = -1;
+    s->sock_max_conn = 64; s->accept_conn_obj = -1;
+    s->accept_remote_port = -1; /* init-boot phase37 */
+    s->sock_uid = -1; s->sock_gid = -1;
+    s->sock_ip_tos = -1; s->sock_priority = -1; /* phase28 */
+    s->sock_mark = -1; /* phase29 未设 */
+    s->svc_uid = -1; s->svc_gid = -1; /* phase23 未解析 */
+    s->dyn_id = -1; /* phase24 未分配 */
+    snprintf(s->name, sizeof(s->name), "%s", base);
     snprintf(s->type, sizeof(s->type), "simple");
     snprintf(s->restart, sizeof(s->restart), "no");
     s->kill_signal = 15; s->send_sigkill = 1;
@@ -738,14 +3517,81 @@ static uk_svc *uk_svc_find(uk_kernel *k, const char *name, int create) {
           "/lib/systemd/system", "/usr/lib/systemd/system", NULL };
       char path[192], text[4096]; int d;
       for (d = 0; dirs[d]; d++) {
-          snprintf(path, sizeof(path), "%s/%s.service", dirs[d], base);
+          snprintf(path, sizeof(path), "%s/%s.%s", dirs[d], base,
+                   uk_svc_kind_name(kind));
           if (uk_init_read_guest(k, path, text, sizeof(text)) == 0) {
               snprintf(s->unit_path, sizeof(s->unit_path), "%s", path);
-              uk_svc_parse(s, text);
+              uk_svc_parse(k, s, text);
               break;
           }
       }
+      /* init-boot phase37: 模板实例 <前缀>@<实例> 无同名
+       * 文件时回退模板文件 <前缀>@.<kind> 解析, %i 等
+       * specifier 以实例名展开 (Accept=yes 实例面)。 */
       if (!s->unit_path[0]) {
+          char *at = strchr(base, '@');
+          if (at && at != base && at[1]) {
+              char prefix[64], inst[64], full[96];
+              size_t pl = (size_t)(at - base);
+              if (pl >= sizeof(prefix)) pl = sizeof(prefix) - 1;
+              memcpy(prefix, base, pl); prefix[pl] = 0;
+              snprintf(inst, sizeof(inst), "%s", at + 1);
+              snprintf(full, sizeof(full), "%s.%s", base,
+                       uk_svc_kind_name(kind));
+              for (d = 0; dirs[d]; d++) {
+                  snprintf(path, sizeof(path), "%s/%s@.%s",
+                           dirs[d], prefix,
+                           uk_svc_kind_name(kind));
+                  if (uk_init_read_guest(k, path, text,
+                                         sizeof(text)) == 0) {
+                      snprintf(s->unit_path,
+                               sizeof(s->unit_path), "%s", path);
+                      uk_svc_parse(k, s, text);
+                      break;
+                  }
+              }
+          }
+      }
+      /* init-boot phase40: drop-in 合并在主 unit/模板
+       * 解析后、specifier 展开前 (drop-in 内 %i 同展开);
+       * 实例同名文件面亦展开 (systemd 同口径)。 */
+      if (s->unit_path[0]) {
+          char *at = strchr(base, '@');
+          uk_svc_apply_dropins(k, s, base, kind);
+          if (at && at != base && at[1]) {
+              char prefix[64], inst[64], full[96];
+              size_t pl = (size_t)(at - base);
+              if (pl >= sizeof(prefix)) pl = sizeof(prefix) - 1;
+              memcpy(prefix, base, pl); prefix[pl] = 0;
+              snprintf(inst, sizeof(inst), "%s", at + 1);
+              snprintf(full, sizeof(full), "%s.%s", base,
+                       uk_svc_kind_name(kind));
+              uk_svc_expand_spec(s->desc, sizeof(s->desc),
+                  prefix, inst, full, base);
+              uk_svc_expand_spec(s->exec_start,
+                  sizeof(s->exec_start), prefix, inst, full,
+                  base);
+              uk_svc_expand_spec(s->exec_stop,
+                  sizeof(s->exec_stop), prefix, inst, full,
+                  base);
+              uk_svc_expand_spec(s->exec_pre,
+                  sizeof(s->exec_pre), prefix, inst, full,
+                  base);
+              uk_svc_expand_spec(s->exec_post,
+                  sizeof(s->exec_post), prefix, inst, full,
+                  base);
+              uk_svc_expand_spec(s->exec_stop_post,
+                  sizeof(s->exec_stop_post), prefix, inst,
+                  full, base);
+              uk_svc_expand_spec(s->exec_reload,
+                  sizeof(s->exec_reload), prefix, inst, full,
+                  base);
+              uk_svc_expand_spec(s->exec_cond,
+                  sizeof(s->exec_cond), prefix, inst, full,
+                  base);
+          }
+      }
+      if (!s->unit_path[0] && kind == 0) {
           snprintf(path, sizeof(path), "/etc/init.d/%s", base);
           if (uk_init_read_guest(k, path, text, sizeof(text)) == 0) {
               snprintf(s->unit_path, sizeof(s->unit_path), "%s", path);
@@ -758,10 +3604,15 @@ static uk_svc *uk_svc_find(uk_kernel *k, const char *name, int create) {
           }
       } }
     { char path[160], text[64];
-      snprintf(path, sizeof(path), "/run/uk-init/enabled/%s", base);
+      snprintf(path, sizeof(path), "/run/uk-init/enabled/%s%s",
+               base, uk_svc_kind_suffix(kind));
       if (uk_init_read_guest(k, path, text, sizeof(text)) == 0)
           s->enabled = 1; }
     return s;
+}
+static uk_svc *uk_svc_find(uk_kernel *k, const char *name,
+                           int create) {
+    return uk_svc_find_kind(k, name, create, 0);
 }
 static int uk_svc_known(uk_svc *s) { return s && s->unit_path[0]; }
 
@@ -831,10 +3682,19 @@ static int uk_svc_inv_hist_slot(uk_svc *s, int rel) {
 /* ---- 服务真 spawn: 宿主线程跑 ExecStart ---- */
 static int32_t uk_execve_argv(uk_kernel *k, const char *guest,
                               char **argv, char **envp);
-typedef struct { uk_kernel *k; int svc; uint32_t pid; int kind; /*0 main 1 helper*/ char cmd[2048]; } uk_svc_arg;
+typedef struct { uk_kernel *k; int svc; uint32_t pid; int kind; /*0 main 1 helper*/ char cmd[2048];
+    /* phase19: spawn 时 LISTEN 快照 (socket fd 名 + FDSTORE
+     * 名), 环境注入与 fd 安装同源不随在途变更漂移 */
+    int listen_n; char listen_names[UK_LISTEN_MAX][64];
+    int fdstore_n; char fdstore_names[8][64]; } uk_svc_arg;
 static void uk_svc_fire_onfailure(uk_kernel *k, uk_svc *s);
 static void uk_svc_fire_onsuccess(uk_kernel *k, uk_svc *s);
 static int uk_svc_start(uk_kernel *k, uk_svc *s);
+static int uk_timer_start(uk_kernel *k, uk_svc *s);
+static void uk_timer_stop(uk_svc *s);
+/* init-boot phase18 .socket 启停 (定义在 timer 面后) */
+static int uk_socket_start(uk_kernel *k, uk_svc *s);
+static void uk_socket_stop(uk_kernel *k, uk_svc *s);
 static void uk_svc_fdstore_clear(uk_kernel *k, uk_svc *s,
                                  const char *why);
 /* phase37 组信号 (定义在 stop 面, watchdog phase38 前置声明) */
@@ -1056,16 +3916,73 @@ static int uk_svc_forking_adopt(uk_kernel *k, uk_svc *s,
     uk_svc_spawn_mainmon(k, s, pid);
     return 1;
 }
+/* init-boot phase19: Exec* 命令按 systemd 口径是 argv 不是
+ * shell 脚本。无 shell 元字符 (引号外 ;|><&$` 等) 且首词
+ * 绝对路径时分词直 exec (引号/反斜杠转义真解析), 使
+ * ExecStart=/bin/socksvc 在 uksh -c 无操作 (uksh 忽略
+ * argv 只读 stdin, guest rootfs 既有面) 的环境里也真跑,
+ * LISTEN fd/env 直达服务进程; 含元字符 (oneshot 多行拼
+ * 脚本/重定向/变量) 维持 /bin/sh -c 旧面不破。返回 argv
+ * (所有权归 uk_execve_argv 释放) 或 NULL 走 shell 面。 */
+static char **uk_svc_direct_argv(const char *cmd) {
+    char **argv = (char **)xmalloc(sizeof(char *) * 66);
+    int argc = 0;
+    const char *p = cmd;
+    while (*p) {
+        char tok[1024]; size_t tn = 0; int quote = 0;
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) break;
+        if (argc >= 64) goto fail;
+        while (*p && (quote || (*p != ' ' && *p != '\t'))) {
+            char c = *p;
+            if (quote == '\'') {
+                if (c == '\'') { quote = 0; p++; continue; }
+            } else if (quote == '"') {
+                if (c == '"') { quote = 0; p++; continue; }
+                if (c == '\\' && p[1]) { c = p[1]; p += 2;
+                    goto emit; }
+                if (c == '$' || c == '`') goto fail;
+            } else {
+                if (c == '\'' || c == '"') {
+                    quote = c; p++; continue;
+                }
+                if (c == '\\' && p[1]) { c = p[1]; p += 2;
+                    goto emit; }
+                if (strchr(";|><&$`()*?~\n", c)) goto fail;
+            }
+            p++;
+        emit:
+            if (tn + 1 >= sizeof(tok)) goto fail;
+            tok[tn++] = c;
+        }
+        if (quote) goto fail;
+        tok[tn] = 0;
+        argv[argc++] = xstrdup(tok);
+    }
+    if (!argc || argv[0][0] != '/') goto fail;
+    argv[argc] = NULL;
+    return argv;
+fail:
+    { int i; for (i = 0; i < argc; i++) free(argv[i]); }
+    free(argv);
+    return NULL;
+}
 static void *uk_svc_thread(void *op) {
     uk_svc_arg *a = (uk_svc_arg *)op;
     uk_kernel *k = a->k; uk_svc *s = &uk_svcs[a->svc];
     uk_cur_kernel = k; uk_tls_pid = a->pid;
     for (;;) {
-        char **argv = (char **)xmalloc(sizeof(char *) * 4);
-        char **envp = (char **)xmalloc(sizeof(char *) * 16);
-        int32_t rc; int ec; int ei = 0;
-        argv[0] = xstrdup("/bin/sh"); argv[1] = xstrdup("-c");
-        argv[2] = xstrdup(a->cmd); argv[3] = NULL;
+        char **argv = uk_svc_direct_argv(a->cmd);
+        char **envp = (char **)xmalloc(sizeof(char *) * 24); /* init-boot phase37 REMOTE_* 扩容 */
+        int32_t rc; int ec; int ei = 0; int zstatus = 0;
+        const char *exec_path;
+        if (!argv) {
+            argv = (char **)xmalloc(sizeof(char *) * 4);
+            argv[0] = xstrdup("/bin/sh");
+            argv[1] = xstrdup("-c");
+            argv[2] = xstrdup(a->cmd); argv[3] = NULL;
+        }
+        exec_path = argv[0];
         /* phase28 环境注入 (同 systemd 服务进程面): 默认环境 +
          * NOTIFY_SOCKET 恒注入 (sd_notify 库调用据此寻址);
          * WatchdogSec 设时注入 WATCHDOG_USEC + WATCHDOG_PID
@@ -1073,12 +3990,39 @@ static void *uk_svc_thread(void *op) {
          * INVOCATION_ID (主进程启动时生成, helper 同代同值)。
          * envp 所有权归 uk_execve_argv 释放。 */
         envp[ei++] = xstrdup("PATH=/bin:/usr/bin:/sbin:/usr/sbin");
-        envp[ei++] = xstrdup("HOME=/root");
-        envp[ei++] = xstrdup("TERM=xterm-256color"); /* DIRECT-EXEC-INIT2 同终端 */
-        envp[ei++] = xstrdup("LANG=C.UTF-8");
-        envp[ei++] = xstrdup("USER=root");
-        envp[ei++] = xstrdup("SHELL=/bin/uksh");
+        { char buf[192];
+          /* phase23: HOME/USER/LOGNAME/SHELL 与 User= 解析
+           * 同源 (passwd home/shell), 未设 User 维持 root 面 */
+          snprintf(buf, sizeof(buf), "HOME=%s",
+                   s->svc_home[0] ? s->svc_home : "/root");
+          envp[ei++] = xstrdup(buf);
+          envp[ei++] = xstrdup("TERM=xterm-256color"); /* DIRECT-EXEC-INIT2 同终端 */
+          envp[ei++] = xstrdup("LANG=C.UTF-8");
+          snprintf(buf, sizeof(buf), "USER=%s",
+                   s->svc_user_name[0] ? s->svc_user_name
+                   : s->user[0] ? s->user : "root");
+          envp[ei++] = xstrdup(buf);
+          snprintf(buf, sizeof(buf), "LOGNAME=%s",
+                   s->svc_user_name[0] ? s->svc_user_name
+                   : s->user[0] ? s->user : "root");
+          envp[ei++] = xstrdup(buf);
+          snprintf(buf, sizeof(buf), "SHELL=%s",
+                   s->svc_shell[0] ? s->svc_shell : "/bin/uksh");
+          envp[ei++] = xstrdup(buf); }
         envp[ei++] = xstrdup("NOTIFY_SOCKET=/run/systemd/notify");
+        /* init-boot phase37: Accept=yes inet 实例对端
+         * REMOTE_ADDR/REMOTE_PORT (systemd.socket(5))。 */
+        if (a->kind == 0 && s->accept_remote_addr[0]) {
+            char buf[96];
+            snprintf(buf, sizeof(buf), "REMOTE_ADDR=%s",
+                     s->accept_remote_addr);
+            envp[ei++] = xstrdup(buf);
+            if (s->accept_remote_port >= 0) {
+                snprintf(buf, sizeof(buf), "REMOTE_PORT=%d",
+                         s->accept_remote_port);
+                envp[ei++] = xstrdup(buf);
+            }
+        }
         if (s->invocation_id[0]) {
             char buf[64];
             snprintf(buf, sizeof(buf), "INVOCATION_ID=%s",
@@ -1094,22 +4038,26 @@ static void *uk_svc_thread(void *op) {
                      s->main_pid ? s->main_pid : a->pid);
             envp[ei++] = xstrdup(buf);
         }
-        if (a->kind == 0 && s->fdstore_n > 0) {
-            /* phase34 LISTEN_* (同 sd_listen_fds 面):
-             * FDNAMES 冒号分隔与 fd 3.. 顺序对应 */
-            char buf[600]; int fi; size_t off;
-            snprintf(buf, sizeof(buf), "LISTEN_FDS=%d",
-                     s->fdstore_n);
+        if (a->kind == 0 && a->listen_n + a->fdstore_n > 0) {
+            /* phase34/19 LISTEN_* (同 sd_listen_fds 面):
+             * socket 监听 fd 在前, FDSTORE 存 fd 随后,
+             * FDNAMES 冒号分隔与 fd 3.. 顺序对应; 计数/名
+             * 用 spawn 快照与实际安装一致 */
+            char buf[8192]; int fi, total; size_t off; /* init-boot phase36: 64+8 名不截断 */
+            total = a->listen_n + a->fdstore_n;
+            snprintf(buf, sizeof(buf), "LISTEN_FDS=%d", total);
             envp[ei++] = xstrdup(buf);
             snprintf(buf, sizeof(buf), "LISTEN_PID=%u", a->pid);
             envp[ei++] = xstrdup(buf);
             off = (size_t)snprintf(buf, sizeof(buf),
                                    "LISTEN_FDNAMES=");
-            for (fi = 0; fi < s->fdstore_n && off < sizeof(buf);
-                 fi++) {
+            for (fi = 0; fi < total && off < sizeof(buf); fi++) {
                 int w = snprintf(buf + off, sizeof(buf) - off,
                                  "%s%s", fi ? ":" : "",
-                                 s->fdstore_name[fi]);
+                                 fi < a->listen_n
+                                     ? a->listen_names[fi]
+                                     : a->fdstore_names[
+                                           fi - a->listen_n]);
                 if (w < 0) break;
                 off += (size_t)w;
             }
@@ -1119,9 +4067,17 @@ static void *uk_svc_thread(void *op) {
         uk_kern_acquire();
         uk_mm_switch(k, a->pid); /* MM-UAF-fix: exec 前切自身 mm */
         uk_proc_switch(k, a->pid);
-        rc = uk_execve_argv(k, "/bin/sh", argv, envp);
+        rc = uk_execve_argv(k, exec_path, argv, envp);
         ec = uk_tls_exec_done ? uk_tls_exec_exit : (rc ? 127 : 0);
+        /* CVE phase24: 服务程序故障 zombie 信号编码, 合法
+         * exit(139) 退出码形 (ec 分类面 sig_death 不变)。 */
+        zstatus = uk_tls_exec_done && uk_tls_exec_fault_sig
+                      ? uk_sig_core_status(
+                            k, uk_proc_find(k, a->pid),
+                            uk_tls_exec_fault_sig)
+                      : (ec & 0xff) << 8; /* CVE phase25 */
         uk_tls_exec_done = 0;
+        uk_tls_exec_fault_sig = 0;
         if (a->kind == 0 && s->main_pid == a->pid)
             s->exit_status = ec;
         uk_init_logf("service %s pid=%u exited status=%d",
@@ -1135,7 +4091,7 @@ static void *uk_svc_thread(void *op) {
             s->helper_exit = ec; s->helper_done = 1;
             { uk_proc *pr = uk_proc_find(k, a->pid);
               if (pr && pr->state != 3)
-                  uk_proc_exit(k, pr, (ec & 0xff) << 8);
+                  uk_proc_exit(k, pr, zstatus); /* CVE phase24 */
               if (pr) { pr->host_thr_done = 1;
                         if (pr->adopted && pr->state == 3) pr->used = 0; }
               if (k->mm_owner == a->pid) uk_mm_switch(k, 1000); }
@@ -1149,7 +4105,7 @@ static void *uk_svc_thread(void *op) {
                          s->name, a->pid, ec, s->main_pid);
             { uk_proc *pr = uk_proc_find(k, a->pid);
               if (pr && pr->state != 3)
-                  uk_proc_exit(k, pr, (ec & 0xff) << 8);
+                  uk_proc_exit(k, pr, zstatus); /* CVE phase24 */
               if (pr) { pr->host_thr_done = 1;
                         if (pr->adopted && pr->state == 3)
                             pr->used = 0; }
@@ -1169,7 +4125,7 @@ static void *uk_svc_thread(void *op) {
             if (psuccess && uk_svc_forking_adopt(k, s, a->pid)) {
                 uk_proc *pr = uk_proc_find(k, a->pid);
                 if (pr && pr->state != 3)
-                    uk_proc_exit(k, pr, (ec & 0xff) << 8);
+                    uk_proc_exit(k, pr, zstatus); /* CVE phase24 */
                 if (pr) { pr->host_thr_done = 1;
                           if (pr->adopted && pr->state == 3)
                               pr->used = 0; }
@@ -1190,7 +4146,7 @@ static void *uk_svc_thread(void *op) {
             uk_svc_fire_onfailure(k, s);
             { uk_proc *pr = uk_proc_find(k, a->pid);
               if (pr && pr->state != 3)
-                  uk_proc_exit(k, pr, (ec & 0xff) << 8);
+                  uk_proc_exit(k, pr, zstatus); /* CVE phase24 */
               if (pr) { pr->host_thr_done = 1;
                         if (pr->adopted && pr->state == 3)
                             pr->used = 0; }
@@ -1259,7 +4215,7 @@ static void *uk_svc_thread(void *op) {
                * (ExecCondition/Pre/Post 随每次启动重跑) */
               { uk_proc *pr = uk_proc_find(k, a->pid);
                 if (pr && pr->state != 3)
-                    uk_proc_exit(k, pr, (ec & 0xff) << 8);
+                    uk_proc_exit(k, pr, zstatus); /* CVE phase24 */
                 if (pr) { pr->host_thr_done = 1;
                           if (pr->adopted && pr->state == 3)
                               pr->used = 0; }
@@ -1305,7 +4261,7 @@ static void *uk_svc_thread(void *op) {
                 uk_svc_fire_onsuccess(k, s); } }
         { uk_proc *pr = uk_proc_find(k, a->pid);
           if (pr && pr->state != 3)
-              uk_proc_exit(k, pr, (ec & 0xff) << 8);
+              uk_proc_exit(k, pr, zstatus); /* CVE phase24 */
           if (pr) { pr->host_thr_done = 1;
                     if (pr->adopted && pr->state == 3) pr->used = 0; }
           if (k->mm_owner == a->pid) uk_mm_switch(k, 1000); }
@@ -1343,6 +4299,11 @@ static int uk_svc_spawn(uk_kernel *k, uk_svc *s, const char *cmd,
     uk_proc *ch = NULL, *main_p = &k->procs[0];
     uk_svc_arg *a; pthread_t thr; int i; int32_t logfi;
     char logpath[160];
+    /* phase19 LISTEN 快照 (kind=0 主进程): socket 监听 fd
+     * + FDSTORE 名, 安装与环境同源 */
+    uk_fd listen_fds[UK_LISTEN_MAX];
+    char listen_names[UK_LISTEN_MAX][64];
+    int listen_n = 0, fdstore_n = 0, installed = 0;
     if (!cmd[0]) return -1;
     /* MM-UAF-fix: 快照源必须是当前进程自己的 mm。onexit/
      * mainmon/restart 线程只 proc_switch 时 k 可能仍指已退
@@ -1359,7 +4320,33 @@ static int uk_svc_spawn(uk_kernel *k, uk_svc *s, const char *cmd,
     ch->used = 1; ch->state = 1; ch->pid = uk_pid_alloc(k);
     if (!ch->pid) { ch->used = 0; return -1; } /* phase7 pid_max */
     ch->ppid = 1; ch->pgid = ch->pid; ch->sid = ch->pid; ch->ctty = -1;
+    ch->setsid_done = 1; /* DIRECT-EXEC-INIT57: 天生首领无幂等面 */
     ch->adopted = 1; ch->pending = 0; ch->frame_depth = 0;
+    /* phase42: cgroup 成员盖章 (覆盖整表复制的 shell 标记;
+     * 主/helper 同代同标记, 后代 fork 继承, setsid 不清) */
+    ch->svc_cg = ((uint32_t)(s - uk_svcs) + 1) << 24 |
+                 (s->cg_gen & 0xffffff);
+    /* phase23: 服务凭据盖章 (覆盖整表复制的 shell root 面):
+     * real/effective/saved/fs 四元组同值, 补充组整表替换,
+     * caps 清存储回 euid 派生 (非 root 空集, 不冒充 root
+     * caps); 主/helper 同口径 (systemd Exec* 全面)。 */
+    if (s->svc_uid >= 0) {
+        int gi;
+        ch->uid = ch->euid = ch->suid = ch->fsuid =
+            (uint32_t)s->svc_uid;
+        ch->fsuid_set = 1;
+        ch->gid = ch->egid = ch->sgid = ch->fsgid =
+            (uint32_t)s->svc_gid;
+        ch->fsgid_set = 1;
+        ch->ngroups = (uint32_t)s->supp_n;
+        for (gi = 0; gi < s->supp_n && gi < 32; gi++)
+            ch->groups[gi] = (uint32_t)s->supp_gids[gi];
+        ch->cap_init = 0;
+        memset(ch->cap_eff, 0, sizeof(ch->cap_eff));
+        memset(ch->cap_perm, 0, sizeof(ch->cap_perm));
+        memset(ch->cap_inh, 0, sizeof(ch->cap_inh));
+        memset(ch->cap_amb, 0, sizeof(ch->cap_amb));
+    }
     memset(ch->frames, 0, sizeof(ch->frames));
     memset(ch->handler, 0, sizeof(ch->handler));
     ch->stop_reported = 0; ch->cont_reported = 1; ch->execed = 0;
@@ -1397,7 +4384,8 @@ static int uk_svc_spawn(uk_kernel *k, uk_svc *s, const char *cmd,
             break;
         } }
     snprintf(ch->comm, sizeof(ch->comm), "%.15s", s->name);
-    snprintf(ch->cwd, sizeof(ch->cwd), "/");
+    snprintf(ch->cwd, sizeof(ch->cwd), "/"); ch->cwd_fi = -1;
+    ch->cwd_deleted = 0;
     for (i = 0; i < UK_NFD; i++) memset(&ch->fds[i], 0, sizeof(uk_fd));
     ch->fds[0].used = 1; ch->fds[0].kind = UK_FD_DEVNULL;
     ch->fds[0].ofd = -1; ch->fds[0].flags = 0;
@@ -1408,21 +4396,46 @@ static int uk_svc_spawn(uk_kernel *k, uk_svc *s, const char *cmd,
                           ch->fds[i].file = (uint32_t)logfi; }
         else ch->fds[i].kind = UK_FD_DEVNULL;
     }
-    if (kind == 0 && s->fdstore_n > 0) {
-        /* phase34: 存 fd 装入下代主进程 fd 3.. (另 +ref,
-         * store 本体保留跨 restart), 清 CLOEXEC 保 exec 后
-         * 可见 (同 systemd LISTEN_FDS 面)。 */
+    if (kind == 0) {
+        /* phase19/34: LISTEN fd 装入主进程 fd 3.. — active
+         * .socket 监听 fd 在前 (另 +ref, socket 单元本体
+         * 保留, 服务 accept 真消费 pending), FDSTORE 存
+         * fd 随后 (store 本体保留跨 restart); 清 CLOEXEC
+         * 保 exec 后可见 (同 systemd LISTEN_FDS 面)。 */
         int fi;
-        for (fi = 0; fi < s->fdstore_n; fi++) {
-            ch->fds[3 + fi] = s->fdstore[fi];
-            ch->fds[3 + fi].flags &= ~0x80000u;
-            uk_fd_obj_ref(k, &ch->fds[3 + fi], 1);
-            if (ch->fds[3 + fi].ofd >= 0)
-                k->ofds[ch->fds[3 + fi].ofd].ref++;
+        { int listen_total = 0; /* init-boot phase36 */
+          listen_n = uk_svc_listen_snapshot(k, s, listen_fds,
+                                            listen_names,
+                                            UK_LISTEN_MAX,
+                                            &listen_total);
+          if (listen_total > listen_n)
+              uk_init_logf("service %s listen fd overflow "
+                           "eligible=%d passing=%d cap=%d",
+                           s->name, listen_total, listen_n,
+                           UK_LISTEN_MAX); }
+        fdstore_n = s->fdstore_n;
+        for (fi = 0; fi < listen_n + fdstore_n; fi++) {
+            uk_fd *dst = &ch->fds[3 + fi];
+            *dst = fi < listen_n ? listen_fds[fi]
+                                 : s->fdstore[fi - listen_n];
+            uk_fd_link_times_clear(dst); /* rwd phase21 */
+            dst->flags &= ~0x80000u;
+            uk_fd_obj_ref(k, dst, 1);
+            if (dst->ofd >= 0)
+                k->ofds[dst->ofd].ref++;
+            else
+                dst->ofd = uk_ofd_new_host(k);
+            installed++;
         }
-        uk_init_logf("service %s fdstore passed %d fd(s) "
-                     "to main pid=%u at fd 3..",
-                     s->name, s->fdstore_n, ch->pid);
+        if (listen_n > 0)
+            uk_init_logf("service %s socket listen passed "
+                         "%d fd(s) to main pid=%u at fd 3..",
+                         s->name, listen_n, ch->pid);
+        if (fdstore_n > 0)
+            uk_init_logf("service %s fdstore passed %d fd(s) "
+                         "to main pid=%u at fd %d..",
+                         s->name, fdstore_n, ch->pid,
+                         3 + listen_n);
     }
     if (kind == 0) {
         s->state = 1; s->main_pid = ch->pid; s->stopping = 0;
@@ -1452,7 +4465,19 @@ static int uk_svc_spawn(uk_kernel *k, uk_svc *s, const char *cmd,
     a = (uk_svc_arg *)xmalloc(sizeof(*a));
     a->k = k; a->svc = (int)(s - uk_svcs); a->pid = ch->pid;
     a->kind = kind; snprintf(a->cmd, sizeof(a->cmd), "%s", cmd);
+    a->listen_n = listen_n; a->fdstore_n = fdstore_n;
+    for (i = 0; i < listen_n; i++)
+        snprintf(a->listen_names[i], 64, "%s", listen_names[i]);
+    for (i = 0; i < fdstore_n; i++)
+        snprintf(a->fdstore_names[i], 64, "%s",
+                 s->fdstore_name[i]);
     if (pthread_create(&thr, NULL, uk_svc_thread, a) != 0) {
+        /* phase19: 已装 LISTEN fd 引用回滚不漏 */
+        for (i = 0; i < installed; i++) {
+            uk_fd_obj_ref(k, &ch->fds[3 + i], -1);
+            uk_ofd_unref(k, ch->fds[3 + i].ofd);
+            memset(&ch->fds[3 + i], 0, sizeof(uk_fd));
+        }
         free(a);
         if (kind == 0) { s->state = 2; s->main_pid = 0; }
         else s->helper_done = 1, s->helper_exit = 127;
@@ -1684,7 +4709,11 @@ static int uk_svc_start_deps(uk_kernel *k, uk_svc *s, const char *list,
             !strcmp(tok, "local-fs.target") ||
             !strcmp(tok, "remote-fs.target"))
             continue; /* target 节点无进程, 登记不冒充服务 */
-        d = uk_svc_find(k, tok, 1);
+        { size_t tl = strlen(tok);
+          int dk = (tl > 7 && !strcmp(tok + tl - 7, ".socket")) ? 2
+                 : (tl > 6 && !strcmp(tok + tl - 6, ".timer")) ? 1
+                 : 0;
+          d = uk_svc_find_kind(k, tok, 1, dk); }
         if (!uk_svc_known(d)) {
             uk_init_logf("service %s dep %s not found (%s)", s->name,
                          tok, required ? "Requires" : "Wants");
@@ -1723,8 +4752,153 @@ static void uk_svc_fdstore_clear(uk_kernel *k, uk_svc *s,
                  s->name, s->fdstore_n, why);
     s->fdstore_n = 0;
 }
-static int uk_svc_start(uk_kernel *k, uk_svc *s) {
+/* phase23: 服务凭据启动期解析。数字直通, 名字查 guest
+ * /etc/passwd|/etc/group (同 phase22 解析器); Group 未设
+ * 且 User 已设时取 passwd 主组 (name 或 uid 匹配行第四
+ * 字段, 无行回 root 组不冒充); home/shell 同行取供 env。
+ * 未知 User/Group/SupplementaryGroups 响亮拒启不建进程
+ * (systemd 口径), 每次 start 重解析 (passwd 可变)。 */
+static int uk_sock_resolve_id(uk_kernel *k, const char *name,
+                              int is_grp, int *out);
+static void uk_passwd_lookup(uk_kernel *k, const char *user,
+                             int uid, int *gid_out,
+                             char *home, size_t home_cap,
+                             char *shell, size_t shell_cap) {
+    char buf[8192], *p;
+    *gid_out = -1; home[0] = 0; shell[0] = 0;
+    if (uk_init_read_guest(k, "/etc/passwd", buf,
+                           sizeof(buf)) != 0)
+        return;
+    for (p = buf; *p; ) {
+        char *eol = strchr(p, '\n'), *f[7]; int nf = 0;
+        char *q = p;
+        if (eol) *eol = 0;
+        while (nf < 7) {
+            f[nf++] = q;
+            q = strchr(q, ':');
+            if (!q) break;
+            *q++ = 0;
+        }
+        if (nf >= 4 &&
+            (!strcmp(f[0], user) ||
+             (uid >= 0 && atoi(f[2]) == uid &&
+              f[2][0] >= '0' && f[2][0] <= '9'))) {
+            *gid_out = atoi(f[3]);
+            if (nf >= 6 && f[5][0] == '/')
+                snprintf(home, home_cap, "%s", f[5]);
+            if (nf >= 7 && f[6][0] == '/')
+                snprintf(shell, shell_cap, "%s", f[6]);
+            return;
+        }
+        if (!eol) break;
+        p = eol + 1;
+    }
+}
+static int uk_svc_resolve_creds(uk_kernel *k, uk_svc *s) {
+    int uid, gid, prim = -1;
+    char home[128], shell[64];
+    home[0] = 0; shell[0] = 0;
+    if (s->dynamic_user) {
+        /* phase24: DynamicUser= 分配 61184..65519 段
+         * uid=gid; 有效名 User= 或服务名, 数字 User=
+         * 无名可登记响亮拒; 同名服务复用已分配 id,
+         * 异名哈希落点避碰线性探, 分配存 dyn_id
+         * 重启稳定 (不写 guest passwd, 非 NSS 注册)。 */
+        const char *nm = s->user[0] ? s->user : s->name;
+        const char *q; int numeric = s->user[0] != 0;
+        for (q = s->user; *q; q++)
+            if (*q < '0' || *q > '9') numeric = 0;
+        if (numeric) {
+            uk_init_logf("service %s DynamicUser with "
+                         "numeric User=%s: refusing",
+                         s->name, s->user);
+            s->svc_uid = -1; s->svc_gid = -1; return -1;
+        }
+        if (s->dyn_id < 0) {
+            uint32_t h = 2166136261u; int i, cand;
+            for (i = 0; i < UK_NSVC; i++) {
+                uk_svc *o = &uk_svcs[i];
+                const char *onm;
+                if (o == s || !o->used || !o->dynamic_user ||
+                    o->dyn_id < 0) continue;
+                onm = o->user[0] ? o->user : o->name;
+                if (!strcmp(onm, nm)) { s->dyn_id = o->dyn_id; break; }
+            }
+            if (s->dyn_id < 0) {
+                for (q = nm; *q; q++) {
+                    h ^= (uint8_t)*q; h *= 16777619u;
+                }
+                cand = 61184 + (int)(h % 4336u);
+                for (;;) {
+                    int clash = 0;
+                    for (i = 0; i < UK_NSVC; i++) {
+                        uk_svc *o = &uk_svcs[i];
+                        if (o != s && o->used && o->dynamic_user &&
+                            o->dyn_id == cand) clash = 1;
+                    }
+                    if (!clash) break;
+                    cand = cand >= 65519 ? 61184 : cand + 1;
+                }
+                s->dyn_id = cand;
+            }
+        }
+        uid = s->dyn_id;
+        snprintf(s->svc_user_name, sizeof(s->svc_user_name),
+                 "%s", nm);
+        snprintf(home, sizeof(home), "/");
+        snprintf(shell, sizeof(shell), "/usr/sbin/nologin");
+    } else {
+        if (uk_sock_resolve_id(k, s->user, 0, &uid) != 0) {
+            uk_init_logf("service %s unknown User=%s: refusing",
+                         s->name, s->user);
+            s->svc_uid = -1; s->svc_gid = -1; return -1;
+        }
+        uk_passwd_lookup(k, s->user, uid, &prim,
+                         home, sizeof(home), shell, sizeof(shell));
+        snprintf(s->svc_user_name, sizeof(s->svc_user_name),
+                 "%s", s->user[0] ? s->user : "root");
+    }
+    if (s->group[0]) {
+        if (uk_sock_resolve_id(k, s->group, 1, &gid) != 0) {
+            uk_init_logf("service %s unknown Group=%s: "
+                         "refusing", s->name, s->group);
+            s->svc_uid = -1; s->svc_gid = -1; return -1;
+        }
+    } else if (s->dynamic_user)
+        gid = uid; /* phase24: 动态组同 id */
+    else if (s->user[0] && prim >= 0)
+        gid = prim; /* systemd: Group 未设取用户主组 */
+    else
+        gid = 0;
+    s->supp_n = 0;
+    if (s->supp_groups[0]) {
+        char buf[256], *save = NULL, *tok;
+        snprintf(buf, sizeof(buf), "%s", s->supp_groups);
+        for (tok = strtok_r(buf, " \t", &save); tok;
+             tok = strtok_r(NULL, " \t", &save)) {
+            int g;
+            if (s->supp_n >= 32 ||
+                uk_sock_resolve_id(k, tok, 1, &g) != 0) {
+                uk_init_logf("service %s unknown "
+                             "SupplementaryGroups=%s: refusing",
+                             s->name, tok);
+                s->svc_uid = -1; s->svc_gid = -1;
+                s->supp_n = 0; return -1;
+            }
+            s->supp_gids[s->supp_n++] = g;
+        }
+    }
+    s->svc_uid = uid; s->svc_gid = gid;
+    snprintf(s->svc_home, sizeof(s->svc_home), "%s",
+             home[0] ? home : (uid ? "/" : "/root"));
+    snprintf(s->svc_shell, sizeof(s->svc_shell), "%s",
+             shell[0] ? shell : "/bin/uksh");
+    return 0;
+}
+static int uk_svc_start_inner(uk_kernel *k, uk_svc *s) {
     int rc;
+    if (s->is_timer) return uk_timer_start(k, s); /* phase44 */
+    if (s->is_socket) return uk_socket_start(k, s); /* phase18 */
     if (s->state == 1 && s->main_pid) return 0;
     if (s->starting) {
         uk_init_logf("service %s dependency cycle", s->name);
@@ -1735,6 +4909,11 @@ static int uk_svc_start(uk_kernel *k, uk_svc *s) {
         s->state = 2;
         uk_init_logf("service %s invalid config %s: refusing",
                      s->name, s->config_invalid);
+        uk_svc_fire_onfailure(k, s);
+        return -1;
+    }
+    if (uk_svc_resolve_creds(k, s) != 0) { /* phase23 */
+        s->state = 2;
         uk_svc_fire_onfailure(k, s);
         return -1;
     }
@@ -1788,6 +4967,11 @@ static int uk_svc_start(uk_kernel *k, uk_svc *s) {
      * 绑定同值 (此前主 spawn 才生成, pre helper 无此 env,
      * 启动前日志行误绑上一代) */
     uk_svc_new_invocation(s, 0);
+    /* phase42: 新代 cgroup 代次 (与 invocation 同点递增,
+     * ExecCondition/Pre helper 同代盖章; 配置非法/限流
+     * 拒绝在递增前返回, 旧代孤儿仍可达 stop 组面) */
+    s->cg_gen = (s->cg_gen + 1) & 0xffffff;
+    if (!s->cg_gen) s->cg_gen = 1;
     uk_svc_inv_hist_record(k, s); /* phase32 stdout 代次偏移 */
     uk_svc_stop_conflicts(k, s);
     if (uk_svc_start_deps(k, s, s->requires, 1) != 0 ||
@@ -1967,12 +5151,26 @@ static int uk_svc_start(uk_kernel *k, uk_svc *s) {
     s->starting = 0;
     return rc;
 }
+/* init-boot phase16: 启动成功统一登记真启动序 (依赖在
+ * inner 内经本包装先完成先登记, 父服务后登记, 同
+ * systemd 后启动的依赖者关机先停)。已 active 重复
+ * start 不刷新序 (inner 早返 rc=0 但非新启动, 以
+ * main_pid/state 前态区分: 入口已 active 不登记)。 */
+static int uk_svc_start(uk_kernel *k, uk_svc *s) {
+    int was_active = (s->state == 1);
+    int rc = uk_svc_start_inner(k, s);
+    if (rc == 0 && s->state == 1 && !was_active)
+        uk_svc_order_record(s);
+    return rc;
+}
 /* phase37 KillMode 组收集 (cgroup 近似): 主进程 + 同 pgid
  * 进程 (服务 spawn 独立 session/pgid, 子进程默认继承) +
  * 主进程血统后代 (setpgid 子进程主存活时可达) + forking
  * 候选 daemon; 排除 shell/pid1/本服务 helper/他服务
- * 主/helper。setsid 后主进程先退的孤儿无载体可达, 登记
- * 边界不冒充 cgroup 全员。 */
+ * 主/helper。phase42: 本代 cgroup 成员标记 (svc_cg) 同面
+ * 收集, setsid/双 fork 后主退孤儿可达 (此前无载体登记
+ * 边界销账); 旧代标记不入新代组面 (none restart 旧进程
+ * 存活同 systemd)。无真 cgroup 文件面, 不冒充全员视图。 */
 static int uk_svc_group_pids(uk_kernel *k, uk_svc *s,
                              uint32_t main_pid, uint32_t main_pgid,
                              uint32_t *out, int max) {
@@ -1991,6 +5189,9 @@ static int uk_svc_group_pids(uk_kernel *k, uk_svc *s,
                 break;
         if (j < UK_NSVC) continue;
         if (pr->pid == main_pid) in = 1;
+        else if (s->cg_gen && pr->svc_cg ==
+                 (((uint32_t)(s - uk_svcs) + 1) << 24 |
+                  s->cg_gen)) in = 1; /* phase42 成员标记 */
         else if (main_pgid > 1 && pr->pgid == main_pgid) in = 1;
         else {
             for (j = 0; j < s->fork_cand_n; j++)
@@ -2127,6 +5328,10 @@ static void uk_svc_cleanup_remaining(uk_kernel *k, uk_svc *s,
 }
 static int uk_svc_stop2(uk_kernel *k, uk_svc *s, int run_execstop) {
     uk_proc *pr;
+    if (s->is_socket) { (void)run_execstop;
+                        uk_socket_stop(k, s); return 0; }
+    if (s->is_timer) { (void)run_execstop; uk_timer_stop(s);
+                       return 0; } /* phase44 */
     uint32_t main_pid0, main_pgid;
     int group_mode;
     if (s->state != 1) { s->state = 0; return 0; }
@@ -2278,22 +5483,1332 @@ static int uk_svc_reload(uk_kernel *k, uk_svc *s, int try_only) {
 static int uk_svc_stop(uk_kernel *k, uk_svc *s) {
     return uk_svc_stop2(k, s, 0);
 }
+/* phase44 .timer: 等待线程 50ms 切片查 gen/state/deadline,
+ * stop/restart 递增 gen 取消在途等待不误触发; 到期拉起
+ * Unit= 目标 (默认同名 .service), RemainAfterElapse=no
+ * 到期后转 inactive, 否则保持 active (deadline 清零)。
+ * OnBootSec 以 uk_init_boot_ms 为基准, 已过点立即到期。
+ * phase46 OnCalendar 日历重复触发 + Persistent 戳文件
+ * (/var/lib/systemd/timers/stamp-<名>.timer, 内容为上次
+ * 到期墙钟 epoch; 启动时上次应到期点晚于戳即补触发,
+ * 无戳只建戳不补)。phase47 随机延迟/合并窗见下。 */
+/* phase46 Persistent 戳: memfs 上层真写 (guest 可读删,
+ * persist 层落盘), 读走 uk_init_read_guest 上下层同源 */
+static void uk_timer_stamp_path(uk_svc *s, char *out, size_t cap) {
+    snprintf(out, cap, "/var/lib/systemd/timers/stamp-%s.timer",
+             s->name);
+}
+static void uk_timer_stamp_write(uk_kernel *k, uk_svc *s,
+                                 int64_t epoch) {
+    char guest[160], mpath[192], text[32]; int32_t fi;
+    uk_timer_stamp_path(s, guest, sizeof(guest));
+    uk_memfs_path(k, guest, mpath, sizeof(mpath));
+    fi = uk_file_find(k, mpath);
+    if (fi < 0)
+        fi = uk_file_new(k, mpath,
+                         k->pol ? uk_label_for_path(k->pol, guest)
+                                : k->curctx);
+    if (fi < 0) return;
+    snprintf(text, sizeof(text), "%lld\n", (long long)epoch);
+    memcpy(k->files[fi].data, text, strlen(text));
+    k->files[fi].len = (uint32_t)strlen(text);
+    uk_file_touch(k, fi, 6);
+}
+/* phase47 RandomizedDelay 抽延迟: FNV-1a 名字哈希,
+ * FixedRandomDelay=yes 每轮同值, 否则混入到期次数换抽;
+ * 结果 [0, timer_randomized_ms]。AccuracySec 合并窗口
+ * 模型取窗口末端 (systemd 允许窗内任意时刻到期)。 */
+static int uk_timer_random_ms(uk_svc *s) {
+    uint32_t h = 2166136261u; const char *p;
+    if (s->timer_randomized_ms <= 0) return 0;
+    for (p = s->name; *p; p++) {
+        h ^= (uint8_t)*p; h *= 16777619u;
+    }
+    if (!s->timer_fixed_random)
+        h ^= (uint32_t)(s->timer_elapse_n + 1) * 2654435761u;
+    return (int)(h % (uint32_t)(s->timer_randomized_ms + 1));
+}
+static int64_t uk_timer_effective(uk_svc *s, int64_t raw) {
+    int64_t eff = raw;
+    if (!raw) { s->timer_random_delay_ms = 0; return 0; }
+    if (s->timer_accuracy_ms > 0) eff += s->timer_accuracy_ms;
+    s->timer_random_delay_ms = uk_timer_random_ms(s);
+    return eff + s->timer_random_delay_ms;
+}
+typedef struct { uk_kernel *k; int svc; uint32_t gen; } uk_timer_arg;
+static void *uk_timer_thread(void *op) {
+    uk_timer_arg *a = (uk_timer_arg *)op;
+    uk_kernel *k = a->k; uk_svc *s = &uk_svcs[a->svc];
+    int64_t mono = -1, state_since = 0, cal_mono = -1;
+    int64_t raw_seen = 0, eff_cand = 0; /* phase47 */
+    int seen_state = -1;
+    uk_cur_kernel = k; uk_tls_pid = 1;
+    for (;;) {
+        struct timespec sl = {0, 50000000L};
+        int64_t now, cand = 0;
+        nanosleep(&sl, NULL);
+        uk_kern_acquire();
+        if (s->timer_gen != a->gen || s->state != 1) {
+            uk_kern_release(); break;
+        }
+        now = uk_svc_now_ms();
+        if (mono < 0) mono = s->timer_raw_deadline_ms;
+        /* phase46 OnCalendar: 墙钟下次到期换算单调截止,
+         * 到期后重算形成日历重复触发 */
+        if (s->timer_cal_n > 0 && cal_mono < 0) {
+            int64_t wall = (int64_t)time(NULL);
+            int64_t nxt = uk_cal_next_svc(k, s, wall, 1);
+            cal_mono = nxt ? now + (nxt - wall) * 1000 : 0;
+        }
+        /* phase45 OnUnitActive/InactiveSec: 观察目标状态
+         * 转换时刻起算, 到期拉起后目标再转换重新武装,
+         * 形成重复触发; 初始状态以 timer 启动观察起算。 */
+        if (s->timer_on_unit_active_ms > 0 ||
+            s->timer_on_unit_inactive_ms > 0) {
+            char target[64]; uk_svc *d; int tstate;
+            snprintf(target, sizeof(target), "%s",
+                     s->timer_unit[0] ? s->timer_unit : s->name);
+            d = uk_svc_find(k, target, 1);
+            tstate = uk_svc_known(d) ? d->state : 0;
+            if (tstate != seen_state) {
+                seen_state = tstate; state_since = now;
+            }
+            if (tstate == 1 && s->timer_on_unit_active_ms > 0)
+                cand = state_since + s->timer_on_unit_active_ms;
+            if (tstate != 1 && s->timer_on_unit_inactive_ms > 0)
+                cand = state_since + s->timer_on_unit_inactive_ms;
+        }
+        if (mono > 0 && (!cand || mono < cand)) cand = mono;
+        if (cal_mono > 0 && (!cand || cal_mono < cand))
+            cand = cal_mono;
+        /* phase47: 原始到期点变化才重抽随机延迟/合并窗,
+         * 同一到期点等待期有效截止稳定不漂移 */
+        if (cand != raw_seen) {
+            raw_seen = cand;
+            eff_cand = uk_timer_effective(s, cand);
+        }
+        s->timer_deadline_ms = eff_cand;
+        if (!eff_cand || now < eff_cand) {
+            uk_kern_release(); continue;
+        }
+        if (mono > 0 && mono <= now) mono = 0;
+        if (cal_mono > 0 && cal_mono <= now) cal_mono = -1;
+        if (s->timer_persistent && s->timer_cal_n > 0)
+            uk_timer_stamp_write(k, s, (int64_t)time(NULL));
+        state_since = now; /* 目标未转换时按间隔重武装防忙触发 */
+        s->timer_elapse_n++; raw_seen = 0; eff_cand = 0;
+        s->timer_last_ms = now;
+        s->timer_deadline_ms = 0;
+        if (!s->timer_remain) s->state = 0;
+        { char target[64]; uk_svc *d; size_t tl;
+          snprintf(target, sizeof(target), "%s",
+                   s->timer_unit[0] ? s->timer_unit : s->name);
+          tl = strlen(target);
+          if (tl > 8 && !strcmp(target + tl - 8, ".service"))
+              target[tl - 8] = 0;
+          uk_init_logf("timer %s elapsed: starting %s.service",
+                       s->name, target);
+          d = uk_svc_find(k, target, 1);
+          if (!uk_svc_known(d)) {
+              s->state = 2;
+              uk_init_logf("timer %s target %s.service not found",
+                           s->name, target);
+          } else if (uk_svc_start(k, d) != 0)
+              uk_init_logf("timer %s target %s.service "
+                           "start failed", s->name, target);
+        }
+        if (s->state != 1 ||
+            (s->timer_on_unit_active_ms <= 0 &&
+             s->timer_on_unit_inactive_ms <= 0 &&
+             s->timer_cal_n <= 0)) {
+            uk_kern_release(); break;
+        }
+        uk_kern_release();
+    }
+    free(a);
+    return NULL;
+}
+static int uk_timer_start(uk_kernel *k, uk_svc *s) {
+    int64_t now, deadline = 0;
+    uk_timer_arg *a; pthread_t thr;
+    if (s->state == 1) return 0;
+    if (s->config_invalid[0]) {
+        s->state = 2;
+        uk_init_logf("timer %s invalid config %s: refusing",
+                     s->name, s->config_invalid);
+        return -1;
+    }
+    if (s->timer_on_active_ms <= 0 && s->timer_on_boot_ms <= 0 &&
+        s->timer_on_startup_ms <= 0 &&
+        s->timer_on_unit_active_ms <= 0 &&
+        s->timer_on_unit_inactive_ms <= 0 &&
+        s->timer_cal_n <= 0) {
+        s->state = 2;
+        uk_init_logf("timer %s has no trigger: refusing", s->name);
+        return -1;
+    }
+    now = uk_svc_now_ms();
+    if (s->timer_on_active_ms > 0)
+        deadline = now + s->timer_on_active_ms;
+    if (s->timer_on_boot_ms > 0) {
+        int64_t bd = uk_init_boot_ms + s->timer_on_boot_ms;
+        if (bd < now) bd = now;
+        if (!deadline || bd < deadline) deadline = bd;
+    }
+    if (s->timer_on_startup_ms > 0) {
+        /* phase45: 服务管理器首次启动基准同 uk_init_boot_ms */
+        int64_t bd = uk_init_boot_ms + s->timer_on_startup_ms;
+        if (bd < now) bd = now;
+        if (!deadline || bd < deadline) deadline = bd;
+    }
+    if (s->timer_cal_n > 0) {
+        /* phase46 OnCalendar 首到期 + Persistent 补触发 */
+        int64_t wall = (int64_t)time(NULL);
+        int64_t nxt = uk_cal_next_svc(k, s, wall, 1);
+        if (nxt) {
+            int64_t cd = now + (nxt - wall) * 1000;
+            if (!deadline || cd < deadline) deadline = cd;
+        } else if (uk_cal_next_svc(k, s, wall + 1, -1) > 0) {
+            /* phase47 @epoch 已过: 立即到期一次 (无下次) */
+            deadline = now;
+        }
+        if (s->timer_persistent) {
+            char guest[160], text[64];
+            uk_timer_stamp_path(s, guest, sizeof(guest));
+            if (uk_init_read_guest(k, guest, text,
+                                   sizeof(text)) == 0) {
+                int64_t stamp = strtoll(text, NULL, 10);
+                int64_t prev = uk_cal_next_svc(k, s, wall + 1, -1);
+                if (prev > stamp) {
+                    deadline = now;
+                    uk_init_logf("timer %s persistent: missed "
+                                 "elapse, catching up", s->name);
+                }
+            } else
+                uk_timer_stamp_write(k, s, wall);
+        }
+    }
+    a = (uk_timer_arg *)malloc(sizeof(*a));
+    if (!a) return -1;
+    s->timer_gen++; if (!s->timer_gen) s->timer_gen = 1;
+    s->state = 1; s->timer_raw_deadline_ms = deadline;
+    s->timer_deadline_ms = uk_timer_effective(s, deadline);
+    a->k = k; a->svc = (int)(s - uk_svcs); a->gen = s->timer_gen;
+    if (pthread_create(&thr, NULL, uk_timer_thread, a) != 0) {
+        free(a); s->state = 2; s->timer_deadline_ms = 0;
+        s->timer_raw_deadline_ms = 0;
+        return -1;
+    }
+    pthread_detach(thr);
+    uk_init_logf("timer %s active: next elapse in %lldms -> "
+                 "%s.service", s->name,
+                 (long long)(deadline ? deadline - now :
+                     (s->timer_on_unit_active_ms > 0 ?
+                      s->timer_on_unit_active_ms :
+                      s->timer_on_unit_inactive_ms)),
+                 s->timer_unit[0] ? s->timer_unit : s->name);
+    return 0;
+}
+static void uk_timer_stop(uk_svc *s) {
+    s->timer_gen++; if (!s->timer_gen) s->timer_gen = 1;
+    s->timer_deadline_ms = 0; s->timer_raw_deadline_ms = 0;
+    if (s->state == 1) s->state = 0;
+    uk_init_logf("timer %s stopped", s->name);
+}
+/* init-boot phase18 .socket: ListenStream unix 真监听 +
+ * 连接触发 Service= 激活。watcher 50ms 切片查 pending,
+ * 同 timer 线程锁口径 (kern 锁内 uk_svc_start, 启动序
+ * 经包装登记在 socket 之后, 关机逆停先停服务后停
+ * socket)。phase19: 监听 fd 经 LISTEN_FDS 传服务主进程
+ * fd 3.. 真 accept 消费 pending, seen_pending 随消费
+ * 回落重arm, 未消费旧连接不忙重启。stop 释放监听
+ * 对象 (pending 连接随之断开同真内核) 并删 socket
+ * 文件; guest 写/读/删面不削弱。 */
+/* phase25: 单监听 pending 数同源 (watcher/status):
+ * inet hostfd 以 poll POLLIN 计 0/1 (真队列深度宿主
+ * 不暴露, 不伪造); unix stream npending, datagram
+ * 队列段数。 */
+static int uk_socket_pending(uk_svc *s, int q, uk_sock *ls) {
+    if (ls->hostfd >= 0) {
+        struct pollfd pfd;
+        int pend;
+        pfd.fd = ls->hostfd; pfd.events = POLLIN;
+        pfd.revents = 0;
+        pend = poll(&pfd, 1, 0) > 0 &&
+               (pfd.revents & POLLIN) ? 1 : 0;
+        /* phase25: guest UDP loopback 投递入队列面绕
+         * hostfd (uk_udp_loopback_deliver), 队列段同计
+         * pending 否则 watcher 永不触发。 */
+        if (s->sock_type[q] == 2) {
+            uk_sockseg *sg;
+            for (sg = ls->head; sg; sg = sg->next) pend++;
+        }
+        return pend;
+    }
+    if (s->sock_type[q] == 2) {
+        uk_sockseg *sg; int pend = 0;
+        for (sg = ls->head; sg; sg = sg->next) pend++;
+        return pend;
+    }
+    return ls->npending;
+}
+/* init-boot phase32: 单条 pending 同源 (watcher/status):
+ * FIFO 以 pipe 字节数计 (数据到达触发, 服务读消费后
+ * 回落重arm 同 socket 面); 其余走 uk_socket_pending。 */
+static int uk_listen_pending_any(uk_kernel *k, uk_svc *s, int q) {
+    if (s->sock_type[q] == 3)
+        return (s->sock_obj[q] >= 0 &&
+                s->sock_obj[q] < UK_NPIPE &&
+                k->pipes[s->sock_obj[q]].used)
+                   ? (int)k->pipes[s->sock_obj[q]].len : 0;
+    if (s->sock_obj[q] >= 0 && s->sock_obj[q] < UK_NSOCK &&
+        k->socks[s->sock_obj[q]].used)
+        return uk_socket_pending(s, q, &k->socks[s->sock_obj[q]]);
+    return 0;
+}
+/* init-boot phase37 Accept=yes: init 侧摘一条已接受连接
+ * (unix pending 队首 / inet hostfd accept4), 回对象号,
+ * pending 引用 (ref=1) 随之转 watcher; 无连接回 -1。
+ * inet 对端地址/端口经出参供 REMOTE_ADDR/PORT。 */
+static int uk_socket_accept_one(uk_kernel *k, uk_svc *s, int q,
+                                char *remote_addr,
+                                int *remote_port) {
+    uk_sock *ls;
+    remote_addr[0] = 0; *remote_port = -1;
+    if (s->sock_obj[q] < 0 || s->sock_obj[q] >= UK_NSOCK ||
+        !k->socks[s->sock_obj[q]].used)
+        return -1;
+    ls = &k->socks[s->sock_obj[q]];
+    if (ls->hostfd >= 0) {
+        struct sockaddr_storage sa; socklen_t sl = sizeof(sa);
+        int hfd = accept4(ls->hostfd, (struct sockaddr *)&sa,
+                          &sl, SOCK_NONBLOCK | SOCK_CLOEXEC);
+        int ao;
+        if (hfd < 0) return -1;
+        ao = uk_sock_alloc_obj(k, 1);
+        if (ao < 0) { close(hfd); return -1; }
+        k->socks[ao].family = ls->family;
+        k->socks[ao].hostfd = hfd;
+        k->socks[ao].connected = 1;
+        k->socks[ao].protocol = ls->protocol;
+        k->socks[ao].timestamping = ls->timestamping;
+        k->socks[ao].pass_pktinfo = ls->pass_pktinfo;
+        k->socks[ao].se_from_net = ls->se_from_net;
+        k->socks[ao].passcred = ls->passcred;
+        k->socks[ao].passsec = ls->passsec;
+        snprintf(k->socks[ao].smack_label, 64, "%s",
+                 ls->smack_label);
+        snprintf(k->socks[ao].smack_ip_in, 64, "%s",
+                 ls->smack_ip_in);
+        snprintf(k->socks[ao].smack_ip_out, 64, "%s",
+                 ls->smack_ip_out);
+        snprintf(k->socks[ao].se_label,
+                 sizeof(k->socks[ao].se_label), "%s",
+                 ls->se_label);
+        if (sa.ss_family == AF_INET) {
+            struct sockaddr_in *in =
+                (struct sockaddr_in *)&sa;
+            const uint8_t *b =
+                (const uint8_t *)&in->sin_addr;
+            const uint8_t *pb =
+                (const uint8_t *)&in->sin_port;
+            snprintf(remote_addr, 64, "%u.%u.%u.%u",
+                     b[0], b[1], b[2], b[3]);
+            *remote_port = (pb[0] << 8) | pb[1];
+        } else if (sa.ss_family == AF_INET6) {
+            struct sockaddr_in6 *in6 =
+                (struct sockaddr_in6 *)&sa;
+            const uint8_t *b =
+                (const uint8_t *)&in6->sin6_addr;
+            const uint8_t *pb =
+                (const uint8_t *)&in6->sin6_port;
+            snprintf(remote_addr, 64,
+                     "%x:%x:%x:%x:%x:%x:%x:%x",
+                     (b[0] << 8) | b[1], (b[2] << 8) | b[3],
+                     (b[4] << 8) | b[5], (b[6] << 8) | b[7],
+                     (b[8] << 8) | b[9], (b[10] << 8) | b[11],
+                     (b[12] << 8) | b[13],
+                     (b[14] << 8) | b[15]);
+            *remote_port = (pb[0] << 8) | pb[1];
+        }
+        return ao;
+    }
+    while (ls->npending > 0) {
+        int ao = ls->pending[0];
+        uint32_t agen = ls->pending_gen[0];
+        memmove(ls->pending, ls->pending + 1,
+                sizeof(int) * (size_t)(ls->npending - 1));
+        memmove(ls->pending_gen, ls->pending_gen + 1,
+                sizeof(uint32_t) * (size_t)(ls->npending - 1));
+        ls->npending--;
+        if (ao >= 0 && ao < UK_NSOCK && k->socks[ao].used &&
+            k->socks[ao].gen == agen) {
+            uk_service_waiters(k);
+            return ao;
+        }
+    }
+    return -1;
+}
+/* init-boot phase37: 为一条已接受连接 spawn 模板实例
+ * <socket 名>@<序号>.service; MaxConnections 同时上限
+ * 超限拒绝连接响亮登记; 实例未知/启动失败关连接不漏。 */
+static void uk_socket_spawn_instance(uk_kernel *k, uk_svc *s,
+                                     int ao,
+                                     const char *remote_addr,
+                                     int remote_port) {
+    char inst[64]; uk_svc *d; int i, active = 0;
+    size_t nl = strlen(s->name);
+    for (i = 0; i < UK_NSVC; i++) {
+        uk_svc *o = &uk_svcs[i];
+        if (o->used && uk_svc_kind(o) == 0 &&
+            o->state == 1 && !strncmp(o->name, s->name, nl) &&
+            o->name[nl] == '@')
+            active++;
+    }
+    if (active >= s->sock_max_conn) {
+        uk_init_logf("socket %s connection refused: "
+                     "MaxConnections=%d active=%d",
+                     s->name, s->sock_max_conn, active);
+        if (--k->socks[ao].ref <= 0) uk_sock_obj_free(k, ao);
+        return;
+    }
+    /* init-boot phase38: MaxConnectionsPerSource= 每源 IP
+     * 同时实例上限; unix 连接无源地址不计 (systemd 口径
+     * 只对 IP socket), 拒绝不消费实例序号。 */
+    if (s->sock_max_conn_per_source > 0 && remote_addr[0]) {
+        int per = 0;
+        for (i = 0; i < UK_NSVC; i++) {
+            uk_svc *o = &uk_svcs[i];
+            if (o->used && uk_svc_kind(o) == 0 &&
+                o->state == 1 &&
+                !strncmp(o->name, s->name, nl) &&
+                o->name[nl] == '@' &&
+                !strcmp(o->accept_remote_addr, remote_addr))
+                per++;
+        }
+        if (per >= s->sock_max_conn_per_source) {
+            uk_init_logf("socket %s connection refused: "
+                         "MaxConnectionsPerSource=%d "
+                         "source=%s active=%d",
+                         s->name,
+                         s->sock_max_conn_per_source,
+                         remote_addr, per);
+            if (--k->socks[ao].ref <= 0)
+                uk_sock_obj_free(k, ao);
+            return;
+        }
+    }
+    snprintf(inst, sizeof(inst), "%s@%d", s->name,
+             ++s->sock_accept_seq);
+    d = uk_svc_find(k, inst, 1);
+    if (!d) {
+        /* init-boot phase39: 无空槽且无可回收实例
+         * (如 CollectMode=inactive 的 failed 占满),
+         * 与模板缺失分开响亮登记, 连接关闭不漏。 */
+        uk_init_logf("socket %s instance %s.service "
+                     "instance slot table full",
+                     s->name, inst);
+        if (--k->socks[ao].ref <= 0) uk_sock_obj_free(k, ao);
+        return;
+    }
+    if (!uk_svc_known(d)) {
+        uk_init_logf("socket %s activation template "
+                     "%s@.service not found", s->name, s->name);
+        if (--k->socks[ao].ref <= 0) uk_sock_obj_free(k, ao);
+        return;
+    }
+    d->accept_conn_obj = ao;
+    snprintf(d->accept_conn_name, sizeof(d->accept_conn_name),
+             "%s", s->sock_fdname[0] ? s->sock_fdname : "");
+    if (!d->accept_conn_name[0])
+        snprintf(d->accept_conn_name,
+                 sizeof(d->accept_conn_name), "%s.socket",
+                 s->name);
+    snprintf(d->accept_remote_addr,
+             sizeof(d->accept_remote_addr), "%s", remote_addr);
+    d->accept_remote_port = remote_port;
+    uk_init_logf("socket %s connection: starting %s.service",
+                 s->name, inst);
+    if (uk_svc_start(k, d) != 0)
+        uk_init_logf("socket %s instance %s.service "
+                     "start failed", s->name, inst);
+    /* spawn 安装已 +ref (或失败未装): watcher 放 pending
+     * 引用, 未消费的 accept_conn_obj 一并清防重装。 */
+    d->accept_conn_obj = -1;
+    if (k->socks[ao].used && --k->socks[ao].ref <= 0)
+        uk_sock_obj_free(k, ao);
+}
+typedef struct { uk_kernel *k; int svc; uint32_t gen; } uk_sock_arg;
+static void *uk_socket_thread(void *op) {
+    uk_sock_arg *a = (uk_sock_arg *)op;
+    uk_kernel *k = a->k; uk_svc *s = &uk_svcs[a->svc];
+    uk_cur_kernel = k; uk_tls_pid = 1;
+    for (;;) {
+        struct timespec sl = {0, 50000000L};
+        uk_sock *ls;
+        nanosleep(&sl, NULL);
+        uk_kern_acquire();
+        if (s->sock_gen != a->gen || s->state != 1) {
+            uk_kern_release(); break;
+        }
+        /* phase19/20: 任一监听 pending 回升触发; accept
+         * 消费后 seen 回落重arm, 未消费旧连接不忙重启 */
+        { int q, trig = 0;
+          for (q = 0; q < s->sock_nlisten; q++) {
+              (void)ls;
+              /* init-boot phase37: Accept=yes stream 条目
+               * 逐连接摘队 spawn 模板实例; datagram/FIFO
+               * 忽略 Accept= 走下方单服务触发。 */
+              if (s->sock_accept && s->sock_type[q] == 1) {
+                  int ao; char raddr[64]; int rport;
+                  while ((ao = uk_socket_accept_one(
+                              k, s, q, raddr, &rport)) >= 0)
+                      uk_socket_spawn_instance(k, s, ao,
+                                               raddr, rport);
+                  s->sock_seen_pending[q] = 0;
+                  continue;
+              }
+              { int pend = uk_listen_pending_any(k, s, q);
+                /* init-boot phase32 FIFO 同面 */
+                if (pend < s->sock_seen_pending[q])
+                    s->sock_seen_pending[q] = pend;
+                if (pend > s->sock_seen_pending[q]) {
+                    s->sock_seen_pending[q] = pend;
+                    trig = 1;
+                }
+              }
+          }
+          if (trig) {
+            char target[64]; uk_svc *d; size_t tl;
+            snprintf(target, sizeof(target), "%s",
+                     s->sock_service[0] ? s->sock_service
+                                        : s->name);
+            tl = strlen(target);
+            if (tl > 8 && !strcmp(target + tl - 8, ".service"))
+                target[tl - 8] = 0;
+            d = uk_svc_find(k, target, 1);
+            if (!uk_svc_known(d)) {
+                uk_init_logf("socket %s activation target "
+                             "%s.service not found",
+                             s->name, target);
+            } else if (d->state != 1) {
+                uk_init_logf("socket %s connection: starting "
+                             "%s.service", s->name, target);
+                if (uk_svc_start(k, d) != 0)
+                    uk_init_logf("socket %s target %s.service "
+                                 "start failed",
+                                 s->name, target);
+            }
+          }
+        }
+        uk_kern_release();
+    }
+    free(a);
+    return NULL;
+}
+/* phase22: SocketUser/SocketGroup 启动期解析: 数字直通
+ * (0..2000000000), 名字查 guest /etc/passwd|/etc/group
+ * 第三字段; 未知/越界响亮失败不建 socket 文件 (systemd
+ * 口径), 缺省 root=0。每次 start 重解析 (passwd 可变)。 */
+static int uk_sock_resolve_id(uk_kernel *k, const char *name,
+                              int is_grp, int *out) {
+    char buf[8192], *p;
+    size_t nl;
+    if (!name[0]) { *out = 0; return 0; }
+    { const char *q; int numeric = 1;
+      for (q = name; *q; q++)
+          if (*q < '0' || *q > '9') numeric = 0;
+      if (numeric) {
+          char *end; long n = strtol(name, &end, 10);
+          if (*end || n < 0 || n > 2000000000L) return -1;
+          *out = (int)n; return 0;
+      }
+    }
+    if (uk_init_read_guest(k, is_grp ? "/etc/group"
+                                     : "/etc/passwd",
+                           buf, sizeof(buf)) != 0)
+        return -1;
+    nl = strlen(name);
+    for (p = buf; *p; ) {
+        char *eol = strchr(p, '\n'), *c1, *c2;
+        if (eol) *eol = 0;
+        c1 = strchr(p, ':');
+        if (c1 && (size_t)(c1 - p) == nl &&
+            !strncmp(p, name, nl) &&
+            (c2 = strchr(c1 + 1, ':')) != NULL) {
+            char *end; long n = strtol(c2 + 1, &end, 10);
+            if (end != c2 + 1 && (*end == ':' || !*end) &&
+                n >= 0 && n <= 2000000000L) {
+                *out = (int)n; return 0;
+            }
+            return -1;
+        }
+        if (!eol) break;
+        p = eol + 1;
+    }
+    return -1;
+}
+static int uk_socket_resolve_owner(uk_kernel *k, uk_svc *s) {
+    if (uk_sock_resolve_id(k, s->sock_user, 0,
+                           &s->sock_uid) != 0) {
+        uk_init_logf("socket %s unknown SocketUser=%s: "
+                     "refusing", s->name, s->sock_user);
+        s->sock_uid = -1; return -1;
+    }
+    if (uk_sock_resolve_id(k, s->sock_group, 1,
+                           &s->sock_gid) != 0) {
+        uk_init_logf("socket %s unknown SocketGroup=%s: "
+                     "refusing", s->name, s->sock_group);
+        s->sock_gid = -1; return -1;
+    }
+    return 0;
+}
+/* phase20: 单监听建对象 (start 逐条调用, 失败由调用面
+ * 回滚已建条); mode 应用于 socket 文件 (缺省 0666) */
+static int uk_socket_listen_one(uk_kernel *k, uk_svc *s, int idx) {
+    int abstract, oi; uk_sock *ls;
+    char path[128];
+    /* init-boot phase32: ListenFIFO 真建 guest FIFO 节点
+     * (memfs 0010000|SocketMode, SocketUser/Group 属主)
+     * + pipe 后备, 单元以 O_RDWR 口径持有 (readers/
+     * writers 各 +1, 写者 open 不 ENXIO/不阻塞, 服务
+     * fd3 同 pipe 真读); PipeSize 真设逻辑容量 (页
+     * 取整, 超物理 64KiB 响亮失败不冒充)。既有非
+     * FIFO 节点/父目录缺失响亮拒 (systemd 口径)。 */
+    if (s->sock_type[idx] == 3) {
+        char parent[128], mpath[192], *sl;
+        int32_t fi; int pi;
+        snprintf(path, sizeof(path), "%s", s->sock_listen[idx]);
+        snprintf(parent, sizeof(parent), "%s", path);
+        sl = strrchr(parent, '/');
+        if (sl && sl != parent) *sl = 0;
+        else snprintf(parent, sizeof(parent), "/");
+        if (!uk_is_dir_guest(k, parent)) {
+            uk_init_logf("socket %s listen %s parent missing: "
+                         "refusing", s->name, path);
+            return -1;
+        }
+        if (s->sock_pipe_size > UK_PIPE_CAP) {
+            uk_init_logf("socket %s PipeSize=%lld exceeds "
+                         "pipe capacity %d: refusing",
+                         s->name, s->sock_pipe_size,
+                         UK_PIPE_CAP);
+            return -1;
+        }
+        uk_memfs_path(k, path, mpath, sizeof(mpath));
+        fi = uk_file_find(k, mpath);
+        if (fi >= 0 &&
+            (k->files[fi].mode & 0170000u) != 0010000u) {
+            uk_init_logf("socket %s listen %s exists not fifo: "
+                         "refusing", s->name, path);
+            return -1;
+        }
+        if (fi < 0) {
+            fi = uk_file_new(k, mpath,
+                             k->pol ? uk_label_for_path(k->pol,
+                                                        path)
+                                    : k->curctx);
+            if (fi < 0) return -1;
+        }
+        k->files[fi].mode = 0010000u |
+            (uint32_t)(s->sock_mode >= 0 ? s->sock_mode : 0666);
+        k->files[fi].uid = (uint32_t)(s->sock_uid >= 0
+                                          ? s->sock_uid : 0);
+        k->files[fi].gid = (uint32_t)(s->sock_gid >= 0
+                                          ? s->sock_gid : 0);
+        k->files[fi].len = 0;
+        pi = k->files[fi].fifo_pipe
+                 ? (int)k->files[fi].fifo_pipe - 1 : -1;
+        if (pi >= 0 && (pi >= UK_NPIPE || !k->pipes[pi].used))
+            pi = -1;
+        if (pi < 0) {
+            for (pi = 0; pi < UK_NPIPE; pi++)
+                if (!k->pipes[pi].used) break;
+            if (pi >= UK_NPIPE) return -1;
+            memset(&k->pipes[pi], 0, sizeof(uk_pipe));
+            k->pipes[pi].used = 1;
+            k->files[fi].fifo_pipe = (uint32_t)pi + 1;
+        }
+        if (s->sock_pipe_size > 0) {
+            uint32_t want = ((uint32_t)s->sock_pipe_size +
+                             4095u) & ~4095u;
+            if (k->pipes[pi].len > want) {
+                uk_init_logf("socket %s PipeSize=%lld below "
+                             "queued %u: refusing", s->name,
+                             s->sock_pipe_size,
+                             k->pipes[pi].len);
+                return -1;
+            }
+            k->pipes[pi].cap = want;
+        }
+        k->pipes[pi].readers++;
+        k->pipes[pi].writers++;
+        s->sock_obj[idx] = pi;
+        s->sock_file[idx] = fi;
+        s->sock_seen_pending[idx] =
+            (int)k->pipes[pi].len;
+        return 0;
+    }
+    /* phase25: inet 形真宿主 socket bind/listen, 对象
+     * hostfd 转发面同 guest AF_INET socket; 服务经
+     * LISTEN_FDS fd 真 accept/recvfrom。bind 冲突/权限
+     * 响亮失败回滚, 不假装监听。SocketUser/Group 只
+     * 登记 owner 面 (inet 无文件属主)。 */
+    if (s->sock_family[idx] == 2 || s->sock_family[idx] == 10) {
+        int fam = s->sock_family[idx];
+        int type = s->sock_type[idx] == 2 ? 2 : 1;
+        struct sockaddr_storage sa; socklen_t sl;
+        int hfd, one = 1;
+        memset(&sa, 0, sizeof(sa));
+        if (fam == 2) {
+            struct sockaddr_in *in = (struct sockaddr_in *)&sa;
+            const char *colon = strrchr(s->sock_listen[idx], ':');
+            in->sin_family = AF_INET;
+            in->sin_port = htons((uint16_t)s->sock_port[idx]);
+            in->sin_addr.s_addr = htonl(INADDR_ANY);
+            if (colon) {
+                char host[64];
+                size_t hl = (size_t)(colon - s->sock_listen[idx]);
+                if (hl >= sizeof(host)) return -1;
+                memcpy(host, s->sock_listen[idx], hl);
+                host[hl] = 0;
+                if (inet_pton(AF_INET, host, &in->sin_addr) != 1)
+                    return -1;
+            }
+            sl = sizeof(*in);
+        } else {
+            struct sockaddr_in6 *in6 =
+                (struct sockaddr_in6 *)&sa;
+            const char *rb = strchr(s->sock_listen[idx], ']');
+            char host[64]; size_t hl;
+            if (!rb) return -1;
+            hl = (size_t)(rb - s->sock_listen[idx] - 1);
+            if (hl >= sizeof(host)) return -1;
+            memcpy(host, s->sock_listen[idx] + 1, hl);
+            host[hl] = 0;
+            in6->sin6_family = AF_INET6;
+            in6->sin6_port = htons((uint16_t)s->sock_port[idx]);
+            if (inet_pton(AF_INET6, host, &in6->sin6_addr) != 1)
+                return -1;
+            sl = sizeof(*in6);
+        }
+        oi = uk_sock_alloc_obj(k, type);
+        if (oi < 0) return -1;
+        ls = &k->socks[oi];
+        /* init-boot phase30: SocketProtocol 选 inet
+         * protocol (udplite=136/sctp=132/mptcp=262,
+         * 宿主探针钉版: udplite 只 datagram、mptcp 只
+         * stream、sctp 本宿主 EPROTONOSUPPORT 响亮失败
+         * 不假装); mptcp-auto 不支持时回落默认 TCP/UDP。
+         * 实际 protocol 登记对象供 SO_PROTOCOL 同源。 */
+        { int proto = s->sock_protocol == 1 ? 136 :
+                      s->sock_protocol == 2 ? 132 :
+                      s->sock_protocol >= 3 ? 262 : 0;
+          hfd = socket(fam, type | SOCK_NONBLOCK | SOCK_CLOEXEC,
+                       proto);
+          if (hfd < 0 && s->sock_protocol == 4 &&
+              (errno == EPROTONOSUPPORT || errno == EINVAL)) {
+              proto = 0;
+              hfd = socket(fam,
+                           type | SOCK_NONBLOCK | SOCK_CLOEXEC,
+                           0);
+          }
+          ls->protocol = proto; }
+        if (hfd < 0) {
+            uk_init_logf("socket %s listen %s socket failed: %s",
+                         s->name, s->sock_listen[idx],
+                         strerror(errno));
+            uk_sock_obj_free(k, oi);
+            return -1;
+        }
+        ls->family = fam; ls->hostfd = hfd;
+        ls->timestamping = s->sock_timestamping; /* phase30 */
+        setsockopt(hfd, SOL_SOCKET, SO_REUSEADDR, &one,
+                   sizeof(one));
+        /* phase26: 三选项真 setsockopt (bind 前)。
+         * BindIPv6Only default 不设随内核 (旧面恒 V6ONLY=1
+         * 纠正为 systemd 口径); both=0 / ipv6-only=1。
+         * FreeBind 非本地地址可绑; ReusePort 同址多监听。
+         * setsockopt 失败响亮拒不假装已应用。 */
+        {
+            int bad = 0, zero = 0;
+#ifndef IP_FREEBIND
+#define IP_FREEBIND 15
+#endif
+#ifndef IPV6_FREEBIND
+#define IPV6_FREEBIND 78
+#endif
+#ifndef SO_REUSEPORT
+#define SO_REUSEPORT 15
+#endif
+#ifndef TCP_NODELAY
+#define TCP_NODELAY 1
+#endif
+#ifndef SO_BINDTODEVICE
+#define SO_BINDTODEVICE 25
+#endif
+            if (fam == 10 && s->sock_bind_v6only == 1)
+                bad |= setsockopt(hfd, IPPROTO_IPV6,
+                                  IPV6_V6ONLY, &zero,
+                                  sizeof(zero)) != 0;
+            else if (fam == 10 && s->sock_bind_v6only == 2)
+                bad |= setsockopt(hfd, IPPROTO_IPV6,
+                                  IPV6_V6ONLY, &one,
+                                  sizeof(one)) != 0;
+            if (s->sock_free_bind)
+                bad |= setsockopt(hfd,
+                                  fam == 10 ? IPPROTO_IPV6
+                                            : IPPROTO_IP,
+                                  fam == 10 ? IPV6_FREEBIND
+                                            : IP_FREEBIND,
+                                  &one, sizeof(one)) != 0;
+            if (s->sock_reuse_port)
+                bad |= setsockopt(hfd, SOL_SOCKET,
+                                  SO_REUSEPORT, &one,
+                                  sizeof(one)) != 0;
+            /* phase27: Broadcast/KeepAlive 全 inet 面;
+             * NoDelay 只 TCP stream (datagram 设 TCP 选项
+             * ENOPROTOOPT, systemd 同只 stream 面);
+             * BindToDevice 不存在设备 ENODEV 响亮失败。 */
+            if (s->sock_broadcast)
+                bad |= setsockopt(hfd, SOL_SOCKET,
+                                  SO_BROADCAST, &one,
+                                  sizeof(one)) != 0;
+            if (s->sock_keep_alive)
+                bad |= setsockopt(hfd, SOL_SOCKET,
+                                  SO_KEEPALIVE, &one,
+                                  sizeof(one)) != 0;
+            if (s->sock_no_delay && type == 1)
+                bad |= setsockopt(hfd, IPPROTO_TCP,
+                                  TCP_NODELAY, &one,
+                                  sizeof(one)) != 0;
+            if (s->sock_bind_device[0])
+                bad |= setsockopt(hfd, SOL_SOCKET,
+                                  SO_BINDTODEVICE,
+                                  s->sock_bind_device,
+                                  strlen(s->sock_bind_device))
+                       != 0;
+            /* phase28: 缓冲全 inet 面 (内核翻倍/封顶随
+             * 宿主); KeepAliveTimeSec 只 TCP stream 面
+             * (datagram 设 TCP 选项 ENOPROTOOPT 宿主探针
+             * 钉版, 不冒充已设); IPTTL/IP TOS v4 用
+             * IP_TTL/IP_TOS, v6 用 UNICAST_HOPS/TCLASS;
+             * Priority SO_PRIORITY (7..15 需 CAP, 无权
+             * EPERM 响亮失败不假装)。 */
+#ifndef TCP_KEEPIDLE
+#define TCP_KEEPIDLE 4
+#endif
+#ifndef IP_TTL
+#define IP_TTL 2
+#endif
+#ifndef IP_TOS
+#define IP_TOS 1
+#endif
+#ifndef IPV6_UNICAST_HOPS
+#define IPV6_UNICAST_HOPS 16
+#endif
+#ifndef IPV6_TCLASS
+#define IPV6_TCLASS 67
+#endif
+#ifndef SO_PRIORITY
+#define SO_PRIORITY 12
+#endif
+            if (s->sock_send_buffer)
+                bad |= setsockopt(hfd, SOL_SOCKET, SO_SNDBUF,
+                                  &s->sock_send_buffer,
+                                  sizeof(int)) != 0;
+            if (s->sock_recv_buffer)
+                bad |= setsockopt(hfd, SOL_SOCKET, SO_RCVBUF,
+                                  &s->sock_recv_buffer,
+                                  sizeof(int)) != 0;
+            if (s->sock_keep_alive_time && type == 1)
+                bad |= setsockopt(hfd, IPPROTO_TCP,
+                                  TCP_KEEPIDLE,
+                                  &s->sock_keep_alive_time,
+                                  sizeof(int)) != 0;
+            if (s->sock_ip_ttl)
+                bad |= setsockopt(hfd,
+                                  fam == 10 ? IPPROTO_IPV6
+                                            : IPPROTO_IP,
+                                  fam == 10 ? IPV6_UNICAST_HOPS
+                                            : IP_TTL,
+                                  &s->sock_ip_ttl,
+                                  sizeof(int)) != 0;
+            if (s->sock_ip_tos >= 0)
+                bad |= setsockopt(hfd,
+                                  fam == 10 ? IPPROTO_IPV6
+                                            : IPPROTO_IP,
+                                  fam == 10 ? IPV6_TCLASS
+                                            : IP_TOS,
+                                  &s->sock_ip_tos,
+                                  sizeof(int)) != 0;
+            if (s->sock_priority >= 0)
+                bad |= setsockopt(hfd, SOL_SOCKET,
+                                  SO_PRIORITY,
+                                  &s->sock_priority,
+                                  sizeof(int)) != 0;
+            /* phase29: KeepAliveIntervalSec/Probes/TCPCork/
+             * DeferAcceptSec 只 TCP stream 面 (datagram 设
+             * TCP 选项 ENOPROTOOPT 宿主探针钉版, 不冒充
+             * 已设); Mark/Transparent 全 inet 面, 需
+             * CAP_NET_ADMIN, 无权 EPERM 响亮失败不假装。 */
+#ifndef TCP_KEEPINTVL
+#define TCP_KEEPINTVL 5
+#endif
+#ifndef TCP_KEEPCNT
+#define TCP_KEEPCNT 6
+#endif
+#ifndef TCP_CORK
+#define TCP_CORK 3
+#endif
+#ifndef TCP_DEFER_ACCEPT
+#define TCP_DEFER_ACCEPT 9
+#endif
+#ifndef SO_MARK
+#define SO_MARK 36
+#endif
+#ifndef IP_TRANSPARENT
+#define IP_TRANSPARENT 19
+#endif
+#ifndef IPV6_TRANSPARENT
+#define IPV6_TRANSPARENT 75
+#endif
+            if (s->sock_keep_alive_interval && type == 1)
+                bad |= setsockopt(hfd, IPPROTO_TCP,
+                                  TCP_KEEPINTVL,
+                                  &s->sock_keep_alive_interval,
+                                  sizeof(int)) != 0;
+            if (s->sock_keep_alive_probes && type == 1)
+                bad |= setsockopt(hfd, IPPROTO_TCP,
+                                  TCP_KEEPCNT,
+                                  &s->sock_keep_alive_probes,
+                                  sizeof(int)) != 0;
+            if (s->sock_tcp_cork && type == 1)
+                bad |= setsockopt(hfd, IPPROTO_TCP,
+                                  TCP_CORK, &one,
+                                  sizeof(one)) != 0;
+            if (s->sock_defer_accept && type == 1)
+                bad |= setsockopt(hfd, IPPROTO_TCP,
+                                  TCP_DEFER_ACCEPT,
+                                  &s->sock_defer_accept,
+                                  sizeof(int)) != 0;
+            if (s->sock_mark >= 0) {
+                unsigned int mk = (unsigned int)s->sock_mark;
+                bad |= setsockopt(hfd, SOL_SOCKET, SO_MARK,
+                                  &mk, sizeof(mk)) != 0;
+            }
+            if (s->sock_transparent)
+                bad |= setsockopt(hfd,
+                                  fam == 10 ? IPPROTO_IPV6
+                                            : IPPROTO_IP,
+                                  fam == 10 ? IPV6_TRANSPARENT
+                                            : IP_TRANSPARENT,
+                                  &one, sizeof(one)) != 0;
+            /* init-boot phase30: TCPCongestion 只 inet
+             * stream 面 (datagram ENOPROTOOPT 宿主探针
+             * 钉版跳过不冒充, 未知算法 ENOENT 响亮失败);
+             * Timestamping us/ns 全 inet 面真 setsockopt;
+             * PassCredentials/PassSecurity inet 面
+             * ENOTSUP 跳过 (AF_UNIX 面见 unix 分支)。 */
+#ifndef TCP_CONGESTION
+#define TCP_CONGESTION 13
+#endif
+#ifndef SO_TIMESTAMP
+#define SO_TIMESTAMP 29
+#endif
+#ifndef SO_TIMESTAMPNS
+#define SO_TIMESTAMPNS 35
+#endif
+            if (s->sock_tcp_congestion[0] && type == 1)
+                bad |= setsockopt(hfd, IPPROTO_TCP,
+                                  TCP_CONGESTION,
+                                  s->sock_tcp_congestion,
+                                  strlen(s->sock_tcp_congestion)
+                                      + 1) != 0;
+            if (s->sock_timestamping)
+                bad |= setsockopt(hfd, SOL_SOCKET,
+                                  s->sock_timestamping == 1
+                                      ? SO_TIMESTAMP
+                                      : SO_TIMESTAMPNS,
+                                  &one, sizeof(one)) != 0;
+            /* init-boot phase31: PassPacketInfo inet 面真
+             * setsockopt (v4 IP_PKTINFO / v6
+             * IPV6_RECVPKTINFO, 宿主探针钉版 stream/
+             * datagram 均可); SELinuxContextFromNet/
+             * Smack 三标签落 guest 对象登记只放行;
+             * PipeSize 无 FIFO 面只登记。 */
+#ifndef IP_PKTINFO
+#define IP_PKTINFO 8
+#endif
+#ifndef IPV6_RECVPKTINFO
+#define IPV6_RECVPKTINFO 49
+#endif
+            if (s->sock_pass_packet_info)
+                bad |= setsockopt(hfd,
+                                  fam == 10 ? IPPROTO_IPV6
+                                            : IPPROTO_IP,
+                                  fam == 10 ? IPV6_RECVPKTINFO
+                                            : IP_PKTINFO,
+                                  &one, sizeof(one)) != 0;
+            ls->pass_pktinfo = s->sock_pass_packet_info;
+            ls->se_from_net = s->sock_selinux_from_net;
+            snprintf(ls->smack_label, 64, "%s",
+                     s->sock_smack_label);
+            snprintf(ls->smack_ip_in, 64, "%s",
+                     s->sock_smack_ip_in);
+            snprintf(ls->smack_ip_out, 64, "%s",
+                     s->sock_smack_ip_out);
+            if (bad) {
+                uk_init_logf("socket %s listen %s setsockopt "
+                             "failed: %s", s->name,
+                             s->sock_listen[idx],
+                             strerror(errno));
+                uk_sock_obj_free(k, oi);
+                return -1;
+            }
+        }
+        if (bind(hfd, (struct sockaddr *)&sa, sl) != 0 ||
+            (type == 1 && listen(hfd, s->sock_backlog) != 0)) {
+            uk_init_logf("socket %s listen %s bind failed: %s",
+                         s->name, s->sock_listen[idx],
+                         strerror(errno));
+            uk_sock_obj_free(k, oi);
+            return -1;
+        }
+        ls->bound = 1;
+        ls->listening = type == 1;
+        ls->backlog = s->sock_backlog > 16 ? 16
+                                           : s->sock_backlog;
+        ls->owner_pid = 1;
+        ls->owner_uid = (uint32_t)(s->sock_uid >= 0
+                                       ? s->sock_uid : 0);
+        ls->owner_gid = (uint32_t)(s->sock_gid >= 0
+                                       ? s->sock_gid : 0);
+        snprintf(ls->path, sizeof(ls->path), "%s",
+                 s->sock_listen[idx]);
+        s->sock_obj[idx] = oi; s->sock_seen_pending[idx] = 0;
+        uk_sock_hook_addr(k, fam, type, "bind", "bind",
+                          ls->se_label, &sa);
+        if (type == 1)
+            uk_sock_hook(k, fam, type, "listen", "listen",
+                         ls->se_label);
+        return 0;
+    }
+    abstract = s->sock_listen[idx][0] == '@';
+    snprintf(path, sizeof(path), "%s",
+             s->sock_listen[idx] + (abstract ? 1 : 0));
+    if (uk_sock_find_bound(k, path, abstract)) {
+        uk_init_logf("socket %s listen %s already bound: "
+                     "refusing", s->name, s->sock_listen[idx]);
+        return -1;
+    }
+    if (!abstract) {
+        char parent[128], mpath[192], *sl;
+        int32_t fi;
+        snprintf(parent, sizeof(parent), "%s", path);
+        sl = strrchr(parent, '/');
+        if (sl && sl != parent) *sl = 0;
+        else snprintf(parent, sizeof(parent), "/");
+        if (!uk_is_dir_guest(k, parent)) {
+            uk_init_logf("socket %s listen %s parent missing: "
+                         "refusing", s->name, path);
+            return -1;
+        }
+        uk_memfs_path(k, path, mpath, sizeof(mpath));
+        fi = uk_file_find(k, mpath);
+        if (fi >= 0 && (k->files[fi].mode & 0170000u) != 0140000u) {
+            uk_init_logf("socket %s listen %s exists not socket: "
+                         "refusing", s->name, path);
+            return -1;
+        }
+        if (fi < 0) {
+            fi = uk_file_new(k, mpath,
+                             k->pol ? uk_label_for_path(k->pol,
+                                                        path)
+                                    : k->curctx);
+            if (fi < 0) return -1;
+        }
+        k->files[fi].mode = 0140000u |
+            (uint32_t)(s->sock_mode >= 0 ? s->sock_mode : 0666);
+        k->files[fi].uid = (uint32_t)(s->sock_uid >= 0
+                                          ? s->sock_uid : 0);
+        k->files[fi].gid = (uint32_t)(s->sock_gid >= 0
+                                          ? s->sock_gid : 0);
+        k->files[fi].len = 0;
+    }
+    oi = uk_sock_alloc_obj(k, s->sock_type[idx] == 2 ? 2 : 1);
+    if (oi < 0) return -1;
+    ls = &k->socks[oi];
+    ls->bound = 1; ls->abstract = abstract;
+    ls->listening = s->sock_type[idx] != 2;
+    ls->backlog = s->sock_backlog > 16 ? 16 : s->sock_backlog;
+    ls->owner_pid = 1;
+    ls->owner_uid = (uint32_t)(s->sock_uid >= 0 ? s->sock_uid : 0);
+    ls->owner_gid = (uint32_t)(s->sock_gid >= 0 ? s->sock_gid : 0);
+    snprintf(ls->path, sizeof(ls->path), "%s", path);
+    /* init-boot phase30: AF_UNIX 面 PassCredentials/
+     * PassSecurity/Timestamping 落 guest 对象同源
+     * (SO_PASSCRED/SO_PASSSEC/SO_TIMESTAMP[NS] 面,
+     * accept 侧继承见 uk_sock.inc); TCPCongestion/
+     * SocketProtocol unix 面无此语义跳过不冒充。 */
+    ls->passcred = s->sock_pass_credentials;
+    ls->passsec = s->sock_pass_security;
+    ls->timestamping = s->sock_timestamping;
+    /* init-boot phase31: unix 面 PassPacketInfo 无此
+     * 语义 (宿主 ENOTSUP) 跳过不冒充, 字段登记;
+     * SELinuxContextFromNet/Smack 标签落对象只放行 */
+    ls->pass_pktinfo = s->sock_pass_packet_info;
+    ls->se_from_net = s->sock_selinux_from_net;
+    snprintf(ls->smack_label, 64, "%s", s->sock_smack_label);
+    snprintf(ls->smack_ip_in, 64, "%s", s->sock_smack_ip_in);
+    snprintf(ls->smack_ip_out, 64, "%s",
+             s->sock_smack_ip_out);
+    s->sock_obj[idx] = oi; s->sock_seen_pending[idx] = 0;
+    return 0;
+}
+static void uk_socket_release_all(uk_kernel *k, uk_svc *s,
+                                  int remove_files) {
+    int q;
+    /* init-boot phase35: 释放面同上限 8 全槽扫 */
+    for (q = 0; q < UK_SOCK_LISTEN_MAX; q++) {
+        /* init-boot phase32: FIFO 单元持有释放 (RDWR
+         * 双向计数各 -1, 服务副本续持; 末释放回收 pipe
+         * 并清节点关联同 uk_fd_obj_ref 口径) */
+        if (s->sock_type[q] == 3 && s->sock_obj[q] >= 0 &&
+            s->sock_obj[q] < UK_NPIPE &&
+            k->pipes[s->sock_obj[q]].used) {
+            uk_pipe *pp = &k->pipes[s->sock_obj[q]];
+            pp->readers--; pp->writers--;
+            if (pp->readers <= 0 && pp->writers <= 0 &&
+                pp->opath_refs <= 0) {
+                uint32_t i_;
+                pp->used = 0;
+                for (i_ = 0; i_ < UK_NFILE; i_++)
+                    if (k->files[i_].fifo_pipe ==
+                        (uint32_t)s->sock_obj[q] + 1)
+                        k->files[i_].fifo_pipe = 0;
+            }
+        } else if (s->sock_obj[q] >= 0 &&
+                   s->sock_obj[q] < UK_NSOCK &&
+                   k->socks[s->sock_obj[q]].used &&
+                   --k->socks[s->sock_obj[q]].ref <= 0)
+            uk_sock_obj_free(k, s->sock_obj[q]);
+        s->sock_obj[q] = -1; s->sock_file[q] = -1;
+        s->sock_seen_pending[q] = 0;
+    }
+    if (remove_files)
+        for (q = 0; q < s->sock_nlisten; q++)
+            if (s->sock_listen[q][0] == '/') {
+                char mpath[192]; int32_t fi;
+                uk_memfs_path(k, s->sock_listen[q], mpath,
+                              sizeof(mpath));
+                fi = uk_file_find(k, mpath);
+                if (fi >= 0 &&
+                    ((k->files[fi].mode & 0170000u) ==
+                         0140000u ||
+                     (s->sock_type[q] == 3 &&
+                      (k->files[fi].mode & 0170000u) ==
+                          0010000u)))
+                    k->files[fi].used = 0;
+            }
+}
+static int uk_socket_start(uk_kernel *k, uk_svc *s) {
+    uk_sock_arg *a; pthread_t thr; int q;
+    if (s->state == 1) return 0;
+    if (s->config_invalid[0]) {
+        s->state = 2;
+        uk_init_logf("socket %s invalid config %s: refusing",
+                     s->name, s->config_invalid);
+        return -1;
+    }
+    if (s->sock_nlisten <= 0) {
+        s->state = 2;
+        uk_init_logf("socket %s has no listen address: refusing",
+                     s->name);
+        return -1;
+    }
+    /* init-boot phase37: Service= 只许 Accept=no
+     * (systemd.socket(5)); Accept=yes 且有 stream 条目
+     * 时目标恒同名模板, 并存响亮拒。纯 datagram/FIFO
+     * 忽略 Accept=, Service= 照常。 */
+    if (s->sock_accept && s->sock_service[0]) {
+        int has_stream = 0;
+        for (q = 0; q < s->sock_nlisten; q++)
+            if (s->sock_type[q] == 1) has_stream = 1;
+        if (has_stream) {
+            s->state = 2;
+            uk_init_logf("socket %s Service= not allowed "
+                         "with Accept=yes: refusing", s->name);
+            return -1;
+        }
+    }
+    if (uk_socket_resolve_owner(k, s) != 0) {
+        s->state = 2; return -1;
+    }
+    for (q = 0; q < s->sock_nlisten; q++)
+        if (uk_socket_listen_one(k, s, q) != 0) {
+            uk_socket_release_all(k, s, s->sock_remove_on_stop);
+            s->state = 2;
+            return -1;
+        }
+    a = (uk_sock_arg *)malloc(sizeof(*a));
+    if (!a) {
+        uk_socket_release_all(k, s, s->sock_remove_on_stop);
+        s->state = 2; return -1;
+    }
+    s->sock_gen++; if (!s->sock_gen) s->sock_gen = 1;
+    s->state = 1;
+    a->k = k; a->svc = (int)(s - uk_svcs); a->gen = s->sock_gen;
+    if (pthread_create(&thr, NULL, uk_socket_thread, a) != 0) {
+        free(a);
+        uk_socket_release_all(k, s, s->sock_remove_on_stop);
+        s->state = 2;
+        return -1;
+    }
+    pthread_detach(thr);
+    uk_init_logf("socket %s active: listening %s (+%d more) "
+                 "-> %s%s.service",
+                 s->name, s->sock_listen[0], s->sock_nlisten - 1,
+                 s->sock_service[0] ? s->sock_service : s->name,
+                 s->sock_accept && !s->sock_service[0]
+                     ? "@" : ""); /* init-boot phase37 */
+    return 0;
+}
+static void uk_socket_stop(uk_kernel *k, uk_svc *s) {
+    s->sock_gen++; if (!s->sock_gen) s->sock_gen = 1;
+    /* phase20 RemoveOnStop: 缺省 no 文件保留 (重启复用),
+     * yes 删 socket 文件; 监听对象引用照放 */
+    uk_socket_release_all(k, s, s->sock_remove_on_stop);
+    if (s->state == 1) s->state = 0;
+    uk_init_logf("socket %s stopped", s->name);
+}
 static const char *uk_svc_state_str(uk_svc *s) {
     return s->state == 1 ? "active" : s->state == 2 ? "failed"
                                                      : "inactive";
 }
 static void uk_svc_status_out(uk_kernel *k, uk_svc *s) {
-    uk_init_outf(k, "%s.service - %s\n", s->name,
+    uk_init_outf(k, "%s.%s - %s\n", s->name,
+                 uk_svc_kind_name(uk_svc_kind(s)),
                  s->desc[0] ? s->desc : s->name);
     uk_init_outf(k, "   Loaded: loaded (%s; %s)\n", s->unit_path,
                  s->enabled ? "enabled" : "disabled");
     uk_init_outf(k, "   Active: %s%s\n", uk_svc_state_str(s),
                  s->state == 1 ? " (running)" : "");
+    /* init-boot phase39: CollectMode 展示同 show 面 */
+    uk_init_outf(k, "   CollectMode=%s\n",
+                 uk_collect_mode_name(s));
+    /* init-boot phase40: DropInPaths 展示同 show 面 */
+    if (s->dropins[0])
+        uk_init_outf(k, "   DropInPaths=%s\n", s->dropins);
     if (s->main_pid)
         uk_init_outf(k, " Main PID: %u (%s)\n", s->main_pid, s->name);
+    if (s->is_timer)
+        uk_init_outf(k, "    Trigger: OnActiveSec=%dms "
+                        "OnBootSec=%dms Unit=%s.service "
+                        "NextElapseInMS=%lld\n",
+                     s->timer_on_active_ms, s->timer_on_boot_ms,
+                     s->timer_unit[0] ? s->timer_unit : s->name,
+                     s->timer_deadline_ms
+                         ? (long long)(s->timer_deadline_ms -
+                                       uk_svc_now_ms())
+                         : -1LL);
+    if (s->is_socket) {
+        int q, pend = 0;
+        for (q = 0; q < s->sock_nlisten; q++)
+            pend += uk_listen_pending_any(k, s, q); /* phase32 */
+        uk_init_outf(k, "    Listen: %s (+%d more) "
+                        "Service=%s.service "
+                        "Backlog=%d FDName=%s Pending=%d "
+                        "RemoveOnStop=%s SocketMode=%04o "
+                        "Datagram=%d FIFO=%d SocketUser=%s SocketUID=%d " /* phase32 */
+                        "SocketGroup=%s SocketGID=%d "
+                        "BindIPv6Only=%s FreeBind=%s "
+                        "ReusePort=%s BindToDevice=%s "
+                        "Broadcast=%s KeepAlive=%s "
+                        "NoDelay=%s SendBuffer=%d "
+                        "ReceiveBuffer=%d "
+                        "KeepAliveTimeSec=%d IPTTL=%d "
+                        "IPTOS=%d Priority=%d "
+                        "KeepAliveIntervalSec=%d "
+                        "KeepAliveProbes=%d TCPCork=%s "
+                        "DeferAcceptSec=%d Mark=%lld "
+                        "Transparent=%s TCPCongestion=%s "
+                        "PassCredentials=%s "
+                        "PassSecurity=%s Timestamping=%s "
+                        "SocketProtocol=%s "
+                        "PassPacketInfo=%s "
+                        "SELinuxContextFromNet=%s "
+                        "SmackLabel=%s SmackLabelIPIn=%s "
+                        "SmackLabelIPOut=%s PipeSize=%lld "
+                        "Accept=%s MaxConnections=%d "
+                        "MaxConnectionsPerSource=%d\n",
+                     s->sock_nlisten ? s->sock_listen[0] : "(none)",
+                     s->sock_nlisten > 0 ? s->sock_nlisten - 1 : 0,
+                     s->sock_service[0] ? s->sock_service
+                                        : s->name,
+                     s->sock_backlog,
+                     s->sock_fdname[0] ? s->sock_fdname
+                                       : "(default)",
+                     pend,
+                     s->sock_remove_on_stop ? "yes" : "no",
+                     s->sock_mode >= 0 ? s->sock_mode : 0666,
+                     uk_sock_count_type(s, 2),
+                     uk_sock_count_type(s, 3), /* phase32 */
+                     s->sock_user[0] ? s->sock_user : "root",
+                     s->sock_uid,
+                     s->sock_group[0] ? s->sock_group : "root",
+                     s->sock_gid,
+                     uk_sock_v6only_name(s),
+                     s->sock_free_bind ? "yes" : "no",
+                     s->sock_reuse_port ? "yes" : "no",
+                     s->sock_bind_device[0]
+                         ? s->sock_bind_device : "(none)",
+                     s->sock_broadcast ? "yes" : "no",
+                     s->sock_keep_alive ? "yes" : "no",
+                     s->sock_no_delay ? "yes" : "no",
+                     s->sock_send_buffer, s->sock_recv_buffer,
+                     s->sock_keep_alive_time, s->sock_ip_ttl,
+                     s->sock_ip_tos, s->sock_priority,
+                     s->sock_keep_alive_interval,
+                     s->sock_keep_alive_probes,
+                     s->sock_tcp_cork ? "yes" : "no",
+                     s->sock_defer_accept, s->sock_mark,
+                     s->sock_transparent ? "yes" : "no",
+                     s->sock_tcp_congestion[0]
+                         ? s->sock_tcp_congestion : "(none)",
+                     s->sock_pass_credentials ? "yes" : "no",
+                     s->sock_pass_security ? "yes" : "no",
+                     uk_sock_timestamping_name(s),
+                     uk_sock_protocol_name(s),
+                     s->sock_pass_packet_info ? "yes" : "no",
+                     s->sock_selinux_from_net ? "yes" : "no",
+                     s->sock_smack_label[0]
+                         ? s->sock_smack_label : "(none)",
+                     s->sock_smack_ip_in[0]
+                         ? s->sock_smack_ip_in : "(none)",
+                     s->sock_smack_ip_out[0]
+                         ? s->sock_smack_ip_out : "(none)",
+                     s->sock_pipe_size,
+                     s->sock_accept ? "yes" : "no",
+                     s->sock_max_conn,
+                     s->sock_max_conn_per_source);
+                     /* init-boot phase37/38 */
+    }
     if (!strcmp(s->type, "forking") || s->pid_file[0])
         uk_init_outf(k, "   Type: %s PIDFile=%s\n", s->type,
                      s->pid_file);
+    if (s->user[0] || s->group[0] || s->supp_groups[0] ||
+        s->dynamic_user)
+        uk_init_outf(k, "   User: %s UID=%d Group: %s GID=%d "
+                        "SupplementaryGroups: %s "
+                        "DynamicUser=%s\n",
+                     s->svc_user_name[0] ? s->svc_user_name
+                     : s->user[0] ? s->user : "root", s->svc_uid,
+                     s->group[0] ? s->group : "(primary)",
+                     s->svc_gid,
+                     s->supp_groups[0] ? s->supp_groups
+                                       : "(none)",
+                     s->dynamic_user ? "yes" : "no");
     uk_init_outf(k, "   ExecStart: %s\n", s->exec_start);
     if (s->exec_pre[0])
         uk_init_outf(k, "   ExecStartPre: %s\n", s->exec_pre);
@@ -3021,7 +7536,11 @@ static int uk_restorecon_cmd(uk_kernel *k, char **argv,
         free(outbuf);
         uk_init_outf(k, "restorecon: guest_policy=absent "
                         "dry_run=%d selinux=allow-only\n", dry);
-        *rc_out = 1; return 1;
+        /* apt phase2: 无 guest 策略 = 无可打标, allow-only
+         * 成功 rc=0 (真 Ubuntu 无 SELinux 时 restorecon
+         * 缺席或 no-op); rc=1 会打断 tzdata postinst
+         * (set -e + which restorecon 命中本 stub)。 */
+        *rc_out = 0; return 1;
     }
     if (have_out) {
         /* -o changed 清单截断重写 guest 文件 (memfs 上层);
@@ -3101,8 +7620,10 @@ static int uk_restorecon_cmd(uk_kernel *k, char **argv,
  * 进程祖先链找服务主/helper pid (ExecStart 恒经 sh -c
  * 包装, 主进程树口径登记; phase30 NotifyAccess 区分:
  * main 只接受主进程树 (helper/Exec* 控制进程树拒绝),
- * exec/all 接受主+helper 树, none 全拒绝/丢弃; all 的
- * cgroup 全员口径无载体仍限两树登记)。phase33 MAINPID=/
+ * exec 接受主+helper 树, none 全拒绝/丢弃; phase43
+ * all 扩到本代 cgroup 全员: 祖先链断的 setsid/双 fork
+ * 孤儿按 svc_cg 本代标记归属接受, exec/main 同形拒绝,
+ * 旧代标记归属可辨但拒绝不串代)。phase33 MAINPID=/
  * ERRNO= 真应用 (见 uk_svc_notify_apply), BUSERROR=/
  * FDSTORE= 只登记不应用, EXTEND_TIMEOUT_USEC=
  * phase29/30 真延期 (启动/看门狗/停止宽限)。
@@ -3112,35 +7633,69 @@ static int uk_restorecon_cmd(uk_kernel *k, char **argv,
  * ready (须再 READY=1, 同 systemd)。 */
 static uk_svc *uk_svc_notify_for_caller(uk_kernel *k,
                                         uint32_t pid,
-                                        int *via_helper) {
+                                        int *via_helper,
+                                        int *via_cgroup) {
     int i, depth;
+    uint32_t walk = pid;
     if (via_helper) *via_helper = 0;
-    for (depth = 0; depth < 16 && pid > 1; depth++) {
+    if (via_cgroup) *via_cgroup = 0;
+    for (depth = 0; depth < 16 && walk > 1; depth++) {
         uk_proc *pr;
         for (i = 0; i < UK_NSVC; i++)
             if (uk_svcs[i].used &&
-                (uk_svcs[i].main_pid == pid ||
-                 uk_svcs[i].helper_pid == pid)) {
+                (uk_svcs[i].main_pid == walk ||
+                 uk_svcs[i].helper_pid == walk)) {
                 if (via_helper)
                     *via_helper =
-                        uk_svcs[i].helper_pid == pid &&
-                        uk_svcs[i].main_pid != pid;
+                        uk_svcs[i].helper_pid == walk &&
+                        uk_svcs[i].main_pid != walk;
                 return &uk_svcs[i];
             }
-        pr = uk_proc_find(k, pid);
+        pr = uk_proc_find(k, walk);
         if (!pr) break;
-        pid = pr->ppid;
+        walk = pr->ppid;
+    }
+    /* phase43: 祖先链断 (setsid/双 fork 孤儿, 主已退) 时
+     * 按调用进程自身 svc_cg 成员标记归属: 本代标记
+     * via_cgroup=1, 旧代标记 via_cgroup=2 (可辨归属但
+     * access 判定拒绝, 不串代不冒充无服务)。 */
+    {
+        uk_proc *pr = uk_proc_find(k, pid);
+        if (pr && pr->svc_cg) {
+            uint32_t idx = (pr->svc_cg >> 24) - 1;
+            uint32_t gen = pr->svc_cg & 0xffffff;
+            if (idx < UK_NSVC && uk_svcs[idx].used && gen) {
+                if (via_cgroup)
+                    *via_cgroup =
+                        gen == (uk_svcs[idx].cg_gen & 0xffffff)
+                        ? 1 : 2;
+                return &uk_svcs[idx];
+            }
+        }
     }
     return NULL;
 }
-/* phase30 NotifyAccess 判定: none 全拒; main 拒 helper
- * (ExecStartPre/ExecStop 等控制进程) 树; exec/all 接受
- * 主+helper 树。返回 1 接受, 0 拒绝。 */
-static int uk_svc_notify_access_ok(uk_svc *s, int via_helper) {
+/* phase30/43 NotifyAccess 判定: none 全拒; main 只主
+ * 进程树 (拒 helper 树与 cgroup 孤儿); exec 主+helper
+ * 树 (拒 cgroup 孤儿); all 另接受本代 cgroup 全员
+ * (服务 active 时), 旧代标记全拒。返回 1 接受。 */
+static int uk_svc_notify_access_ok(uk_svc *s, int via_helper,
+                                   int via_cgroup) {
     if (!strcmp(s->notify_access, "none")) return 0;
+    if (via_cgroup == 2) return 0;
+    if (via_cgroup == 1)
+        return !strcmp(s->notify_access, "all") &&
+               s->state == 1;
     if (!strcmp(s->notify_access, "main") && via_helper)
         return 0;
     return 1;
+}
+static const char *uk_svc_notify_via_str(int via_helper,
+                                         int via_cgroup) {
+    if (via_cgroup == 2) return ", stale cgroup generation";
+    if (via_cgroup == 1) return ", cgroup member process";
+    if (via_helper) return ", helper process";
+    return "";
 }
 /* phase33 MAINPID 换主监控: 新主无 svc 线程, 退出记账
  * (uk_init_on_proc_exit) 后由本线程按 svc 线程同口径转
@@ -3286,8 +7841,9 @@ static int uk_svc_notify_apply(uk_kernel *k, uk_svc *s,
         }
     } else if (!strncmp(a, "MAINPID=", 8)) {
         /* phase33 真换主: 目标须活进程、非 pid1、非他服务
-         * 主/helper, 且为本服务主/helper 树后代 (含自身,
-         * 无 cgroup 载体以祖先链为界登记)。非法 journal
+         * 主/helper, 且为本服务主/helper 树后代 (含自身)
+         * 或 phase43 本代 cgroup 成员 (setsid 孤儿祖先链
+         * 断亦可, 旧代/他服务标记不认)。非法 journal
          * 不应用, 主不变。换主后旧主退出不转状态 (svc
          * 线程), 新主退出监控线程转状态, watchdog 随新主
          * 另起监控 (旧监控见 main_pid 变自退)。 */
@@ -3309,7 +7865,13 @@ static int uk_svc_notify_apply(uk_kernel *k, uk_svc *s,
             if (ok && pid != s->main_pid &&
                 pid != s->helper_pid) {
                 ok = 0;
-                for (depth = 0; depth < 32 && walk > 1; depth++) {
+                /* phase43: 本代 cgroup 成员目标直接认 */
+                if (pr && s->cg_gen && pr->svc_cg ==
+                    (((uint32_t)(s - uk_svcs) + 1) << 24 |
+                     (s->cg_gen & 0xffffff)))
+                    ok = 1;
+                for (depth = 0; !ok && depth < 32 && walk > 1;
+                     depth++) {
                     uk_proc *wp = uk_proc_find(k, walk);
                     if (!wp) break;
                     walk = wp->ppid;
@@ -3423,13 +7985,15 @@ static int32_t uk_notify_socket_send(uk_kernel *k,
                                      uint32_t len,
                                      uk_fd *pass, int npass) {
     uint32_t pid = k->cur_pid ? k->cur_pid : uk_tls_pid;
-    int via_helper = 0, i;
-    uk_svc *s = uk_svc_notify_for_caller(k, pid, &via_helper);
+    int via_helper = 0, via_cgroup = 0, i;
+    uk_svc *s = uk_svc_notify_for_caller(k, pid, &via_helper,
+                                         &via_cgroup);
     char buf[1024], *save = NULL, *line;
     char fdname[64] = "stored";
     int fdstore = 0, fdremove = 0, fdname_ok = 1;
     uint32_t n = len < sizeof(buf) - 1 ? len : sizeof(buf) - 1;
-    if (!s || !uk_svc_notify_access_ok(s, via_helper)) {
+    if (!s || !uk_svc_notify_access_ok(s, via_helper,
+                                       via_cgroup)) {
         if (!s)
             uk_init_logf("notify socket: no service for caller "
                          "pid=%u, datagram ignored", pid);
@@ -3437,7 +8001,8 @@ static int32_t uk_notify_socket_send(uk_kernel *k,
             uk_init_logf("service %s notify socket rejected "
                          "(NotifyAccess=%s%s)", s->name,
                          s->notify_access,
-                         via_helper ? ", helper process" : "");
+                         uk_svc_notify_via_str(via_helper,
+                                               via_cgroup));
         for (i = 0; i < npass; i++)
             uk_svc_fdstore_release_one(k, &pass[i]);
         return (int32_t)len;
@@ -3549,20 +8114,22 @@ static int32_t uk_notify_socket_send(uk_kernel *k,
 }
 static int uk_systemd_notify_cmd(uk_kernel *k, char **argv,
                                  int *rc_out) {
-    int via_helper = 0;
+    int via_helper = 0, via_cgroup = 0;
     uk_svc *s = uk_svc_notify_for_caller(
-        k, k->cur_pid ? k->cur_pid : uk_tls_pid, &via_helper);
+        k, k->cur_pid ? k->cur_pid : uk_tls_pid, &via_helper,
+        &via_cgroup);
     int i, applied = 0;
     if (!s) {
         uk_init_outf(k, "systemd-notify: no service for caller "
                         "pid=%u\n", k->cur_pid);
         *rc_out = 1; return 1;
     }
-    if (!uk_svc_notify_access_ok(s, via_helper)) {
+    if (!uk_svc_notify_access_ok(s, via_helper, via_cgroup)) {
         uk_init_logf("service %s notify rejected "
                      "(NotifyAccess=%s%s)", s->name,
                      s->notify_access,
-                     via_helper ? ", helper process" : "");
+                     uk_svc_notify_via_str(via_helper,
+                                           via_cgroup));
         uk_init_outf(k, "systemd-notify: NotifyAccess=%s for "
                         "%s.service\n", s->notify_access,
                      s->name);
@@ -3944,12 +8511,52 @@ static int uk_init_cmd(uk_kernel *k, const char *guest,
           uk_init_logf("daemon-reload: unit files rescanned");
           return 1;
       }
+      if (!strcmp(verb, "list-timers")) {
+          int any = 0;
+          for (i = 0; i < UK_NSVC; i++) if (uk_svcs[i].used &&
+              uk_svcs[i].is_timer && uk_svc_known(&uk_svcs[i])) {
+              uk_svc *ts = &uk_svcs[i];
+              uk_init_outf(k, "%s.timer %s next-in-ms=%lld "
+                              "unit=%s.service %s\n", ts->name,
+                           uk_svc_state_str(ts),
+                           ts->timer_deadline_ms
+                               ? (long long)(ts->timer_deadline_ms -
+                                             uk_svc_now_ms())
+                               : -1LL,
+                           ts->timer_unit[0] ? ts->timer_unit
+                                             : ts->name,
+                           ts->desc);
+              any = 1;
+          }
+          if (!any) uk_init_out(k, "0 timers listed.\n");
+          return 1;
+      }
+      if (!strcmp(verb, "list-sockets")) {
+          int any = 0;
+          for (i = 0; i < UK_NSVC; i++) if (uk_svcs[i].used &&
+              uk_svcs[i].is_socket && uk_svc_known(&uk_svcs[i])) {
+              uk_svc *ss = &uk_svcs[i];
+              uk_init_outf(k, "%s.socket %s listen=%s "
+                              "service=%s.service %s\n", ss->name,
+                           uk_svc_state_str(ss),
+                           ss->sock_nlisten ? ss->sock_listen[0]
+                                            : "(none)",
+                           ss->sock_service[0] ? ss->sock_service
+                                               : ss->name,
+                           ss->desc);
+              any = 1;
+          }
+          if (!any) uk_init_out(k, "0 sockets listed.\n");
+          return 1;
+      }
       if (!strcmp(verb, "list-units") ||
           !strcmp(verb, "list-unit-files")) {
           int any = 0;
           for (i = 0; i < UK_NSVC; i++) if (uk_svcs[i].used &&
                                             uk_svc_known(&uk_svcs[i])) {
-              uk_init_outf(k, "%s.service %s %s %s\n", uk_svcs[i].name,
+              uk_init_outf(k, "%s.%s %s %s %s\n", uk_svcs[i].name,
+                           uk_svc_kind_name(
+                               uk_svc_kind(&uk_svcs[i])),
                            uk_svc_state_str(&uk_svcs[i]),
                            uk_svcs[i].enabled ? "enabled" : "disabled",
                            uk_svcs[i].desc);
@@ -3962,17 +8569,25 @@ static int uk_init_cmd(uk_kernel *k, const char *guest,
           uk_init_outf(k, "%s: missing unit name\n", bn);
           *rc_out = 1; return 1;
       }
-      { uk_svc *s = uk_svc_find(k, unit, 1);
+      { size_t ul = strlen(unit);
+        int want_kind = (ul > 7 &&
+                         !strcmp(unit + ul - 7, ".socket")) ? 2
+                      : (ul > 6 &&
+                         !strcmp(unit + ul - 6, ".timer")) ? 1 : 0;
+        uk_svc *s = uk_svc_find_kind(k, unit, 1, want_kind);
         if (!uk_svc_known(s)) {
-            uk_init_outf(k, "Failed to %s %s.service: Unit %s.service "
+            uk_init_outf(k, "Failed to %s %s.%s: Unit %s.%s "
                             "not found.\n", verb, s ? s->name : unit,
-                         s ? s->name : unit);
+                         uk_svc_kind_name(want_kind),
+                         s ? s->name : unit,
+                         uk_svc_kind_name(want_kind));
             *rc_out = !strcmp(verb, "status") ? 4 : 5;
             return 1;
         }
         if (!strcmp(verb, "start")) {
             if (uk_svc_start(k, s) != 0) {
-                uk_init_outf(k, "Failed to start %s.service.\n", s->name);
+                uk_init_outf(k, "Failed to start %s.%s.\n", s->name,
+                             uk_svc_kind_name(uk_svc_kind(s)));
                 *rc_out = 1;
             }
         } else if (!strcmp(verb, "reload") ||
@@ -4049,8 +8664,9 @@ static int uk_init_cmd(uk_kernel *k, const char *guest,
                    !strcmp(verb, "disable")) {
             char path[160];
             s->enabled = !strcmp(verb, "enable");
-            snprintf(path, sizeof(path), "/run/uk-init/enabled/%s",
-                     s->name);
+            snprintf(path, sizeof(path), "/run/uk-init/enabled/%s%s",
+                     s->name,
+                     uk_svc_kind_suffix(uk_svc_kind(s)));
             if (s->enabled) {
                 uk_init_memfs_write(k, path, "enabled\n");
                 uk_init_outf(k, "Created symlink %s -> %s.\n",
@@ -4076,7 +8692,90 @@ static int uk_init_cmd(uk_kernel *k, const char *guest,
             if (s->conflicts[0])
                 uk_init_outf(k, "  Conflicts: %s\n", s->conflicts);
         } else if (!strcmp(verb, "show")) {
-            uk_init_outf(k, "Id=%s.service\nActiveState=%s\n"
+            char fdname[80], caltz[80];
+            /* phase51: CalendarTimezone 展示同求值口径
+             * (命名区/UTC/guest 本地区名或 /etc/localtime/
+             * 坏文件 UTC/全无 local) */
+            if (s->timer_cal_n > 0 && s->timer_cal[0].tz[0])
+                snprintf(caltz, sizeof(caltz), "%s",
+                         s->timer_cal[0].tz);
+            else if (s->timer_cal_n > 0 && s->timer_cal[0].utc)
+                snprintf(caltz, sizeof(caltz), "UTC");
+            else if (s->timer_cal_n > 0) {
+                uk_tzdata gz; char gn[64];
+                int gr = uk_tz_guest_local(k, &gz, gn, sizeof(gn));
+                if (gr > 0) {
+                    snprintf(caltz, sizeof(caltz), "%s", gn);
+                    uk_tz_free(&gz);
+                } else if (gr < 0)
+                    snprintf(caltz, sizeof(caltz), "UTC");
+                else
+                    snprintf(caltz, sizeof(caltz), "local");
+            } else
+                snprintf(caltz, sizeof(caltz), "local");
+            if (s->sock_fdname[0])
+                snprintf(fdname, sizeof(fdname), "%s",
+                         s->sock_fdname);
+            else
+                snprintf(fdname, sizeof(fdname), "%s.socket",
+                         s->name);
+            uk_init_outf(k, "Id=%s.%s\nActiveState=%s\n"
+                            "Unit=%s.service\n"
+                            "OnActiveUSec=%d\nOnBootUSec=%d\n"
+                            "OnStartupUSec=%d\n"
+                            "OnUnitActiveUSec=%d\n"
+                            "OnUnitInactiveUSec=%d\n"
+                            "AccuracyUSec=%d\n"
+                            "RandomizedDelayUSec=%d\n"
+                            "FixedRandomDelay=%s\n"
+                            "RandomDelayMS=%d\n"
+                            "OnCalendar=%s\nPersistent=%s\n"
+                            "CalendarTimezone=%s\n"
+                            "NextCalendarElapse=%lld\n"
+                            "NextElapseInMS=%lld\n"
+                            "ListenStream=%s\nService=%s.service\n"
+                            "Backlog=%d\nFileDescriptorName=%s\n"
+                            "ListenStreamCount=%d\n"
+                            "ListenDatagram=%s\n"
+                            "ListenDatagramCount=%d\n"
+                            "ListenFIFO=%s\n" /* phase32 */
+                            "ListenFIFOCount=%d\n"
+                            "RemoveOnStop=%s\nSocketMode=%04o\n"
+                            "SocketUser=%s\nSocketUID=%d\n"
+                            "SocketGroup=%s\nSocketGID=%d\n"
+                            "BindIPv6Only=%s\nFreeBind=%s\n"
+                            "ReusePort=%s\nBindToDevice=%s\n"
+                            "Broadcast=%s\nKeepAlive=%s\n"
+                            "NoDelay=%s\nSendBuffer=%d\n"
+                            "ReceiveBuffer=%d\n"
+                            "KeepAliveTimeSec=%d\n"
+                            "IPTTL=%d\nIPTOS=%d\n"
+                            "Priority=%d\n"
+                            "KeepAliveIntervalSec=%d\n"
+                            "KeepAliveProbes=%d\n"
+                            "TCPCork=%s\n"
+                            "DeferAcceptSec=%d\n"
+                            "Mark=%lld\n"
+                            "Transparent=%s\n"
+                            "TCPCongestion=%s\n"
+                            "PassCredentials=%s\n"
+                            "PassSecurity=%s\n"
+                            "Timestamping=%s\n"
+                            "SocketProtocol=%s\n"
+                            "PassPacketInfo=%s\n"
+                            "SELinuxContextFromNet=%s\n"
+                            "SmackLabel=%s\n"
+                            "SmackLabelIPIn=%s\n"
+                            "SmackLabelIPOut=%s\n"
+                            "PipeSize=%lld\n"
+                            "Accept=%s\nMaxConnections=%d\n"
+                            "MaxConnectionsPerSource=%d\n"
+                            "CollectMode=%s\n"
+                            "DropInPaths=%s\n" /* init-boot phase40 */
+                            "User=%s\nUID=%d\n"
+                            "Group=%s\nGID=%d\n"
+                            "SupplementaryGroups=%s\n"
+                            "DynamicUser=%s\n"
                             "MainPID=%u\nType=%s\nPIDFile=%s\n"
                             "ExecStart=%s\n"
                             "ExecReload=%s\nConflicts=%s\nBefore=%s\n"
@@ -4104,7 +8803,92 @@ static int uk_init_cmd(uk_kernel *k, const char *guest,
                             "FDStoreCount=%d\n"
                             "InvocationID=%s\n"
                             "Result=%s\n",
-                         s->name, uk_svc_state_str(s), s->main_pid,
+                         s->name,
+                         uk_svc_kind_name(uk_svc_kind(s)),
+                         uk_svc_state_str(s),
+                         s->timer_unit[0] ? s->timer_unit : s->name,
+                         s->timer_on_active_ms * 1000,
+                         s->timer_on_boot_ms * 1000,
+                         s->timer_on_startup_ms * 1000,
+                         s->timer_on_unit_active_ms * 1000,
+                         s->timer_on_unit_inactive_ms * 1000,
+                         s->timer_accuracy_ms * 1000,
+                         s->timer_randomized_ms * 1000,
+                         s->timer_fixed_random ? "yes" : "no",
+                         s->timer_random_delay_ms,
+                         s->timer_cal_text,
+                         s->timer_persistent ? "yes" : "no",
+                         caltz,
+                         (long long)(s->timer_cal_n > 0
+                             ? uk_cal_next_svc(k, s,
+                                   (int64_t)time(NULL), 1) : 0),
+                         s->timer_deadline_ms
+                             ? (long long)(s->timer_deadline_ms -
+                                           uk_svc_now_ms())
+                             : -1LL,
+                         uk_sock_first_type(s, 1),
+                         s->sock_service[0] ? s->sock_service
+                                            : s->name,
+                         s->sock_backlog, fdname,
+                         uk_sock_count_type(s, 1),
+                         uk_sock_first_type(s, 2),
+                         uk_sock_count_type(s, 2),
+                         uk_sock_first_type(s, 3), /* phase32 */
+                         uk_sock_count_type(s, 3),
+                         s->sock_remove_on_stop ? "yes" : "no",
+                         s->sock_mode >= 0 ? s->sock_mode : 0666,
+                         s->sock_user[0] ? s->sock_user : "root",
+                         s->sock_uid,
+                         s->sock_group[0] ? s->sock_group : "root",
+                         s->sock_gid,
+                         uk_sock_v6only_name(s),
+                         s->sock_free_bind ? "yes" : "no",
+                         s->sock_reuse_port ? "yes" : "no",
+                         s->sock_bind_device[0]
+                             ? s->sock_bind_device : "(none)",
+                         s->sock_broadcast ? "yes" : "no",
+                         s->sock_keep_alive ? "yes" : "no",
+                         s->sock_no_delay ? "yes" : "no",
+                         s->sock_send_buffer,
+                         s->sock_recv_buffer,
+                         s->sock_keep_alive_time,
+                         s->sock_ip_ttl, s->sock_ip_tos,
+                         s->sock_priority,
+                         s->sock_keep_alive_interval,
+                         s->sock_keep_alive_probes,
+                         s->sock_tcp_cork ? "yes" : "no",
+                         s->sock_defer_accept, s->sock_mark,
+                         s->sock_transparent ? "yes" : "no",
+                         s->sock_tcp_congestion[0]
+                             ? s->sock_tcp_congestion : "(none)",
+                         s->sock_pass_credentials ? "yes" : "no",
+                         s->sock_pass_security ? "yes" : "no",
+                         uk_sock_timestamping_name(s),
+                         uk_sock_protocol_name(s),
+                         s->sock_pass_packet_info ? "yes"
+                                                  : "no",
+                         s->sock_selinux_from_net ? "yes"
+                                                  : "no",
+                         s->sock_smack_label[0]
+                             ? s->sock_smack_label : "(none)",
+                         s->sock_smack_ip_in[0]
+                             ? s->sock_smack_ip_in : "(none)",
+                         s->sock_smack_ip_out[0]
+                             ? s->sock_smack_ip_out : "(none)",
+                         s->sock_pipe_size,
+                         s->sock_accept ? "yes" : "no",
+                         s->sock_max_conn,
+                         s->sock_max_conn_per_source,
+                         uk_collect_mode_name(s),
+                         s->dropins,
+                         s->svc_user_name[0] ? s->svc_user_name
+                         : s->user[0] ? s->user : "root",
+                         s->svc_uid,
+                         s->group[0] ? s->group : "(primary)",
+                         s->svc_gid,
+                         s->supp_groups,
+                         s->dynamic_user ? "yes" : "no",
+                         s->main_pid,
                          s->type, s->pid_file,
                          s->exec_start, s->exec_reload, s->conflicts,
                          s->before, s->exec_cond, s->on_failure,
@@ -4168,13 +8952,60 @@ static void uk_init_install_stubs(uk_kernel *k) {
     }
 }
 
+/* init-boot phase15: boot 自启序登记, 关机逆序停服。
+ * 此前 shutdown 按注册表序停且不跑 ExecStop (uk_svc_stop
+ * run_execstop=0), 与 systemd 关机逆序 + ExecStop 语义
+ * 相悖: 后启动的依赖者先停、ExecStop 真跑。会话内
+ * systemctl 拉起未登记者随后按注册表逆序补停。 */
+static void uk_init_boot_record(uk_svc *s) {
+    int i;
+    for (i = 0; i < uk_boot_order_n; i++)
+        if (!strcmp(uk_boot_order[i], s->name) &&
+            uk_boot_order_kind[i] == uk_svc_kind(s)) return;
+    if (uk_boot_order_n < UK_NSVC) {
+        snprintf(uk_boot_order[uk_boot_order_n], 64, "%s",
+                 s->name);
+        uk_boot_order_kind[uk_boot_order_n++] = uk_svc_kind(s);
+    }
+}
 /* 会话关闭: 停全部服务 + SIGTERM adopted 进程, 使宿主线程在
  * join 窗口内退出, 不留线程踩已释放内核态。 */
 static void uk_init_shutdown(uk_kernel *k) {
-    int i;
-    for (i = 0; i < UK_NSVC; i++)
+    int i, stopped = 0;
+    fprintf(stderr, "init-boot: stage=shutdown order=");
+    for (i = uk_boot_order_n - 1; i >= 0; i--) {
+        uk_svc *s = uk_svc_find_kind(k, uk_boot_order[i], 0,
+                                     uk_boot_order_kind[i]);
+        if (s && s->used && s->state == 1) {
+            fprintf(stderr, "%s%s%s", stopped ? "," : "",
+                    s->name,
+                    uk_svc_kind_suffix(uk_svc_kind(s)));
+            stopped++;
+        }
+    }
+    fprintf(stderr, " stopped=%d execstop=1\n", stopped);
+    /* ExecStop helper 须在 kern 锁上下文 spawn (同 dispatcher
+     * stop 口径); shutdown 在会话线程外无锁, 先取锁切 PID1,
+     * helper 等待面 uk_svc_yield_ms 全释放让其跑。 */
+    uk_cur_kernel = k; uk_tls_pid = 1;
+    uk_kern_acquire(); uk_proc_switch(k, 1);
+    for (i = uk_boot_order_n - 1; i >= 0; i--) {
+        uk_svc *s = uk_svc_find_kind(k, uk_boot_order[i], 0,
+                                     uk_boot_order_kind[i]);
+        if (s && s->used && s->state == 1) {
+            uk_svc_stop2(k, s, 1);
+            fprintf(stderr, "init-boot: shutdown service=%s%s "
+                    "execstop=%d helper_rc=%d state=%d\n",
+                    s->name,
+                    uk_svc_kind_suffix(uk_svc_kind(s)),
+                    !!s->exec_stop[0], s->helper_exit,
+                    s->state);
+        }
+    }
+    for (i = UK_NSVC - 1; i >= 0; i--)
         if (uk_svcs[i].used && uk_svcs[i].state == 1)
-            uk_svc_stop(k, &uk_svcs[i]);
+            uk_svc_stop2(k, &uk_svcs[i], 1);
+    uk_kern_release();
     for (i = 0; i < UK_NSVC; i++)
         if (uk_svcs[i].used)
             uk_svc_fdstore_clear(k, &uk_svcs[i], "shutdown");

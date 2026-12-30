@@ -1,11 +1,11 @@
 {
  "arch": "arm64 asm-generic + ukernel private",
- "handled": 409,
- "linux_handled": 341,
+ "handled": 411,
+ "linux_handled": 343,
  "private_handled": 68,
  "host": 24,
- "self": 377,
- "fail_explicit": 8,
+ "self": 383,
+ "fail_explicit": 4,
  "reserved_holes": 126,
  "unhandled_default_enosys": 0,
  "unhandled": [],
@@ -713,13 +713,13 @@
   {
    "nr": 105,
    "name": "init_module",
-   "route": "FAIL",
+   "route": "SELF",
    "via": "extra"
   },
   {
    "nr": 106,
    "name": "delete_module",
-   "route": "FAIL",
+   "route": "SELF",
    "via": "extra"
   },
   {
@@ -1575,6 +1575,18 @@
    "via": "extra"
   },
   {
+   "nr": 264,
+   "name": "nr264",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
+   "nr": 265,
+   "name": "nr265",
+   "route": "SELF",
+   "via": "extra"
+  },
+  {
    "nr": 266,
    "name": "clock_adjtime",
    "route": "SELF",
@@ -1619,7 +1631,7 @@
   {
    "nr": 273,
    "name": "finit_module",
-   "route": "FAIL",
+   "route": "SELF",
    "via": "extra"
   },
   {
@@ -2003,7 +2015,7 @@
   {
    "nr": 446,
    "name": "landlock_restrict_self",
-   "route": "FAIL",
+   "route": "SELF",
    "via": "extra"
   },
   {

@@ -70,6 +70,7 @@ fn ext1_table() -> &'static [EXT1] { &[
     EXT1 { n: "sxtb", opc: 0, imms: 7 },
     EXT1 { n: "sxth", opc: 0, imms: 15 },
     EXT1 { n: "sxtw", opc: 0, imms: 31 },
+    EXT1 { n: "uxtw", opc: 2, imms: 31 },   /* FIX44 同 C ext1 */
 ] }
 fn dp3_table() -> &'static [DP3] { &[
     DP3 { n: "mneg", op54: 0, o0: 1 },
@@ -245,7 +246,8 @@ pub(crate) fn decide8(mn: &str, rest: &str, syms: &[Sym], pass: i32) -> (i32, Ve
         let (r0, i0) = ireg!(0);
         let (r1, _i1) = ireg!(1);
         if o.opc == 0 && i0 == 0 { return bad(format!("{}: 目标应为 xN", mn)); }
-        if o.opc == 2 && i0 != 0 { return bad(format!("{}: 目标应为 wN", mn)); }
+        if o.imms == 31 && i0 == 0 { return bad(format!("{}: 目标应为 xN", mn)); }
+        if o.opc == 2 && o.imms != 31 && i0 != 0 { return bad(format!("{}: 目标应为 wN", mn)); }
         return hit(encw(3, &[i0 as u64, o.opc as u64, r0 as u64, r1 as u64,
                             0, o.imms as u64]));
     }
@@ -364,7 +366,7 @@ mod tests {
     use super::*;
     #[test]
     fn tables() {
-        assert_eq!(bf_table().len(), 6); assert_eq!(ext1_table().len(), 5);
+        assert_eq!(bf_table().len(), 6); assert_eq!(ext1_table().len(), 6);
         assert_eq!(dp3_table().len(), 9); assert_eq!(dp2_table().len(), 12);
         assert_eq!(dp1_table().len(), 6);
     }

@@ -9,7 +9,7 @@
 
 关键语义: 存储名截断到 79 字节, 但查重/查找用完整输入名与已截断存储名
 比较 —— 超长名首次登记后可再次登记出同名符号。样本覆盖正常新增、
-pass1 重复、pass2 无操作、512 溢出、超长名截断、空名、常量/标签字段、
+pass1 重复、pass2 无操作、512 以上无上限 (phase153)、超长名截断、空名、常量/标签字段、
 sym_find 命中/未命中与固定种子模糊表。
 
 cases 文件交给 `build/ukernel-rs --arm64-rs-sym-selftest`, 诊断输出
@@ -39,11 +39,10 @@ F = []
 def trunc(s): return s[:79]          # snprintf(name,80,"%s",s)
 
 def py_add(name, stored, pass_):
-    """返回 (action, out_name, err): action 1=新增 0=noop -1=重复 -2=溢出。"""
+    """返回 (action, out_name, err): action 1=新增 0=noop -1=重复。
+    phase153: 符号表堆动态扩容, 无 512 上限。"""
     if any(n == name for n, *_ in stored):
         return (-1, '', '') if pass_ == 1 else (0, '', '')
-    if len(stored) >= 512:
-        return (-2, '', 'too many symbols')
     return (1, trunc(name), '')
 
 def py_find(name, stored):
@@ -132,8 +131,6 @@ def verify(cases, out):
                 if crc != 0 or cnsym != len(stored)+1 or cn != exp_on or ce: mine = 0
             elif action in (0, -1):
                 if crc != (-1 if action == -1 else 0) or cnsym != len(stored) or ce: mine = 0
-            elif action == -2:
-                if crc != -1 or cnsym != len(stored) or ce != 'too many symbols': mine = 0
             else: mine = 0
             if ce != re_: mine = 0
             if eq != 1 or mine != 1:

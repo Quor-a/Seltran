@@ -41,10 +41,15 @@
  * 诚实限制 (继承 memfs 载体, 本层不冒充突破):
  * - 上层装入受 UK_NFILE=8192 / UK_FILE_MAX 约束: 超限的上层
  *   文件加载时跳过并响亮计数 (不截断冒充)。
- * - hardlink 为 memfs 副本语义 (linkat 复制内容), 上层各存一份,
- *   nlink/ino 呈现不保证同 inode (batch-080 §3 未完全落地)。
- * - opaque 目录未建模: 删下层目录只立该目录 whiteout, 其下层
- *   子项经路径直达仍可能可见 (目录列举已过滤 whiteout 项)。
+ * - hardlink 上层各存一份内容副本; rootfs-boot phase33 起
+ *   linkgrp 随 meta 落盘, 重启后同组 nlink/ino 与组同步
+ *   (内容/xattr) 恢复, ino 跨重启稳定; phase34 起 meta
+ *   附 ctime/fhash, flush 中途崩溃致组员副本分叉时装载
+ *   按组对账收敛 (在途写优先, 其次 ctime/mtime 最新),
+ *   退出 flush 治愈落盘。
+ * - opaque 目录 (RW-DELETE phase1 销账): 删/rename 走下层
+ *   目录后同名重建时逐项 whiteout 旧子项, 不复活; 祖先
+ *   whiteout 直达遮蔽维持。
  * - /proc /sys /dev 与 socket/设备节点不持久化 (真 fs 语义同理)。
  * - 单实例全局状态 (与既有输出 sink/JNI 全局锁模型一致);
  *   k_zero 复位会话表, 下一会话重新装入上层 (重启语义)。
@@ -77,7 +82,26 @@ static char uk_wh_paths[UK_PERSIST_NWH][UK_PERSIST_MAXPATH];
  * 互不遮蔽对方视图。 */
 static uint32_t uk_wh_mnt_id[UK_PERSIST_NWH];
 static uint32_t uk_wh_below_id[UK_PERSIST_NWH];
+/* rootfs-boot phase66: whiteout 下层身份缓存 (lstat
+ * dev/ino/mode)。删下层一名后余名 nlink 对账用;
+ * 立 whiteout 时采样, 装入面懒采样 (下层名宿主仍在),
+ * 目录 rename 迁 whiteout 路径后缓存不串身份。 */
+static uint64_t uk_wh_lower_dev[UK_PERSIST_NWH];
+static uint64_t uk_wh_lower_ino[UK_PERSIST_NWH];
+static uint32_t uk_wh_lower_mode[UK_PERSIST_NWH];
 static int uk_wh_n;
+/* rootfs-boot phase66: rename 覆盖销毁的下层名账本。
+ * 被覆盖名随即被源身份占用, 不能立 whiteout (会遮新名),
+ * 余名 nlink 对账靠本账本按身份递减; 持久文件
+ * <persist>/.uk-destroyed66 跨重启同源。 */
+#define UK_DESTROYED_N 512
+static char uk_destroyed_paths[UK_DESTROYED_N][UK_PERSIST_MAXPATH];
+static uint64_t uk_destroyed_dev[UK_DESTROYED_N];
+static uint64_t uk_destroyed_ino[UK_DESTROYED_N];
+static uint32_t uk_destroyed_mode[UK_DESTROYED_N];
+static uint32_t uk_destroyed_mnt_id[UK_DESTROYED_N];
+static uint32_t uk_destroyed_below_id[UK_DESTROYED_N];
+static int uk_destroyed_n;
 
 /* 已落盘条目跟踪: 内容哈希+元数据未变则跳过重复写穿透 */
 typedef struct {
@@ -87,7 +111,11 @@ typedef struct {
     uint32_t mode, uid, gid, len;
     uint32_t rdev; /* phase74: 节点 dev_t 跟踪 (meta 同源) */
     int64_t mtime_s, mtime_ns;
+    int64_t atime_s, atime_ns; /* rootfs-boot phase35: atime 面 */
     char label[96]; /* phase20 策略线: guest 标签 (meta 旁路同源) */
+    uint64_t xfp; /* rootfs-boot phase32: 通用 xattr 指纹 (meta xattr 行同源) */
+    uint32_t nlink, link_grp; /* phase33: 硬链接组面 (meta linkgrp 同源) */
+    uint64_t lower_dev, lower_ino; /* guest phase59: copy-up 下层身份 (meta lower 同源) */
     int64_t last_ms; /* P0 apt: 上次落盘墙钟, 写穿透节流 */
 } uk_persist_track;
 static uk_persist_track uk_persist_tracks[UK_PERSIST_NTRACK];
@@ -303,6 +331,31 @@ static int uk_persist_write_atomic(const char *host, const uint8_t *data,
 }
 
 /* ---- whiteout 会话表 ---- */
+/* rootfs-boot phase66: memfs 路径下层 lstat 身份采样
+ * (同 uk_persist_lower_exists 的 mpath->guest 还原口径;
+ * pivot 旧根 guest_base 直查面未入, 登记边界)。 */
+static void uk_wh_sample_lower(uk_kernel *k, int i) {
+    char guest[UK_PATH_CAP], host[1024];
+    uk_proc *p;
+    size_t rl;
+    struct stat st;
+    if (!k || i < 0 || i >= uk_wh_n || uk_wh_lower_ino[i] ||
+        uk_wh_paths[i][0] == '\001')
+        return;
+    p = uk_cur_proc(k);
+    rl = strlen(p->root_prefix);
+    if (rl > 1 && !strncmp(uk_wh_paths[i], p->root_prefix, rl) &&
+        uk_wh_paths[i][rl] == '/')
+        snprintf(guest, sizeof(guest), "%s", uk_wh_paths[i] + rl);
+    else
+        snprintf(guest, sizeof(guest), "%s", uk_wh_paths[i]);
+    if (uk_host_resolve(k, guest, host, sizeof(host), 0) == 0 &&
+        lstat(host, &st) == 0) {
+        uk_wh_lower_dev[i] = (uint64_t)st.st_dev;
+        uk_wh_lower_ino[i] = (uint64_t)st.st_ino;
+        uk_wh_lower_mode[i] = (uint32_t)st.st_mode;
+    }
+}
 static int uk_wh_index(const char *mpath) {
     int i;
     for (i = 0; i < uk_wh_n; i++)
@@ -321,7 +374,10 @@ static void uk_wh_add(uk_kernel *k, const char *mpath) {
     if (k) uk_mnt_stamp(k, mpath, &uk_wh_mnt_id[uk_wh_n],
                         &uk_wh_below_id[uk_wh_n]);
     else uk_wh_mnt_id[uk_wh_n] = uk_wh_below_id[uk_wh_n] = 0;
+    uk_wh_lower_dev[uk_wh_n] = uk_wh_lower_ino[uk_wh_n] = 0;
+    uk_wh_lower_mode[uk_wh_n] = 0;
     uk_wh_n++;
+    uk_wh_sample_lower(k, uk_wh_n - 1); /* phase66 */
 }
 static void uk_wh_remove(const char *mpath) {
     int i = uk_wh_index(mpath);
@@ -331,6 +387,9 @@ static void uk_wh_remove(const char *mpath) {
         memcpy(uk_wh_paths[i], uk_wh_paths[uk_wh_n], UK_PERSIST_MAXPATH);
         uk_wh_mnt_id[i] = uk_wh_mnt_id[uk_wh_n];
         uk_wh_below_id[i] = uk_wh_below_id[uk_wh_n];
+        uk_wh_lower_dev[i] = uk_wh_lower_dev[uk_wh_n]; /* phase66 */
+        uk_wh_lower_ino[i] = uk_wh_lower_ino[uk_wh_n];
+        uk_wh_lower_mode[i] = uk_wh_lower_mode[uk_wh_n];
     }
 }
 /* guest 路径是否被 whiteout 遮蔽 (含祖先目录 whiteout)。
@@ -372,6 +431,109 @@ static int uk_persist_whiteouted(uk_kernel *k, const char *guest) {
     }
     return 0;
 }
+/* rootfs-boot phase66: 销毁账本落盘 (整表原子重写)。 */
+static void uk_destroyed_save(void) {
+    char host[1024], *buf;
+    size_t cap = 256 + (size_t)uk_destroyed_n *
+                 (UK_PERSIST_MAXPATH + 64), len = 0;
+    int i;
+    if (!uk_persist_active()) return;
+    buf = malloc(cap);
+    if (!buf) { uk_persist_errors++; return; }
+    for (i = 0; i < uk_destroyed_n; i++)
+        len += (size_t)snprintf(
+            buf + len, cap - len, "%llu %llu %u %s\n",
+            (unsigned long long)uk_destroyed_dev[i],
+            (unsigned long long)uk_destroyed_ino[i],
+            uk_destroyed_mode[i], uk_destroyed_paths[i]);
+    if (snprintf(host, sizeof(host), "%s/.uk-destroyed66",
+                 uk_persist_dir) >= (int)sizeof(host) ||
+        uk_persist_write_atomic(host, (const uint8_t *)buf,
+                                len, 0600)) {
+        uk_persist_errors++;
+        fprintf(stderr, "ukernel: persist destroyed ledger "
+                        "failed (loud)\n");
+    }
+    free(buf);
+}
+static void uk_destroyed_add(uk_kernel *k, const char *mpath,
+                             uint64_t dev, uint64_t ino,
+                             uint32_t mode) {
+    int i;
+    for (i = 0; i < uk_destroyed_n; i++)
+        if (!strcmp(uk_destroyed_paths[i], mpath) &&
+            uk_destroyed_dev[i] == dev &&
+            uk_destroyed_ino[i] == ino)
+            return; /* 同名同身份只记一次防双扣 */
+    if (uk_destroyed_n >= UK_DESTROYED_N) {
+        fprintf(stderr, "ukernel: destroyed ledger full, %s "
+                        "not recorded (loud)\n", mpath);
+        uk_persist_errors++;
+        return;
+    }
+    i = uk_destroyed_n++;
+    snprintf(uk_destroyed_paths[i], UK_PERSIST_MAXPATH, "%s", mpath);
+    uk_destroyed_dev[i] = dev;
+    uk_destroyed_ino[i] = ino;
+    uk_destroyed_mode[i] = mode;
+    if (k) uk_mnt_stamp(k, mpath, &uk_destroyed_mnt_id[i],
+                        &uk_destroyed_below_id[i]);
+    else uk_destroyed_mnt_id[i] = uk_destroyed_below_id[i] = 0;
+    uk_destroyed_save();
+}
+/* rootfs-boot phase66: 下层名 stat nlink 对账单源。
+ * 无上层组员删下层一名只立 whiteout, 宿主下层 nlink
+ * 不变, 余名旧面仍读真值 (phase65 边界)。同下层身份
+ * (dev/ino/类型) 的可见 whiteout 逐名递减: 普通文件
+ * follow 面认文件身份、链接 lstat 面认链接身份, 删链接
+ * 名类型不符不递减目标。余名尚存下限 1。目录面子目录
+ * 计数既有恒 2 口径不在此面 (登记)。shadow whiteout
+ * 与他 ns 不可见 whiteout 不递减。 */
+static uint32_t uk_lower_nlink_face(uk_kernel *k,
+                                    const struct stat *hs) {
+    uint32_t nl = (uint32_t)hs->st_nlink, sub = 0;
+    int i;
+    if (nl <= 1 || S_ISDIR(hs->st_mode)) return nl;
+    for (i = 0; i < uk_wh_n; i++) {
+        const char *wp = uk_wh_paths[i];
+        if (wp[0] == '\001') continue;
+        if (!uk_mnt_stamp_visible(k, wp, uk_wh_mnt_id[i],
+                                  uk_wh_below_id[i]))
+            continue;
+        uk_wh_sample_lower(k, i); /* 装入面懒采样 */
+        if (uk_wh_lower_ino[i] == (uint64_t)hs->st_ino &&
+            uk_wh_lower_dev[i] == (uint64_t)hs->st_dev &&
+            (uk_wh_lower_mode[i] & 0170000u) ==
+                ((uint32_t)hs->st_mode & 0170000u))
+            sub++;
+    }
+    for (i = 0; i < uk_destroyed_n; i++) { /* phase66 账本 */
+        int j, dup66 = 0;
+        if (!uk_mnt_stamp_visible(k, uk_destroyed_paths[i],
+                                  uk_destroyed_mnt_id[i],
+                                  uk_destroyed_below_id[i]))
+            continue;
+        /* unlink 下层名同入账本又立 whiteout、rename 覆盖
+         * 名事后被删同理: 同名同身份 whiteout 已计, 账本
+         * 不双扣。 */
+        for (j = 0; j < uk_wh_n; j++) {
+            if (strcmp(uk_wh_paths[j], uk_destroyed_paths[i]))
+                continue;
+            uk_wh_sample_lower(k, j);
+            if (uk_wh_lower_ino[j] == uk_destroyed_ino[i] &&
+                uk_wh_lower_dev[j] == uk_destroyed_dev[i])
+                dup66 = 1;
+            break;
+        }
+        if (dup66) continue;
+        if (uk_destroyed_ino[i] == (uint64_t)hs->st_ino &&
+            uk_destroyed_dev[i] == (uint64_t)hs->st_dev &&
+            (uk_destroyed_mode[i] & 0170000u) ==
+                ((uint32_t)hs->st_mode & 0170000u))
+            sub++;
+    }
+    return nl > sub ? nl - sub : 1;
+}
 
 /* ---- 跟踪表 ---- */
 static uk_persist_track *uk_persist_track_find(const char *mpath) {
@@ -391,6 +553,9 @@ static void uk_persist_track_drop(const char *mpath) {
     }
 }
 
+/* debian13 phase2: /etc 合成面 (uk_netview.inc, 本文件后 include)
+ * 在 guest 视图真实存在, 删除须立 whiteout 不复活; 前置声明。 */
+static int uk_netview_etc_synth(uk_kernel *k, const char *guest);
 /* memfs 路径对应的下层是否存在 (whiteout 判定用) */
 static int uk_persist_lower_exists(uk_kernel *k, const char *mpath) {
     char guest[UK_PATH_CAP], host[512];
@@ -404,6 +569,8 @@ static int uk_persist_lower_exists(uk_kernel *k, const char *mpath) {
     if (uk_host_resolve(k, guest, host, sizeof(host), 0) == 0 &&
         lstat(host, &st) == 0)
         return 1;
+    /* debian13 phase2: 合成 /etc 面算下层存在 (删立 whiteout) */
+    if (uk_netview_etc_synth(k, guest)) return 1;
     /* linux_kernel phase9: pivot 后经 put_old 删旧根 lower 时
      * mpath 为旧根树路径 (/etc/gone), 上行按新根视图解析
      * (/new/etc/gone) 恒不存在, whiteout 不立、跨会话复活。
@@ -434,6 +601,107 @@ static int uk_persist_lower_exists(uk_kernel *k, const char *mpath) {
     return 0;
 }
 
+/* glibc/gcc 真兼容第三轮: memfs 路径对应的下层是否为目录。
+ * terminal rootfs 模式 /tmp、/root 等目录只在宿主下层、
+ * memfs 无条目无子项时, ukx_path_is_dir 误判非目录,
+ * inotify 目录 watch 退化文件 watch、CREATE 永不投递
+ * (探针实测)。同 lower_exists 的 mpath->guest 还原口径,
+ * 宿主 lstat 判 S_ISDIR (链接跟随同真内核 watch 目标)。 */
+static int uk_persist_lower_is_dir(uk_kernel *k, const char *mpath) {
+    char guest[UK_PATH_CAP], host[512];
+    uk_proc *p = uk_cur_proc(k);
+    size_t rl = strlen(p->root_prefix);
+    struct stat st;
+    if (rl > 1 && !strncmp(mpath, p->root_prefix, rl) && mpath[rl] == '/')
+        snprintf(guest, sizeof(guest), "%s", mpath + rl);
+    else
+        snprintf(guest, sizeof(guest), "%s", mpath);
+    if (uk_host_resolve(k, guest, host, sizeof(host), 1) == 0 &&
+        stat(host, &st) == 0)
+        return S_ISDIR(st.st_mode);
+    return 0;
+}
+
+/* RW-DELETE-RETENTION phase1: opaque 目录销账。删/rename 走
+ * 下层目录后同名重建 (mkdir/rename 入/文件占位) 时, 只清
+ * 目录自身 whiteout 会让旧下层子项整树复活 (实测 rename
+ * /opt2/pkg->pkg2 后 mkdir /opt2/pkg, top.txt 可读)。
+ * 重建点调用本函数: 枚举下层子项逐项立 whiteout (会话表
+ * + persist 标记文件, 重启不复活), 已有上层/memfs 条目
+ * 不遮 (rename 入的上层子项照常), 再清目录自身 whiteout。
+ * copy-up 目录 (无 whiteout) 不调用, 合并视图不变。 */
+static void uk_persist_opaque_walk(uk_kernel *k, const char *mpath,
+                                   const char *hostdir, int depth) {
+    DIR *d;
+    struct dirent *de;
+    if (depth > 32) {
+        uk_persist_errors++;
+        fprintf(stderr, "ukernel: opaque walk too deep at %s "
+                        "(loud)\n", mpath);
+        return;
+    }
+    d = opendir(hostdir);
+    if (!d) return;
+    while ((de = readdir(d)) != NULL) {
+        char gn[256], child[UK_PATH_CAP], chost[1024];
+        struct stat st;
+        if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
+            continue;
+        uk_name_decode_comp(de->d_name, gn, sizeof(gn));
+        if (snprintf(child, sizeof(child), "%s/%s", mpath, gn) >=
+                (int)sizeof(child) ||
+            snprintf(chost, sizeof(chost), "%s/%s", hostdir,
+                     de->d_name) >= (int)sizeof(chost)) {
+            uk_persist_errors++;
+            fprintf(stderr, "ukernel: opaque child path too long "
+                            "under %s (loud)\n", mpath);
+            continue;
+        }
+        if (uk_file_find(k, child) < 0 &&
+            uk_wh_index(child) < 0) {
+            uk_wh_add(k, child);
+            if (uk_persist_active()) {
+                char wh[1024];
+                if (!uk_persist_host(wh, sizeof(wh), "whiteout",
+                                     child, ".ukwh") &&
+                    uk_persist_parent_ok(wh))
+                    (void)uk_persist_write_atomic(
+                        wh, (const uint8_t *)"", 0, 0600);
+            }
+        }
+        if (lstat(chost, &st) == 0 && S_ISDIR(st.st_mode))
+            uk_persist_opaque_walk(k, child, chost, depth + 1);
+    }
+    closedir(d);
+}
+static void uk_persist_opaque_dir(uk_kernel *k, const char *mpath) {
+    char guest[UK_PATH_CAP], host[512];
+    uk_proc *p;
+    size_t rl;
+    struct stat st;
+    if (uk_wh_index(mpath) < 0) return; /* 非重建面不 opaque */
+    p = uk_cur_proc(k);
+    rl = strlen(p->root_prefix);
+    if (rl > 1 && !strncmp(mpath, p->root_prefix, rl) &&
+        mpath[rl] == '/')
+        snprintf(guest, sizeof(guest), "%s", mpath + rl);
+    else
+        snprintf(guest, sizeof(guest), "%s", mpath);
+    if (uk_host_resolve(k, guest, host, sizeof(host), 0) == 0 &&
+        lstat(host, &st) == 0 && S_ISDIR(st.st_mode))
+        uk_persist_opaque_walk(k, mpath, host, 0);
+    uk_wh_remove(mpath);
+    if (uk_persist_active()) {
+        char wh[1024];
+        if (!uk_persist_host(wh, sizeof(wh), "whiteout", mpath,
+                             ".ukwh") &&
+            uk_persist_parent_ok(wh)) {
+            unlink(wh);
+            uk_persist_fsync_dir_of(wh);
+        }
+    }
+}
+
 /* phase20 策略线: guest 标签解析。已打标 (meta 读回/显式) 保持;
  * 未打标按 guest 策略 filecon 最长前缀同源推导 (copy-up 落标);
  * guest 策略 absent 时 "-" 如实登记, 不伪造标签。 */
@@ -448,6 +716,19 @@ static const char *uk_persist_guest_label(uk_kernel *k, uk_file *f) {
     return "-";
 }
 
+/* rootfs-boot phase32: 通用 xattr 随 meta 落盘/读回钩子
+ * (uk_sys_extra.inc 实现, xattr 表在该文件)。dump 回
+ * malloc 的 "xattr <hex名> <hex值>\n" 行集 (无条目回
+ * NULL/0); load 校验 hex 后入表 (畸形丢弃不伪造);
+ * fp 为该路径 xattr 指纹供跟踪表未变跳过判定。 */
+static char *ukx_xattr_persist_dump(uk_kernel *k, const char *mpath,
+                                    size_t *outlen);
+static void ukx_xattr_persist_load(uk_kernel *k, const char *mpath,
+                                   const char *hexname,
+                                   const char *hexval);
+static uint64_t ukx_xattr_persist_fp(uk_kernel *k, const char *mpath);
+static void ukx_xattr_unlink(uk_kernel *k, const char *mpath);
+
 /* 元数据旁路写: mode/uid/gid/mtime/label 一行文本, 原子落盘。
  * label = guest 策略标签 side-metadata (whiteout 删除 meta 即清标,
  * rename 迁移 meta 后按新路径重推导, 见 uk_persist_rename)。 */
@@ -457,18 +738,69 @@ static int uk_persist_write_meta(uk_kernel *k, uk_file *f) {
     if (uk_persist_host(host, sizeof(host), "meta", f->path, ".ukmeta"))
         return -1;
     /* phase73 机制线清单 3: sehash 随 meta 落盘 (restorecon -D
-     * 目录摘要重启保留; 旧 meta 无 sehash 读回为空不伪造) */
-    n = snprintf(text, sizeof(text),
+     * 目录摘要重启保留; 旧 meta 无 sehash 读回为空不伪造)。
+     * rootfs-boot phase33: linkgrp 仅 nlink>=2 时附首行,
+     * 单员不写 (单员 link_grp=创建 gen, 跨会话同 gen 的
+     * 无关单员若落盘会被误合并成组); 组员同值, 装载后
+     * 统一计数定 nlink, ino 跨重启稳定。旧读回忽略未知
+     * 字段兼容。
+     * rootfs-boot phase34: 首行附 ctime (inode 变更时刻,
+     * setxattr/chmod 只动 ctime 不动 mtime, 组内对账选
+     * 胜者与 stat ctime 跨重启同源) 与 fhash (内容哈希,
+     * 装载时与上层内容比对: 不符 = 内容已原子落盘而
+     * meta 未及写的在途写)。旧读回忽略未知字段兼容,
+     * 旧 meta 无此二字段对账回退 mtime/路径序。
+     * rootfs-boot phase35: 首行附 atime (utimensat 显式设/
+     * relatime 读更新跨重启保留; 旧 meta 无字段装载时刻
+     * 起算不伪造)。 */
+    { char linkbuf[64] = "";
+      char lowerbuf[64] = "";
+      if (f->nlink >= 2 && f->link_grp)
+          /* guest phase63: nlink 真值随 meta 落盘 (下层硬链
+           * 未全入组时真值>上层组员数, 装载 finalize 定版;
+           * 旧读回忽略未知字段兼容)。 */
+          snprintf(linkbuf, sizeof(linkbuf),
+                   " linkgrp=%u nlink=%u",
+                   f->link_grp, f->nlink);
+      /* guest phase59: copy-up 下层身份随 meta 落盘
+       * (重启后 lease 身份对账同源; 新建文件 lower=0
+       * 不写, 旧读回忽略未知字段兼容)。 */
+      if (f->lower_ino)
+          snprintf(lowerbuf, sizeof(lowerbuf), " lower=%llu:%llu",
+                   (unsigned long long)f->lower_dev,
+                   (unsigned long long)f->lower_ino);
+      n = snprintf(text, sizeof(text),
                  "mode=%o uid=%u gid=%u mtime=%lld.%09lld label=%s%s%s"
-                 " rdev=%u\n",
+                 " rdev=%u%s ctime=%lld.%09lld fhash=%016llx"
+                 " atime=%lld.%09lld%s\n",
                  f->mode, f->uid, f->gid,
                  (long long)f->mtime_s, (long long)f->mtime_ns,
                  uk_persist_guest_label(k, f),
                  f->sehash[0] ? " sehash=" : "",
                  f->sehash[0] ? f->sehash : "",
-                 f->rdev); /* phase74: 节点 dev_t 随 meta 落盘 */
-    return uk_persist_write_atomic(host, (const uint8_t *)text,
-                                   (size_t)n, 0600);
+                 f->rdev, linkbuf,
+                 (long long)f->ctime_s, (long long)f->ctime_ns,
+                 (unsigned long long)uk_persist_hash(
+                     f->data,
+                     (f->mode & 0170000u) == 0040000u ? 0 : f->len),
+                 (long long)f->atime_s, (long long)f->atime_ns,
+                 lowerbuf);
+    } /* phase74: 节点 dev_t 随 meta 落盘 */
+    /* phase32: 通用 xattr 行集附 meta 首行之后 (rename/
+     * delete/migrate 随 meta 自动迁移清除, 无独立旁路);
+     * 旧读回只读首行兼容, 新读回逐行入表。 */
+    { size_t xl = 0; char *xd = ukx_xattr_persist_dump(k, f->path, &xl);
+      int rc;
+      if (!xd) return uk_persist_write_atomic(
+                         host, (const uint8_t *)text, (size_t)n, 0600);
+      { char *all = (char *)xmalloc((size_t)n + xl);
+        memcpy(all, text, (size_t)n);
+        memcpy(all + n, xd, xl);
+        rc = uk_persist_write_atomic(host, (const uint8_t *)all,
+                                     (size_t)n + xl, 0600);
+        free(all); }
+      free(xd);
+      return rc; }
 }
 
 /* phase30 机制线清单 3: restorecon apply VFS sink 注册接线。
@@ -1050,7 +1382,12 @@ static int uk_persist_sync_idx2(uk_kernel *k, int32_t fi, int force) {
         if (t && t->mode == f->mode && t->uid == f->uid &&
             t->gid == f->gid && t->rdev == f->rdev &&
             t->mtime_s == f->mtime_s && t->mtime_ns == f->mtime_ns &&
+            t->atime_s == f->atime_s && t->atime_ns == f->atime_ns &&
             !strcmp(t->label, uk_persist_guest_label(k, f)) &&
+            t->xfp == ukx_xattr_persist_fp(k, f->path) &&
+            t->nlink == f->nlink && t->link_grp == f->link_grp &&
+            t->lower_dev == f->lower_dev &&
+            t->lower_ino == f->lower_ino &&
             uk_wh_index(f->path) < 0)
             return 0; /* 未变不重复落盘 */
         if (!uk_persist_host(host, sizeof(host), "upper", f->path, "") &&
@@ -1086,8 +1423,12 @@ static int uk_persist_sync_idx2(uk_kernel *k, int32_t fi, int force) {
         t->hash = 0; t->mode = f->mode; t->uid = f->uid;
         t->gid = f->gid; t->rdev = f->rdev; t->len = 0;
         t->mtime_s = f->mtime_s; t->mtime_ns = f->mtime_ns;
+        t->atime_s = f->atime_s; t->atime_ns = f->atime_ns;
         snprintf(t->label, sizeof(t->label), "%s",
                  uk_persist_guest_label(k, f));
+        t->xfp = ukx_xattr_persist_fp(k, f->path); /* phase32 */
+        t->nlink = f->nlink; t->link_grp = f->link_grp; /* phase33 */
+        t->lower_dev = f->lower_dev; t->lower_ino = f->lower_ino; /* guest phase59 */
         uk_persist_writes++;
         return 0;
     }
@@ -1111,8 +1452,23 @@ static int uk_persist_sync_idx2(uk_kernel *k, int32_t fi, int force) {
     if (t && t->hash == hash && t->mode == f->mode && t->uid == f->uid &&
         t->gid == f->gid && t->len == f->len &&
         t->mtime_s == f->mtime_s && t->mtime_ns == f->mtime_ns &&
-        !strcmp(t->label, uk_persist_guest_label(k, f)))
-        return 0; /* 未变 (含 guest 标签), 不重复落盘 */
+        !strcmp(t->label, uk_persist_guest_label(k, f)) &&
+        t->xfp == ukx_xattr_persist_fp(k, f->path) &&
+        t->nlink == f->nlink && t->link_grp == f->link_grp &&
+        t->lower_dev == f->lower_dev &&
+        t->lower_ino == f->lower_ino) {
+        if (t->atime_s == f->atime_s && t->atime_ns == f->atime_ns)
+            return 0; /* 未变 (含标签/xattr/组/atime), 不重复落盘 */
+        /* phase35: 仅 atime 变 (relatime 读/utimens OMIT 面):
+         * 只原子写 meta 不重写上层内容, 同真 fs inode 更新;
+         * whiteout 同名存在时走全量面清除标记不走此捷径。 */
+        if (uk_wh_index(f->path) < 0) {
+            if (uk_persist_write_meta(k, f)) goto ioerr;
+            t->atime_s = f->atime_s; t->atime_ns = f->atime_ns;
+            uk_persist_writes++;
+            return 0;
+        }
+    }
     /* 配额: 新增字节超限则拒绝写回 (memfs 内容保留, errseq 报) */
     if (type != 0040000u) {
         uint64_t old = t ? t->len : 0;
@@ -1160,6 +1516,9 @@ static int uk_persist_sync_idx2(uk_kernel *k, int32_t fi, int force) {
             goto ioerr;
     }
     if (uk_persist_write_meta(k, f)) goto ioerr;
+    /* RW-DELETE phase1: 文件/目录占位已删下层目录名时
+     * opaque 子项再清自身 whiteout (下层非目录只清)。 */
+    uk_persist_opaque_dir(k, f->path);
     /* 上层条目存在即清除同名 whiteout (文件与标记互斥) */
     if (uk_wh_index(f->path) >= 0) {
         char wh[1024];
@@ -1191,8 +1550,12 @@ static int uk_persist_sync_idx2(uk_kernel *k, int32_t fi, int force) {
     { struct timespec ts_; clock_gettime(CLOCK_MONOTONIC, &ts_);
       t->last_ms = (int64_t)ts_.tv_sec * 1000 + ts_.tv_nsec / 1000000; }
     t->len = f->len; t->mtime_s = f->mtime_s; t->mtime_ns = f->mtime_ns;
+    t->atime_s = f->atime_s; t->atime_ns = f->atime_ns;
     snprintf(t->label, sizeof(t->label), "%s",
              uk_persist_guest_label(k, f));
+    t->xfp = ukx_xattr_persist_fp(k, f->path); /* phase32 */
+    t->nlink = f->nlink; t->link_grp = f->link_grp; /* phase33 */
+    t->lower_dev = f->lower_dev; t->lower_ino = f->lower_ino; /* guest phase59 */
     uk_persist_writes++;
     return 0;
 ioerr:
@@ -1337,6 +1700,9 @@ static void uk_persist_relabel_tree(uk_kernel *k, const char *new_mpath,
 static void uk_persist_rename(uk_kernel *k, const char *old_mpath,
                               const char *new_mpath) {
     int32_t fi;
+    /* RW-DELETE phase1: rename 入已删下层目录名 opaque
+     * (旧子项不复活; 上层子项已在 memfs 不遮)。 */
+    uk_persist_opaque_dir(k, new_mpath);
     if (!uk_persist_active() || uk_persist_excluded(new_mpath) ||
         uk_persist_under_mount(k, old_mpath) ||
         uk_persist_under_mount(k, new_mpath)) {
@@ -1661,7 +2027,8 @@ static void uk_persist_flush(uk_kernel *k) {
 }
 
 /* ---- 上层装入 (重启保留) ---- */
-static void uk_persist_read_meta(const char *mpath, uk_file *f) {
+static void uk_persist_read_meta(uk_kernel *k, const char *mpath,
+                                 uk_file *f) {
     char host[1024], text[512];
     FILE *fp;
     unsigned mode = 0, uid = 0, gid = 0;
@@ -1689,6 +2056,23 @@ static void uk_persist_read_meta(const char *mpath, uk_file *f) {
           { const char *rp = strstr(text, " rdev=");
             if (rp) /* phase74: 节点 dev_t 读回 (旧 meta 无给 0) */
                 f->rdev = (uint32_t)strtoul(rp + 6, NULL, 10); }
+          { const char *gp = strstr(text, " linkgrp=");
+            if (gp) { /* phase33: 硬链接组读回。nlink=0 为
+                       * 暂定标记, 装载完统一计数定 nlink
+                       * (uk_persist_link_finalize); 旧 meta
+                       * 无此字段维持单员不伪造组。 */
+                unsigned long gv = strtoul(gp + 9, NULL, 10);
+                if (gv && gv <= 0xfffffffful) {
+                    f->link_grp = (uint32_t)gv;
+                    f->nlink = 0;
+                } }
+            { const char *np = strstr(text, " nlink=");
+              if (np) { /* guest phase63: 真值暂存 finalize 定版;
+                         * 畸形/超界丢弃不伪造 */
+                  unsigned long nv = strtoul(np + 7, NULL, 10);
+                  if (nv >= 2 && nv <= 0xfffffful)
+                      f->meta_nlink = (uint32_t)nv;
+              } } }
           { const char *sp = strstr(text, " sehash=");
             if (sp) { /* phase73: 摘要读回 (64 hex 才收, 畸形丢弃) */
                 size_t ln = strcspn(sp + 8, " \t\r\n");
@@ -1696,8 +2080,64 @@ static void uk_persist_read_meta(const char *mpath, uk_file *f) {
                     memcpy(f->sehash, sp + 8, 64);
                     f->sehash[64] = 0;
                 }
+            } }
+          { const char *cp = strstr(text, " ctime=");
+            if (cp) { /* phase34: ctime 读回恢复 guest ctime
+                       * 并记对账时刻 (旧 meta 无此字段维持
+                       * 装载时刻/meta_ctime_ns=0 不伪造) */
+                long long cs = 0, cns = 0;
+                if (sscanf(cp + 7, "%lld.%lld", &cs, &cns) >= 1 &&
+                    cs > 0) {
+                    f->ctime_s = cs; f->ctime_ns = cns;
+                    f->meta_ctime_ns = (uint64_t)cs * 1000000000ull +
+                                       (uint64_t)(cns > 0 ? cns : 0);
+                }
+            } }
+          { const char *hp = strstr(text, " fhash=");
+            if (hp) { /* phase34: fhash 与已装入上层内容比对,
+                       * 不符记在途写标记供组内对账选胜者
+                       * (旧 meta 无此字段不标记) */
+                uint64_t hv = strtoull(hp + 7, NULL, 16);
+                if (hv != uk_persist_hash(
+                        f->data,
+                        (f->mode & 0170000u) == 0040000u
+                            ? 0 : f->len))
+                    f->meta_hash_bad = 1;
+            } }
+          { const char *wp = strstr(text, " lower=");
+            if (wp) { /* guest phase59: copy-up 下层身份
+                       * 读回 (旧 meta 无字段维持 0 不伪造;
+                       * 畸形/零 ino 丢弃)。 */
+                unsigned long long ld = 0, li = 0;
+                if (sscanf(wp + 7, "%llu:%llu", &ld, &li) == 2 &&
+                    li) {
+                    f->lower_dev = (uint64_t)ld;
+                    f->lower_ino = (uint64_t)li;
+                }
+            } }
+          { const char *ap = strstr(text, " atime=");
+            if (ap) { /* phase35: atime 读回恢复 (显式设/relatime
+                       * 跨重启同源; 旧 meta 无字段维持装载时刻
+                       * 不伪造; 0/负 sec 显式值照收) */
+                long long as = 0, ans = 0;
+                if (sscanf(ap + 7, "%lld.%lld", &as, &ans) >= 1 &&
+                    ans >= 0 && ans < 1000000000ll) {
+                    f->atime_s = as; f->atime_ns = ans;
+                }
             } } }
     }
+    /* phase32: 首行后 xattr 行逐行读回入表 (旧 meta 无此行
+     * 不伪造; 畸形行丢弃)。行长上限: 名 63B/值 256B 的
+     * hex + 前缀 < 700, 1024 缓冲足够, 超长行 fgets 分段
+     * 后缀不以 xattr 开头自然丢弃。 */
+    { char line[1024];
+      while (fgets(line, sizeof(line), fp)) {
+          char hn[160], hv[600];
+          if (sscanf(line, "xattr %159s %599s", hn, hv) == 2)
+              ukx_xattr_persist_load(k, mpath, hn, hv);
+          else if (sscanf(line, "xattr %159s", hn) == 1)
+              ukx_xattr_persist_load(k, mpath, hn, "");
+      } }
     fclose(fp);
 }
 
@@ -1748,7 +2188,7 @@ static void uk_persist_load_walk(uk_kernel *k, const char *hostdir,
         }
         if (S_ISDIR(st.st_mode)) {
             k->files[fi].mode = 0040000u | (uint32_t)(st.st_mode & 07777);
-            uk_persist_read_meta(mpath, &k->files[fi]);
+            uk_persist_read_meta(k, mpath, &k->files[fi]);
             uk_persist_load_walk(k, host, mpath);
         } else if (S_ISLNK(st.st_mode)) {
             char tgt[UK_FILESZ];
@@ -1762,7 +2202,7 @@ static void uk_persist_load_walk(uk_kernel *k, const char *hostdir,
             k->files[fi].mode = 0120777u;
             memcpy(k->files[fi].data, tgt, (size_t)tn);
             k->files[fi].len = (uint32_t)tn;
-            uk_persist_read_meta(mpath, &k->files[fi]);
+            uk_persist_read_meta(k, mpath, &k->files[fi]);
             k->files[fi].mode = 0120777u; /* 链接类型位不被 meta 覆盖 */
         } else if (S_ISREG(st.st_mode)) {
             FILE *fp;
@@ -1783,7 +2223,7 @@ static void uk_persist_load_walk(uk_kernel *k, const char *hostdir,
                                                (size_t)st.st_size, fp);
             fclose(fp);
             k->files[fi].mode = 0100000u | (uint32_t)(st.st_mode & 07777);
-            uk_persist_read_meta(mpath, &k->files[fi]);
+            uk_persist_read_meta(k, mpath, &k->files[fi]);
             if (!(k->files[fi].mode & 0170000u))
                 k->files[fi].mode |= 0100000u;
         } else {
@@ -1814,6 +2254,20 @@ static void uk_persist_load_walk(uk_kernel *k, const char *hostdir,
                 t->len = k->files[fi].len;
                 t->mtime_s = k->files[fi].mtime_s;
                 t->mtime_ns = k->files[fi].mtime_ns;
+                t->atime_s = k->files[fi].atime_s;
+                t->atime_ns = k->files[fi].atime_ns;
+                /* phase35: 标签面同节点装载登记; 此前漏记致
+                 * 未变判定恒假、装入文件每 flush 全量重写,
+                 * atime-only meta 捷径亦不可达 */
+                snprintf(t->label, sizeof(t->label), "%s",
+                         uk_persist_guest_label(k, &k->files[fi]));
+                t->xfp = ukx_xattr_persist_fp(k, mpath); /* phase32 */
+                /* phase33: 暂定组面原样登记; finalize 降级/
+                 * 重映射后与文件面不符, flush 重写 meta 清理 */
+                t->nlink = k->files[fi].nlink;
+                t->link_grp = k->files[fi].link_grp;
+                t->lower_dev = k->files[fi].lower_dev;
+                t->lower_ino = k->files[fi].lower_ino;
                 uk_persist_used += t->len;
             }
         }
@@ -1869,9 +2323,10 @@ static void uk_persist_load_nodes(uk_kernel *k, const char *hostdir,
         fi = uk_file_new(k, mpath,
                          k->pol ? uk_label_for_path(k->pol, mpath) : 0);
         if (fi < 0) { uk_persist_skipped++; continue; }
-        uk_persist_read_meta(mpath, &k->files[fi]);
+        uk_persist_read_meta(k, mpath, &k->files[fi]);
         if (!uk_persist_is_node(k->files[fi].mode)) {
             k->files[fi].used = 0; /* 非节点陈旧 meta 不复活 */
+            ukx_xattr_unlink(k, mpath); /* phase32 陈旧 xattr 同清 */
             continue;
         }
         k->files[fi].len = 0;
@@ -1890,8 +2345,15 @@ static void uk_persist_load_nodes(uk_kernel *k, const char *hostdir,
               t->rdev = k->files[fi].rdev;
               t->mtime_s = k->files[fi].mtime_s;
               t->mtime_ns = k->files[fi].mtime_ns;
+              t->atime_s = k->files[fi].atime_s;
+              t->atime_ns = k->files[fi].atime_ns;
               snprintf(t->label, sizeof(t->label), "%s",
                        uk_persist_guest_label(k, &k->files[fi]));
+              t->xfp = ukx_xattr_persist_fp(k, mpath); /* phase32 */
+              t->nlink = k->files[fi].nlink; /* phase33 同上 */
+              t->link_grp = k->files[fi].link_grp;
+              t->lower_dev = k->files[fi].lower_dev;
+              t->lower_ino = k->files[fi].lower_ino;
           } }
     }
     closedir(d);
@@ -1938,6 +2400,203 @@ static void uk_persist_load_whiteouts(const char *hostdir,
     closedir(d);
 }
 
+/* rootfs-boot phase34: 硬链接组装载内容对账。上层每名
+ * 一份副本, flush 中途崩溃可致组员内容/meta 分叉 (已
+ * 同步员新、未同步员旧, 或内容已原子落盘而 meta 未写
+ * 的在途写)。finalize 定组后逐组选胜者全组传播内容/
+ * mode/uid/gid/mtime/ctime/标签/xattr, 同 inode 语义
+ * 装载即收敛, 不等下次写传播。胜者序: meta fhash 与
+ * 上层内容不符者优先 (在途写内容最新, meta 时刻仍旧),
+ * 其次 meta ctime 最新 (setxattr/chmod 只动 ctime),
+ * 其次 mtime 最新, 同刻分叉 (旧 meta 无 ctime/fhash)
+ * 取路径字典序最小者确定性收敛。败者与胜者陈旧 meta
+ * 跟踪面以 mtime_ns=-1 哨兵失效 (合法 ns 非负), 退出
+ * flush 重写上层/meta 治愈落盘, 配额账本按原长计。
+ * 混合类型/非普通文件组不整组对账 (硬链接本只普通
+ * 文件, 伪造 meta 组登记不冒充)。扩容失败败者保留旧
+ * 内容登记 (ENOSPC 面, 元数据仍传播)。 */
+static int uk_persist_link_beats(uk_kernel *k, int a, int b) {
+    uk_file *fa = &k->files[a], *fb = &k->files[b];
+    if (fa->meta_hash_bad != fb->meta_hash_bad)
+        return fa->meta_hash_bad;
+    if (fa->meta_ctime_ns != fb->meta_ctime_ns)
+        return fa->meta_ctime_ns > fb->meta_ctime_ns;
+    if (fa->mtime_s != fb->mtime_s) return fa->mtime_s > fb->mtime_s;
+    if (fa->mtime_ns != fb->mtime_ns)
+        return fa->mtime_ns > fb->mtime_ns;
+    return strcmp(fa->path, fb->path) < 0;
+}
+static void uk_persist_link_reconcile(uk_kernel *k, uint32_t grp) {
+    int i, win = -1, cnt = 0, diverged = 0;
+    uk_file *w;
+    uint64_t wxfp;
+    char *xd = NULL;
+    size_t xl = 0;
+    for (i = 0; i < UK_NFILE; i++) {
+        if (!k->files[i].used || k->files[i].link_grp != grp ||
+            k->files[i].nlink < 2)
+            continue;
+        if ((k->files[i].mode & 0170000u) != 0100000u) return;
+        cnt++;
+        if (win < 0 || uk_persist_link_beats(k, i, win)) win = i;
+    }
+    if (cnt < 2 || win < 0) return;
+    w = &k->files[win];
+    wxfp = ukx_xattr_persist_fp(k, w->path);
+    for (i = 0; i < UK_NFILE && !diverged; i++) {
+        uk_file *o = &k->files[i];
+        if (!o->used || o->link_grp != grp || o->nlink < 2 ||
+            i == win)
+            continue;
+        if (o->len != w->len ||
+            (w->len && memcmp(o->data, w->data, w->len)) ||
+            o->mode != w->mode || o->uid != w->uid ||
+            o->gid != w->gid || o->mtime_s != w->mtime_s ||
+            o->mtime_ns != w->mtime_ns ||
+            o->ctime_s != w->ctime_s || o->ctime_ns != w->ctime_ns ||
+            o->atime_s != w->atime_s || o->atime_ns != w->atime_ns ||
+            strcmp(o->guest_label, w->guest_label) ||
+            ukx_xattr_persist_fp(k, o->path) != wxfp)
+            diverged = 1;
+    }
+    if (!diverged && !w->meta_hash_bad) return;
+    xd = ukx_xattr_persist_dump(k, w->path, &xl);
+    for (i = 0; i < UK_NFILE; i++) {
+        uk_file *o = &k->files[i];
+        uk_persist_track *t;
+        if (!o->used || o->link_grp != grp || o->nlink < 2)
+            continue;
+        if (i != win) {
+            if (!uk_file_ensure(o, w->len)) {
+                memcpy(o->data, w->data, w->len);
+                o->len = w->len;
+            }
+            o->mode = w->mode; o->uid = w->uid; o->gid = w->gid;
+            o->mtime_s = w->mtime_s; o->mtime_ns = w->mtime_ns;
+            o->ctime_s = w->ctime_s; o->ctime_ns = w->ctime_ns;
+            o->atime_s = w->atime_s; o->atime_ns = w->atime_ns;
+            o->ctx = w->ctx;
+            memcpy(o->guest_label, w->guest_label,
+                   sizeof(o->guest_label));
+            o->meta_ctime_ns = w->meta_ctime_ns;
+            o->meta_hash_bad = 0;
+            ukx_xattr_unlink(k, o->path);
+            if (xd) {
+                char *p = xd;
+                while (*p) {
+                    char hn[160], hv[600];
+                    if (sscanf(p, "xattr %159s %599s", hn, hv) == 2)
+                        ukx_xattr_persist_load(k, o->path, hn, hv);
+                    else if (sscanf(p, "xattr %159s", hn) == 1)
+                        ukx_xattr_persist_load(k, o->path, hn, "");
+                    p = strchr(p, '\n');
+                    if (!p) break;
+                    p++;
+                }
+            }
+        }
+        t = uk_persist_track_find(o->path);
+        if (t) t->mtime_ns = -1; /* 哨兵: flush 治愈重写 */
+    }
+    w->meta_hash_bad = 0;
+    free(xd);
+    fprintf(stderr, "ukernel: persist link group %u reconciled "
+                    "winner=%s members=%d (loud)\n",
+            grp, w->path, cnt);
+}
+
+/* rootfs-boot phase33: 硬链接组装载收尾。read_meta 以
+ * nlink=0 标记暂定组员 (linkgrp 原值恢复, ino 跨重启
+ * 稳定); 全部装载后按组计数定 nlink: >=2 成组, 孤员
+ * (他员已删/meta 未及落盘) 降级单员并换新组号。gen/
+ * fwd 计数推进至已恢复组号之上, 防本会话新文件/新组
+ * 碰撞误入恢复组; 与恢复组号碰撞的既有单员换新组号,
+ * 与既有真组 (nlink>=2 非暂定) 碰撞的恢复组整体重
+ * 映射 (跟踪面不符触发 flush 重写其 meta)。组号异常
+ * 大 (非本实现可产出) 不推进计数, 同碰撞重映射。 */
+static void uk_persist_link_finalize(uk_kernel *k) {
+    uint32_t grps[UK_NFILE]; int ng = 0, i, j;
+    /* phase34: 成组最终组号 (含重映射) 供装载对账; 单
+     * 实例全局模型同 persist 其余会话表, static 免栈膨胀 */
+    static uint32_t fgrps[UK_NFILE];
+    int nfg = 0;
+    for (i = 0; i < UK_NFILE; i++) {
+        uint32_t g;
+        if (!k->files[i].used || k->files[i].nlink != 0) continue;
+        g = k->files[i].link_grp;
+        for (j = 0; j < ng; j++) if (grps[j] == g) break;
+        if (j == ng) grps[ng++] = g;
+    }
+    if (!ng) return;
+    for (j = 0; j < ng; j++) {
+        uint32_t g = grps[j], cnt = 0, newg = 0;
+        int conflict = 0;
+        if (g & 0x80000000u) {
+            if ((g & 0x7fffffffu) < 0x40000000u &&
+                uk_file_gen_ctr_fwd < (g & 0x7fffffffu))
+                uk_file_gen_ctr_fwd = g & 0x7fffffffu;
+            else if ((g & 0x7fffffffu) >= 0x40000000u) conflict = 1;
+        } else if (g < 0x40000000u) {
+            if (uk_file_gen_ctr < g) uk_file_gen_ctr = g;
+        } else conflict = 1;
+        { uint32_t truth = 0;
+        for (i = 0; i < UK_NFILE; i++) {
+            if (!k->files[i].used || k->files[i].link_grp != g)
+                continue;
+            if (k->files[i].nlink == 0) {
+                cnt++;
+                /* guest phase63: meta nlink 真值 (含未入组
+                 * 下层余名) 大于上层组员数时定版真值 */
+                if (k->files[i].meta_nlink > truth)
+                    truth = k->files[i].meta_nlink;
+            }
+            else if (k->files[i].nlink >= 2) conflict = 1;
+        }
+        if (truth < cnt) truth = cnt;
+        if (cnt >= 1 && truth >= 2 && conflict)
+            newg = ++uk_file_gen_ctr;
+        if (cnt >= 2) fgrps[nfg++] = newg ? newg : g;
+        for (i = 0; i < UK_NFILE; i++) {
+            if (!k->files[i].used || k->files[i].nlink != 0 ||
+                k->files[i].link_grp != g)
+                continue;
+            if (truth >= 2) {
+                /* guest phase63: 单员但真值>=2 (余名未入组
+                 * 下层) 不降级, 组号/真值保留跨重启同源 */
+                k->files[i].nlink = truth;
+                if (newg) k->files[i].link_grp = newg;
+                else { /* phase35: 组号未重映射时 meta linkgrp
+                        * 本已正确, 跟踪面暂定 nlink=0 同步定版,
+                        * 免每会话 flush 全量重写上层 (重映射/
+                        * 降级面仍靠跟踪不符触发 meta 清理) */
+                    uk_persist_track *t =
+                        uk_persist_track_find(k->files[i].path);
+                    if (t) { t->nlink = truth; t->link_grp = g; }
+                }
+            } else {
+                k->files[i].nlink = 1;
+                k->files[i].link_grp = ++uk_file_gen_ctr;
+            }
+        } }
+    }
+    /* 与恢复组号 (原值) 碰撞的既有单员换新组号, 防
+     * ino 同值与组传播误伤 (单员 link_grp 本为其 gen,
+     * 本会话装载序可与上会话组号重合)。 */
+    for (i = 0; i < UK_NFILE; i++) {
+        if (!k->files[i].used || k->files[i].nlink != 1 ||
+            !k->files[i].link_grp)
+            continue;
+        for (j = 0; j < ng; j++)
+            if (k->files[i].link_grp == grps[j]) {
+                k->files[i].link_grp = ++uk_file_gen_ctr;
+                break;
+            }
+    }
+    /* phase34: 恢复组内容对账 (崩溃分叉装载即收敛) */
+    for (j = 0; j < nfg; j++)
+        uk_persist_link_reconcile(k, fgrps[j]);
+}
+
 /* 指定持久目录 (CLI --persist-dir / JNI 宿主面): 建三棵子树+标记。
  * 返回 0 成功, -1 失败 (调用方响亮报错, 不静默降级为易失)。 */
 static int uk_persist_set_dir(const char *dir) {
@@ -1973,6 +2632,7 @@ static void uk_persist_reset_session(void) {
     uk_persist_load_failed = 0;
     uk_persist_used = 0;
     uk_wh_n = 0;
+    uk_destroyed_n = 0; /* phase66 */
     memset(uk_persist_tracks, 0, sizeof(uk_persist_tracks));
 }
 
@@ -1999,10 +2659,52 @@ static void uk_persist_ensure(uk_kernel *k) {
     uk_persist_loaded = 1;
     snprintf(sub, sizeof(sub), "%s/whiteout", uk_persist_dir);
     uk_persist_load_whiteouts(sub, "");
+    { /* rootfs-boot phase66: 销毁账本装入 (坏行跳过计数) */
+      char lp[1024], line[UK_PERSIST_MAXPATH + 96];
+      FILE *lf;
+      snprintf(lp, sizeof(lp), "%s/.uk-destroyed66",
+               uk_persist_dir);
+      lf = fopen(lp, "r");
+      if (lf) {
+          while (fgets(line, sizeof(line), lf)) {
+              unsigned long long dv, ino;
+              unsigned md;
+              int off = 0;
+              size_t ll;
+              if (uk_destroyed_n >= UK_DESTROYED_N) {
+                  uk_persist_skipped++;
+                  continue;
+              }
+              if (sscanf(line, "%llu %llu %u %n",
+                         &dv, &ino, &md, &off) != 3 || !off ||
+                  line[off] != '/') {
+                  uk_persist_skipped++;
+                  continue;
+              }
+              ll = strlen(line + off);
+              while (ll && (line[off + ll - 1] == '\n' ||
+                            line[off + ll - 1] == '\r'))
+                  line[off + --ll] = 0;
+              if (!ll || ll >= UK_PERSIST_MAXPATH) {
+                  uk_persist_skipped++;
+                  continue;
+              }
+              snprintf(uk_destroyed_paths[uk_destroyed_n],
+                       UK_PERSIST_MAXPATH, "%s", line + off);
+              uk_destroyed_dev[uk_destroyed_n] = dv;
+              uk_destroyed_ino[uk_destroyed_n] = ino;
+              uk_destroyed_mode[uk_destroyed_n] = md;
+              uk_destroyed_mnt_id[uk_destroyed_n] = 0;
+              uk_destroyed_below_id[uk_destroyed_n] = 0;
+              uk_destroyed_n++;
+          }
+          fclose(lf);
+      } }
     snprintf(sub, sizeof(sub), "%s/upper", uk_persist_dir);
     uk_persist_load_walk(k, sub, "");
     snprintf(sub, sizeof(sub), "%s/meta", uk_persist_dir);
     uk_persist_load_nodes(k, sub, ""); /* phase74 节点重建 */
+    uk_persist_link_finalize(k); /* phase33 硬链接组计数收尾 */
     if (uk_persist_skipped || uk_wh_n)
         fprintf(stderr, "ukernel: persist upper loaded dir=%s "
                         "whiteouts=%d skipped=%llu used=%llu\n",
@@ -2097,6 +2799,8 @@ static int uk_persist_factory_reset(const char *dir) {
         snprintf(sub, sizeof(sub), "%s/%s", uk_persist_dir, trees[i]);
         if (uk_persist_rm_rf(sub) || uk_persist_mkdir_p(sub)) return -1;
     }
+    snprintf(sub, sizeof(sub), "%s/.uk-destroyed66", uk_persist_dir);
+    unlink(sub); /* phase66: 工厂重置账本同清 */
     snprintf(sub, sizeof(sub), "%s/.uk-persist", uk_persist_dir);
     if (uk_persist_write_atomic(sub, (const uint8_t *)"uk-persist-v1\n",
                                 14, 0600))
@@ -2110,12 +2814,67 @@ static int uk_persist_factory_reset(const char *dir) {
  * 大文件全量 copy-up, 如 dpkg status 87KiB)。已有上层条目
  * 直接返回; whiteout 遮蔽时不复活下层返回 -1; 下层不存在或
  * 超 UK_FILE_MAX 返回 -1 (调用方按 ENOENT/EROFS 如实处理)。 */
+/* rootfs-boot phase38: 下层目录 copy-up 时给已打开的无绑定
+ * 目录 fd 绑条目索引+代际 (phase37 边界销账)。打开时无
+ * memfs 条目记 dir_fi=-1, 此后 copy-up (utimensat/chmod/
+ * rename 等) 建条目又改名, getdents 回落 guest 路径查会
+ * 落空或误落同名新目录; copy-up 是条目诞生点, 在此按
+ * guest 路径同面绑定, 此后同 phase37 引用面 (改名索引/
+ * 代际不变, 删除重建新代际不误落)。
+ * rootfs-boot phase39: 别名打开的 fd 按打开时定的正典
+ * 路径 dir_canon 匹配 (phase38 边界销账); copy-up 路径
+ * 本身为别名形时亦展开正典再比, 两形任一同面即绑。 */
+static void uk_dirfd_bind_copyup(uk_kernel *k, const char *guest,
+                                 int32_t fi) {
+    int i;
+    char canon[UK_PATH_CAP];
+    if (fi < 0 || (k->files[fi].mode & 0170000u) != 0040000u) return;
+    snprintf(canon, sizeof(canon), "%s", guest);
+    if (strcmp(guest, "/..") && strncmp(guest, "/../", 4)) {
+        char exp_[UK_PATH_CAP];
+        snprintf(exp_, sizeof(exp_), "%s", guest);
+        if (uk_expand_links(k, exp_, sizeof(exp_), 1, 0, "/",
+                            NULL) == 0)
+            snprintf(canon, sizeof(canon), "%s", exp_);
+    }
+    for (i = 0; i < UK_NHOSTF; i++) {
+        uk_hostfile *h = &k->hostfiles[i];
+        if (h->used && h->is_dir && h->dir_fi < 0 &&
+            !h->dir_deleted && /* phase42 已删不绑重建 */
+            (!strcmp(h->guest, guest) ||
+             !strcmp(h->guest, canon) ||
+             (h->dir_canon[0] &&
+              (!strcmp(h->dir_canon, guest) ||
+               !strcmp(h->dir_canon, canon))))) {
+            h->dir_fi = fi; h->dir_gen = k->files[fi].gen;
+        }
+    }
+}
+/* guest phase62: 下层普通文件是否已有同 lower 身份上层
+ * 组员 (硬链接另一名已 copy-up)。读打开面据此决定先
+ * copy-up 本名入组再读, 而非落宿主下层读陈旧内容;
+ * 无组员回 -1 维持下层直读不全量 copy-up。 */
+static int32_t uk_overlay_lower_sibling(uk_kernel *k,
+                                        const char *guest) {
+    char host[1024]; struct stat st; uint32_t i;
+    if (uk_persist_whiteouted(k, guest)) return -1;
+    if (uk_host_resolve(k, guest, host, sizeof(host), 0) != 0 ||
+        lstat(host, &st) != 0 || !S_ISREG(st.st_mode))
+        return -1;
+    for (i = 0; i < UK_NFILE; i++)
+        if (k->files[i].used && k->files[i].lower_ino &&
+            k->files[i].lower_ino == (uint64_t)st.st_ino &&
+            k->files[i].lower_dev == (uint64_t)st.st_dev &&
+            (k->files[i].mode & 0170000u) == 0100000u)
+            return (int32_t)i;
+    return -1;
+}
 static int32_t uk_overlay_copyup(uk_kernel *k, const char *guest,
                                  const char *mpath) {
     int32_t fi = uk_file_find(k, mpath);
     char host[1024];
     struct stat st;
-    if (fi >= 0) return fi;
+    if (fi >= 0) { uk_dirfd_bind_copyup(k, guest, fi); return fi; }
     if (uk_persist_whiteouted(k, guest)) return -1;
     if (uk_host_resolve(k, guest, host, sizeof(host), 0) != 0 ||
         lstat(host, &st) != 0)
@@ -2127,42 +2886,322 @@ static int32_t uk_overlay_copyup(uk_kernel *k, const char *guest,
         k->files[fi].mode = 0040000u | (uint32_t)(st.st_mode & 07777);
         k->files[fi].uid = (uint32_t)st.st_uid;
         k->files[fi].gid = (uint32_t)st.st_gid;
+        uk_dirfd_bind_copyup(k, guest, fi); /* phase38 */
         return fi;
     }
     if (S_ISLNK(st.st_mode)) {
-        char tgt[UK_FILESZ];
-        ssize_t tn = readlink(host, tgt, sizeof(tgt) - 1);
-        if (tn < 0) return -1;
-        tgt[tn] = 0;
-        { char san[UK_PATH_CAP];
-          uk_sanitize_guest_path(k, tgt, san, sizeof(san));
-          snprintf(tgt, sizeof(tgt), "%s", san);
-          tn = (ssize_t)strlen(tgt); }
+        /* rootfs-boot phase65: 下层符号链接硬链同普通文件
+         * 身份面 (phase64 边界: 链接本体 fd nlink 恒 1、
+         * 余名 unlink 不递减、标签/xattr 不锚余名)。copy-up
+         * 先按 lower (dev,ino) 找已上层链接组员克隆目标/
+         * 元数据/xattr 入组, 无则读下层目标; 盖 lower 身份
+         * 戳并登记 nlink 真值 (st_nlink, 组员在以注册面
+         * 为准防已删名加回), persist meta linkgrp/nlink/
+         * lower 同普通文件面跨重启同源。 */
+        int32_t sib = -1; uint32_t i, cnt = 0, nl;
+        for (i = 0; i < UK_NFILE; i++)
+            if (k->files[i].used && k->files[i].lower_ino &&
+                k->files[i].lower_ino == (uint64_t)st.st_ino &&
+                k->files[i].lower_dev == (uint64_t)st.st_dev &&
+                (k->files[i].mode & 0170000u) == 0120000u) {
+                sib = (int32_t)i; break;
+            }
         fi = uk_file_new(k, mpath,
                          k->pol ? uk_label_for_path(k->pol, guest) : 0);
         if (fi < 0) return -1;
-        k->files[fi].mode = 0120777u;
-        memcpy(k->files[fi].data, tgt, (size_t)tn);
-        k->files[fi].len = (uint32_t)tn;
+        if (sib >= 0) {
+            uk_file *s = &k->files[sib], *d = &k->files[fi];
+            char *xd; size_t xl = 0;
+            if (uk_file_ensure(d, s->len)) {
+                d->used = 0; return -1;
+            }
+            memcpy(d->data, s->data, s->len); d->len = s->len;
+            d->mode = s->mode; d->uid = s->uid; d->gid = s->gid;
+            d->rdev = s->rdev; d->ctx = s->ctx;
+            memcpy(d->guest_label, s->guest_label,
+                   sizeof(d->guest_label));
+            memcpy(d->sehash, s->sehash, sizeof(d->sehash));
+            d->atime_s = s->atime_s; d->atime_ns = s->atime_ns;
+            d->mtime_s = s->mtime_s; d->mtime_ns = s->mtime_ns;
+            d->ctime_s = s->ctime_s; d->ctime_ns = s->ctime_ns;
+            d->mod_gen = s->mod_gen; d->attr_gen = s->attr_gen;
+            d->rw_hint = s->rw_hint;
+            if (!s->link_grp) s->link_grp = s->gen;
+            d->link_grp = s->link_grp;
+            s->link_peer = 1; d->link_peer = 1;
+            xd = ukx_xattr_persist_dump(k, s->path, &xl);
+            if (xd) {
+                char *p = xd;
+                while (*p) {
+                    char hn[160], hv[600];
+                    if (sscanf(p, "xattr %159s %599s", hn, hv) == 2)
+                        ukx_xattr_persist_load(k, d->path, hn, hv);
+                    else if (sscanf(p, "xattr %159s", hn) == 1)
+                        ukx_xattr_persist_load(k, d->path, hn, "");
+                    p = strchr(p, '\n');
+                    if (!p) break;
+                    p++;
+                }
+                free(xd);
+            }
+        } else {
+            char tgt[UK_FILESZ];
+            ssize_t tn = readlink(host, tgt, sizeof(tgt) - 1);
+            if (tn < 0) { k->files[fi].used = 0; return -1; }
+            tgt[tn] = 0;
+            { char san[UK_PATH_CAP];
+              uk_sanitize_guest_path(k, tgt, san, sizeof(san));
+              snprintf(tgt, sizeof(tgt), "%s", san);
+              tn = (ssize_t)strlen(tgt); }
+            k->files[fi].mode = 0120777u;
+            memcpy(k->files[fi].data, tgt, (size_t)tn);
+            k->files[fi].len = (uint32_t)tn;
+        }
+        k->files[fi].lower_dev = (uint64_t)st.st_dev;
+        k->files[fi].lower_ino = (uint64_t)st.st_ino;
+        for (i = 0; i < UK_NFILE; i++)
+            if (k->files[i].used &&
+                k->files[i].link_grp == k->files[fi].link_grp)
+                cnt++;
+        nl = sib >= 0 ? k->files[sib].nlink
+                      : (st.st_nlink > 0 ? uk_lower_nlink_face(k, &st) : 1); /* phase66 */
+        if (nl < cnt) nl = cnt;
+        for (i = 0; i < UK_NFILE; i++)
+            if (k->files[i].used &&
+                k->files[i].link_grp == k->files[fi].link_grp &&
+                k->files[i].nlink < nl)
+                k->files[i].nlink = nl;
         return fi;
     }
-    if (!S_ISREG(st.st_mode) || st.st_size > (off_t)UK_FILE_MAX)
-        return -1;
+    if (!S_ISREG(st.st_mode)) return -1;
+    /* guest phase62: 下层硬链接内容同 inode 面。此前每名
+     * 各自 copy-up 下层原文, 经一名写/截断/改属性后另一
+     * 名仍读陈旧下层 (内容按名分叉, xattr 面 phase61 已
+     * 同源)。现 copy-up 先按 lower (dev,ino) 身份找已上
+     * 层组员: 有则克隆组员当前内容/元数据/xattr 并入其
+     * link_grp (后续写经 uk_link_propagate 全组同步, 删
+     * 一名余名保留); 无则照旧读下层, 但 nlink 登记下层
+     * 真值 (st_nlink>=2 时 persist meta 附 linkgrp, 单员
+     * 装载 finalize 降级, 不误合并)。whiteout 名已在上方
+     * 拒, 重建新文件 lower 身份不同不继承。 */
     {
-        FILE *hf = fopen(host, "rb");
-        if (!hf) return -1;
+        int32_t sib = -1; uint32_t i, cnt = 0, nl;
+        for (i = 0; i < UK_NFILE; i++)
+            if (k->files[i].used && k->files[i].lower_ino &&
+                k->files[i].lower_ino == (uint64_t)st.st_ino &&
+                k->files[i].lower_dev == (uint64_t)st.st_dev &&
+                (k->files[i].mode & 0170000u) == 0100000u) {
+                sib = (int32_t)i; break;
+            }
+        if (sib < 0 && st.st_size > (off_t)UK_FILE_MAX) return -1;
         fi = uk_file_new(k, mpath,
                          k->pol ? uk_label_for_path(k->pol, guest) : 0);
-        if (fi < 0) { fclose(hf); return -1; }
-        if (uk_file_ensure(&k->files[fi], (uint32_t)st.st_size)) {
-            k->files[fi].used = 0; fclose(hf); return -1;
+        if (fi < 0) return -1;
+        if (sib >= 0) {
+            uk_file *s = &k->files[sib], *d = &k->files[fi];
+            char *xd; size_t xl = 0;
+            if (uk_file_ensure(d, s->len)) {
+                d->used = 0; return -1;
+            }
+            memcpy(d->data, s->data, s->len); d->len = s->len;
+            d->mode = s->mode; d->uid = s->uid; d->gid = s->gid;
+            d->rdev = s->rdev; d->ctx = s->ctx;
+            memcpy(d->guest_label, s->guest_label,
+                   sizeof(d->guest_label));
+            memcpy(d->sehash, s->sehash, sizeof(d->sehash));
+            d->atime_s = s->atime_s; d->atime_ns = s->atime_ns;
+            d->mtime_s = s->mtime_s; d->mtime_ns = s->mtime_ns;
+            d->ctime_s = s->ctime_s; d->ctime_ns = s->ctime_ns;
+            d->mod_gen = s->mod_gen; d->attr_gen = s->attr_gen;
+            d->rw_hint = s->rw_hint;
+            if (!s->link_grp) s->link_grp = s->gen;
+            d->link_grp = s->link_grp;
+            s->link_peer = 1; d->link_peer = 1; /* phase60 */
+            xd = ukx_xattr_persist_dump(k, s->path, &xl);
+            if (xd) {
+                char *p = xd;
+                while (*p) {
+                    char hn[160], hv[600];
+                    if (sscanf(p, "xattr %159s %599s", hn, hv) == 2)
+                        ukx_xattr_persist_load(k, d->path, hn, hv);
+                    else if (sscanf(p, "xattr %159s", hn) == 1)
+                        ukx_xattr_persist_load(k, d->path, hn, "");
+                    p = strchr(p, '\n');
+                    if (!p) break;
+                    p++;
+                }
+                free(xd);
+            }
+        } else {
+            FILE *hf = fopen(host, "rb");
+            if (!hf) { k->files[fi].used = 0; return -1; }
+            if (uk_file_ensure(&k->files[fi],
+                               (uint32_t)st.st_size)) {
+                k->files[fi].used = 0; fclose(hf); return -1;
+            }
+            k->files[fi].len = (uint32_t)fread(
+                k->files[fi].data, 1, (size_t)st.st_size, hf);
+            fclose(hf);
+            k->files[fi].mode =
+                0100000u | (uint32_t)(st.st_mode & 07777);
+            k->files[fi].uid = (uint32_t)st.st_uid;
+            k->files[fi].gid = (uint32_t)st.st_gid;
         }
-        k->files[fi].len = (uint32_t)fread(k->files[fi].data, 1,
-                                           (size_t)st.st_size, hf);
-        fclose(hf);
-        k->files[fi].mode = 0100000u | (uint32_t)(st.st_mode & 07777);
-        k->files[fi].uid = (uint32_t)st.st_uid;
-        k->files[fi].gid = (uint32_t)st.st_gid;
+        /* guest phase58: copy-up 来源下层身份盖章 */
+        k->files[fi].lower_dev = (uint64_t)st.st_dev;
+        k->files[fi].lower_ino = (uint64_t)st.st_ino;
+        for (i = 0; i < UK_NFILE; i++)
+            if (k->files[i].used &&
+                k->files[i].link_grp == k->files[fi].link_grp)
+                cnt++;
+        /* guest phase63: 有组员时真值以注册面为准 (删名已
+         * 递减; 下层 st_nlink 不随 whiteout 变, 照抄会把
+         * 已删名加回)。无组员首入组才登记下层真值。 */
+        nl = sib >= 0 ? k->files[sib].nlink
+                      : (st.st_nlink > 0 ? uk_lower_nlink_face(k, &st) : 1); /* phase66 */
+        if (nl < cnt) nl = cnt;
+        for (i = 0; i < UK_NFILE; i++)
+            if (k->files[i].used &&
+                k->files[i].link_grp == k->files[fi].link_grp &&
+                k->files[i].nlink < nl)
+                k->files[i].nlink = nl;
         return fi;
     }
+}
+
+/* guest phase63: 删已改上层名转移。下层硬链一名已 copy-up
+ * 改内容/xattr、余名未入组时删该名, 旧面余名仍读下层原文
+ * (改动随删名丢失)。unlink 末上层员删除前扫下层树找同
+ * (dev,ino) 余名 (非 whiteout、无上层条目、非挂载盖住),
+ * copy-up 余名克隆当前内容/元数据/xattr 入组, 此后删名
+ * whiteout 只遮本名, 余名上层真值跨重启保留。扫描有界
+ * (条目预算/深度上限, 触限停扫登记面不冒充已转移); 只认
+ * rootfs 下层树 (bind 挂载余名不扫), chroot 时只扫根前缀
+ * 子树。写/读/删保留, 只放行。 */
+static int uk_overlay_transfer_scan(uk_kernel *k, const char *hostdir,
+                                    const char *guestdir,
+                                    const char *del_guest,
+                                    uint64_t dev, uint64_t ino,
+                                    int depth, int *budget) {
+    DIR *d;
+    struct dirent *de;
+    if (depth > 32 || *budget <= 0) return 0;
+    d = opendir(hostdir);
+    if (!d) return 0;
+    while ((de = readdir(d)) != NULL) {
+        char host[1024], guest[UK_PATH_CAP];
+        struct stat st;
+        if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
+            continue;
+        if (--*budget < 0) break;
+        if (snprintf(host, sizeof(host), "%s/%s", hostdir,
+                     de->d_name) >= (int)sizeof(host))
+            continue;
+        if (snprintf(guest, sizeof(guest), "%s/%s",
+                     strcmp(guestdir, "/") ? guestdir : "",
+                     de->d_name) >= (int)sizeof(guest))
+            continue;
+        if (lstat(host, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (uk_overlay_transfer_scan(k, host, guest,
+                                         del_guest, dev, ino,
+                                         depth + 1, budget)) {
+                closedir(d);
+                return 1;
+            }
+            continue;
+        }
+        if ((!S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode)) ||
+            (uint64_t)st.st_dev != dev ||
+            (uint64_t)st.st_ino != ino)
+            continue; /* rootfs-boot phase65: 链接余名同转移 */
+        if (!strcmp(guest, del_guest)) continue;
+        if (uk_persist_whiteouted(k, guest)) continue;
+        { char mpath[UK_PATH_CAP];
+          uk_memfs_path(k, guest, mpath, sizeof(mpath));
+          if (uk_file_find(k, mpath) >= 0) continue;
+          if (uk_persist_under_mount(k, mpath)) continue;
+          if (uk_overlay_copyup(k, guest, mpath) >= 0) {
+              closedir(d);
+              return 1;
+          } }
+    }
+    closedir(d);
+    return 0;
+}
+static void uk_overlay_transfer_lower(uk_kernel *k, int32_t fi,
+                                      const char *del_guest) {
+    uk_proc *p;
+    char base[1024];
+    uint32_t i;
+    int budget = 200000;
+    if (fi < 0 || fi >= UK_NFILE || !k->files[fi].used ||
+        !k->files[fi].lower_ino ||
+        ((k->files[fi].mode & 0170000u) != 0100000u &&
+         (k->files[fi].mode & 0170000u) != 0120000u) ||
+        k->files[fi].nlink < 2 || !k->rootfs_host[0])
+        return; /* rootfs-boot phase65: 链接末上层员同转移 */
+    /* 尚有其他上层组员承接内容时不扫树 */
+    for (i = 0; i < UK_NFILE; i++)
+        if (k->files[i].used && (int32_t)i != fi &&
+            k->files[i].lower_ino == k->files[fi].lower_ino &&
+            k->files[i].lower_dev == k->files[fi].lower_dev &&
+            strncmp(k->files[i].path, "\001ukunlinked", 11))
+            return;
+    p = uk_cur_proc(k);
+    if (!strcmp(p->root_prefix, "/"))
+        snprintf(base, sizeof(base), "%s", k->rootfs_host);
+    else if (snprintf(base, sizeof(base), "%s%s",
+                      k->rootfs_host, p->root_prefix) >=
+             (int)sizeof(base))
+        return;
+    (void)uk_overlay_transfer_scan(k, base, "/", del_guest,
+                                   k->files[fi].lower_dev,
+                                   k->files[fi].lower_ino,
+                                   0, &budget);
+}
+/* guest phase64: 未入组下层硬链名被销毁 (unlink 下层名/
+ * rename 覆盖下层名) 时, 已上层余员注册 nlink 真值逐名
+ * 递减 (phase63 真值含未入组余名, 旧面销毁下层名不递减
+ * 余名 nlink 恒多计)。下限为存活上层组员数, 递减后
+ * touch ATTRIB 并落盘 meta nlink 跨重启同源。销毁前调用
+ * (下层 inode 尚可对账); 上层名销毁走 uk_link_leave 不
+ * 入此面防双递减。写/读/删保留, 只放行。 */
+static void uk_overlay_lower_name_destroyed(uk_kernel *k,
+                                            const char *guest) {
+    char host[1024];
+    struct stat st;
+    uint32_t i, cnt = 0;
+    if (uk_host_resolve(k, guest, host, sizeof(host), 0) != 0 ||
+        lstat(host, &st) != 0 ||
+        (!S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode)) ||
+        st.st_nlink < 2)
+        return; /* rootfs-boot phase65: 链接下层名销毁同递减 */
+    for (i = 0; i < UK_NFILE; i++)
+        if (k->files[i].used &&
+            k->files[i].lower_ino == (uint64_t)st.st_ino &&
+            k->files[i].lower_dev == (uint64_t)st.st_dev &&
+            strncmp(k->files[i].path, "\001ukunlinked", 11))
+            cnt++;
+    /* rootfs-boot phase66: 无上层余员时余名仍在下层,
+     * 销毁名入账本供余名 stat/copy-up 对账递减 (有上层
+     * 余员时下层第三名同靠账本, 上层余员走下方注册面
+     * 递减不双扣)。 */
+    { char mp66[UK_PATH_CAP];
+      uk_memfs_path(k, guest, mp66, sizeof(mp66));
+      uk_destroyed_add(k, mp66, (uint64_t)st.st_dev,
+                       (uint64_t)st.st_ino,
+                       (uint32_t)st.st_mode); }
+    if (!cnt) return;
+    for (i = 0; i < UK_NFILE; i++)
+        if (k->files[i].used &&
+            k->files[i].lower_ino == (uint64_t)st.st_ino &&
+            k->files[i].lower_dev == (uint64_t)st.st_dev &&
+            strncmp(k->files[i].path, "\001ukunlinked", 11) &&
+            k->files[i].nlink > cnt) {
+            k->files[i].nlink--;
+            k->files[i].link_peer = 1;
+            uk_file_touch(k, (int32_t)i, 4);
+            (void)uk_persist_sync_idx(k, (int32_t)i);
+        }
 }

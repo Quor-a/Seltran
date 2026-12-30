@@ -61,9 +61,10 @@ def parse_num(s):
     if s[0] in '+-':
         inner_neg = s[0] == '-'; s = s[1:]
     if len(s) >= 2 and s[0] == '0' and s[1] in 'xX': radix, st = 16, 2
+    elif len(s) >= 2 and s[0] == '0' and s[1] in 'bB': radix, st = 2, 2  # decode phase99
     elif s[0] == '0': radix, st = 8, 0
     else: radix, st = 10, 0
-    valid = '0123456789abcdefABCDEF' if radix == 16 else ('01234567' if radix == 8 else '0123456789')
+    valid = '0123456789abcdefABCDEF' if radix == 16 else ('01' if radix == 2 else ('01234567' if radix == 8 else '0123456789'))
     i = st
     while i < len(s) and s[i] in valid: i += 1
     if i != len(s): return None

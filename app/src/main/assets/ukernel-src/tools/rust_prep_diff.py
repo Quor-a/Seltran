@@ -36,21 +36,50 @@ WS = ' \t\n\v\f\r'
 def trim(s): return s.strip(WS)
 def skipws(s): return s.lstrip(WS)
 
+def char_lit_len(s, i):
+    # decode phase66: 字符字面量 'x'/'\\x' 长度, 非字面量 0
+    if i >= len(s) or s[i] != "'": return 0
+    if i + 2 < len(s) and s[i+1] and s[i+2] == "'": return 3
+    if i + 3 < len(s) and s[i+1] == '\\' and s[i+2] and s[i+3] == "'":
+        return 4
+    return 0
+
 def py_prep(rest):
-    """对齐 C 的 prep_ops: strchr(']')/strchr('!'), []!= -> 空格, strtok(',')。"""
+    """对齐 C 的 prep_ops (phase64): [] -> 空格, ! 只在 ] 后
+    (writeback) 抹掉置 pre, = 只在操作数首 (literal 前缀,
+    且非 ==) 抹掉, strtok(',')。"""
     post = 0; pre = 0
-    j = rest.find(']')
-    if j >= 0 and skipws(rest[j+1:]).startswith(','): post = 1
-    if '!' in rest: pre = 1
-    b = ''.join(' ' if c in '[]!=' else c for c in rest)
-    # strtok(b, ","): 跳过前导 ',', 上限 12
+    i = 0
+    while i < len(rest):   # phase66: 字面量内 ']' 不算
+        l = char_lit_len(rest, i)
+        if l: i += l; continue
+        if rest[i] == ']':
+            if skipws(rest[i+1:]).startswith(','): post = 1
+            break
+        i += 1
+    out = []; last = ''; i = 0
+    while i < len(rest):
+        l = char_lit_len(rest, i)   # phase66: 字面量内 []!/= 不抹
+        if l:
+            out.append(rest[i:i+l]); last = "'"; i += l; continue
+        c = rest[i]; o = c
+        if c in '[]': o = ' '
+        elif c == '!' and last == ']': pre = 1; o = ' '
+        elif c == '=' and rest[i+1:i+2] != '=' and last in ('', ','):
+            o = ' '
+        out.append(o)
+        if c not in WS: last = c
+        i += 1
+    b = ''.join(out)
+    # strtok(b, ","): 跳过前导 ',', 上限 12 (phase66 ',' 不切分)
     toks = []
     i = 0
     while i < len(b) and len(toks) < 12:
         while i < len(b) and b[i] == ',': i += 1
         if i >= len(b): break
         st = i
-        while i < len(b) and b[i] != ',': i += 1
+        while i < len(b) and b[i] != ',':
+            i += char_lit_len(b, i) or 1
         toks.append(trim(b[st:i]))
         i += 1
     return len(toks), pre, post, toks
@@ -65,7 +94,12 @@ def samples():
         'x0, [x1]! , x2', 'a,,b,,,c,', ',', ',,,', 'a,', ',a',
         '  x0 ,  x1  , #0x2a  ', 'v0.16b, v1.16b, v2.16b',
         'v0.d[1], x3', '{v0.b, v1.b}[3], [x0]', 'p0, p1, z0.d',
-        'ldr =label', 'x0 = 0x2a', 'a,b,c,d,e,f,g,h,i,j,k,l',
+        'ldr =label', 'x0 = 0x2a',
+        # decode phase64: 表达式 ==/一元 ! 保留, ]!/=foo 抹掉
+        'x0, x0, #(1==1)', 'x0, #!0', 'x0, [x1, #8]!', 'x0, =foo',
+        'x0, x0, #1<=2', 'x0, x0, #1!=2', 'a,b,c,d,e,f,g,h,i,j,k,l',
+        # decode phase66: 字符字面量内分隔符
+        "x0, #','", "x0, [x1, #']'], x2", "x0, #'!'", "x0, #'='",
         'a,b,c,d,e,f,g,h,i,j,k,l,m,n,o', '#'*300,
         'x0, x1, x2, x3, x4, x5, x6, x7, x8, x9, x10, x11, x12',
         '] , x1', '[x0] , ', '!!![x0]', '= = =',

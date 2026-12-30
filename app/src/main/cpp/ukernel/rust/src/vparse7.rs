@@ -39,6 +39,7 @@ fn strtoul_prefix(s: &[u8], base: u32) -> Option<(u64, usize)> {
     if i < s.len() && (s[i] == b'+' || s[i] == b'-') { neg = s[i] == b'-'; i += 1; }
     let radix: u64 = if base == 0 {
         if i + 1 < s.len() && s[i] == b'0' && (s[i+1] == b'x' || s[i+1] == b'X') { i += 2; 16 }
+        else if i + 1 < s.len() && s[i] == b'0' && (s[i+1] == b'b' || s[i+1] == b'B') { i += 2; 2 } // decode phase99
         else if i < s.len() && s[i] == b'0' { 8 } else { 10 }
     } else { base as u64 };
     let ds = i;
@@ -46,6 +47,7 @@ fn strtoul_prefix(s: &[u8], base: u32) -> Option<(u64, usize)> {
         let c = s[i];
         let ok = match radix {
             16 => c.is_ascii_hexdigit(),
+            2 => c == b'0' || c == b'1',
             8 => (b'0'..=b'7').contains(&c),
             _ => c.is_ascii_digit(),
         };
@@ -54,6 +56,7 @@ fn strtoul_prefix(s: &[u8], base: u32) -> Option<(u64, usize)> {
     }
     if i == ds {
         if radix == 8 && ds < s.len() && s[ds] == b'0' { return Some((0, ds + 1)); }
+        if radix == 2 { return Some((0, ds - 1)); } // decode phase99: 0b 无位只消费 0
         return None;
     }
     let mut v: u128 = 0;

@@ -62,6 +62,59 @@ fn cstr(s: &[u8], out: &mut [c_char]) {
     out[n] = 0;
 }
 fn seterr(o: &mut UkRsLineOut, e: &str) { o.rc = -1; cstr(e.as_bytes(), &mut o.err); }
+// decode phase66: 字符字面量 'x'/'\\x' 长度 (含引号), 非字面量 0
+fn char_lit_len(b: &[u8], i: usize) -> usize {
+    if b.get(i) != Some(&b'\'') { return 0; }
+    if b.get(i + 1).map_or(false, |c| *c != 0)
+        && b.get(i + 2) == Some(&b'\'') { return 3; }
+    if b.get(i + 1) == Some(&b'\\')
+        && b.get(i + 2).map_or(false, |c| *c != 0)
+        && b.get(i + 3) == Some(&b'\'') { return 4; }
+    0
+}
+// decode phase66: "." 合成符号按当前 pos 注入/更新 (逐项推进)
+fn with_dot<'a>(syms: &[Sym<'a>], pos: u32) -> Vec<Sym<'a>> {
+    let mut v: Vec<Sym> = syms.iter()
+        .map(|q| Sym { name: q.name, val: q.val }).collect();
+    if let Some(q) = v.iter_mut().find(|q| q.name == ".") {
+        q.val = pos as u64;
+    } else {
+        v.push(Sym { name: ".", val: pos as u64 });
+    }
+    v
+}
+// decode phase67: .equ 表达式标识符全已知 (在符号表内) 才
+// pass1 当场求值, 供 C 层 .if 两遍同判; 未知占位 0。
+// 数字本地引用 Nf/Nb 非已知; '.' 当前地址已知。
+fn expr_known(e: &[u8], syms: &[Sym]) -> bool {
+    if trim(e).is_empty() { return false; }
+    let mut i = 0;
+    while i < e.len() {
+        let l = char_lit_len(e, i);
+        if l > 0 { i += l; continue; }
+        let c = e[i];
+        if c.is_ascii_digit() {
+            let st = i;
+            while i < e.len() && e[i].is_ascii_alphanumeric() { i += 1; }
+            if i - st >= 2 && matches!(e[i-1], b'f' | b'b')
+                && e[st..i-1].iter().all(|x| x.is_ascii_digit()) {
+                return false;
+            }
+            continue;
+        }
+        if c.is_ascii_alphabetic() || c == b'_' || c == b'$'
+            || (c == b'.' && e.get(i+1).map_or(false, |x|
+                x.is_ascii_alphanumeric() || matches!(x, b'_' | b'.' | b'$'))) {
+            let st = i;
+            while i < e.len() && (e[i].is_ascii_alphanumeric()
+                || matches!(e[i], b'_' | b'.' | b'$')) { i += 1; }
+            if !has_sym(syms, &e[st..i]) { return false; }
+            continue;
+        }
+        i += 1;
+    }
+    true
+}
 fn has_sym(syms: &[Sym], name: &[u8]) -> bool {
     syms.iter().any(|q| q.name.as_bytes() == name)
 }
@@ -89,12 +142,21 @@ fn push_bytes(o: &mut UkRsLineOut, b: &[u8]) -> bool {
 /// 解析一行 (不含换行符)。syms 为 (name, is_const?val:addr) 平行表。
 /// 返回 UkRsLineOut; 失败时 rc=-1 且 err 为与 C 版 aerr 逐字一致的文本。
 pub fn line(text: &str, pos0: u32, pass: i32, syms: &[Sym]) -> UkRsLineOut {
+    // decode phase73: pass=3 布局松弛重演 (占位同 pass1,
+    // 重复标签/数据符号不拒, 符号表含上一轮全部定义)
+    let relax = pass == 3;
+    let pass = if relax { 1 } else { pass };
     let mut o = UkRsLineOut::default();
     let mut b = text.as_bytes().to_vec();
     // 去注释 (保护字符串)
     let mut instr = false; let mut cut = None;
     let mut i = 0;
     while i < b.len() {
+        // decode phase66: ';'/'/' 在字符字面量内不作注释
+        if !instr {
+            let l = char_lit_len(&b, i);
+            if l > 0 { i += l; continue; }
+        }
         if b[i] == b'"' { instr = !instr; }
         if !instr && (b[i] == b';' || (b[i] == b'/' && i + 1 < b.len() && b[i+1] == b'/')) {
             cut = Some(i); break;
@@ -109,20 +171,41 @@ pub fn line(text: &str, pos0: u32, pass: i32, syms: &[Sym]) -> UkRsLineOut {
     // 标签循环
     loop {
         let mut inq = false; let mut colon = None;
-        for (j, &c) in p.iter().enumerate() {
-            if c == b'"' { inq = !inq; }
-            else if c == b':' && !inq { colon = Some(j); break; }
+        {
+            let mut j = 0;
+            while j < p.len() {
+                // decode phase66: ':' 字面量不作标签冒号
+                if !inq {
+                    let l = char_lit_len(&p, j);
+                    if l > 0 { j += l; continue; }
+                }
+                let c = p[j];
+                if c == b'"' { inq = !inq; }
+                else if c == b':' && !inq { colon = Some(j); break; }
+                j += 1;
+            }
         }
         let ci = match colon { Some(x) => x, None => break };
         if ci >= 80 { seterr(&mut o, "label too long"); return o; }
         let name = trim(&p[..ci]).to_vec();
         if name.is_empty() || name.contains(&b' ') || name.contains(&b'\t') { break; }
+        // decode phase65: 数字起头标签须纯数字 (1f:/1a: 同 clang 拒)
+        if name[0].is_ascii_digit()
+            && !name.iter().all(|c| c.is_ascii_digit()) {
+            seterr(&mut o, &format!("bad label '{}'",
+                                    String::from_utf8_lossy(&name)));
+            return o;
+        }
         // 标签指向指令, 先 4 字节对齐
         let pad = (4 - (pos % 4)) % 4;
         pos += pad;
         if pad > 0 { o.pad = pad; }  // 对齐后 pos 是 4 倍数, 后续标签 pad 恒 0, 不覆盖
         if pass == 1 {
-            if has_sym(syms, &name) {
+            // decode phase65: 数字本地标签 (1:) 可重用, 不作
+            // 重复定义拒绝; 登记与引用解析在 C 侧按源序做。
+            let numeric = !name.is_empty()
+                && name.iter().all(|c| c.is_ascii_digit());
+            if !numeric && !relax && has_sym(syms, &name) {
                 seterr(&mut o, &format!("duplicate label '{}'", String::from_utf8_lossy(&name)));
                 return o;
             }
@@ -132,6 +215,26 @@ pub fn line(text: &str, pos0: u32, pass: i32, syms: &[Sym]) -> UkRsLineOut {
         if p.is_empty() { return o; }
     }
 
+    // decode phase68: 赋值形 name = expr 转写 .equ 形 (同 C;
+    // == 比较不作赋值)
+    {
+        let mut q = 0;
+        if q < p.len() && (p[q].is_ascii_alphabetic() || p[q] == b'_'
+            || p[q] == b'$'
+            || (p[q] == b'.' && p.get(q+1).map_or(false, |c|
+                c.is_ascii_alphanumeric() || *c == b'_' || *c == b'$'))) {
+            while q < p.len() && (p[q].is_ascii_alphanumeric()
+                || p[q] == b'_' || p[q] == b'.' || p[q] == b'$') { q += 1; }
+            let r = skipws(&p[q..]);
+            if r.first() == Some(&b'=') && r.get(1) != Some(&b'=')
+                && q < 80 {
+                let name = p[..q].to_vec();
+                let expr = skipws(&r[1..]).to_vec();
+                p = format!(".equ {}, {}", String::from_utf8_lossy(&name),
+                            String::from_utf8_lossy(&expr)).into_bytes();
+            }
+        }
+    }
     // snprintf(buf,1024,"%s",p) 截断
     let buf = &p[..p.len().min(1023)];
     let mut sp = 0;
@@ -140,36 +243,174 @@ pub fn line(text: &str, pos0: u32, pass: i32, syms: &[Sym]) -> UkRsLineOut {
     let rest = if sp < buf.len() { skipws(&buf[sp+1..]) } else { &[] };
 
     // ---- 数据伪指令 ----
-    if mn == b".align" {
-        let v = match parse_expr(&String::from_utf8_lossy(rest), syms, pass) {
-            Some(x) => x, None => { seterr(&mut o, "bad .align"); return o; }
+    // decode phase73: 尺寸伪指令族 (同 C size_directive_c;
+    // 全汇编路径在 C 层拦截, 此处为行级三方模型)
+    if matches!(mn, b".align" | b".space" | b".skip" | b".zero"
+                | b".fill" | b".org" | b".p2align" | b".balign") {
+        let mns = String::from_utf8_lossy(mn).into_owned();
+        // 顶层逗号切分 (括号/字符字面量内不切)
+        let mut args: Vec<&[u8]> = Vec::new();
+        if !trim(rest).is_empty() {
+            let (mut st, mut depth, mut i) = (0usize, 0i32, 0usize);
+            loop {
+                let at_end = i >= rest.len();
+                if !at_end {
+                    let l = char_lit_len(rest, i);
+                    if l > 0 { i += l; continue; }
+                    match rest[i] {
+                        b'(' | b'[' => depth += 1,
+                        b')' | b']' => { if depth > 0 { depth -= 1; } }
+                        _ => {}
+                    }
+                }
+                if at_end || (depth == 0 && rest[i] == b',') {
+                    args.push(trim(&rest[st..i]));
+                    if at_end { break; }
+                    st = i + 1;
+                }
+                i += 1;
+            }
+        }
+        let bad = |o: &mut UkRsLineOut| seterr(o, &format!("bad {}", mns));
+        let eval = |e: &[u8]| parse_expr(
+            &String::from_utf8_lossy(e), &with_dot(syms, pos), pass);
+        let known = |e: &[u8]| expr_known(e, syms);
+        if matches!(mn, b".space" | b".skip" | b".zero") {
+            if args.is_empty() || args.len() > 2 { bad(&mut o); return o; }
+            let v = match eval(args[0]) { Some(x) => x,
+                None => { bad(&mut o); return o; } };
+            let fill = if args.len() == 2 {
+                if !known(args[1]) { bad(&mut o); return o; }
+                match eval(args[1]) { Some(x) => x,
+                    None => { bad(&mut o); return o; } }
+            } else { 0 };
+            if (v as i64) < 0 {
+                seterr(&mut o, &format!("{} size is negative", mns));
+                return o;
+            }
+            if v > 2048 { seterr(&mut o, "image too large"); return o; }
+            if !push_bytes(&mut o, &vec![fill as u8; v as usize]) {
+                return o;
+            }
+            return o;
+        }
+        if mn == b".fill" {
+            if args.is_empty() || args.len() > 3 { bad(&mut o); return o; }
+            let rep = match eval(args[0]) { Some(x) => x,
+                None => { bad(&mut o); return o; } };
+            let mut sz: u64 = 1; let mut val: u64 = 0;
+            if args.len() >= 2 {
+                if !known(args[1]) { bad(&mut o); return o; }
+                sz = match eval(args[1]) { Some(x) => x,
+                    None => { bad(&mut o); return o; } };
+            }
+            if args.len() >= 3 {
+                if !known(args[2]) { bad(&mut o); return o; }
+                val = match eval(args[2]) { Some(x) => x,
+                    None => { bad(&mut o); return o; } };
+            }
+            if (rep as i64) < 0 { return o; }
+            if sz == 0 { bad(&mut o); return o; }
+            if (sz as i64) < 0 { return o; }
+            if sz > 8 { sz = 8; }
+            if rep > 2048 / sz { seterr(&mut o, "image too large"); return o; }
+            let mut bytes = Vec::new();
+            for _ in 0..rep {
+                for k in 0..sz { bytes.push((val >> (8 * k)) as u8); }
+            }
+            if !push_bytes(&mut o, &bytes) { return o; }
+            return o;
+        }
+        if mn == b".org" {
+            if args.is_empty() || args.len() > 2 { bad(&mut o); return o; }
+            let v = match eval(args[0]) { Some(x) => x,
+                None => { bad(&mut o); return o; } };
+            let fill = if args.len() == 2 {
+                if !known(args[1]) { bad(&mut o); return o; }
+                match eval(args[1]) { Some(x) => x,
+                    None => { bad(&mut o); return o; } }
+            } else { 0 };
+            if v < pos as u64 {
+                if pass == 1 && !known(args[0]) { return o; }
+                seterr(&mut o, ".org moves backwards"); return o;
+            }
+            if v - pos as u64 > 2048 {
+                seterr(&mut o, "image too large"); return o;
+            }
+            if !push_bytes(&mut o,
+                           &vec![fill as u8; (v - pos as u64) as usize]) {
+                return o;
+            }
+            return o;
+        }
+        // .align (字节方言) / .p2align (2^n) / .balign (字节)
+        if args.is_empty() || args.len() > 3 { bad(&mut o); return o; }
+        if !known(args[0]) { bad(&mut o); return o; }
+        let v = match eval(args[0]) { Some(x) => x,
+            None => { bad(&mut o); return o; } };
+        let fill = if args.len() >= 2 {
+            if !known(args[1]) { bad(&mut o); return o; }
+            match eval(args[1]) { Some(x) => x,
+                None => { bad(&mut o); return o; } }
+        } else { 0 };
+        let mut has_max = false; let mut mx: u64 = 0;
+        if args.len() >= 3 {
+            if mn == b".align" { bad(&mut o); return o; }
+            if !known(args[2]) { bad(&mut o); return o; }
+            mx = match eval(args[2]) { Some(x) => x,
+                None => { bad(&mut o); return o; } };
+            has_max = true;
+        }
+        let a: u64 = if mn == b".p2align" {
+            if v > 20 { seterr(&mut o, ".p2align too large"); return o; }
+            1u64 << v
+        } else {
+            if v > (1 << 20) {
+                seterr(&mut o, &format!("{} too large", mns)); return o;
+            }
+            if mn == b".balign" && v == 0 { return o; }
+            if v == 0 || (v & (v - 1)) != 0 {
+                seterr(&mut o, &format!("{} must be power of 2", mns));
+                return o;
+            }
+            v
         };
-        let a = v as u32;
-        if a == 0 || (a & (a - 1)) != 0 { seterr(&mut o, ".align must be power of 2"); return o; }
-        let pad = (a - (pos % a)) % a;
-        /* 标签循环的对齐 pad 不能丢: C 包装单次 emit_zeros(o.pad),
-         * 两处都是补零, 累计等价; 覆盖会让 `.Lfoo: .align 8` 镜像偏移。 */
-        o.pad += pad;
+        let pad = if mn == b".align" && pos == 0 && a > 4 {
+            a as u32
+        } else {
+            ((a - (pos as u64 % a)) % a) as u32
+        };
+        if has_max && pad as u64 > mx { return o; }
+        if fill as u8 == 0 {
+            // 标签循环的对齐 pad 不能丢 (同旧 .align 口径)
+            o.pad += pad;
+        } else if !push_bytes(&mut o, &vec![fill as u8; pad as usize]) {
+            return o;
+        }
         return o;
     }
-    if mn == b".space" {
-        let v = match parse_expr(&String::from_utf8_lossy(rest), syms, pass) {
-            Some(x) => x, None => { seterr(&mut o, "bad .space"); return o; }
-        };
-        let n = (v as u32) as usize;
-        if n > 2048 { seterr(&mut o, "image too large"); return o; }
-        if !push_bytes(&mut o, &vec![0u8; n]) { return o; }
-        return o;
-    }
-    if mn == b".equ" {
+    if mn == b".equ" || mn == b".set" {  // decode phase68: .set 同 .equ
+        // decode phase63: clang 形 .equ K, expr 逗号不吞进符号名
         let mut q = 0;
-        while q < rest.len() && !is_space(rest[q]) { q += 1; }
+        while q < rest.len() && !is_space(rest[q]) && rest[q] != b',' { q += 1; }
         if q >= 80 || q == 0 { seterr(&mut o, "bad .equ"); return o; }
         let name = trim(&rest[..q]).to_vec();
-        let e = skipws(&rest[q..]);
-        if pass == 1 { push_const(&mut o, &name, 0); }
+        let e = skipws(&rest[q + (rest.get(q) == Some(&b',')) as usize..]);
+        if pass == 1 {
+            // decode phase67: 已知表达式当场求值, setconst 通道
+            // 向 C 层标 known; 未知占位 0
+            if expr_known(e, syms) {
+                if let Some(v) = parse_expr(
+                    &String::from_utf8_lossy(e), &with_dot(syms, pos), pass) {
+                    push_const(&mut o, &name, v);
+                    push_setconst(&mut o, &name, v);
+                    return o;
+                }
+            }
+            push_const(&mut o, &name, 0);
+        }
         else {
-            match parse_expr(&String::from_utf8_lossy(e), syms, pass) {
+            match parse_expr(&String::from_utf8_lossy(e), &with_dot(syms, pos), pass) {
                 Some(v) => push_setconst(&mut o, &name, v),
                 None => { let msg = format!("bad .equ expression '{}'", String::from_utf8_lossy(e));
                           seterr(&mut o, &msg); return o; }
@@ -180,9 +421,23 @@ pub fn line(text: &str, pos0: u32, pass: i32, syms: &[Sym]) -> UkRsLineOut {
     const DATA: [&[u8]; 8] = [b".str", b".ascii", b".asciz", b".quad", b".xword", b".word", b".hword", b".byte"];
     if DATA.iter().any(|d| *d == mn) {
         // 无名形 (label: .byte 104,105 / .asciz "hi"): 首字节为
-        // 数值/字符串时不吞作名字, 数据照常入镜像 (tester U1)
+        // 数值/字符串时不吞作名字, 数据照常入镜像 (tester U1)。
+        // decode phase63: 一元/括号起头、首 token 含逗号/运算符
+        // (.quad case0, case1 / .word foo+4)、单 token 其后无
+        // 内容 (.quad val) 均为值表达式 (同 C)。
         let unnamed = matches!(rest.first(), Some(b'"') | Some(b'0'..=b'9')
-                               | Some(b'-') | Some(b'#'));
+                               | Some(b'-') | Some(b'#') | Some(b'~')
+                               | Some(b'!') | Some(b'(') | Some(b'+')
+                               | Some(b'\''))  // decode phase66: .byte 'a'
+            || (rest.first() == Some(&b'.')  // .word .
+                && !rest.get(1).map_or(false, |c| c.is_ascii_alphanumeric()
+                                       || matches!(c, b'_' | b'.' | b'$')))
+            || {
+            let q = rest.iter().position(|c| is_space(*c))
+                        .unwrap_or(rest.len());
+            rest[..q].iter().any(|c| b",*%<>&^|()~!+-/=".contains(c)) ||
+            skipws(&rest[q..]).is_empty()
+        };
         let (name, e): (Vec<u8>, &[u8]) = if unnamed {
             (Vec::new(), rest)
         } else {
@@ -195,7 +450,7 @@ pub fn line(text: &str, pos0: u32, pass: i32, syms: &[Sym]) -> UkRsLineOut {
             (trim(&rest[..q]).to_vec(), skipws(&rest[q..]))
         };
         if pass == 1 && !name.is_empty() {
-            if has_sym(syms, &name) { seterr(&mut o, "duplicate symbol"); return o; }
+            if !relax && has_sym(syms, &name) { seterr(&mut o, "duplicate symbol"); return o; }
             push_label(&mut o, &name, pos);
         }
         if mn == b".str" || mn == b".ascii" || mn == b".asciz" {
@@ -218,16 +473,30 @@ pub fn line(text: &str, pos0: u32, pass: i32, syms: &[Sym]) -> UkRsLineOut {
             if pass == 1 && !name.is_empty() {
                 let mut ln = name.clone(); ln.extend_from_slice(b"_len");
                 push_const(&mut o, &ln, tmp.len() as u64 - 1);
+                // decode phase67: setconst 通道标 known
+                push_setconst(&mut o, &ln, tmp.len() as u64 - 1);
             }
             push_bytes(&mut o, &tmp);
             return o;
         }
-        // 数值列表: strtok(e, ",")
-        let list = String::from_utf8_lossy(e);
-        for t in list.split(',') {
-            let t = t.trim_matches(|c: char| " \t\n\r".contains(c));
+        // 数值列表: strtok(e, ",") + decode phase66 字面量
+        // 内逗号不切分, "." 按每项地址 (pos+已发射) 求值
+        let mut items: Vec<&[u8]> = Vec::new();
+        {
+            let mut st = 0; let mut j = 0;
+            while j < e.len() {
+                let l = char_lit_len(e, j);
+                if l > 0 { j += l; continue; }
+                if e[j] == b',' { items.push(&e[st..j]); st = j + 1; }
+                j += 1;
+            }
+            items.push(&e[st..]);
+        }
+        for raw in items {
+            let t = String::from_utf8_lossy(trim(raw)).into_owned();
+            let t = t.as_str();
             if t.is_empty() { continue; }
-            let v = match parse_expr(t, syms, pass) {
+            let v = match parse_expr(t, &with_dot(syms, pos + o.nbytes), pass) {
                 Some(x) => x, None => {
                     let msg = format!("{}: bad value '{}'", String::from_utf8_lossy(mn), t);
                     seterr(&mut o, &msg); return o;
@@ -293,6 +562,178 @@ mod tests {
         let o = line(".str msg \"a\\nb\"", 0, 1, &[]);
         assert_eq!(o.nbytes, 4); assert_eq!(&o.bytes[..4], &[b'a', b'\n', b'b', 0]);
         assert_eq!(o.nconsts, 1);
+    }
+    #[test]
+    fn char_dot_phase66() {
+        let o = line(".byte 'a', ','", 4, 2, &[]);
+        assert_eq!(o.rc, 0);
+        assert_eq!(&o.bytes[..2], &[97, 44]);
+        let o = line(".word ., .", 4, 2, &[]);
+        assert_eq!(o.rc, 0);
+        assert_eq!(&o.bytes[..8], &[4,0,0,0, 8,0,0,0]);
+        let o = line("add x0, x0, #';' // c", 0, 2, &[]);
+        assert_eq!(o.has_instr, 1);
+        assert_eq!(o.rc, 0);
+    }
+    #[test]
+    fn equ_phase67() {
+        let o = line(".equ K, 1+2", 0, 1, &[]);
+        assert_eq!(o.rc, 0); assert_eq!(o.nconsts, 1);
+        assert_eq!(o.const_vals[0], 3);
+        assert_eq!(o.nsetconst, 1); assert_eq!(o.setconst_vals[0], 3);
+        let o = line(".equ K, missing+1", 0, 1, &[]);
+        assert_eq!(o.const_vals[0], 0); assert_eq!(o.nsetconst, 0);
+        let syms = [Sym { name: "J", val: 2 }];
+        let o = line(".equ K, J+1", 0, 1, &syms);
+        assert_eq!(o.const_vals[0], 3); assert_eq!(o.nsetconst, 1);
+        // 条件指令状态在 C 层, 行前端透传为指令形
+        let o = line(".if 1", 0, 1, &[]);
+        assert_eq!(o.has_instr, 1);
+    }
+    #[test]
+    fn set_phase68() {
+        let o = line(".set K, 1+2", 0, 1, &[]);
+        assert_eq!(o.rc, 0); assert_eq!(o.const_vals[0], 3);
+        assert_eq!(o.nsetconst, 1);
+        let o = line("K = 5", 0, 1, &[]);
+        assert_eq!(o.rc, 0); assert_eq!(o.const_vals[0], 5);
+        let o = line("K=foo", 0, 1, &[]);
+        assert_eq!(o.rc, 0); assert_eq!(o.nconsts, 1);
+        assert_eq!(o.nsetconst, 0);
+        let o = line("K == 5", 0, 1, &[]);
+        assert_eq!(o.has_instr, 1);
+    }
+    #[test]
+    fn macro_phase69() {
+        // 宏定义/展开状态在 C 层, 行前端透传为指令形 (同 .if)
+        for t in [".macro foo a", ".endmacro", ".exitm", ".purgem foo"] {
+            let o = line(t, 0, 1, &[]);
+            assert_eq!(o.has_instr, 1, "{}", t);
+            assert_eq!(o.rc, 0, "{}", t);
+        }
+    }
+    #[test]
+    fn rept_phase70() {
+        // 重复捕获/展开状态在 C 层, 行前端透传为指令形 (同 .macro)
+        for t in [".rept 3", ".irp v, 1,2", ".irpc c, ab", ".endr"] {
+            let o = line(t, 0, 1, &[]);
+            assert_eq!(o.has_instr, 1, "{}", t);
+            assert_eq!(o.rc, 0, "{}", t);
+        }
+    }
+    #[test]
+    fn altmacro_phase71() {
+        // altmacro 模式状态在 C 层, 行前端透传为指令形 (同 .macro)
+        // decode phase74: vararg <>/% 唯一性与显式空实参在 C 层
+        // decode phase75: .ifdef 定义点判定与重放在 C 层
+        // decode phase76: .equ 绝对差已定义与 fill 绝对判定在 C 层
+        // decode phase77: 符号声明/节伪指令不定义符号在 C 层
+        // decode phase78: 当场绝对表达式系数判定在 C 层
+        // decode phase79: 数据别名/LEB128 发射在 C 层
+        // decode phase80: LEB128 前向表达式布局松弛在 C 层
+        // decode phase81: LEB128 自位置振荡有界拒绝在 C 层
+        // decode phase82: 字符串转义/多串判定在 C 层
+        // decode phase83: 超长行缓冲放宽在 C 层
+        // decode phase84: 宏/rept 展开超长行在 C 层
+        // decode phase85: 编译器元数据伪指令在 C 层
+        // decode phase86: .arch/.cpu/.arch_extension 校验在 C 层
+        // decode phase87: 节栈/.ltorg/.symver/.weakref 在 C 层
+        // decode phase88: .inst/.pool/.memtag/诊断/.reloc 在 C 层
+        // decode phase89: .dword/.int/.octa/.balignw/l/.lcomm/.common/.line/.tlsdesccall 在 C 层
+        // decode phase90: .ifc/.ifnc/.ifeqs/.ifnes 字符串条件在 C 层
+        // decode phase91: .float/.single/.double/.equiv/.end/.extern 在 C 层
+        // decode phase92: .req/.unreq 寄存器别名在 C 层
+        // decode phase93: .p2alignw/l + 对齐族 ,,max/.align max 在 C 层
+        // decode phase94: .file/.loc 状态机在 C 层
+        // decode phase95: 特殊寄存器 .req 别名在 C 层
+        // decode phase96: .section 节名/flags/type 与 .octa 128 位在 C 层
+        // decode phase97: .section 注册表/已知节/数字 flags 在 C 层
+        // decode phase98: .section extra 语义/nobits 内容在 C 层
+        // decode phase99: 0b 二进制字面量三方 parse_num 同改
+        // decode phase100: .section 注册表动态扩容/全名在 C 层
+        // decode phase101: .incbin/.include 文件面在 C 层
+        // decode phase102: .ifb/.ifnb/比较条件族在 C 层
+        // decode phase103: .dc 数据族在 C 层
+        // decode phase104: 数据字符串零值/浮点前导零在 C 层
+        // decode phase105: 引号符号名在 C 层
+        // decode phase106: 含逗号引号名切分保护在 C 层
+        // decode phase107: 数据伪指令范围检查在 C 层
+        // decode phase108: 对齐上限 2^28 在 C 层
+        // decode phase109: $a 形 .req 定义名在 C 层
+        // decode phase110: 条件伪指令大小写/.elseifeq 变体在 C 层
+        // decode phase111: 通用伪指令大小写不敏感/目标面敏感在 C 层
+        // decode phase112: 指令面大小写不敏感/符号名保留在 C 层
+        // decode phase113: fp别名/spsel寄存器形/mov向量与SVE别名在 C 层
+        // decode phase114: EL1/EL2 sysreg名与通用s形在 C 层
+        // decode phase116: GIC/调试/ID余名 sysreg 在 C 层
+        // decode phase117: PMU/SPE/TRBE/RAS/MPAM sysreg 在 C 层
+        // decode phase118: AMU/GCS/POR/PIRE/MTE-tag sysreg 在 C 层
+        // decode phase119: PAC/ZCR/HFG/MEC/PSTATE sysreg 在 C 层
+        // decode phase120: ICC/EL12/DBS/SPSR-mode sysreg 在 C 层
+        // decode phase121: A32 ID/cnthps/brbcr/allint/EL12余 sysreg 在 C 层
+        // decode phase122: EL12余/cnt-el02/BRBE记录/SPM/AMEV1x sysreg 在 C 层
+        // decode phase123: EL12余2/GPC/LOR/PM/SPE-TRBE状态 sysreg 在 C 层
+        // decode phase124: TRC/ETE裸名/mair2/scr2/tpidr3/icc-icv sysreg 在 C 层
+        // decode phase125: MRRS/MSRR/SYSP 128位对形 在 C 层
+        // decode phase126: GSB/BRB/GCS-x/DCPS/ERETAB 命名SYS形 在 C 层
+        // decode phase127: GCSPUSHM/GCSPOPM/GCSSS1/GCSSS2 Xt 在 C 层
+        // decode phase128: TSTART/TTEST/TCOMMIT/TCANCEL TME形 在 C 层
+        // decode phase129: SETF8/SETF16/RMIF FlagM形 在 C 层
+        // decode phase130: STG/STZG/ST2G/STZ2G/LDG MTE tag访存形 在 C 层
+        // decode phase131: SWPP/LDCLRP/LDSETP LSE128原子对形 在 C 层
+        // decode phase132: RCWCLR/RCWSET/RCWSWP THE RCW形 在 C 层
+        // decode phase133: CB/CBB/CBH<cond> CMPBR比较分支形 在 C 层
+        // decode phase134: GCSSTR/GCSSTTR GCS内存形 在 C 层
+        // decode phase135: STGP/LDGM/STGM/STZGM MTE tag余形 在 C 层
+        // decode phase136: RCW执行语义 THE RCW形 在 C 层
+        // decode phase137: RCWP对形128位执行语义 THE RCW形 在 C 层
+        // decode phase138: RCWCAS/RCWCASP THE RCW形 在 C 层
+        // decode phase139: SWPP/LDCLRP/LDSETP LSE128执行面 在 C 层
+        // decode phase140: LDGM/STGM/STZGM+GCSSTR/GCSSTTR执行面 在 C 层
+        // decode phase141: GCSPUSHM/POPM/GCSSS1/2+GCSPR执行面 在 C 层
+        // decode phase142: GCSPUSHX/POPCX/POPX异常记录形EL0 UNDEF 在 C 层
+        // decode phase143: GSB/BRB特权形EL0 UNDEF+反汇编命名 在 C 层
+        // decode phase144: GIC CD/VD/LD+GICR特权形EL0 UNDEF 在 C 层
+        // decode phase145: TLBI/PLBI/AT特权形EL0 UNDEF 在 C 层
+        // decode phase146: DC特权/未建模形EL0 UNDEF 在 C 层
+        // decode phase147: APAS特权形EL0 UNDEF+TRCIT NOP 在 C 层
+        // decode phase148: SYS网格全扫表外22命名形三面 在 C 层
+        // decode phase149: is/os广播all形36例Rt口径翻llvm 在 C 层
+        // decode phase150: 编号.file登记表动态扩容 在 C 层
+        // decode phase151: 编号.file登记表哈希化 在 C 层
+        // decode phase152: .section注册表哈希索引 在 C 层
+        // decode phase153: 符号/数字标签表堆动态扩容+符号哈希索引 在 C 层
+        // decode phase154: GOT/.req/.if栈/.ifdef判定表堆动态扩容+GOT哈希索引 在 C 层
+        // decode phase155: 宏表指针化堆扩容+名称哈希/节栈堆扩容 在 C 层
+        // decode phase156: .req名称哈希/本地标签链哈希+sym_table单遍 在 C 层
+        // decode phase115: EL3/EL2 sysreg余名与dfr0/afr0编码修正 在 C 层
+        for t in [".altmacro", ".noaltmacro"] {
+            let o = line(t, 0, 1, &[]);
+            assert_eq!(o.has_instr, 1, "{}", t);
+            assert_eq!(o.rc, 0, "{}", t);
+        }
+    }
+    #[test]
+    fn got_phase72() {
+        // GOT 合成槽状态在 C 层, 行前端透传为指令形 (同 .macro)
+        for t in ["adrp x0, :got:foo", "ldr x0, [x0, :got_lo12:foo]",
+                  "movz x0, :prel_g0:foo"] {
+            let o = line(t, 0, 1, &[]);
+            assert_eq!(o.has_instr, 1, "{}", t);
+            assert_eq!(o.rc, 0, "{}", t);
+        }
+    }
+    #[test]
+    fn size_phase73() {
+        // 尺寸族行级模型; 布局松弛状态在 C 层, pass=3 重演
+        // 不拒重复标签
+        let o = line(".fill 2, 2, 0x1234", 0, 1, &[]);
+        assert_eq!(&o.bytes[..4], &[0x34, 0x12, 0x34, 0x12]);
+        let o = line(".space 3, 0x41", 0, 1, &[]);
+        assert_eq!(&o.bytes[..3], &[0x41, 0x41, 0x41]);
+        let o = line("foo: nop", 0, 3,
+                     &[Sym { name: "foo", val: 0 }]);
+        assert_eq!(o.rc, 0);
     }
     #[test]
     fn align() {

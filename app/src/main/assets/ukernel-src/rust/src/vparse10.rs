@@ -48,6 +48,9 @@ fn adv3_ops() -> &'static [ADV3] { &[
     ADV3 { n: "mla", u: 0, op5: 18, sub: 0 }, ADV3 { n: "mls", u: 1, op5: 18, sub: 0 },
     ADV3 { n: "mul", u: 0, op5: 19, sub: 0 }, ADV3 { n: "pmul", u: 1, op5: 19, sub: 0 },
     ADV3 { n: "sqdmulh", u: 0, op5: 22, sub: 0 }, ADV3 { n: "sqrdmulh", u: 1, op5: 22, sub: 0 },
+    // ADDP 同族 FIX3: SQRDMLAH/SH 向量非索引形镜像 C adv3 (FIX2);
+    // sub=1 标记 bit21=0 类 (op5=16|17/U=1), 仅 4h/8h/2s/4s。
+    ADV3 { n: "sqrdmlah", u: 1, op5: 16, sub: 1 }, ADV3 { n: "sqrdmlsh", u: 1, op5: 17, sub: 1 },
 ] }
 #[derive(Clone, Copy)] pub struct FP2 { pub n: &'static str, pub opc4: u32 }
 fn fp2() -> &'static [FP2] { &[
@@ -82,6 +85,8 @@ fn fpvec_ops() -> &'static [FPVEC] { &[
     FPVEC { n: "faddp", u: 1, b23: 0, opc5: 26 },
     FPVEC { n: "fmul", u: 1, b23: 0, opc5: 27 },
     FPVEC { n: "fmulx", u: 0, b23: 0, opc5: 27 },
+    FPVEC { n: "famax", u: 0, b23: 1, opc5: 27 }, /* FIX4 mirror C phase50 FEAT_FAMINMAX */
+    FPVEC { n: "famin", u: 1, b23: 1, opc5: 27 },
     FPVEC { n: "fmla", u: 0, b23: 0, opc5: 25 },
     FPVEC { n: "fmls", u: 0, b23: 1, opc5: 25 },
     FPVEC { n: "fdiv", u: 1, b23: 0, opc5: 31 },
@@ -184,6 +189,8 @@ fn fp16v_ops() -> &'static [FP16V] { &[
     FP16V { n: "fdiv", a: 1, u: 0, opc: 15 },
     FP16V { n: "facge", a: 1, u: 0, opc: 11 },
     FP16V { n: "facgt", a: 1, u: 1, opc: 11 },
+    FP16V { n: "famax", a: 0, u: 1, opc: 7 }, /* FIX4 mirror C phase50 FEAT_FAMINMAX */
+    FP16V { n: "famin", a: 1, u: 1, opc: 7 },
 ] }
 
 fn encw(kind: u32, a: &[u64]) -> Result<Vec<u32>, String> { encode2(kind, a).map(|w| vec![w]) }
@@ -622,6 +629,15 @@ pub(crate) fn decide10(mn: &str, rest: &str, syms: &[Sym], pass: i32) -> (i32, V
                 return bad(format!("{}: SQDMULH/SQRDMULH 仅 4H/8H/2S/4S (官方 size=01/10)", mn));
             }
             if opc == 19 && u_ != 0 && sz != 0 { return bad(format!("{}: PMUL 仅支持 8B/16B (官方 size=00)", mn)); }
+            if adv3_sub == 1 {    /* SQRDMLAH/SH bit21=0 类, 同 C */
+                if sz != 1 && sz != 2 {
+                    return bad(format!("{}: 仅 4H/8H/2S/4S (官方 size=01/10)", mn));
+                }
+                return hit(Ok(vec![(q << 30) | (1u32 << 29) | (0x0Eu32 << 24) |
+                                   (sz << 22) | (reg[2] << 16) |
+                                   (opc << 11) | (1u32 << 10) |
+                                   (reg[1] << 5) | reg[0]]));
+            }
             return hit(encw(31, &[q as u64, u_ as u64, sz as u64, opc as u64,
                                   reg[2] as u64, reg[1] as u64, reg[0] as u64]));
         }
@@ -792,14 +808,35 @@ mod tests {
     use super::*;
     #[test]
     fn tables() {
-        assert_eq!(adv3_ops().len(), 48); assert_eq!(fp2().len(), 9);
-        assert_eq!(fp1().len(), 11); assert_eq!(fpvec_ops().len(), 23); assert_eq!(cvt().len(), 12);
+        assert_eq!(adv3_ops().len(), 50); assert_eq!(fp2().len(), 9);
+        assert_eq!(fp1().len(), 11); assert_eq!(fpvec_ops().len(), 25); assert_eq!(cvt().len(), 12);
         assert_eq!(shimm_ops().len(), 18); assert_eq!(fppair_ops().len(), 5);
         assert_eq!(fp16red_ops().len(), 4); assert_eq!(fp16be_ops().len(), 4);
-        assert_eq!(fp16v_ops().len(), 23);
+        assert_eq!(fp16v_ops().len(), 25);
     }
     #[test]
     fn three_same() { assert_eq!(decide10("add","v0.8b, v1.8b, v2.8b", &[], 2).0, 0); }
+    #[test]
+    fn sqrdmlah_sh_vector() {
+        // FIX3 镜像 C FIX2, clang 锚点逐字
+        assert_eq!(decide10("sqrdmlah","v0.4s, v1.4s, v2.4s", &[], 2).1, vec![0x6e828420]);
+        assert_eq!(decide10("sqrdmlsh","v0.8h, v1.8h, v2.8h", &[], 2).1, vec![0x6e428c20]);
+        assert_eq!(decide10("sqrdmlah","v0.2s, v1.2s, v2.2s", &[], 2).1, vec![0x2e828420]);
+        assert_eq!(decide10("sqrdmlah","v0.16b, v1.16b, v2.16b", &[], 2).0, -1);
+        assert_eq!(decide10("sqrdmlsh","v0.2d, v1.2d, v2.2d", &[], 2).0, -1);
+    }
+    #[test]
+    fn famax_famin_vector() {
+        // FIX4 mirror C phase50 FEAT_FAMINMAX, clang armv9.6-a+faminmax anchors
+        assert_eq!(decide10("famax","v0.4h, v1.4h, v2.4h", &[], 2).1, vec![0x0ec21c20]);
+        assert_eq!(decide10("famin","v0.8h, v1.8h, v2.8h", &[], 2).1, vec![0x6ec21c20]);
+        assert_eq!(decide10("famax","v0.2s, v1.2s, v2.2s", &[], 2).1, vec![0x0ea2dc20]);
+        assert_eq!(decide10("famin","v0.4s, v1.4s, v2.4s", &[], 2).1, vec![0x6ea2dc20]);
+        assert_eq!(decide10("famax","v0.2d, v1.2d, v2.2d", &[], 2).1, vec![0x4ee2dc20]);
+        assert_eq!(decide10("famin","v0.2d, v1.2d, v2.2d", &[], 2).1, vec![0x6ee2dc20]);
+        assert_ne!(decide10("famax","s0, s1, s2", &[], 2).0, 0);
+        assert_ne!(decide10("famax","v0.4s, v1.2s, v2.4s", &[], 2).0, 0);
+    }
     #[test]
     fn fp2_ok() { assert_eq!(decide10("fadd","s0, s1, s2", &[], 2).0, 0); }
     #[test]

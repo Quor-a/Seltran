@@ -18,6 +18,12 @@ typedef signed char jbyte;
 typedef void *jobject;
 typedef void *jclass;
 typedef void *jmethodID; /* phase20 deviceCall 回调面 */
+/* 模块收口 M1: RegisterNatives 注册表 (真 NDK 同名同布局) */
+typedef struct {
+    const char *name;
+    const char *signature;
+    void *fnPtr;
+} JNINativeMethod;
 
 typedef struct _jstring { const char *s; } *jstring;
 typedef struct _jbyteArray { jbyte *data; jsize len; } *jbyteArray;
@@ -32,6 +38,9 @@ struct JNINativeInterface_;
 typedef const struct JNINativeInterface_ *JNIEnv;
 struct JNIInvokeInterface_;
 typedef const struct JNIInvokeInterface_ *JavaVM;
+#define JNI_VERSION_1_1 0x00010001
+#define JNI_VERSION_1_2 0x00010002
+#define JNI_VERSION_1_4 0x00010004
 #define JNI_VERSION_1_6 0x00010006
 #define JNI_OK 0
 #define JNI_EDETACHED (-2)
@@ -56,6 +65,18 @@ struct JNINativeInterface_ {
     void (*DeleteGlobalRef)(JNIEnv *, jobject);
     void (*DeleteLocalRef)(JNIEnv *, jobject);
     void (*ExceptionClear)(JNIEnv *);
+    /* 大栈 worker 分发面 (真 NDK 同名同形) */
+    jobject (*NewLocalRef)(JNIEnv *, jobject);
+    jobject (*ExceptionOccurred)(JNIEnv *);
+    jint (*Throw)(JNIEnv *, jobject);
+    /* 模块收口 M1: JNI_OnLoad RegisterNatives 面 (真 NDK 同名同形;
+     * 追加在表尾, 既有 mock 位置初始化不受影响) */
+    jclass (*FindClass)(JNIEnv *, const char *);
+    jint (*RegisterNatives)(JNIEnv *, jclass, const JNINativeMethod *, jint);
+    /* phase6: JNI_OnUnload 注销面 (真 NDK 同名同形, 表尾追加) */
+    jint (*UnregisterNatives)(JNIEnv *, jclass);
+    /* phase10: 分发拒绝异常面 (真 NDK 同名同形, 表尾追加) */
+    jint (*ThrowNew)(JNIEnv *, jclass, const char *);
 };
 
 #endif /* UK_STUB_JNI_H */

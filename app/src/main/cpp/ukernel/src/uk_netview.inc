@@ -481,9 +481,213 @@ static int uk_nv_gen_resolv(char *out, size_t cap) {
         "nameserver 127.0.0.53\n");
     return len;
 }
+/* debian13 phase2: hostname 存储在 uk_sys_extra.inc (本文件先
+ * include), 前置声明同源读取, /etc/hostname 与 uname/sethostname
+ * 不分叉。 */
+static const char *uk_extra_hostname(uk_kernel *k);
+/* debian13 phase3: /etc/machine-id 首启真生成, 不写死常量
+ * (phase2 登记边界)。宿主 /dev/urandom 128 位随机小写 hex;
+ * persist 在场时落 persist/.uk-machine-id 跨会话同 id (异
+ * persist 异 id), 无 persist 时进程内生成一次。urandom 不可读
+ * 返回 -1 不假造。guest 写真实文件接管、删合成 whiteout 不
+ * 复活同 phase2 口径 (写/读/删保留, 只放行)。 */
+static int uk_nv_machine_id_reread(const char *path, char id[33]) {
+    char buf[40];
+    int i, fd = open(path, O_RDONLY);
+    ssize_t n;
+    if (fd < 0) return -1;
+    n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n < 32) return -1;
+    for (i = 0; i < 32; i++)
+        if (!((buf[i] >= '0' && buf[i] <= '9') ||
+              (buf[i] >= 'a' && buf[i] <= 'f')))
+            return -1;
+    memcpy(id, buf, 32);
+    id[32] = 0;
+    return 0;
+}
+static int uk_nv_machine_id(char id[33]) {
+    static char cached[33];
+    char path[512];
+    int i, fd;
+    if (uk_persist_active()) {
+        if (snprintf(path, sizeof(path), "%s/.uk-machine-id",
+                     uk_persist_dir) < (int)sizeof(path)) {
+            if (uk_nv_machine_id_reread(path, id) == 0) return 0;
+        } else
+            path[0] = 0;
+    } else {
+        path[0] = 0;
+        if (cached[0]) {
+            memcpy(id, cached, 33);
+            return 0;
+        }
+    }
+    {
+        unsigned char raw[16];
+        size_t got = 0;
+        fd = open("/dev/urandom", O_RDONLY);
+        if (fd < 0) return -1;
+        while (got < sizeof(raw)) {
+            ssize_t n = read(fd, raw + got, sizeof(raw) - got);
+            if (n <= 0) break;
+            got += (size_t)n;
+        }
+        close(fd);
+        if (got != sizeof(raw)) return -1;
+        for (i = 0; i < 16; i++)
+            snprintf(id + i * 2, 3, "%02x", raw[i]);
+    }
+    if (path[0]) {
+        /* O_EXCL 首写防并发双生成; 已有 (竞态/坏内容) 则重读
+         * 合法值, 坏内容走 tmp+rename 替换。 */
+        fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+        if (fd >= 0) {
+            char line[34];
+            memcpy(line, id, 32);
+            line[32] = '\n';
+            line[33] = 0;
+            if (write(fd, line, 33) != 33) { /* 落盘失败仍回本进程 id */ }
+            close(fd);
+        } else if (uk_nv_machine_id_reread(path, id) == 0) {
+            return 0;   /* 竞态胜者已落合法值, 用胜者 */
+        } else {
+            char tmp[544];
+            if (snprintf(tmp, sizeof(tmp), "%s.tmp%ld", path,
+                         (long)getpid()) < (int)sizeof(tmp)) {
+                fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                if (fd >= 0) {
+                    char line[34];
+                    memcpy(line, id, 32);
+                    line[32] = '\n';
+                    line[33] = 0;
+                    if (write(fd, line, 33) == 33) {
+                        close(fd);
+                        rename(tmp, path);
+                    } else {
+                        close(fd);
+                        unlink(tmp);
+                    }
+                }
+            }
+        }
+    } else
+        memcpy(cached, id, 33);
+    return 0;
+}
+/* apt-keyring stubborn phase1 (岡田点名 APT 顽固 bug): 外部真机
+ * apt-get update 三源报 ubuntu-keyring-2018-archive.gpg
+ * "unsupported filetype" + NO_PUBKEY 871920D1991BC93C +
+ * "No sandbox user '_apt'"。apt-key 的 is_supported_keyring
+ * 判的不是 stat 类型位, 是首字节魔数: .gpg 首字节须
+ * 0x98/0x99/0xC6 (OpenPGP 公钥包), 否则整串 keyring 被忽略。
+ * 本树 rootfs 该文件为普通文件 0644/1167B 首字节 0x99,
+ * guest stat/cmp 实测正常; 真机 rootfs 经应用层解包/共享存储
+ * 呈现后文件内容面可坏 (链接成文本/占位/截断), 且精简
+ * passwd 存在但缺 _apt 时旧合成面不接管 (只缺失/空才合成)。
+ * 修复两面, 均只读视图不改下层、guest 写打开走 copy-up:
+ * 1. passwd/group 真文件非空但缺 _apt/nogroup: 读面追加
+ *    合成行 (真内容逐字保留在前); 文件被删 whiteout 不复活。
+ * 2. Ubuntu archive keyring 两处 (trusted.gpg.d 2018 +
+ *    /usr/share/keyrings Signed-By) 任一存在但魔数坏/空:
+ *    以另一处魔数好的同源 keyring 内容作读视图; 两处都好
+ *    或都坏/缺失/whiteout 则让行真文件, 不编造密钥。
+ * 写/读/删保留: 写打开不拦截生成面 (uk_f_slice 同口径),
+ * 删后 whiteout 不复活, 重建好文件后让行。只放行不变。 */
+static int uk_nv_read_real(uk_kernel *k, const char *guest,
+                           char *out, size_t cap) {
+    char mpath[192], host[512];
+    int32_t fi;
+    struct stat st;
+    FILE *fp;
+    size_t n;
+    uk_memfs_path(k, guest, mpath, sizeof(mpath));
+    fi = uk_file_find(k, mpath);
+    if (fi >= 0) {
+        uint32_t mt = k->files[fi].mode & 0170000u;
+        if (mt != 0 && mt != 0100000u) return -1;
+        if ((size_t)k->files[fi].len > cap) return -1;
+        memcpy(out, k->files[fi].data, k->files[fi].len);
+        return (int)k->files[fi].len;
+    }
+    if (uk_persist_whiteouted(k, guest)) return -1;
+    if (uk_host_resolve(k, guest, host, sizeof(host), 1) ||
+        stat(host, &st) || !S_ISREG(st.st_mode) ||
+        st.st_size < 0 || (uint64_t)st.st_size > (uint64_t)cap)
+        return -1;
+    fp = fopen(host, "rb");
+    if (!fp) return -1;
+    n = fread(out, 1, cap, fp);
+    fclose(fp);
+    if (n != (size_t)st.st_size) return -1;
+    return (int)n;
+}
+static int uk_nv_has_entry(const char *buf, int len, const char *name) {
+    size_t nl = strlen(name);
+    int i = 0;
+    while (i < len) {
+        int j = i;
+        while (j < len && buf[j] != '\n') j++;
+        if ((size_t)(j - i) > nl && !memcmp(buf + i, name, nl) &&
+            buf[i + nl] == ':')
+            return 1;
+        i = j + 1;
+    }
+    return 0;
+}
+static int uk_nv_gen_apt_account(uk_kernel *k, const char *guest,
+                                 char *out, size_t cap) {
+    const char *need_name, *need_line;
+    int len;
+    if (!strcmp(guest, "/etc/passwd")) {
+        need_name = "_apt";
+        need_line = "_apt:x:42:65534::/nonexistent:"
+                    "/usr/sbin/nologin\n";
+    } else if (!strcmp(guest, "/etc/group")) {
+        need_name = "nogroup";
+        need_line = "nogroup:x:65534:\n";
+    } else
+        return -1;
+    len = uk_nv_read_real(k, guest, out, cap);
+    if (len <= 0) return -1;   /* 缺失/空/whiteout: 旧合成面处理 */
+    if (uk_nv_has_entry(out, len, need_name)) return -1;
+    if ((size_t)len + strlen(need_line) + 1 > cap) return -1;
+    if (out[len - 1] != '\n') out[len++] = '\n';
+    memcpy(out + len, need_line, strlen(need_line));
+    return len + (int)strlen(need_line);
+}
+static int uk_nv_keyring_magic_ok(const char *buf, int len) {
+    unsigned char b;
+    if (len <= 0) return 0;
+    b = (unsigned char)buf[0];
+    return b == 0x98 || b == 0x99 || b == 0xc6;
+}
+static int uk_nv_gen_apt_keyring(uk_kernel *k, const char *guest,
+                                 char *out, size_t cap) {
+    static const char *pair[2] = {
+        "/etc/apt/trusted.gpg.d/"
+        "ubuntu-keyring-2018-archive.gpg",
+        "/usr/share/keyrings/ubuntu-archive-keyring.gpg" };
+    const char *donor;
+    int len;
+    if (!strcmp(guest, pair[0])) donor = pair[1];
+    else if (!strcmp(guest, pair[1])) donor = pair[0];
+    else return -1;
+    len = uk_nv_read_real(k, guest, out, cap);
+    if (len < 0) return -1;    /* 缺失/whiteout: 不复活 */
+    if (uk_nv_keyring_magic_ok(out, len)) return -1;
+    len = uk_nv_read_real(k, donor, out, cap);
+    if (len < 0 || !uk_nv_keyring_magic_ok(out, len)) return -1;
+    return len;
+}
 static int uk_nv_gen_etc(uk_kernel *k, const char *guest,
                          char *out, size_t cap) {
     int len = 0;
+    /* apt-keyring stubborn phase1: 真文件缺 _apt/nogroup 追加面
+     * 先于 shadowed 让行判定 (真内容保留, 只补缺行)。 */
+    { int al = uk_nv_gen_apt_account(k, guest, out, cap);
+      if (al >= 0) return al; }
     if (uk_nv_etc_shadowed(k, guest)) return -1;
     if (!strcmp(guest, "/etc/resolv.conf"))
         return uk_nv_gen_resolv(out, cap);
@@ -495,6 +699,151 @@ static int uk_nv_gen_etc(uk_kernel *k, const char *guest,
             "::1\t\tlocalhost ip6-localhost ip6-loopback\n"
             "ff02::1\t\tip6-allnodes\n"
             "ff02::2\t\tip6-allrouters\n");
+        return len;
+    }
+    /* debian13 phase1: 精简 rootfs (Debian 13 实测) 无 passwd/group,
+     * id 显示 uid=0 无名、提示符 "I have no name!"、apt 降权 _apt
+     * 无着落。缺失/空才合成基础账户面 (真文件不覆盖、whiteout
+     * 不复活, 同三件套口径); guest 写真实文件后以 guest 为准。 */
+    if (!strcmp(guest, "/etc/passwd")) {
+        uk_nv_app(out, cap, &len,
+            "root:x:0:0:root:/root:/bin/bash\n"
+            "daemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\n"
+            "bin:x:2:2:bin:/bin:/usr/sbin/nologin\n"
+            "sys:x:3:3:sys:/dev:/usr/sbin/nologin\n"
+            "sync:x:4:65534:sync:/bin:/bin/sync\n"
+            "games:x:5:60:games:/usr/games:/usr/sbin/nologin\n"
+            "man:x:6:12:man:/var/cache/man:/usr/sbin/nologin\n"
+            "lp:x:7:7:lp:/var/spool/lpd:/usr/sbin/nologin\n"
+            "mail:x:8:8:mail:/var/mail:/usr/sbin/nologin\n"
+            "news:x:9:9:news:/var/spool/news:/usr/sbin/nologin\n"
+            "uucp:x:10:10:uucp:/var/spool/uucp:/usr/sbin/nologin\n"
+            "proxy:x:13:13:proxy:/bin:/usr/sbin/nologin\n"
+            "www-data:x:33:33:www-data:/var/www:/usr/sbin/nologin\n"
+            "backup:x:34:34:backup:/var/backups:/usr/sbin/nologin\n"
+            "list:x:38:38:Mailing List Manager:/var/list:"
+            "/usr/sbin/nologin\n"
+            "irc:x:39:39:ircd:/run/ircd:/usr/sbin/nologin\n"
+            "_apt:x:42:65534::/nonexistent:/usr/sbin/nologin\n"
+            "nobody:x:65534:65534:nobody:/nonexistent:"
+            "/usr/sbin/nologin\n");
+        return len;
+    }
+    if (!strcmp(guest, "/etc/group")) {
+        uk_nv_app(out, cap, &len,
+            "root:x:0:\n"
+            "daemon:x:1:\n"
+            "bin:x:2:\n"
+            "sys:x:3:\n"
+            "adm:x:4:\n"
+            "tty:x:5:\n"
+            "disk:x:6:\n"
+            "lp:x:7:\n"
+            "mail:x:8:\n"
+            "news:x:9:\n"
+            "uucp:x:10:\n"
+            "man:x:12:\n"
+            "proxy:x:13:\n"
+            "kmem:x:15:\n"
+            "dialout:x:20:\n"
+            "fax:x:21:\n"
+            "voice:x:22:\n"
+            "cdrom:x:24:\n"
+            "floppy:x:25:\n"
+            "tape:x:26:\n"
+            "sudo:x:27:\n"
+            "audio:x:29:\n"
+            "dip:x:30:\n"
+            "www-data:x:33:\n"
+            "backup:x:34:\n"
+            "operator:x:37:\n"
+            "list:x:38:\n"
+            "irc:x:39:\n"
+            "src:x:40:\n"
+            "gnats:x:41:\n"
+            "shadow:x:42:\n"
+            "utmp:x:43:\n"
+            "video:x:44:\n"
+            "sasl:x:45:\n"
+            "plugdev:x:46:\n"
+            "staff:x:50:\n"
+            "games:x:60:\n"
+            "users:x:100:\n"
+            "nogroup:x:65534:\n");
+        return len;
+    }
+    /* debian13 phase2: 精简 rootfs 另缺 hostname/timezone/
+     * localtime/shadow/gshadow (phase1 登记)。同口径缺失/空才
+     * 合成、真文件不覆盖、whiteout 不复活; guest 写真实文件后
+     * 以 guest 为准 (写打开走 copy-up, 写/读/删保留)。
+     * hostname 与 sethostname/uname 同存储单源; timezone 与
+     * localtime 同为 Etc/UTC (容器缺省口径, 不冒充宿主时区);
+     * shadow/gshadow 全锁定 "*" 无口令哈希, 不假造凭据。
+     * machine-id 见 phase3 uk_nv_machine_id 首启真生成。 */
+    if (!strcmp(guest, "/etc/machine-id") ||   /* debian13 phase3 */
+        !strcmp(guest, "/var/lib/dbus/machine-id")) {
+        /* debian13 phase4: dbus machine-id 与 /etc 同源 (真
+         * Debian 多为指向 /etc/machine-id 的链接/同值副本)。
+         * /etc 已有真内容 (rootfs 真文件/guest 写接管) 时 dbus
+         * 面回同一内容不分叉; 否则回首启生成 id。dbus 面自身
+         * 真文件/whiteout 已由上方 shadowed 让行。 */
+        char id[33];
+        if (guest[1] == 'v') {
+            int rl = uk_nv_read_real(k, "/etc/machine-id", out, cap);
+            if (rl > 0) return rl;
+        }
+        if (uk_nv_machine_id(id)) return -1;
+        uk_nv_app(out, cap, &len, "%s\n", id);
+        return len;
+    }
+    if (!strcmp(guest, "/etc/hostname")) {
+        uk_nv_app(out, cap, &len, "%s\n", uk_extra_hostname(k));
+        return len;
+    }
+    if (!strcmp(guest, "/etc/timezone")) {
+        uk_nv_app(out, cap, &len, "Etc/UTC\n");
+        return len;
+    }
+    if (!strcmp(guest, "/etc/localtime")) {
+        /* 最小 TZif v2 UTC: header(44)+ttinfo(6)+abbrev(4) 两份
+         * + POSIX footer; glibc tzset/date 真解析。 */
+        static const char tzif[] =
+            "TZif2" "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
+            "\0\0\0\0" "\0\0\0\0" "\0\0\0\0" "\0\0\0\0"
+            "\0\0\0\1" "\0\0\0\4"
+            "\0\0\0\0" "\0" "\0" "UTC\0"
+            "TZif2" "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0"
+            "\0\0\0\0" "\0\0\0\0" "\0\0\0\0" "\0\0\0\0"
+            "\0\0\0\1" "\0\0\0\4"
+            "\0\0\0\0" "\0" "\0" "UTC\0"
+            "\nUTC0\n";
+        size_t n = sizeof(tzif) - 1;
+        if (cap < n) return -1;
+        memcpy(out, tzif, n);
+        return (int)n;
+    }
+    if (!strcmp(guest, "/etc/shadow")) {
+        static const char *users[] = {
+            "root", "daemon", "bin", "sys", "sync", "games", "man",
+            "lp", "mail", "news", "uucp", "proxy", "www-data",
+            "backup", "list", "irc", "_apt", "nobody" };
+        size_t i;
+        for (i = 0; i < sizeof(users) / sizeof(users[0]); i++)
+            uk_nv_app(out, cap, &len, "%s:*:20000:0:99999:7:::\n",
+                      users[i]);
+        return len;
+    }
+    if (!strcmp(guest, "/etc/gshadow")) {
+        static const char *groups[] = {
+            "root", "daemon", "bin", "sys", "adm", "tty", "disk",
+            "lp", "mail", "news", "uucp", "man", "proxy", "kmem",
+            "dialout", "fax", "voice", "cdrom", "floppy", "tape",
+            "sudo", "audio", "dip", "www-data", "backup", "operator",
+            "list", "irc", "src", "gnats", "shadow", "utmp", "video",
+            "sasl", "plugdev", "staff", "games", "users", "nogroup" };
+        size_t i;
+        for (i = 0; i < sizeof(groups) / sizeof(groups[0]); i++)
+            uk_nv_app(out, cap, &len, "%s:*::\n", groups[i]);
         return len;
     }
     if (!strcmp(guest, "/etc/nsswitch.conf")) {
@@ -513,6 +862,23 @@ static int uk_nv_gen_etc(uk_kernel *k, const char *guest,
         return len;
     }
     return -1;
+}
+
+/* debian13 phase2: 合成 /etc 面存在判定 (uk_persist.inc 前置声明):
+ * 名单内且未被真文件/whiteout 遮蔽即 guest 视图存在, unlink 走
+ * 下层删除立 whiteout, 删后不复活、重建走上层。 */
+static int uk_netview_etc_synth(uk_kernel *k, const char *guest) {
+    static const char *names[] = {
+        "/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf",
+        "/etc/passwd", "/etc/group", "/etc/hostname", "/etc/timezone",
+        "/etc/localtime", "/etc/shadow", "/etc/gshadow",
+        "/etc/machine-id",
+        "/var/lib/dbus/machine-id" };  /* debian13 phase4 */
+    size_t i;
+    for (i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+        if (!strcmp(guest, names[i]))
+            return !uk_nv_etc_shadowed(k, guest);
+    return 0;
 }
 
 /* ---- sysfs 接口文件 ---- */
@@ -595,8 +961,19 @@ static int uk_netview_gen(uk_kernel *k, const char *guest,
     if (!strncmp(g, "/sys/class/net/", 15))
         return uk_nv_gen_sys(k, g, out, cap);
     if (!strcmp(g, "/etc/resolv.conf") || !strcmp(g, "/etc/hosts") ||
-        !strcmp(g, "/etc/nsswitch.conf"))
+        !strcmp(g, "/etc/nsswitch.conf") || !strcmp(g, "/etc/passwd") ||
+        !strcmp(g, "/etc/group") || !strcmp(g, "/etc/hostname") ||
+        !strcmp(g, "/etc/timezone") || !strcmp(g, "/etc/localtime") ||
+        !strcmp(g, "/etc/shadow") || !strcmp(g, "/etc/gshadow") ||
+        !strcmp(g, "/etc/machine-id") ||  /* debian13 phase3 */
+        !strcmp(g, "/var/lib/dbus/machine-id"))  /* phase4 */
         return uk_nv_gen_etc(k, g, out, cap);
+    /* apt-keyring stubborn phase1: keyring 魔数坏修复视图 */
+    if (!strcmp(g, "/etc/apt/trusted.gpg.d/"
+                   "ubuntu-keyring-2018-archive.gpg") ||
+        !strcmp(g, "/usr/share/keyrings/"
+                   "ubuntu-archive-keyring.gpg"))
+        return uk_nv_gen_apt_keyring(k, g, out, cap);
     return -1;
 }
 static int uk_netview_is_dir(uk_kernel *k, const char *guest) {
@@ -604,6 +981,12 @@ static int uk_netview_is_dir(uk_kernel *k, const char *guest) {
     if (!strcmp(guest, "/proc/net") || !strcmp(guest, "/sys/class") ||
         !strcmp(guest, "/sys/class/net") || !strcmp(guest, "/etc") ||
         !strcmp(guest, "/proc/self/net"))
+        return 1;
+    /* debian13 phase4: 合成父目录 /var/lib/dbus (rootfs 无此
+     * 目录); dbus machine-id 合成面在场才算目录, 真文件/
+     * whiteout 遮蔽时让行正常路径。 */
+    if (!strcmp(guest, "/var/lib/dbus") &&
+        uk_netview_etc_synth(k, "/var/lib/dbus/machine-id"))
         return 1;
     if (!strncmp(guest, "/sys/class/net/", 15) &&
         !strchr(guest + 15, '/') && uk_nv_name_ok(guest + 15)) {
@@ -655,10 +1038,23 @@ static void uk_netview_dir_add(uk_kernel *k, uk_hostfile *h,
         /* 三件套: 真文件已由 host/memfs 快照加入 (去重); 缺失/空时
          * 生成面条目补齐; whiteout 遮蔽时不复活。 */
         static const char *trio[] = { "/etc/resolv.conf", "/etc/hosts",
-                                      "/etc/nsswitch.conf" };
+                                      "/etc/nsswitch.conf",
+                                      "/etc/passwd", "/etc/group",
+                                      "/etc/hostname", "/etc/timezone",
+                                      "/etc/localtime", "/etc/shadow",
+                                      "/etc/gshadow",
+                                      "/etc/machine-id" };
         size_t i;
-        for (i = 0; i < 3; i++)
+        for (i = 0; i < 11; i++)  /* debian13 phase3 */
             if (!uk_persist_whiteouted(k, trio[i]))
                 uk_dir_add(h, trio[i] + 5, 8, 260 + (uint64_t)i);
+    } else if (!strcmp(guest, "/var/lib")) {
+        /* debian13 phase4: 合成 dbus 目录条目 (真目录已有时
+         * uk_dir_add 去重; machine-id 被删 whiteout 后不复活) */
+        if (uk_netview_etc_synth(k, "/var/lib/dbus/machine-id"))
+            uk_dir_add(h, "dbus", 4, 271);
+    } else if (!strcmp(guest, "/var/lib/dbus")) {
+        if (!uk_persist_whiteouted(k, "/var/lib/dbus/machine-id"))
+            uk_dir_add(h, "machine-id", 8, 272);
     }
 }

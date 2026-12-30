@@ -93,6 +93,11 @@
    "match": "gcc-"
   },
   {
+   "context": "u:r:guest_svc_clangtidy:s0",
+   "kind": "basename",
+   "match": "clang-tidy"
+  },
+  {
    "context": "u:r:guest_toolchain:s0",
    "kind": "basename_prefix",
    "match": "clang-"
@@ -1186,6 +1191,2581 @@
    "context": "u:r:guest_svc_healthchecks:s0",
    "kind": "basename",
    "match": "healthchecks"
+  },
+  {
+   "context": "u:r:guest_svc_suwayomi:s0",
+   "kind": "basename",
+   "match": "suwayomi"
+  },
+  {
+   "context": "u:r:guest_svc_tachidesk:s0",
+   "kind": "basename",
+   "match": "tachidesk"
+  },
+  {
+   "context": "u:r:guest_svc_bentopdf:s0",
+   "kind": "basename",
+   "match": "bentopdf"
+  },
+  {
+   "context": "u:r:guest_svc_pdf2go:s0",
+   "kind": "basename",
+   "match": "pdf2go"
+  },
+  {
+   "context": "u:r:guest_svc_uptimerobot:s0",
+   "kind": "basename",
+   "match": "uptime-robot"
+  },
+  {
+   "context": "u:r:guest_svc_statuspage:s0",
+   "kind": "basename",
+   "match": "statuspage"
+  },
+  {
+   "context": "u:r:guest_svc_mylar:s0",
+   "kind": "basename",
+   "match": "mylar"
+  },
+  {
+   "context": "u:r:guest_svc_kapowarr:s0",
+   "kind": "basename",
+   "match": "kapowarr"
+  },
+  {
+   "context": "u:r:guest_svc_convertx:s0",
+   "kind": "basename",
+   "match": "convertx"
+  },
+  {
+   "context": "u:r:guest_svc_filebrowser:s0",
+   "kind": "basename",
+   "match": "filebrowser"
+  },
+  {
+   "context": "u:r:guest_svc_cachet:s0",
+   "kind": "basename",
+   "match": "cachet"
+  },
+  {
+   "context": "u:r:guest_svc_cstate:s0",
+   "kind": "basename",
+   "match": "cstate"
+  },
+  {
+   "context": "u:r:guest_svc_sonarr:s0",
+   "kind": "basename",
+   "match": "sonarr"
+  },
+  {
+   "context": "u:r:guest_svc_radarr:s0",
+   "kind": "basename",
+   "match": "radarr"
+  },
+  {
+   "context": "u:r:guest_svc_prowlarr:s0",
+   "kind": "basename",
+   "match": "prowlarr"
+  },
+  {
+   "context": "u:r:guest_svc_lidarr:s0",
+   "kind": "basename",
+   "match": "lidarr"
+  },
+  {
+   "context": "u:r:guest_svc_readarr:s0",
+   "kind": "basename",
+   "match": "readarr"
+  },
+  {
+   "context": "u:r:guest_svc_bazarr:s0",
+   "kind": "basename",
+   "match": "bazarr"
+  },
+  {
+   "context": "u:r:guest_svc_whisparr:s0",
+   "kind": "basename",
+   "match": "whisparr"
+  },
+  {
+   "context": "u:r:guest_svc_overseerr:s0",
+   "kind": "basename",
+   "match": "overseerr"
+  },
+  {
+   "context": "u:r:guest_svc_jellyseerr:s0",
+   "kind": "basename",
+   "match": "jellyseerr"
+  },
+  {
+   "context": "u:r:guest_svc_requestrr:s0",
+   "kind": "basename",
+   "match": "requestrr"
+  },
+  {
+   "context": "u:r:guest_svc_tautulli:s0",
+   "kind": "basename",
+   "match": "tautulli"
+  },
+  {
+   "context": "u:r:guest_svc_ombi:s0",
+   "kind": "basename",
+   "match": "ombi"
+  },
+  {
+   "context": "u:r:guest_svc_requesto:s0",
+   "kind": "basename",
+   "match": "requesto"
+  },
+  {
+   "context": "u:r:guest_svc_managerr:s0",
+   "kind": "basename",
+   "match": "managerr"
+  },
+  {
+   "context": "u:r:guest_svc_plexmetamanager:s0",
+   "kind": "basename",
+   "match": "plex-meta-manager"
+  },
+  {
+   "context": "u:r:guest_svc_huntarr:s0",
+   "kind": "basename",
+   "match": "huntarr"
+  },
+  {
+   "context": "u:r:guest_svc_notifiarr:s0",
+   "kind": "basename",
+   "match": "notifiarr"
+  },
+  {
+   "context": "u:r:guest_svc_cleanuparr:s0",
+   "kind": "basename",
+   "match": "cleanuparr"
+  },
+  {
+   "context": "u:r:guest_svc_decluttarr:s0",
+   "kind": "basename",
+   "match": "decluttarr"
+  },
+  {
+   "context": "u:r:guest_svc_recyclarr:s0",
+   "kind": "basename",
+   "match": "recyclarr"
+  },
+  {
+   "context": "u:r:guest_svc_traktarr:s0",
+   "kind": "basename",
+   "match": "traktarr"
+  },
+  {
+   "context": "u:r:guest_svc_plexautolanguages:s0",
+   "kind": "basename",
+   "match": "plex-auto-languages"
+  },
+  {
+   "context": "u:r:guest_svc_autobrr:s0",
+   "kind": "basename",
+   "match": "autobrr"
+  },
+  {
+   "context": "u:r:guest_svc_crossseed:s0",
+   "kind": "basename",
+   "match": "cross-seed"
+  },
+  {
+   "context": "u:r:guest_svc_seerrsync:s0",
+   "kind": "basename",
+   "match": "seerrsync"
+  },
+  {
+   "context": "u:r:guest_svc_arr:s0",
+   "kind": "basename",
+   "match": "arr"
+  },
+  {
+   "context": "u:r:guest_svc_qbitmanage:s0",
+   "kind": "basename",
+   "match": "qbitmanage"
+  },
+  {
+   "context": "u:r:guest_svc_qui:s0",
+   "kind": "basename",
+   "match": "qui"
+  },
+  {
+   "context": "u:r:guest_svc_unpackerr:s0",
+   "kind": "basename",
+   "match": "unpackerr"
+  },
+  {
+   "context": "u:r:guest_svc_configarr:s0",
+   "kind": "basename",
+   "match": "configarr"
+  },
+  {
+   "context": "u:r:guest_svc_mediafusion:s0",
+   "kind": "basename",
+   "match": "mediafusion"
+  },
+  {
+   "context": "u:r:guest_svc_stremio:s0",
+   "kind": "basename",
+   "match": "stremio"
+  },
+  {
+   "context": "u:r:guest_svc_jackett:s0",
+   "kind": "basename",
+   "match": "jackett"
+  },
+  {
+   "context": "u:r:guest_svc_flaresolverr:s0",
+   "kind": "basename",
+   "match": "flaresolverr"
+  },
+  {
+   "context": "u:r:guest_svc_nzbhydra2:s0",
+   "kind": "basename",
+   "match": "nzbhydra2"
+  },
+  {
+   "context": "u:r:guest_svc_cardigann:s0",
+   "kind": "basename",
+   "match": "cardigann"
+  },
+  {
+   "context": "u:r:guest_svc_nzbget:s0",
+   "kind": "basename",
+   "match": "nzbget"
+  },
+  {
+   "context": "u:r:guest_svc_sabnzbd:s0",
+   "kind": "basename",
+   "match": "sabnzbd"
+  },
+  {
+   "context": "u:r:guest_svc_qbittorrent:s0",
+   "kind": "basename",
+   "match": "qbittorrent"
+  },
+  {
+   "context": "u:r:guest_svc_transmission:s0",
+   "kind": "basename",
+   "match": "transmission"
+  },
+  {
+   "context": "u:r:guest_svc_deluge:s0",
+   "kind": "basename",
+   "match": "deluge"
+  },
+  {
+   "context": "u:r:guest_svc_rtorrent:s0",
+   "kind": "basename",
+   "match": "rtorrent"
+  },
+  {
+   "context": "u:r:guest_svc_aria2:s0",
+   "kind": "basename",
+   "match": "aria2"
+  },
+  {
+   "context": "u:r:guest_svc_flexget:s0",
+   "kind": "basename",
+   "match": "flexget"
+  },
+  {
+   "context": "u:r:guest_svc_pyload:s0",
+   "kind": "basename",
+   "match": "pyload"
+  },
+  {
+   "context": "u:r:guest_svc_sickchill:s0",
+   "kind": "basename",
+   "match": "sickchill"
+  },
+  {
+   "context": "u:r:guest_svc_medusa:s0",
+   "kind": "basename",
+   "match": "medusa"
+  },
+  {
+   "context": "u:r:guest_svc_couchpotato:s0",
+   "kind": "basename",
+   "match": "couchpotato"
+  },
+  {
+   "context": "u:r:guest_svc_jdownloader:s0",
+   "kind": "basename",
+   "match": "jdownloader"
+  },
+  {
+   "context": "u:r:guest_svc_motrix:s0",
+   "kind": "basename",
+   "match": "motrix"
+  },
+  {
+   "context": "u:r:guest_svc_sickrage:s0",
+   "kind": "basename",
+   "match": "sickrage"
+  },
+  {
+   "context": "u:r:guest_svc_headphones:s0",
+   "kind": "basename",
+   "match": "headphones"
+  },
+  {
+   "context": "u:r:guest_svc_lazylibrarian:s0",
+   "kind": "basename",
+   "match": "lazylibrarian"
+  },
+  {
+   "context": "u:r:guest_svc_torznab:s0",
+   "kind": "basename",
+   "match": "torznab"
+  },
+  {
+   "context": "u:r:guest_svc_filebot:s0",
+   "kind": "basename",
+   "match": "filebot"
+  },
+  {
+   "context": "u:r:guest_svc_tinymediamanager:s0",
+   "kind": "basename",
+   "match": "tinymediamanager"
+  },
+  {
+   "context": "u:r:guest_svc_stash:s0",
+   "kind": "basename",
+   "match": "stash"
+  },
+  {
+   "context": "u:r:guest_svc_librephotos:s0",
+   "kind": "basename",
+   "match": "librephotos"
+  },
+  {
+   "context": "u:r:guest_svc_meilisearch:s0",
+   "kind": "basename",
+   "match": "meilisearch"
+  },
+  {
+   "context": "u:r:guest_svc_opensearch:s0",
+   "kind": "basename",
+   "match": "opensearch"
+  },
+  {
+   "context": "u:r:guest_svc_typesense:s0",
+   "kind": "basename",
+   "match": "typesense"
+  },
+  {
+   "context": "u:r:guest_svc_solr:s0",
+   "kind": "basename",
+   "match": "solr"
+  },
+  {
+   "context": "u:r:guest_svc_sphinx:s0",
+   "kind": "basename",
+   "match": "sphinx"
+  },
+  {
+   "context": "u:r:guest_svc_manticore:s0",
+   "kind": "basename",
+   "match": "manticore"
+  },
+  {
+   "context": "u:r:guest_svc_vespa:s0",
+   "kind": "basename",
+   "match": "vespa"
+  },
+  {
+   "context": "u:r:guest_svc_zincsearch:s0",
+   "kind": "basename",
+   "match": "zincsearch"
+  },
+  {
+   "context": "u:r:guest_svc_quickwit:s0",
+   "kind": "basename",
+   "match": "quickwit"
+  },
+  {
+   "context": "u:r:guest_svc_sonic:s0",
+   "kind": "basename",
+   "match": "sonic"
+  },
+  {
+   "context": "u:r:guest_svc_redisearch:s0",
+   "kind": "basename",
+   "match": "redisearch"
+  },
+  {
+   "context": "u:r:guest_svc_yacy:s0",
+   "kind": "basename",
+   "match": "yacy"
+  },
+  {
+   "context": "u:r:guest_svc_marginalia:s0",
+   "kind": "basename",
+   "match": "marginalia"
+  },
+  {
+   "context": "u:r:guest_svc_tantivy:s0",
+   "kind": "basename",
+   "match": "tantivy"
+  },
+  {
+   "context": "u:r:guest_svc_whoosh:s0",
+   "kind": "basename",
+   "match": "whoosh"
+  },
+  {
+   "context": "u:r:guest_svc_xapian:s0",
+   "kind": "basename",
+   "match": "xapian"
+  },
+  {
+   "context": "u:r:guest_svc_bleve:s0",
+   "kind": "basename",
+   "match": "bleve"
+  },
+  {
+   "context": "u:r:guest_svc_haystack:s0",
+   "kind": "basename",
+   "match": "haystack"
+  },
+  {
+   "context": "u:r:guest_svc_nutch:s0",
+   "kind": "basename",
+   "match": "nutch"
+  },
+  {
+   "context": "u:r:guest_svc_qdrant:s0",
+   "kind": "basename",
+   "match": "qdrant"
+  },
+  {
+   "context": "u:r:guest_svc_milvus:s0",
+   "kind": "basename",
+   "match": "milvus"
+  },
+  {
+   "context": "u:r:guest_svc_weaviate:s0",
+   "kind": "basename",
+   "match": "weaviate"
+  },
+  {
+   "context": "u:r:guest_svc_chroma:s0",
+   "kind": "basename",
+   "match": "chroma"
+  },
+  {
+   "context": "u:r:guest_svc_marqo:s0",
+   "kind": "basename",
+   "match": "marqo"
+  },
+  {
+   "context": "u:r:guest_svc_vald:s0",
+   "kind": "basename",
+   "match": "vald"
+  },
+  {
+   "context": "u:r:guest_svc_lancedb:s0",
+   "kind": "basename",
+   "match": "lancedb"
+  },
+  {
+   "context": "u:r:guest_svc_faiss:s0",
+   "kind": "basename",
+   "match": "faiss"
+  },
+  {
+   "context": "u:r:guest_svc_annoy:s0",
+   "kind": "basename",
+   "match": "annoy"
+  },
+  {
+   "context": "u:r:guest_svc_hnswlib:s0",
+   "kind": "basename",
+   "match": "hnswlib"
+  },
+  {
+   "context": "u:r:guest_svc_pgvector:s0",
+   "kind": "basename",
+   "match": "pgvector"
+  },
+  {
+   "context": "u:r:guest_svc_scann:s0",
+   "kind": "basename",
+   "match": "scann"
+  },
+  {
+   "context": "u:r:guest_svc_usearch:s0",
+   "kind": "basename",
+   "match": "usearch"
+  },
+  {
+   "context": "u:r:guest_svc_voyager:s0",
+   "kind": "basename",
+   "match": "voyager"
+  },
+  {
+   "context": "u:r:guest_svc_pynndescent:s0",
+   "kind": "basename",
+   "match": "pynndescent"
+  },
+  {
+   "context": "u:r:guest_svc_nmslib:s0",
+   "kind": "basename",
+   "match": "nmslib"
+  },
+  {
+   "context": "u:r:guest_svc_ngt:s0",
+   "kind": "basename",
+   "match": "ngt"
+  },
+  {
+   "context": "u:r:guest_svc_diskann:s0",
+   "kind": "basename",
+   "match": "diskann"
+  },
+  {
+   "context": "u:r:guest_svc_sptag:s0",
+   "kind": "basename",
+   "match": "sptag"
+  },
+  {
+   "context": "u:r:guest_svc_kgraph:s0",
+   "kind": "basename",
+   "match": "kgraph"
+  },
+  {
+   "context": "u:r:guest_svc_efanna:s0",
+   "kind": "basename",
+   "match": "efanna"
+  },
+  {
+   "context": "u:r:guest_svc_mrpt:s0",
+   "kind": "basename",
+   "match": "mrpt"
+  },
+  {
+   "context": "u:r:guest_svc_falconn:s0",
+   "kind": "basename",
+   "match": "falconn"
+  },
+  {
+   "context": "u:r:guest_svc_nearpy:s0",
+   "kind": "basename",
+   "match": "nearpy"
+  },
+  {
+   "context": "u:r:guest_svc_puffinn:s0",
+   "kind": "basename",
+   "match": "puffinn"
+  },
+  {
+   "context": "u:r:guest_svc_infinity:s0",
+   "kind": "basename",
+   "match": "infinity"
+  },
+  {
+   "context": "u:r:guest_svc_vectorscale:s0",
+   "kind": "basename",
+   "match": "vectorscale"
+  },
+  {
+   "context": "u:r:guest_svc_vectorchord:s0",
+   "kind": "basename",
+   "match": "vectorchord"
+  },
+  {
+   "context": "u:r:guest_svc_paradedb:s0",
+   "kind": "basename",
+   "match": "paradedb"
+  },
+  {
+   "context": "u:r:guest_svc_glass:s0",
+   "kind": "basename",
+   "match": "glass"
+  },
+  {
+   "context": "u:r:guest_svc_nndescent:s0",
+   "kind": "basename",
+   "match": "nndescent"
+  },
+  {
+   "context": "u:r:guest_svc_vsag:s0",
+   "kind": "basename",
+   "match": "vsag"
+  },
+  {
+   "context": "u:r:guest_svc_lantern:s0",
+   "kind": "basename",
+   "match": "lantern"
+  },
+  {
+   "context": "u:r:guest_svc_pgembedding:s0",
+   "kind": "basename",
+   "match": "pgembedding"
+  },
+  {
+   "context": "u:r:guest_svc_sqlitevec:s0",
+   "kind": "basename",
+   "match": "sqlitevec"
+  },
+  {
+   "context": "u:r:guest_svc_txtai:s0",
+   "kind": "basename",
+   "match": "txtai"
+  },
+  {
+   "context": "u:r:guest_svc_duckdb:s0",
+   "kind": "basename",
+   "match": "duckdb"
+  },
+  {
+   "context": "u:r:guest_svc_deeplake:s0",
+   "kind": "basename",
+   "match": "deeplake"
+  },
+  {
+   "context": "u:r:guest_svc_annlite:s0",
+   "kind": "basename",
+   "match": "annlite"
+  },
+  {
+   "context": "u:r:guest_svc_autofaiss:s0",
+   "kind": "basename",
+   "match": "autofaiss"
+  },
+  {
+   "context": "u:r:guest_svc_rabitq:s0",
+   "kind": "basename",
+   "match": "rabitq"
+  },
+  {
+   "context": "u:r:guest_svc_spann:s0",
+   "kind": "basename",
+   "match": "spann"
+  },
+  {
+   "context": "u:r:guest_svc_cuvs:s0",
+   "kind": "basename",
+   "match": "cuvs"
+  },
+  {
+   "context": "u:r:guest_svc_flann:s0",
+   "kind": "basename",
+   "match": "flann"
+  },
+  {
+   "context": "u:r:guest_svc_nanoflann:s0",
+   "kind": "basename",
+   "match": "nanoflann"
+  },
+  {
+   "context": "u:r:guest_svc_instantdistance:s0",
+   "kind": "basename",
+   "match": "instantdistance"
+  },
+  {
+   "context": "u:r:guest_svc_kiddo:s0",
+   "kind": "basename",
+   "match": "kiddo"
+  },
+  {
+   "context": "u:r:guest_svc_elastiknn:s0",
+   "kind": "basename",
+   "match": "elastiknn"
+  },
+  {
+   "context": "u:r:guest_svc_rstar:s0",
+   "kind": "basename",
+   "match": "rstar"
+  },
+  {
+   "context": "u:r:guest_svc_arroy:s0",
+   "kind": "basename",
+   "match": "arroy"
+  },
+  {
+   "context": "u:r:guest_svc_hora:s0",
+   "kind": "basename",
+   "match": "hora"
+  },
+  {
+   "context": "u:r:guest_svc_n2:s0",
+   "kind": "basename",
+   "match": "n2"
+  },
+  {
+   "context": "u:r:guest_svc_pysparnn:s0",
+   "kind": "basename",
+   "match": "pysparnn"
+  },
+  {
+   "context": "u:r:guest_svc_vss:s0",
+   "kind": "basename",
+   "match": "vss"
+  },
+  {
+   "context": "u:r:guest_svc_vecs:s0",
+   "kind": "basename",
+   "match": "vecs"
+  },
+  {
+   "context": "u:r:guest_svc_turbovec:s0",
+   "kind": "basename",
+   "match": "turbovec"
+  },
+  {
+   "context": "u:r:guest_svc_hnsw:s0",
+   "kind": "basename",
+   "match": "hnsw"
+  },
+  {
+   "context": "u:r:guest_svc_sklearn:s0",
+   "kind": "basename",
+   "match": "sklearn"
+  },
+  {
+   "context": "u:r:guest_svc_kdtree:s0",
+   "kind": "basename",
+   "match": "kdtree"
+  },
+  {
+   "context": "u:r:guest_svc_balltree:s0",
+   "kind": "basename",
+   "match": "balltree"
+  },
+  {
+   "context": "u:r:guest_svc_vectorlite:s0",
+   "kind": "basename",
+   "match": "vectorlite"
+  },
+  {
+   "context": "u:r:guest_svc_proxima:s0",
+   "kind": "basename",
+   "match": "proxima"
+  },
+  {
+   "context": "u:r:guest_svc_vearch:s0",
+   "kind": "basename",
+   "match": "vearch"
+  },
+  {
+   "context": "u:r:guest_svc_tensorchord:s0",
+   "kind": "basename",
+   "match": "tensorchord"
+  },
+  {
+   "context": "u:r:guest_svc_libnabo:s0",
+   "kind": "basename",
+   "match": "libnabo"
+  },
+  {
+   "context": "u:r:guest_svc_covertree:s0",
+   "kind": "basename",
+   "match": "covertree"
+  },
+  {
+   "context": "u:r:guest_svc_surrealdb:s0",
+   "kind": "basename",
+   "match": "surrealdb"
+  },
+  {
+   "context": "u:r:guest_svc_sqlitevss:s0",
+   "kind": "basename",
+   "match": "sqlitevss"
+  },
+  {
+   "context": "u:r:guest_svc_vectra:s0",
+   "kind": "basename",
+   "match": "vectra"
+  },
+  {
+   "context": "u:r:guest_svc_zvec:s0",
+   "kind": "basename",
+   "match": "zvec"
+  },
+  {
+   "context": "u:r:guest_svc_seekdb:s0",
+   "kind": "basename",
+   "match": "seekdb"
+  },
+  {
+   "context": "u:r:guest_svc_simsimd:s0",
+   "kind": "basename",
+   "match": "simsimd"
+  },
+  {
+   "context": "u:r:guest_svc_milvuslite:s0",
+   "kind": "basename",
+   "match": "milvuslite"
+  },
+  {
+   "context": "u:r:guest_svc_libsql:s0",
+   "kind": "basename",
+   "match": "libsql"
+  },
+  {
+   "context": "u:r:guest_svc_sqliteai:s0",
+   "kind": "basename",
+   "match": "sqliteai"
+  },
+  {
+   "context": "u:r:guest_svc_pgai:s0",
+   "kind": "basename",
+   "match": "pgai"
+  },
+  {
+   "context": "u:r:guest_svc_mindsdb:s0",
+   "kind": "basename",
+   "match": "mindsdb"
+  },
+  {
+   "context": "u:r:guest_svc_citus:s0",
+   "kind": "basename",
+   "match": "citus"
+  },
+  {
+   "context": "u:r:guest_svc_pgbouncer:s0",
+   "kind": "basename",
+   "match": "pgbouncer"
+  },
+  {
+   "context": "u:r:guest_svc_runc:s0",
+   "kind": "basename",
+   "match": "runc"
+  },
+  {
+   "context": "u:r:guest_svc_crun:s0",
+   "kind": "basename",
+   "match": "crun"
+  },
+  {
+   "context": "u:r:guest_svc_youki:s0",
+   "kind": "basename",
+   "match": "youki"
+  },
+  {
+   "context": "u:r:guest_svc_runsc:s0",
+   "kind": "basename",
+   "match": "runsc"
+  },
+  {
+   "context": "u:r:guest_svc_kata:s0",
+   "kind": "basename",
+   "match": "kata"
+  },
+  {
+   "context": "u:r:guest_svc_firecracker:s0",
+   "kind": "basename",
+   "match": "firecracker"
+  },
+  {
+   "context": "u:r:guest_svc_buildkit:s0",
+   "kind": "basename",
+   "match": "buildkit"
+  },
+  {
+   "context": "u:r:guest_svc_buildah:s0",
+   "kind": "basename",
+   "match": "buildah"
+  },
+  {
+   "context": "u:r:guest_svc_nerdctl:s0",
+   "kind": "basename",
+   "match": "nerdctl"
+  },
+  {
+   "context": "u:r:guest_svc_skopeo:s0",
+   "kind": "basename",
+   "match": "skopeo"
+  },
+  {
+   "context": "u:r:guest_svc_umoci:s0",
+   "kind": "basename",
+   "match": "umoci"
+  },
+  {
+   "context": "u:r:guest_svc_cosign:s0",
+   "kind": "basename",
+   "match": "cosign"
+  },
+  {
+   "context": "u:r:guest_svc_syft:s0",
+   "kind": "basename",
+   "match": "syft"
+  },
+  {
+   "context": "u:r:guest_svc_grype:s0",
+   "kind": "basename",
+   "match": "grype"
+  },
+  {
+   "context": "u:r:guest_svc_trivy:s0",
+   "kind": "basename",
+   "match": "trivy"
+  },
+  {
+   "context": "u:r:guest_svc_kaniko:s0",
+   "kind": "basename",
+   "match": "kaniko"
+  },
+  {
+   "context": "u:r:guest_svc_dive:s0",
+   "kind": "basename",
+   "match": "dive"
+  },
+  {
+   "context": "u:r:guest_svc_crane:s0",
+   "kind": "basename",
+   "match": "crane"
+  },
+  {
+   "context": "u:r:guest_svc_falco:s0",
+   "kind": "basename",
+   "match": "falco"
+  },
+  {
+   "context": "u:r:guest_svc_tetragon:s0",
+   "kind": "basename",
+   "match": "tetragon"
+  },
+  {
+   "context": "u:r:guest_svc_tracee:s0",
+   "kind": "basename",
+   "match": "tracee"
+  },
+  {
+   "context": "u:r:guest_svc_kyverno:s0",
+   "kind": "basename",
+   "match": "kyverno"
+  },
+  {
+   "context": "u:r:guest_svc_kubearmor:s0",
+   "kind": "basename",
+   "match": "kubearmor"
+  },
+  {
+   "context": "u:r:guest_svc_neuvector:s0",
+   "kind": "basename",
+   "match": "neuvector"
+  },
+  {
+   "context": "u:r:guest_svc_inspektor:s0",
+   "kind": "basename",
+   "match": "inspektor"
+  },
+  {
+   "context": "u:r:guest_svc_opa:s0",
+   "kind": "basename",
+   "match": "opa"
+  },
+  {
+   "context": "u:r:guest_svc_gatekeeper:s0",
+   "kind": "basename",
+   "match": "gatekeeper"
+  },
+  {
+   "context": "u:r:guest_svc_spire:s0",
+   "kind": "basename",
+   "match": "spire"
+  },
+  {
+   "context": "u:r:guest_svc_certmanager:s0",
+   "kind": "basename",
+   "match": "certmanager"
+  },
+  {
+   "context": "u:r:guest_svc_kubescape:s0",
+   "kind": "basename",
+   "match": "kubescape"
+  },
+  {
+   "context": "u:r:guest_svc_externalsecrets:s0",
+   "kind": "basename",
+   "match": "externalsecrets"
+  },
+  {
+   "context": "u:r:guest_svc_polaris:s0",
+   "kind": "basename",
+   "match": "polaris"
+  },
+  {
+   "context": "u:r:guest_svc_conftest:s0",
+   "kind": "basename",
+   "match": "conftest"
+  },
+  {
+   "context": "u:r:guest_svc_sealedsecrets:s0",
+   "kind": "basename",
+   "match": "sealedsecrets"
+  },
+  {
+   "context": "u:r:guest_svc_datree:s0",
+   "kind": "basename",
+   "match": "datree"
+  },
+  {
+   "context": "u:r:guest_svc_kubeaudit:s0",
+   "kind": "basename",
+   "match": "kubeaudit"
+  },
+  {
+   "context": "u:r:guest_svc_checkov:s0",
+   "kind": "basename",
+   "match": "checkov"
+  },
+  {
+   "context": "u:r:guest_svc_terrascan:s0",
+   "kind": "basename",
+   "match": "terrascan"
+  },
+  {
+   "context": "u:r:guest_svc_kics:s0",
+   "kind": "basename",
+   "match": "kics"
+  },
+  {
+   "context": "u:r:guest_svc_kubelinter:s0",
+   "kind": "basename",
+   "match": "kubelinter"
+  },
+  {
+   "context": "u:r:guest_svc_kubesec:s0",
+   "kind": "basename",
+   "match": "kubesec"
+  },
+  {
+   "context": "u:r:guest_svc_gitleaks:s0",
+   "kind": "basename",
+   "match": "gitleaks"
+  },
+  {
+   "context": "u:r:guest_svc_snyk:s0",
+   "kind": "basename",
+   "match": "snyk"
+  },
+  {
+   "context": "u:r:guest_svc_trufflehog:s0",
+   "kind": "basename",
+   "match": "trufflehog"
+  },
+  {
+   "context": "u:r:guest_svc_semgrep:s0",
+   "kind": "basename",
+   "match": "semgrep"
+  },
+  {
+   "context": "u:r:guest_svc_codeql:s0",
+   "kind": "basename",
+   "match": "codeql"
+  },
+  {
+   "context": "u:r:guest_svc_bandit:s0",
+   "kind": "basename",
+   "match": "bandit"
+  },
+  {
+   "context": "u:r:guest_svc_gosec:s0",
+   "kind": "basename",
+   "match": "gosec"
+  },
+  {
+   "context": "u:r:guest_svc_safety:s0",
+   "kind": "basename",
+   "match": "safety"
+  },
+  {
+   "context": "u:r:guest_svc_pipaudit:s0",
+   "kind": "basename",
+   "match": "pip-audit"
+  },
+  {
+   "context": "u:r:guest_svc_detectsecrets:s0",
+   "kind": "basename",
+   "match": "detect-secrets"
+  },
+  {
+   "context": "u:r:guest_svc_horusec:s0",
+   "kind": "basename",
+   "match": "horusec"
+  },
+  {
+   "context": "u:r:guest_svc_bearer:s0",
+   "kind": "basename",
+   "match": "bearer"
+  },
+  {
+   "context": "u:r:guest_svc_sonarqube:s0",
+   "kind": "basename",
+   "match": "sonarqube"
+  },
+  {
+   "context": "u:r:guest_svc_njsscan:s0",
+   "kind": "basename",
+   "match": "njsscan"
+  },
+  {
+   "context": "u:r:guest_svc_brakeman:s0",
+   "kind": "basename",
+   "match": "brakeman"
+  },
+  {
+   "context": "u:r:guest_svc_dependencycheck:s0",
+   "kind": "basename",
+   "match": "dependency-check"
+  },
+  {
+   "context": "u:r:guest_svc_psalm:s0",
+   "kind": "basename",
+   "match": "psalm"
+  },
+  {
+   "context": "u:r:guest_svc_rubocop:s0",
+   "kind": "basename",
+   "match": "rubocop"
+  },
+  {
+   "context": "u:r:guest_svc_shellcheck:s0",
+   "kind": "basename",
+   "match": "shellcheck"
+  },
+  {
+   "context": "u:r:guest_svc_eslint:s0",
+   "kind": "basename",
+   "match": "eslint"
+  },
+  {
+   "context": "u:r:guest_svc_pylint:s0",
+   "kind": "basename",
+   "match": "pylint"
+  },
+  {
+   "context": "u:r:guest_svc_phpstan:s0",
+   "kind": "basename",
+   "match": "phpstan"
+  },
+  {
+   "context": "u:r:guest_svc_flake8:s0",
+   "kind": "basename",
+   "match": "flake8"
+  },
+  {
+   "context": "u:r:guest_svc_mypy:s0",
+   "kind": "basename",
+   "match": "mypy"
+  },
+  {
+   "context": "u:r:guest_svc_tflint:s0",
+   "kind": "basename",
+   "match": "tflint"
+  },
+  {
+   "context": "u:r:guest_svc_hadolint:s0",
+   "kind": "basename",
+   "match": "hadolint"
+  },
+  {
+   "context": "u:r:guest_svc_yamllint:s0",
+   "kind": "basename",
+   "match": "yamllint"
+  },
+  {
+   "context": "u:r:guest_svc_ansiblelint:s0",
+   "kind": "basename",
+   "match": "ansible-lint"
+  },
+  {
+   "context": "u:r:guest_svc_markdownlint:s0",
+   "kind": "basename",
+   "match": "markdownlint"
+  },
+  {
+   "context": "u:r:guest_svc_stylelint:s0",
+   "kind": "basename",
+   "match": "stylelint"
+  },
+  {
+   "context": "u:r:guest_svc_ktlint:s0",
+   "kind": "basename",
+   "match": "ktlint"
+  },
+  {
+   "context": "u:r:guest_svc_golangcilint:s0",
+   "kind": "basename",
+   "match": "golangci-lint"
+  },
+  {
+   "context": "u:r:guest_svc_ruff:s0",
+   "kind": "basename",
+   "match": "ruff"
+  },
+  {
+   "context": "u:r:guest_svc_biome:s0",
+   "kind": "basename",
+   "match": "biome"
+  },
+  {
+   "context": "u:r:guest_svc_clippy:s0",
+   "kind": "basename",
+   "match": "cargo-clippy"
+  },
+  {
+   "context": "u:r:guest_svc_detekt:s0",
+   "kind": "basename",
+   "match": "detekt"
+  },
+  {
+   "context": "u:r:guest_svc_swiftlint:s0",
+   "kind": "basename",
+   "match": "swiftlint"
+  },
+  {
+   "context": "u:r:guest_svc_checkstyle:s0",
+   "kind": "basename",
+   "match": "checkstyle"
+  },
+  {
+   "context": "u:r:guest_svc_pmd:s0",
+   "kind": "basename",
+   "match": "pmd"
+  },
+  {
+   "context": "u:r:guest_svc_spotbugs:s0",
+   "kind": "basename",
+   "match": "spotbugs"
+  },
+  {
+   "context": "u:r:guest_svc_errorprone:s0",
+   "kind": "basename",
+   "match": "error-prone"
+  },
+  {
+   "context": "u:r:guest_svc_infer:s0",
+   "kind": "basename",
+   "match": "infer"
+  },
+  {
+   "context": "u:r:guest_svc_cppcheck:s0",
+   "kind": "basename",
+   "match": "cppcheck"
+  },
+  {
+   "context": "u:r:guest_svc_flawfinder:s0",
+   "kind": "basename",
+   "match": "flawfinder"
+  },
+  {
+   "context": "u:r:guest_svc_splint:s0",
+   "kind": "basename",
+   "match": "splint"
+  },
+  {
+   "context": "u:r:guest_svc_framac:s0",
+   "kind": "basename",
+   "match": "frama-c"
+  },
+  {
+   "context": "u:r:guest_svc_cbmc:s0",
+   "kind": "basename",
+   "match": "cbmc"
+  },
+  {
+   "context": "u:r:guest_svc_codechecker:s0",
+   "kind": "basename",
+   "match": "codechecker"
+  },
+  {
+   "context": "u:r:guest_svc_cppclean:s0",
+   "kind": "basename",
+   "match": "cppclean"
+  },
+  {
+   "context": "u:r:guest_svc_iwyu:s0",
+   "kind": "basename",
+   "match": "include-what-you-use"
+  },
+  {
+   "context": "u:r:guest_svc_oclint:s0",
+   "kind": "basename",
+   "match": "oclint"
+  },
+  {
+   "context": "u:r:guest_svc_cpplint:s0",
+   "kind": "basename",
+   "match": "cpplint"
+  },
+  {
+   "context": "u:r:guest_svc_vera:s0",
+   "kind": "basename",
+   "match": "vera"
+  },
+  {
+   "context": "u:r:guest_svc_rats:s0",
+   "kind": "basename",
+   "match": "rats"
+  },
+  {
+   "context": "u:r:guest_svc_coverity:s0",
+   "kind": "basename",
+   "match": "coverity"
+  },
+  {
+   "context": "u:r:guest_svc_klocwork:s0",
+   "kind": "basename",
+   "match": "klocwork"
+  },
+  {
+   "context": "u:r:guest_svc_pvsstudio:s0",
+   "kind": "basename",
+   "match": "pvs-studio"
+  },
+  {
+   "context": "u:r:guest_svc_axivion:s0",
+   "kind": "basename",
+   "match": "axivion"
+  },
+  {
+   "context": "u:r:guest_svc_cppdepend:s0",
+   "kind": "basename",
+   "match": "cppdepend"
+  },
+  {
+   "context": "u:r:guest_svc_polycpace:s0",
+   "kind": "basename",
+   "match": "polycpace"
+  },
+  {
+   "context": "u:r:guest_svc_codeclimate:s0",
+   "kind": "basename",
+   "match": "codeclimate"
+  },
+  {
+   "context": "u:r:guest_svc_deepsource:s0",
+   "kind": "basename",
+   "match": "deepsource"
+  },
+  {
+   "context": "u:r:guest_svc_codacy:s0",
+   "kind": "basename",
+   "match": "codacy"
+  },
+  {
+   "context": "u:r:guest_svc_qodana:s0",
+   "kind": "basename",
+   "match": "qodana"
+  },
+  {
+   "context": "u:r:guest_svc_fortify:s0",
+   "kind": "basename",
+   "match": "fortify"
+  },
+  {
+   "context": "u:r:guest_svc_checkmarx:s0",
+   "kind": "basename",
+   "match": "checkmarx"
+  },
+  {
+   "context": "u:r:guest_svc_veracode:s0",
+   "kind": "basename",
+   "match": "veracode"
+  },
+  {
+   "context": "u:r:guest_svc_mend:s0",
+   "kind": "basename",
+   "match": "mend"
+  },
+  {
+   "context": "u:r:guest_svc_blackduck:s0",
+   "kind": "basename",
+   "match": "blackduck"
+  },
+  {
+   "context": "u:r:guest_svc_sonatype:s0",
+   "kind": "basename",
+   "match": "sonatype"
+  },
+  {
+   "context": "u:r:guest_svc_contrast:s0",
+   "kind": "basename",
+   "match": "contrast"
+  },
+  {
+   "context": "u:r:guest_svc_nexusiq:s0",
+   "kind": "basename",
+   "match": "nexus-iq"
+  },
+  {
+   "context": "u:r:guest_svc_stackhawk:s0",
+   "kind": "basename",
+   "match": "stackhawk"
+  },
+  {
+   "context": "u:r:guest_svc_probely:s0",
+   "kind": "basename",
+   "match": "probely"
+  },
+  {
+   "context": "u:r:guest_svc_intruder:s0",
+   "kind": "basename",
+   "match": "intruder"
+  },
+  {
+   "context": "u:r:guest_svc_detectify:s0",
+   "kind": "basename",
+   "match": "detectify"
+  },
+  {
+   "context": "u:r:guest_svc_invicti:s0",
+   "kind": "basename",
+   "match": "invicti"
+  },
+  {
+   "context": "u:r:guest_svc_acunetix:s0",
+   "kind": "basename",
+   "match": "acunetix"
+  },
+  {
+   "context": "u:r:guest_svc_zap:s0",
+   "kind": "basename",
+   "match": "zap"
+  },
+  {
+   "context": "u:r:guest_svc_nuclei:s0",
+   "kind": "basename",
+   "match": "nuclei"
+  },
+  {
+   "context": "u:r:guest_svc_nikto:s0",
+   "kind": "basename",
+   "match": "nikto"
+  },
+  {
+   "context": "u:r:guest_svc_wpscan:s0",
+   "kind": "basename",
+   "match": "wpscan"
+  },
+  {
+   "context": "u:r:guest_svc_sqlmap:s0",
+   "kind": "basename",
+   "match": "sqlmap"
+  },
+  {
+   "context": "u:r:guest_svc_ffuf:s0",
+   "kind": "basename",
+   "match": "ffuf"
+  },
+  {
+   "context": "u:r:guest_svc_dirsearch:s0",
+   "kind": "basename",
+   "match": "dirsearch"
+  },
+  {
+   "context": "u:r:guest_svc_gobuster:s0",
+   "kind": "basename",
+   "match": "gobuster"
+  },
+  {
+   "context": "u:r:guest_svc_feroxbuster:s0",
+   "kind": "basename",
+   "match": "feroxbuster"
+  },
+  {
+   "context": "u:r:guest_svc_wfuzz:s0",
+   "kind": "basename",
+   "match": "wfuzz"
+  },
+  {
+   "context": "u:r:guest_svc_hydra:s0",
+   "kind": "basename",
+   "match": "hydra"
+  },
+  {
+   "context": "u:r:guest_svc_hashcat:s0",
+   "kind": "basename",
+   "match": "hashcat"
+  },
+  {
+   "context": "u:r:guest_svc_nmap:s0",
+   "kind": "basename",
+   "match": "nmap"
+  },
+  {
+   "context": "u:r:guest_svc_masscan:s0",
+   "kind": "basename",
+   "match": "masscan"
+  },
+  {
+   "context": "u:r:guest_svc_rustscan:s0",
+   "kind": "basename",
+   "match": "rustscan"
+  },
+  {
+   "context": "u:r:guest_svc_john:s0",
+   "kind": "basename",
+   "match": "john"
+  },
+  {
+   "context": "u:r:guest_svc_aircrackng:s0",
+   "kind": "basename",
+   "match": "aircrackng"
+  },
+  {
+   "context": "u:r:guest_svc_metasploit:s0",
+   "kind": "basename",
+   "match": "metasploit"
+  },
+  {
+   "context": "u:r:guest_svc_tshark:s0",
+   "kind": "basename",
+   "match": "tshark"
+  },
+  {
+   "context": "u:r:guest_svc_tcpdump:s0",
+   "kind": "basename",
+   "match": "tcpdump"
+  },
+  {
+   "context": "u:r:guest_svc_ettercap:s0",
+   "kind": "basename",
+   "match": "ettercap"
+  },
+  {
+   "context": "u:r:guest_svc_bettercap:s0",
+   "kind": "basename",
+   "match": "bettercap"
+  },
+  {
+   "context": "u:r:guest_svc_responder:s0",
+   "kind": "basename",
+   "match": "responder"
+  },
+  {
+   "context": "u:r:guest_svc_netexec:s0",
+   "kind": "basename",
+   "match": "netexec"
+  },
+  {
+   "context": "u:r:guest_svc_suricata:s0",
+   "kind": "basename",
+   "match": "suricata"
+  },
+  {
+   "context": "u:r:guest_svc_zeek:s0",
+   "kind": "basename",
+   "match": "zeek"
+  },
+  {
+   "context": "u:r:guest_svc_snort:s0",
+   "kind": "basename",
+   "match": "snort"
+  },
+  {
+   "context": "u:r:guest_svc_kismet:s0",
+   "kind": "basename",
+   "match": "kismet"
+  },
+  {
+   "context": "u:r:guest_svc_wireshark:s0",
+   "kind": "basename",
+   "match": "wireshark"
+  },
+  {
+   "context": "u:r:guest_svc_mitmproxy:s0",
+   "kind": "basename",
+   "match": "mitmproxy"
+  },
+  {
+   "context": "u:r:guest_svc_clamav:s0",
+   "kind": "basename",
+   "match": "clamav"
+  },
+  {
+   "context": "u:r:guest_svc_fail2ban:s0",
+   "kind": "basename",
+   "match": "fail2ban"
+  },
+  {
+   "context": "u:r:guest_svc_crowdsec:s0",
+   "kind": "basename",
+   "match": "crowdsec"
+  },
+  {
+   "context": "u:r:guest_svc_wazuh:s0",
+   "kind": "basename",
+   "match": "wazuh"
+  },
+  {
+   "context": "u:r:guest_svc_aide:s0",
+   "kind": "basename",
+   "match": "aide"
+  },
+  {
+   "context": "u:r:guest_svc_osquery:s0",
+   "kind": "basename",
+   "match": "osquery"
+  },
+  {
+   "context": "u:r:guest_svc_rkhunter:s0",
+   "kind": "basename",
+   "match": "rkhunter"
+  },
+  {
+   "context": "u:r:guest_svc_chkrootkit:s0",
+   "kind": "basename",
+   "match": "chkrootkit"
+  },
+  {
+   "context": "u:r:guest_svc_lynis:s0",
+   "kind": "basename",
+   "match": "lynis"
+  },
+  {
+   "context": "u:r:guest_svc_tripwire:s0",
+   "kind": "basename",
+   "match": "tripwire"
+  },
+  {
+   "context": "u:r:guest_svc_samhain:s0",
+   "kind": "basename",
+   "match": "samhain"
+  },
+  {
+   "context": "u:r:guest_svc_openscap:s0",
+   "kind": "basename",
+   "match": "openscap"
+  },
+  {
+   "context": "u:r:guest_svc_restic:s0",
+   "kind": "basename",
+   "match": "restic"
+  },
+  {
+   "context": "u:r:guest_svc_borg:s0",
+   "kind": "basename",
+   "match": "borg"
+  },
+  {
+   "context": "u:r:guest_svc_duplicati:s0",
+   "kind": "basename",
+   "match": "duplicati"
+  },
+  {
+   "context": "u:r:guest_svc_kopia:s0",
+   "kind": "basename",
+   "match": "kopia"
+  },
+  {
+   "context": "u:r:guest_svc_urbackup:s0",
+   "kind": "basename",
+   "match": "urbackup"
+  },
+  {
+   "context": "u:r:guest_svc_bacula:s0",
+   "kind": "basename",
+   "match": "bacula"
+  },
+  {
+   "context": "u:r:guest_svc_rclone:s0",
+   "kind": "basename",
+   "match": "rclone"
+  },
+  {
+   "context": "u:r:guest_svc_duplicity:s0",
+   "kind": "basename",
+   "match": "duplicity"
+  },
+  {
+   "context": "u:r:guest_svc_rsnapshot:s0",
+   "kind": "basename",
+   "match": "rsnapshot"
+  },
+  {
+   "context": "u:r:guest_svc_bareos:s0",
+   "kind": "basename",
+   "match": "bareos"
+  },
+  {
+   "context": "u:r:guest_svc_amanda:s0",
+   "kind": "basename",
+   "match": "amanda"
+  },
+  {
+   "context": "u:r:guest_svc_backuppc:s0",
+   "kind": "basename",
+   "match": "backuppc"
+  },
+  {
+   "context": "u:r:guest_svc_rsync:s0",
+   "kind": "basename",
+   "match": "rsync"
+  },
+  {
+   "context": "u:r:guest_svc_borgmatic:s0",
+   "kind": "basename",
+   "match": "borgmatic"
+  },
+  {
+   "context": "u:r:guest_svc_velero:s0",
+   "kind": "basename",
+   "match": "velero"
+  },
+  {
+   "context": "u:r:guest_svc_duplicacy:s0",
+   "kind": "basename",
+   "match": "duplicacy"
+  },
+  {
+   "context": "u:r:guest_svc_timeshift:s0",
+   "kind": "basename",
+   "match": "timeshift"
+  },
+  {
+   "context": "u:r:guest_svc_snapper:s0",
+   "kind": "basename",
+   "match": "snapper"
+  },
+  {
+   "context": "u:r:guest_svc_emby:s0",
+   "kind": "basename",
+   "match": "emby"
+  },
+  {
+   "context": "u:r:guest_svc_watchtower:s0",
+   "kind": "basename",
+   "match": "watchtower"
+  },
+  {
+   "context": "u:r:guest_svc_beszel:s0",
+   "kind": "basename",
+   "match": "beszel"
+  },
+  {
+   "context": "u:r:guest_svc_glances:s0",
+   "kind": "basename",
+   "match": "glances"
+  },
+  {
+   "context": "u:r:guest_svc_netdata:s0",
+   "kind": "basename",
+   "match": "netdata"
+  },
+  {
+   "context": "u:r:guest_svc_zabbix:s0",
+   "kind": "basename",
+   "match": "zabbix"
+  },
+  {
+   "context": "u:r:guest_svc_tdarr:s0",
+   "kind": "basename",
+   "match": "tdarr"
+  },
+  {
+   "context": "u:r:guest_svc_maintainerr:s0",
+   "kind": "basename",
+   "match": "maintainerr"
+  },
+  {
+   "context": "u:r:guest_svc_kometa:s0",
+   "kind": "basename",
+   "match": "kometa"
+  },
+  {
+   "context": "u:r:guest_svc_checkmk:s0",
+   "kind": "basename",
+   "match": "checkmk"
+  },
+  {
+   "context": "u:r:guest_svc_icinga:s0",
+   "kind": "basename",
+   "match": "icinga"
+  },
+  {
+   "context": "u:r:guest_svc_nagios:s0",
+   "kind": "basename",
+   "match": "nagios"
+  },
+  {
+   "context": "u:r:guest_svc_librenms:s0",
+   "kind": "basename",
+   "match": "librenms"
+  },
+  {
+   "context": "u:r:guest_svc_cacti:s0",
+   "kind": "basename",
+   "match": "cacti"
+  },
+  {
+   "context": "u:r:guest_svc_centreon:s0",
+   "kind": "basename",
+   "match": "centreon"
+  },
+  {
+   "context": "u:r:guest_svc_munin:s0",
+   "kind": "basename",
+   "match": "munin"
+  },
+  {
+   "context": "u:r:guest_svc_observium:s0",
+   "kind": "basename",
+   "match": "observium"
+  },
+  {
+   "context": "u:r:guest_svc_xymon:s0",
+   "kind": "basename",
+   "match": "xymon"
+  },
+  {
+   "context": "u:r:guest_svc_sensu:s0",
+   "kind": "basename",
+   "match": "sensu"
+  },
+  {
+   "context": "u:r:guest_svc_opennms:s0",
+   "kind": "basename",
+   "match": "opennms"
+  },
+  {
+   "context": "u:r:guest_svc_shinken:s0",
+   "kind": "basename",
+   "match": "shinken"
+  },
+  {
+   "context": "u:r:guest_svc_pandora:s0",
+   "kind": "basename",
+   "match": "pandora"
+  },
+  {
+   "context": "u:r:guest_svc_netxms:s0",
+   "kind": "basename",
+   "match": "netxms"
+  },
+  {
+   "context": "u:r:guest_svc_datadog:s0",
+   "kind": "basename",
+   "match": "datadog"
+  },
+  {
+   "context": "u:r:guest_svc_sentry:s0",
+   "kind": "basename",
+   "match": "sentry"
+  },
+  {
+   "context": "u:r:guest_svc_graylog:s0",
+   "kind": "basename",
+   "match": "graylog"
+  },
+  {
+   "context": "u:r:guest_svc_otelcol:s0",
+   "kind": "basename",
+   "match": "otelcol"
+  },
+  {
+   "context": "u:r:guest_svc_jaeger:s0",
+   "kind": "basename",
+   "match": "jaeger"
+  },
+  {
+   "context": "u:r:guest_svc_zipkin:s0",
+   "kind": "basename",
+   "match": "zipkin"
+  },
+  {
+   "context": "u:r:guest_svc_skywalking:s0",
+   "kind": "basename",
+   "match": "skywalking"
+  },
+  {
+   "context": "u:r:guest_svc_newrelic:s0",
+   "kind": "basename",
+   "match": "newrelic"
+  },
+  {
+   "context": "u:r:guest_svc_dynatrace:s0",
+   "kind": "basename",
+   "match": "dynatrace"
+  },
+  {
+   "context": "u:r:guest_svc_splunk:s0",
+   "kind": "basename",
+   "match": "splunk"
+  },
+  {
+   "context": "u:r:guest_svc_sumologic:s0",
+   "kind": "basename",
+   "match": "sumologic"
+  },
+  {
+   "context": "u:r:guest_svc_honeycomb:s0",
+   "kind": "basename",
+   "match": "honeycomb"
+  },
+  {
+   "context": "u:r:guest_svc_lightstep:s0",
+   "kind": "basename",
+   "match": "lightstep"
+  },
+  {
+   "context": "u:r:guest_svc_appdynamics:s0",
+   "kind": "basename",
+   "match": "appdynamics"
+  },
+  {
+   "context": "u:r:guest_svc_instana:s0",
+   "kind": "basename",
+   "match": "instana"
+  },
+  {
+   "context": "u:r:guest_svc_logicmonitor:s0",
+   "kind": "basename",
+   "match": "logicmonitor"
+  },
+  {
+   "context": "u:r:guest_svc_chronosphere:s0",
+   "kind": "basename",
+   "match": "chronosphere"
+  },
+  {
+   "context": "u:r:guest_svc_cribl:s0",
+   "kind": "basename",
+   "match": "cribl"
+  },
+  {
+   "context": "u:r:guest_svc_fluentd:s0",
+   "kind": "basename",
+   "match": "fluentd"
+  },
+  {
+   "context": "u:r:guest_svc_signoz:s0",
+   "kind": "basename",
+   "match": "signoz"
+  },
+  {
+   "context": "u:r:guest_svc_uptrace:s0",
+   "kind": "basename",
+   "match": "uptrace"
+  },
+  {
+   "context": "u:r:guest_svc_coroot:s0",
+   "kind": "basename",
+   "match": "coroot"
+  },
+  {
+   "context": "u:r:guest_svc_pixie:s0",
+   "kind": "basename",
+   "match": "pixie"
+  },
+  {
+   "context": "u:r:guest_svc_beyla:s0",
+   "kind": "basename",
+   "match": "beyla"
+  },
+  {
+   "context": "u:r:guest_svc_alloy:s0",
+   "kind": "basename",
+   "match": "alloy"
+  },
+  {
+   "context": "u:r:guest_svc_groundcover:s0",
+   "kind": "basename",
+   "match": "groundcover"
+  },
+  {
+   "context": "u:r:guest_svc_deepflow:s0",
+   "kind": "basename",
+   "match": "deepflow"
+  },
+  {
+   "context": "u:r:guest_svc_cilium:s0",
+   "kind": "basename",
+   "match": "cilium"
+  },
+  {
+   "context": "u:r:guest_svc_hubble:s0",
+   "kind": "basename",
+   "match": "hubble"
+  },
+  {
+   "context": "u:r:guest_svc_victoriametrics:s0",
+   "kind": "basename",
+   "match": "victoriametrics"
+  },
+  {
+   "context": "u:r:guest_svc_promtail:s0",
+   "kind": "basename",
+   "match": "promtail"
+  },
+  {
+   "context": "u:r:guest_svc_cadvisor:s0",
+   "kind": "basename",
+   "match": "cadvisor"
+  },
+  {
+   "context": "u:r:guest_svc_nodeexporter:s0",
+   "kind": "basename",
+   "match": "nodeexporter"
+  },
+  {
+   "context": "u:r:guest_svc_blackboxexporter:s0",
+   "kind": "basename",
+   "match": "blackboxexporter"
+  },
+  {
+   "context": "u:r:guest_svc_mysqlexporter:s0",
+   "kind": "basename",
+   "match": "mysqlexporter"
+  },
+  {
+   "context": "u:r:guest_svc_postgresexporter:s0",
+   "kind": "basename",
+   "match": "postgresexporter"
+  },
+  {
+   "context": "u:r:guest_svc_redisexporter:s0",
+   "kind": "basename",
+   "match": "redisexporter"
+  },
+  {
+   "context": "u:r:guest_svc_snmpexporter:s0",
+   "kind": "basename",
+   "match": "snmp_exporter"
+  },
+  {
+   "context": "u:r:guest_svc_statsexporter:s0",
+   "kind": "basename",
+   "match": "statsd_exporter"
+  },
+  {
+   "context": "u:r:guest_svc_pushgateway:s0",
+   "kind": "basename",
+   "match": "pushgateway"
+  },
+  {
+   "context": "u:r:guest_svc_processexporter:s0",
+   "kind": "basename",
+   "match": "process-exporter"
+  },
+  {
+   "context": "u:r:guest_svc_systemdexporter:s0",
+   "kind": "basename",
+   "match": "systemd_exporter"
+  },
+  {
+   "context": "u:r:guest_svc_ipmiexporter:s0",
+   "kind": "basename",
+   "match": "ipmi_exporter"
+  },
+  {
+   "context": "u:r:guest_svc_pyroscope:s0",
+   "kind": "basename",
+   "match": "pyroscope"
+  },
+  {
+   "context": "u:r:guest_svc_parca:s0",
+   "kind": "basename",
+   "match": "parca"
+  },
+  {
+   "context": "u:r:guest_svc_cortex:s0",
+   "kind": "basename",
+   "match": "cortex"
+  },
+  {
+   "context": "u:r:guest_svc_kapacitor:s0",
+   "kind": "basename",
+   "match": "kapacitor"
+  },
+  {
+   "context": "u:r:guest_svc_chronograf:s0",
+   "kind": "basename",
+   "match": "chronograf"
+  },
+  {
+   "context": "u:r:guest_svc_logstash:s0",
+   "kind": "basename",
+   "match": "logstash"
+  },
+  {
+   "context": "u:r:guest_svc_mosquitto:s0",
+   "kind": "basename",
+   "match": "mosquitto"
+  },
+  {
+   "context": "u:r:guest_svc_emqx:s0",
+   "kind": "basename",
+   "match": "emqx"
+  },
+  {
+   "context": "u:r:guest_svc_hivemq:s0",
+   "kind": "basename",
+   "match": "hivemq"
+  },
+  {
+   "context": "u:r:guest_svc_vernemq:s0",
+   "kind": "basename",
+   "match": "vernemq"
+  },
+  {
+   "context": "u:r:guest_svc_zigbee2mqtt:s0",
+   "kind": "basename",
+   "match": "zigbee2mqtt"
+  },
+  {
+   "context": "u:r:guest_svc_zwavejs:s0",
+   "kind": "basename",
+   "match": "zwavejs"
+  },
+  {
+   "context": "u:r:guest_svc_homebridge:s0",
+   "kind": "basename",
+   "match": "homebridge"
+  },
+  {
+   "context": "u:r:guest_svc_nodered:s0",
+   "kind": "basename",
+   "match": "nodered"
+  },
+  {
+   "context": "u:r:guest_svc_openhab:s0",
+   "kind": "basename",
+   "match": "openhab"
+  },
+  {
+   "context": "u:r:guest_svc_domoticz:s0",
+   "kind": "basename",
+   "match": "domoticz"
+  },
+  {
+   "context": "u:r:guest_svc_fhem:s0",
+   "kind": "basename",
+   "match": "fhem"
+  },
+  {
+   "context": "u:r:guest_svc_iobroker:s0",
+   "kind": "basename",
+   "match": "iobroker"
+  },
+  {
+   "context": "u:r:guest_svc_matterbridge:s0",
+   "kind": "basename",
+   "match": "matterbridge"
+  },
+  {
+   "context": "u:r:guest_svc_deconz:s0",
+   "kind": "basename",
+   "match": "deconz"
+  },
+  {
+   "context": "u:r:guest_svc_mycroft:s0",
+   "kind": "basename",
+   "match": "mycroft"
+  },
+  {
+   "context": "u:r:guest_svc_rhasspy:s0",
+   "kind": "basename",
+   "match": "rhasspy"
+  },
+  {
+   "context": "u:r:guest_svc_wyoming:s0",
+   "kind": "basename",
+   "match": "wyoming"
+  },
+  {
+   "context": "u:r:guest_svc_snapcast:s0",
+   "kind": "basename",
+   "match": "snapcast"
+  },
+  {
+   "context": "u:r:guest_svc_qemu:s0",
+   "kind": "basename",
+   "match": "qemu"
+  },
+  {
+   "context": "u:r:guest_svc_libvirtd:s0",
+   "kind": "basename",
+   "match": "libvirtd"
+  },
+  {
+   "context": "u:r:guest_svc_swtpm:s0",
+   "kind": "basename",
+   "match": "swtpm"
+  },
+  {
+   "context": "u:r:guest_svc_lxd:s0",
+   "kind": "basename",
+   "match": "lxd"
+  },
+  {
+   "context": "u:r:guest_svc_k3s:s0",
+   "kind": "basename",
+   "match": "k3s"
+  },
+  {
+   "context": "u:r:guest_svc_talos:s0",
+   "kind": "basename",
+   "match": "talos"
+  },
+  {
+   "context": "u:r:guest_svc_slirp4netns:s0",
+   "kind": "basename",
+   "match": "slirp4netns"
+  },
+  {
+   "context": "u:r:guest_svc_pasta:s0",
+   "kind": "basename",
+   "match": "pasta"
+  },
+  {
+   "context": "u:r:guest_svc_fuseoverlayfs:s0",
+   "kind": "basename",
+   "match": "fuse-overlayfs"
+  },
+  {
+   "context": "u:r:guest_svc_rootlesskit:s0",
+   "kind": "basename",
+   "match": "rootlesskit"
+  },
+  {
+   "context": "u:r:guest_svc_netavark:s0",
+   "kind": "basename",
+   "match": "netavark"
+  },
+  {
+   "context": "u:r:guest_svc_aardvarkdns:s0",
+   "kind": "basename",
+   "match": "aardvark-dns"
+  },
+  {
+   "context": "u:r:guest_svc_passt:s0",
+   "kind": "basename",
+   "match": "passt"
+  },
+  {
+   "context": "u:r:guest_svc_gvproxy:s0",
+   "kind": "basename",
+   "match": "gvproxy"
+  },
+  {
+   "context": "u:r:guest_svc_virtiofsd:s0",
+   "kind": "basename",
+   "match": "virtiofsd"
+  },
+  {
+   "context": "u:r:guest_svc_conmon:s0",
+   "kind": "basename",
+   "match": "conmon"
+  },
+  {
+   "context": "u:r:guest_svc_bwrap:s0",
+   "kind": "basename",
+   "match": "bwrap"
+  },
+  {
+   "context": "u:r:guest_svc_catatonit:s0",
+   "kind": "basename",
+   "match": "catatonit"
+  },
+  {
+   "context": "u:r:guest_svc_ytdlp:s0",
+   "kind": "basename",
+   "match": "yt-dlp"
+  },
+  {
+   "context": "u:r:guest_svc_gallerydl:s0",
+   "kind": "basename",
+   "match": "gallery-dl"
+  },
+  {
+   "context": "u:r:guest_svc_spotdl:s0",
+   "kind": "basename",
+   "match": "spotdl"
+  },
+  {
+   "context": "u:r:guest_svc_streamrip:s0",
+   "kind": "basename",
+   "match": "streamrip"
+  },
+  {
+   "context": "u:r:guest_svc_beets:s0",
+   "kind": "basename",
+   "match": "beets"
+  },
+  {
+   "context": "u:r:guest_svc_deemix:s0",
+   "kind": "basename",
+   "match": "deemix"
+  },
+  {
+   "context": "u:r:guest_svc_owncast:s0",
+   "kind": "basename",
+   "match": "owncast"
+  },
+  {
+   "context": "u:r:guest_svc_peertube:s0",
+   "kind": "basename",
+   "match": "peertube"
+  },
+  {
+   "context": "u:r:guest_svc_funkwhale:s0",
+   "kind": "basename",
+   "match": "funkwhale"
+  },
+  {
+   "context": "u:r:guest_svc_ampache:s0",
+   "kind": "basename",
+   "match": "ampache"
+  },
+  {
+   "context": "u:r:guest_svc_airsonic:s0",
+   "kind": "basename",
+   "match": "airsonic"
+  },
+  {
+   "context": "u:r:guest_svc_gonic:s0",
+   "kind": "basename",
+   "match": "gonic"
+  },
+  {
+   "context": "u:r:guest_svc_ollama:s0",
+   "kind": "basename",
+   "match": "ollama"
+  },
+  {
+   "context": "u:r:guest_svc_vllm:s0",
+   "kind": "basename",
+   "match": "vllm"
+  },
+  {
+   "context": "u:r:guest_svc_localai:s0",
+   "kind": "basename",
+   "match": "localai"
+  },
+  {
+   "context": "u:r:guest_svc_openwebui:s0",
+   "kind": "basename",
+   "match": "openwebui"
+  },
+  {
+   "context": "u:r:guest_svc_comfyui:s0",
+   "kind": "basename",
+   "match": "comfyui"
+  },
+  {
+   "context": "u:r:guest_svc_invokeai:s0",
+   "kind": "basename",
+   "match": "invokeai"
+  },
+  {
+   "context": "u:r:guest_svc_langflow:s0",
+   "kind": "basename",
+   "match": "langflow"
+  },
+  {
+   "context": "u:r:guest_svc_dify:s0",
+   "kind": "basename",
+   "match": "dify"
+  },
+  {
+   "context": "u:r:guest_svc_flowise:s0",
+   "kind": "basename",
+   "match": "flowise"
+  },
+  {
+   "context": "u:r:guest_svc_n8n:s0",
+   "kind": "basename",
+   "match": "n8n"
+  },
+  {
+   "context": "u:r:guest_svc_openhands:s0",
+   "kind": "basename",
+   "match": "openhands"
+  },
+  {
+   "context": "u:r:guest_svc_autogen:s0",
+   "kind": "basename",
+   "match": "autogen"
+  },
+  {
+   "context": "u:r:guest_svc_crewai:s0",
+   "kind": "basename",
+   "match": "crewai"
+  },
+  {
+   "context": "u:r:guest_svc_langgraph:s0",
+   "kind": "basename",
+   "match": "langgraph"
+  },
+  {
+   "context": "u:r:guest_svc_llamaindex:s0",
+   "kind": "basename",
+   "match": "llamaindex"
+  },
+  {
+   "context": "u:r:guest_svc_smolagents:s0",
+   "kind": "basename",
+   "match": "smolagents"
+  },
+  {
+   "context": "u:r:guest_svc_agno:s0",
+   "kind": "basename",
+   "match": "agno"
+  },
+  {
+   "context": "u:r:guest_svc_letta:s0",
+   "kind": "basename",
+   "match": "letta"
+  },
+  {
+   "context": "u:r:guest_svc_metagpt:s0",
+   "kind": "basename",
+   "match": "metagpt"
+  },
+  {
+   "context": "u:r:guest_svc_camel:s0",
+   "kind": "basename",
+   "match": "camel"
+  },
+  {
+   "context": "u:r:guest_svc_agentscope:s0",
+   "kind": "basename",
+   "match": "agentscope"
+  },
+  {
+   "context": "u:r:guest_svc_pydanticai:s0",
+   "kind": "basename",
+   "match": "pydanticai"
+  },
+  {
+   "context": "u:r:guest_svc_mem0:s0",
+   "kind": "basename",
+   "match": "mem0"
+  },
+  {
+   "context": "u:r:guest_svc_graphiti:s0",
+   "kind": "basename",
+   "match": "graphiti"
+  },
+  {
+   "context": "u:r:guest_svc_dspy:s0",
+   "kind": "basename",
+   "match": "dspy"
+  },
+  {
+   "context": "u:r:guest_svc_mastra:s0",
+   "kind": "basename",
+   "match": "mastra"
+  },
+  {
+   "context": "u:r:guest_svc_stagehand:s0",
+   "kind": "basename",
+   "match": "stagehand"
+  },
+  {
+   "context": "u:r:guest_svc_zep:s0",
+   "kind": "basename",
+   "match": "zep"
+  },
+  {
+   "context": "u:r:guest_svc_cognee:s0",
+   "kind": "basename",
+   "match": "cognee"
+  },
+  {
+   "context": "u:r:guest_svc_sglang:s0",
+   "kind": "basename",
+   "match": "sglang"
+  },
+  {
+   "context": "u:r:guest_svc_litellm:s0",
+   "kind": "basename",
+   "match": "litellm"
+  },
+  {
+   "context": "u:r:guest_svc_llamacpp:s0",
+   "kind": "basename",
+   "match": "llamacpp"
+  },
+  {
+   "context": "u:r:guest_svc_koboldcpp:s0",
+   "kind": "basename",
+   "match": "koboldcpp"
+  },
+  {
+   "context": "u:r:guest_svc_aphrodite:s0",
+   "kind": "basename",
+   "match": "aphrodite"
+  },
+  {
+   "context": "u:r:guest_svc_tgi:s0",
+   "kind": "basename",
+   "match": "tgi"
+  },
+  {
+   "context": "u:r:guest_svc_langfuse:s0",
+   "kind": "basename",
+   "match": "langfuse"
+  },
+  {
+   "context": "u:r:guest_svc_xinference:s0",
+   "kind": "basename",
+   "match": "xinference"
+  },
+  {
+   "context": "u:r:guest_svc_bentoml:s0",
+   "kind": "basename",
+   "match": "bentoml"
+  },
+  {
+   "context": "u:r:guest_svc_triton:s0",
+   "kind": "basename",
+   "match": "triton"
+  },
+  {
+   "context": "u:r:guest_svc_tabbyapi:s0",
+   "kind": "basename",
+   "match": "tabbyapi"
+  },
+  {
+   "context": "u:r:guest_svc_oobabooga:s0",
+   "kind": "basename",
+   "match": "oobabooga"
+  },
+  {
+   "context": "u:r:guest_svc_jan:s0",
+   "kind": "basename",
+   "match": "jan"
+  },
+  {
+   "context": "u:r:guest_svc_lmstudio:s0",
+   "kind": "basename",
+   "match": "lmstudio"
+  },
+  {
+   "context": "u:r:guest_svc_gpt4all:s0",
+   "kind": "basename",
+   "match": "gpt4all"
+  },
+  {
+   "context": "u:r:guest_svc_anythingllm:s0",
+   "kind": "basename",
+   "match": "anythingllm"
+  },
+  {
+   "context": "u:r:guest_svc_librechat:s0",
+   "kind": "basename",
+   "match": "librechat"
+  },
+  {
+   "context": "u:r:guest_svc_openllm:s0",
+   "kind": "basename",
+   "match": "openllm"
+  },
+  {
+   "context": "u:r:guest_svc_rayserve:s0",
+   "kind": "basename",
+   "match": "rayserve"
   }
  ]
 }

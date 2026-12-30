@@ -937,9 +937,39 @@ static int32_t uk_secore_write(uk_kernel *k, uk_hostfile *h,
  * 显式标 = memfs guest_label (overlay meta 旁路持久化同源);
  * 未显式打标回 filecon 推导标 (guest 策略优先, 否则 android
  * 策略), 永不 ENODATA 冒充无标签 (ls -Z/chcon 真路径)。 */
+/* rootfs-boot phase64: 硬链余名标签身份锚。phase63 边界:
+ * 下层硬链一名 copy-up 打标后, 未 copy-up 余名 get 回
+ * 推导标 (通用 xattr phase61 已按 lower 身份锚, 标签面
+ * 只认本名条目)。现本名无条目时按 lower (dev,ino) 锚
+ * 已上层组员, 显式标全名共享; whiteout 名不锚, 重建
+ * 新文件身份不同不继承。只放行不变。 */
+static int32_t uk_secore_label_anchor(uk_kernel *k,
+                                      const char *mpath) {
+    int32_t fi = uk_file_find(k, mpath);
+    uk_proc *p; const char *guest = mpath; size_t rl;
+    char host[1024]; struct stat st; uint32_t i;
+    if (fi >= 0) return fi;
+    if (mpath[0] == '\001') return -1;
+    p = uk_cur_proc(k);
+    rl = strlen(p->root_prefix);
+    if (rl > 1 && !strncmp(mpath, p->root_prefix, rl) &&
+        mpath[rl] == '/')
+        guest = mpath + rl;
+    if (uk_persist_whiteouted(k, guest)) return -1;
+    if (uk_host_resolve(k, guest, host, sizeof(host), 0) != 0 ||
+        lstat(host, &st) != 0 ||
+        (!S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode)))
+        return -1; /* rootfs-boot phase65: 链接余名同锚 */
+    for (i = 0; i < UK_NFILE; i++)
+        if (k->files[i].used && k->files[i].lower_ino &&
+            k->files[i].lower_ino == (uint64_t)st.st_ino &&
+            k->files[i].lower_dev == (uint64_t)st.st_dev)
+            return (int32_t)i;
+    return -1;
+}
 static void uk_secore_label_for_mpath(uk_kernel *k, const char *mpath,
                                       char *out, size_t cap) {
-    int32_t fi = uk_file_find(k, mpath);
+    int32_t fi = uk_secore_label_anchor(k, mpath);
     const char *guest = mpath;
     uk_proc *p = uk_cur_proc(k);
     size_t rl = strlen(p->root_prefix);
@@ -982,10 +1012,14 @@ static int32_t uk_secore_xattr(uk_kernel *k, int mode,
         memcpy(val, k->mem + val_addr, len); val[len] = 0;
         while (len && val[len - 1] == 0) val[--len] = 0;
         if (!uk_secore_ctx_valid(k, val)) return -UK_EINVAL;
-        if ((flags & 1) && fi >= 0 && k->files[fi].guest_label[0])
-            return -UK_EEXIST;                 /* XATTR_CREATE */
-        if ((flags & 2) && !(fi >= 0 && k->files[fi].guest_label[0]))
-            return -61;                        /* XATTR_REPLACE: ENODATA */
+        /* phase64: CREATE/REPLACE 显式判据认身份锚组员 */
+        { int32_t ai = fi >= 0 ? fi :
+              uk_secore_label_anchor(k, mpath);
+          int expl = ai >= 0 && k->files[ai].guest_label[0];
+          if ((flags & 1) && expl)
+              return -UK_EEXIST;               /* XATTR_CREATE */
+          if ((flags & 2) && !expl)
+              return -61;                      /* XATTR_REPLACE */ }
         if (fi < 0) { /* rootfs 下层文件: copy-up 后落标, 不遮蔽内容 */
             uk_proc *p = uk_cur_proc(k);
             const char *guest = mpath;
@@ -1018,12 +1052,37 @@ static int32_t uk_secore_xattr(uk_kernel *k, int mode,
         /* rootfs-boot phase27: 同标 set 亦无条件 ATTRIB
          * (attr_gen) + ctime, 同通用 xattr 面。 */
         uk_file_touch(k, fi, 4);
-        if (uk_persist_active() && !uk_persist_excluded(mpath))
-            (void)uk_persist_write_meta(k, &k->files[fi]);
+        if (uk_persist_active()) {
+            /* phase64: 组员 meta 同落 (touch 已传播标签),
+             * 任一名重启同标不分叉。 */
+            uint32_t i;
+            for (i = 0; i < UK_NFILE; i++)
+                if (k->files[i].used &&
+                    ((int32_t)i == fi ||
+                     (k->files[fi].link_grp &&
+                      k->files[i].link_grp ==
+                      k->files[fi].link_grp)) &&
+                    !uk_persist_excluded(k->files[i].path))
+                    (void)uk_persist_write_meta(k, &k->files[i]);
+        }
         return 0;
     }
-    /* remove: 清显式标回推导标 (本体面恒有标签, 不 ENODATA) */
-    if (fi < 0 || !k->files[fi].guest_label[0]) return -61;
+    /* remove: 清显式标回推导标 (本体面恒有标签, 不 ENODATA)。
+     * phase64: 本名无条目但锚组员有显式标时 copy-up 本名
+     * (克隆标入组) 后清除, touch 传播全组。 */
+    if (fi < 0) {
+        int32_t ai = uk_secore_label_anchor(k, mpath);
+        uk_proc *p; const char *guest = mpath; size_t rl;
+        if (ai < 0 || !k->files[ai].guest_label[0]) return -61;
+        p = uk_cur_proc(k);
+        rl = strlen(p->root_prefix);
+        if (rl > 1 && !strncmp(mpath, p->root_prefix, rl) &&
+            mpath[rl] == '/')
+            guest = mpath + rl;
+        fi = uk_overlay_copyup(k, guest, mpath);
+        if (fi < 0) return -61;
+    }
+    if (!k->files[fi].guest_label[0]) return -61;
     /* intercept phase39: 同 set 面, removexattr 成功面
      * relabelfrom(显式旧标)/relabelto(清除后推导标);
      * ENODATA 不决策。只放行结果不变。 */
@@ -1040,11 +1099,21 @@ static int32_t uk_secore_xattr(uk_kernel *k, int mode,
       uk_secore_obj_hook(k, newlab, "file", rt, 1,
                          "removexattr"); }
     uk_file_touch(k, fi, 4); /* rootfs-boot phase27: ATTRIB+ctime */
-    if (uk_persist_active() && !uk_persist_excluded(mpath)) {
+    if (uk_persist_active()) {
         /* meta 落推导标 (重启读回值一致); 内存显式标保持清除,
-         * 否则 write_meta 的推导回填使 CREATE 误判 EEXIST。 */
-        (void)uk_persist_write_meta(k, &k->files[fi]);
-        k->files[fi].guest_label[0] = 0;
+         * 否则 write_meta 的推导回填使 CREATE 误判 EEXIST。
+         * phase64: 组员同落同清。 */
+        uint32_t i;
+        for (i = 0; i < UK_NFILE; i++)
+            if (k->files[i].used &&
+                ((int32_t)i == fi ||
+                 (k->files[fi].link_grp &&
+                  k->files[i].link_grp ==
+                  k->files[fi].link_grp)) &&
+                !uk_persist_excluded(k->files[i].path)) {
+                (void)uk_persist_write_meta(k, &k->files[i]);
+                k->files[i].guest_label[0] = 0;
+            }
     }
     return 0;
 }
@@ -1102,6 +1171,21 @@ static void uk_secore_exec_entrypoint_hook(uk_kernel *k,
         k->curctx = saved;
     }
 }
+/* ---- SELinux 可执行机制 phase2: C exec 路径接线 ----
+ * execute_no_trans: 无域转换 exec 评估 file:execute_no_trans
+ * (phase1 模型面, 此前 C 面只有 execute); nnp 抑制: 真内核
+ * no_new_privs 下域转换不生效留原域, 只放行记 FINDING
+ * granted=1, exec 照常。身份/请求/证明 verbose 记录在
+ * execve 入口 (uk_f_slice.inc) 与成功点 (uk_f_exec.inc)。 */
+static void uk_secore_exec_no_trans_hook(uk_kernel *k,
+                                         const char *path) {
+    char label[128];
+    static const char *nt[] = { "execute_no_trans" };
+    if (!path || !path[0]) return;
+    uk_secore_label_for_mpath(k, path, label, sizeof(label));
+    uk_secore_obj_hook(k, label, "file", nt, 1, "exec_no_trans");
+}
+static int uk_nnp_get(uk_kernel *k, uk_proc *p, uint32_t tid);
 /* exec 前应用: 切域 + prev 记旧域 + 清槽; 失败由 rollback
  * 全恢复 (真内核 exec 失败 attr 保留)。成功不回落: 新映像
  * 域即当前域 (嵌套解释器返回后调用方继续在新域, 登记口径,
@@ -1122,6 +1206,23 @@ static int uk_secore_exec_apply(uk_kernel *k,
     st->ctx = q->curctx;
     snprintf(st->prev, sizeof(st->prev), "%s", q->se_prev);
     snprintf(st->slot, sizeof(st->slot), "%s", q->se_exec);
+    { char cur[96];
+      uk_secore_current_name(k, q, cur, sizeof(cur));
+      if (strcmp(cur, q->se_exec) &&
+          uk_nnp_get(k, q, uk_tls_tid)) {
+          /* phase2 门: nnp 抑制 attr/exec 域转换留原域,
+           * 槽位消费 (applied=2), exec 失败 rollback 恢复;
+           * 只放行记 FINDING, exec 结果不变。 */
+          uk_finding(k, "exec_nnp_suppress", cur, q->se_exec,
+                     "process", "transition");
+          if (k->verbose)
+              fprintf(stderr, "selinux_exec nnp_suppress path=%s "
+                      "from=%s to=%s granted=1\n",
+                      path ? path : "", cur, q->se_exec);
+          q->se_exec[0] = 0;
+          st->applied = 2;
+          return 2;
+      } }
     uk_secore_current_name(k, q, q->se_prev, sizeof(q->se_prev));
     if (strcmp(q->se_prev, q->se_exec)) {
         /* phase12: transition (源=旧域) + entrypoint
@@ -1146,6 +1247,11 @@ static void uk_secore_exec_rollback(uk_kernel *k,
                                     uk_secore_exec_state *st) {
     uk_proc *q = uk_cur_proc(k);
     if (!st->applied || !q) return;
+    if (st->applied == 2) { /* nnp 抑制: 只恢复槽位 */
+        snprintf(q->se_exec, sizeof(q->se_exec), "%s", st->slot);
+        st->applied = 0;
+        return;
+    }
     q->guest_curctx = st->guest_ctx;
     q->curctx = st->ctx;
     if (q->pid == k->cur_pid) {

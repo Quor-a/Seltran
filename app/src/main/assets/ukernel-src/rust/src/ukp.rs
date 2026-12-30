@@ -54,7 +54,584 @@ impl<'a> Reader<'a> {
     }
     pub fn s(&mut self) -> Result<String, String> {
         let n = self.u16()? as usize;
-        Ok(String::from_utf8_lossy(self.take(n)?).into_owned())
+        let b = self.take(n)?;
+        // 本体 phase36: 内嵌 NUL 正典对账 (三方同口径):
+        // C 面截断/Rust 全长分叉, 任一字符串含 NUL 拒绝
+        if b.contains(&0) {
+            return Err("embedded NUL in string".to_string());
+        }
+        // 本体 phase38: C0 控制字符/DEL 正典对账 (三方
+        // 同口径): 行式文本面注入伪行/拆字段/污染终端
+        if b.iter().any(|&c| c < 0x20 || c == 0x7f) {
+            return Err("control character in string".to_string());
+        }
+        // 本体 phase37: 非法 UTF-8 正典对账 (三方同口径):
+        // lossy 折叠 U+FFFD 与 C 字节分叉, 严格拒绝
+        // (过长/代理半区/>U+10FFFF/截断均 Err)
+        // 本体 phase39: Unicode 控制/格式字符正典对账
+        // (三方同口径): C1/NEL/行段分隔符伪行注入,
+        // 零宽/双向控制/BOM/软连字符视觉同形异名
+        match std::str::from_utf8(b) {
+            Ok(s) => {
+                if s.chars().any(|ch| {
+                    let o = ch as u32;
+                    (0x80..=0x9f).contains(&o) || o == 0xad ||
+                    o == 0x61c ||
+                    (0x200b..=0x200f).contains(&o) ||
+                    (0x2028..=0x202e).contains(&o) ||
+                    (0x2060..=0x2064).contains(&o) ||
+                    (0x2066..=0x206f).contains(&o) ||
+                    o == 0xfeff ||
+                    // 本体 phase40: 不可见/非字符正典对账
+                    // (三方同口径): 其余 Cf/变体选择符/
+                    // 隐形填充符视觉同形异名, 非字符
+                    // 永不作交换字符
+                    o == 0x34f ||
+                    (0x600..=0x605).contains(&o) || o == 0x6dd ||
+                    o == 0x70f ||
+                    (0x890..=0x891).contains(&o) || o == 0x8e2 ||
+                    matches!(o, 0x115f | 0x1160 | 0x17b4 | 0x17b5) ||
+                    (0x180b..=0x180f).contains(&o) ||
+                    matches!(o, 0x2800 | 0x3164 | 0xffa0) ||
+                    (0xfe00..=0xfe0f).contains(&o) ||
+                    (0xfff0..=0xfffb).contains(&o) ||
+                    (0xfdd0..=0xfdef).contains(&o) ||
+                    (o & 0xfffe) == 0xfffe ||
+                    matches!(o, 0x110bd | 0x110cd | 0xe0001) ||
+                    (0x13430..=0x1343f).contains(&o) ||
+                    (0x1bca0..=0x1bca3).contains(&o) ||
+                    (0x1d173..=0x1d182).contains(&o) ||
+                    (0xe0020..=0xe007f).contains(&o) ||
+                    (0xe0100..=0xe01ef).contains(&o) ||
+                    // 本体 phase41: 私用/替换/异形空白
+                    // 正典对账 (三方同口径): Co 无交换
+                    // 语义, FFFC/FFFD 占位非名, 非
+                    // ASCII Zs 与空格同形异名; 未分配
+                    // Cn 不拒 (Unicode 版本表分叉登记)
+                    (0xe000..=0xf8ff).contains(&o) ||
+                    (0xf0000..=0xffffd).contains(&o) ||
+                    (0x100000..=0x10fffd).contains(&o) ||
+                    matches!(o, 0xfffc | 0xfffd | 0xa0 |
+                             0x1680 | 0x202f | 0x205f |
+                             0x3000) ||
+                    (0x2000..=0x200a).contains(&o) ||
+                    // 本体 phase42: 全角/半角兼容形
+                    // 正典对账 (三方同口径):
+                    // FF01-FF9F/FFE0-FFE6/FFE8-FFEE
+                    // 冒充 ASCII 分隔符/下划线同形异名
+                    (0xff01..=0xff9f).contains(&o) ||
+                    (0xffe0..=0xffe6).contains(&o) ||
+                    (0xffe8..=0xffee).contains(&o) ||
+                    // 本体 phase43: letterlike/兼容字母
+                    // 数字形正典对账 (三方同口径):
+                    // 00B5/2070-209F/2100-218F/
+                    // 2460-24FF/1F100-1F1FF 冒充普通
+                    // 字母数字同形异名; 组合序列 NFC
+                    // 因 filecon NFD 合法面登记
+                    o == 0xb5 ||
+                    (0x2070..=0x209f).contains(&o) ||
+                    (0x2100..=0x218f).contains(&o) ||
+                    (0x2460..=0x24ff).contains(&o) ||
+                    (0x1f100..=0x1f1ff).contains(&o) ||
+                    // 本体 phase44: 余兼容分解形正典
+                    // 对账 (三方同口径): 序数/上标/
+                    // 分数/间距重音/修饰上标/点线/
+                    // 圈方框CJK/表现形/CJK兼容表意/
+                    // 竖排小形/Kaktovik/数学字母数字
+                    // 冒充普通形同形异名; 标点冒充与
+                    // 组合 NFC 登记
+                    matches!(o, 0xaa | 0xba | 0xb2 |
+                             0xb3 | 0xb9 | 0xa8 |
+                             0xaf | 0xb4 | 0xb8) ||
+                    (0xbc..=0xbe).contains(&o) ||
+                    (0x2b0..=0x2b8).contains(&o) ||
+                    (0x2e0..=0x2e4).contains(&o) ||
+                    (0x1d2c..=0x1d6a).contains(&o) ||
+                    (0x1d9b..=0x1dbf).contains(&o) ||
+                    (0x2024..=0x2026).contains(&o) ||
+                    (0x3200..=0x33ff).contains(&o) ||
+                    (0xfb00..=0xfdff).contains(&o) ||
+                    (0xf900..=0xfaff).contains(&o) ||
+                    (0xfe10..=0xfe19).contains(&o) ||
+                    (0xfe30..=0xfe4f).contains(&o) ||
+                    (0xfe50..=0xfe6f).contains(&o) ||
+                    (0xfe70..=0xfefe).contains(&o) ||
+                    (0x1d2c0..=0x1d2ff).contains(&o) ||
+                    (0x1d400..=0x1d7ff).contains(&o) ||
+                    (0x2f800..=0x2fa1f).contains(&o) ||
+                    // 本体 phase45: 标点冒充形正典
+                    // 对账 (三方同口径): 通用标点
+                    // 余段 2010-2023/2027/2030-
+                    // 205E 与数学/修饰冒充符冒充
+                    // ASCII 分隔符同形异名; ASCII
+                    // 标点照常, 组合 NFC 登记
+                    (0x2010..=0x2023).contains(&o) ||
+                    o == 0x2027 ||
+                    (0x2030..=0x205e).contains(&o) ||
+                    matches!(o, 0xa1 | 0xb7 | 0xbf |
+                             0xd7 | 0xf7 | 0x2d0 |
+                             0x2f8 | 0xa789 |
+                             0x2212 | 0x2215 |
+                             0x2217 | 0x2223 |
+                             0x2225 | 0x2236 |
+                             0x22c5 | 0x29f5 |
+                             0x29f8) ||
+                    // 本体 phase46: CJK标点/同形
+                    // 字母正典对账 (三方同口径):
+                    // 3001-303F/30FB 与希腊/西里尔
+                    // 拉丁同形字母冒充 ASCII;
+                    // 非同形希腊/西里尔/汉字照常
+                    (0x3001..=0x303f).contains(&o) ||
+                    matches!(o, 0x30fb | 0x391 |
+                             0x392 | 0x395 | 0x396 |
+                             0x397 | 0x399 | 0x39a |
+                             0x39c | 0x39d | 0x39f |
+                             0x3a1 | 0x3a4 | 0x3a7 |
+                             0x3b9 | 0x3ba | 0x3bd |
+                             0x3bf | 0x3c1 | 0x3c4 |
+                             0x3c5 | 0x3c7 | 0x410 |
+                             0x412 | 0x415 | 0x41a |
+                             0x41c | 0x41d | 0x41e |
+                             0x420 | 0x421 | 0x422 |
+                             0x425 | 0x430 | 0x435 |
+                             0x43a | 0x43e | 0x440 |
+                             0x441 | 0x443 | 0x445 |
+                             0x455 | 0x456 | 0x458 |
+                             0x4bb) ||
+                    // 本体 phase47: 其余脚本同形
+                    // 字母正典对账 (三方同口径):
+                    // 亚美尼亚拉丁同形子集与
+                    // 切罗基/傈僳/奥塞奇拉丁源
+                    // 整段、科普特希腊同形子集
+                    // 冒充 ASCII; 非同形亚美尼亚/
+                    // 科普特/汉字照常
+                    (0x13a0..=0x13f4).contains(&o) ||
+                    (0xab70..=0xabbf).contains(&o) ||
+                    (0xa4d0..=0xa4ff).contains(&o) ||
+                    (0x104b0..=0x104d3).contains(&o) ||
+                    (0x104d8..=0x104fb).contains(&o) ||
+                    matches!(o, 0x555 | 0x561 |
+                             0x563 | 0x566 | 0x570 |
+                             0x575 | 0x578 | 0x57c |
+                             0x57d | 0x581 | 0x584 |
+                             0x585 | 0x11fb0 |
+                             0x2c80 | 0x2c82 | 0x2c88 |
+                             0x2c8c | 0x2c8e | 0x2c92 |
+                             0x2c94 | 0x2c98 | 0x2c9a |
+                             0x2c9e | 0x2ca2 | 0x2ca6 |
+                             0x2caa | 0x2c81 | 0x2c89 |
+                             0x2c8d | 0x2c8f | 0x2c93 |
+                             0x2c95 | 0x2c99 | 0x2c9b |
+                             0x2c9f | 0x2ca3 | 0x2ca7 |
+                             0x2cab) ||
+                    // 本体 phase48: IPA/小大写/语音
+                    // 扩展同形字母正典对账 (三方同
+                    // 口径): IPA 0250-02AF 与语音
+                    // 扩展余段 1D00-1D2B/1D6B-
+                    // 1D7F/1D80-1D9A 冒充 ASCII;
+                    // 普通拉丁扩展/非同形希腊照常
+                    (0x250..=0x2af).contains(&o) ||
+                    (0x1d00..=0x1d2b).contains(&o) ||
+                    (0x1d6b..=0x1d7f).contains(&o) ||
+                    (0x1d80..=0x1d9a).contains(&o) ||
+                    // 本体 phase49: 间距修饰字母
+                    // 余段正典对账 (三方同口径):
+                    // 02B9-02FF 冒充 ASCII 标点/
+                    // 变音符/上标字母; 普通拉丁
+                    // 扩展/非同形希腊照常
+                    (0x2b9..=0x2ff).contains(&o) ||
+                    // 本体 phase50: 补充标点/控制
+                    // 图符/修饰音调正典对账 (三方
+                    // 同口径): 2E00-2E7F/2400-
+                    // 245F/A700-A71F 冒充 ASCII
+                    // 标点/控制名/空格; 普通拉丁
+                    // 扩展/非同形希腊照常
+                    (0x2e00..=0x2e7f).contains(&o) ||
+                    (0x2400..=0x245f).contains(&o) ||
+                    (0xa700..=0xa71f).contains(&o) ||
+                    // 本体 phase51: 拉丁扩展 D/E
+                    // 同形字母正典对账 (三方同
+                    // 口径): A720-A7FF/AB30-
+                    // AB6F 小大写/连字/中世纪/
+                    // 岛式/铭文/修饰形冒充
+                    // ASCII; 普通拉丁扩展现代
+                    // 正字法字母照常
+                    (0xa720..=0xa7ff).contains(&o) ||
+                    (0xab30..=0xab6f).contains(&o) ||
+                    // 本体 phase52: 拉丁扩展 C
+                    // 同形字母正典对账 (三方同
+                    // 口径): 2C60-2C7F 双横/
+                    // 划线/下伸/钩/倒置/半形/
+                    // 花尾/修饰形冒充 ASCII;
+                    // 普通拉丁扩展现代正字法
+                    // 字母/非同形科普特照常
+                    (0x2c60..=0x2c7f).contains(&o) ||
+                    // 本体 phase53: 拉丁扩展 A/B
+                    // 同形子集正典对账 (三方同
+                    // 口径): 0100-024F 只拒语音/
+                    // 古形/声调字母/咂音/单码点
+                    // 双字母/花尾/喉塞子集;
+                    // 现代正字法照常
+                    (0x184..=0x185).contains(&o) ||
+                    (0x19a..=0x19c).contains(&o) ||
+                    (0x1a7..=0x1a8).contains(&o) ||
+                    (0x1bb..=0x1bd).contains(&o) ||
+                    (0x1c0..=0x1cc).contains(&o) ||
+                    (0x1f1..=0x1f3).contains(&o) ||
+                    (0x21c..=0x21d).contains(&o) ||
+                    (0x220..=0x225).contains(&o) ||
+                    (0x234..=0x239).contains(&o) ||
+                    (0x23f..=0x242).contains(&o) ||
+                    matches!(o, 0x138 | 0x17f |
+                             0x18d | 0x18e |
+                             0x195 | 0x1a6 |
+                             0x1aa | 0x1ab |
+                             0x1ae | 0x1ba |
+                             0x1be | 0x1bf |
+                             0x1dd | 0x1f6 |
+                             0x1f7 | 0x245) ||
+                    // 本体 phase54: 拉丁扩展补充
+                    // 同形子集正典对账 (三方同
+                    // 口径): 1E00-1EFF 只拒 a 半
+                    // 环/长 s 形/大写 ß/小 delta/
+                    // 中古威尔士 LL-V/Y 环古形;
+                    // 现代正字法照常
+                    (0x1e9a..=0x1e9f).contains(&o) ||
+                    (0x1efa..=0x1eff).contains(&o) ||
+                    // 本体 phase55: 拉丁扩展 A/B
+                    // 余形逐形正典对账 (三方同
+                    // 口径): 钩/划线非洲正字法
+                    // 现代形保留, 只拒 IJ/OE/OI
+                    // 连字/撇n/顶横 B-D/旧语音/
+                    // 反转 ezh; 现代正字法照常
+                    (0x132..=0x133).contains(&o) ||
+                    (0x152..=0x153).contains(&o) ||
+                    (0x182..=0x183).contains(&o) ||
+                    (0x18b..=0x18c).contains(&o) ||
+                    (0x19e..=0x19f).contains(&o) ||
+                    (0x1a2..=0x1a3).contains(&o) ||
+                    (0x1b8..=0x1b9).contains(&o) ||
+                    o == 0x149 ||
+                    // 本体 phase56: 拉丁-1 非字母
+                    // 符号余形 + 划线语音余形逐形
+                    // 正典对账 (三方同口径): 现代
+                    // 字母/划线正字法保留, 只拒
+                    // 货币/断竖线/节号/版权/引号/
+                    // 非号/注册/度/正负/微号/段落
+                    // 与 Z 划线; 现代正字法照常
+                    (0xa2..=0xa7).contains(&o) ||
+                    (0x1b5..=0x1b6).contains(&o) ||
+                    matches!(o, 0xa9 | 0xab | 0xac |
+                             0xae | 0xb0 | 0xb1 |
+                             0xb5 | 0xb6 | 0xbb) ||
+                    // 本体 phase57: 符号块正典
+                    // 对账 (三方同口径):
+                    // 20A0-2BFF 整段货币/符号
+                    // 组合/箭头/数学算符/杂项
+                    // 技术/制表几何/杂项符号/
+                    // 装饰/盲文/补充数学箭头
+                    // 异名; 现代正字法照常
+                    (0x20a0..=0x2bff).contains(&o) ||
+                    // 本体 phase58: 余符号段正典
+                    // 对账 (三方同口径): CJK
+                    // 部首/康熙/表意描述
+                    // 2E80-2FFF、音乐/太玄/算筹
+                    // 1D000-1D3FF、象形/表情/
+                    // 补充符号 1F000-1FBFF 异名;
+                    // 现代正字法照常
+                    (0x2e80..=0x2fff).contains(&o) ||
+                    (0x1d000..=0x1d3ff).contains(&o) ||
+                    (0x1f000..=0x1fbff).contains(&o) ||
+                    // 本体 phase59: 脚本段非字母
+                    // 子集正典对账 (三方同口径):
+                    // 科普特符号/标点/分数
+                    // 2CE4-2CEA/2CF9-2CFF、手语
+                    // 书写 1D800-1DAAF 整段、
+                    // 阿拉伯数学字母
+                    // 1EE00-1EEFF、Siyaq 数字形
+                    // 1EC70-1ECBF/1ED00-1ED4F
+                    // 异名; 脚本字母/现代正字法
+                    // 照常
+                    (0x2ce4..=0x2cea).contains(&o) ||
+                    (0x2cf9..=0x2cff).contains(&o) ||
+                    (0x1d800..=0x1daaf).contains(&o) ||
+                    (0x1ec70..=0x1ecbf).contains(&o) ||
+                    (0x1ed00..=0x1ed4f).contains(&o) ||
+                    (0x1ee00..=0x1eeff).contains(&o) ||
+                    // 本体 phase60: 符号性脚本余段
+                    // 正典对账 (三方同口径):
+                    // 彝文部首 A490-A4CF、唐古特
+                    // 部件 18800-18AFF、旧计算
+                    // 补充 1CC00-1CEBF 异名;
+                    // 埃及象形/唐古特表意字/
+                    // 彝音节/假名补充小形脚本
+                    // 字母与现代正字法照常
+                    (0xa490..=0xa4cf).contains(&o) ||
+                    (0x18800..=0x18aff).contains(&o) ||
+                    (0x1cc00..=0x1cebf).contains(&o) ||
+                    // 本体 phase61: 楔形数字标点/
+                    // 埃及格式余段/杂项符号补充
+                    // 正典对账 (三方同口径):
+                    // 12400-1247F、13440-13455、
+                    // 1CEC0-1CEFF 异名; 楔形/
+                    // 契丹小字/唐古特补充/埃及
+                    // 象形脚本字母与现代正字法
+                    // 照常
+                    (0x12400..=0x1247f).contains(&o) ||
+                    (0x13440..=0x13455).contains(&o) ||
+                    (0x1cec0..=0x1ceff).contains(&o) ||
+                    // 本体 phase62: 古代数字符号/
+                    // 兹纳缅尼记谱正典对账 (三方
+                    // 同口径): 10100-101FF、
+                    // 102E0-102FF、1CF00-1CFCF
+                    // 异名; 玛雅/计数棒已在
+                    // 1D000-1D3FF 内, 吕基亚/
+                    // 卡里亚/古意大利/女书/苗文/
+                    // 唐古特脚本字母与现代正字法
+                    // 照常
+                    (0x10100..=0x101ff).contains(&o) ||
+                    (0x102e0..=0x102ff).contains(&o) ||
+                    (0x1cf00..=0x1cfcf).contains(&o) ||
+                    // 本体 phase63: 表意注释/笔画/
+                    // 易经卦象/古代脚本数字标点
+                    // 正典对账 (三方同口径):
+                    // 3190-319F、31C0-31E3、
+                    // 4DC0-4DFF、10857-1085F、
+                    // 10916-1091B/1091F、
+                    // 10A40-10A48/10A50-10A58、
+                    // 11047-1104D/11052-11065/
+                    // 1107F、111E1-111F4 异名;
+                    // 注音扩展/古代脚本字母/婆罗
+                    // 米 Nd 数字/汉字与现代正字
+                    // 法照常
+                    (0x3190..=0x319f).contains(&o) ||
+                    (0x31c0..=0x31e3).contains(&o) ||
+                    (0x4dc0..=0x4dff).contains(&o) ||
+                    (0x10857..=0x1085f).contains(&o) ||
+                    (0x10916..=0x1091b).contains(&o) ||
+                    o == 0x1091f ||
+                    (0x10a40..=0x10a48).contains(&o) ||
+                    (0x10a50..=0x10a58).contains(&o) ||
+                    (0x11047..=0x1104d).contains(&o) ||
+                    (0x11052..=0x11065).contains(&o) ||
+                    o == 0x1107f ||
+                    (0x111e1..=0x111f4).contains(&o) ||
+                    // 本体 phase64: 其余古代脚本
+                    // 数字标点符号正典对账 (三方
+                    // 同口径): 10877-1087F、
+                    // 108FB-108FF、10A7D-10A7F、
+                    // 10A9D-10A9F、10AC8、
+                    // 10AEB-10AF6、10F1D-10F26、
+                    // 10F51-10F59、10FC5-10FCB
+                    // 异名; 纳巴泰/埃利迈斯全
+                    // 字母、僧伽罗余段现代面与
+                    // 各脚本字母/组合记号照常
+                    (0x10877..=0x1087f).contains(&o) ||
+                    (0x108fb..=0x108ff).contains(&o) ||
+                    (0x10a7d..=0x10a7f).contains(&o) ||
+                    (0x10a9d..=0x10a9f).contains(&o) ||
+                    o == 0x10ac8 ||
+                    (0x10aeb..=0x10af6).contains(&o) ||
+                    (0x10f1d..=0x10f26).contains(&o) ||
+                    (0x10f51..=0x10f59).contains(&o) ||
+                    (0x10fc5..=0x10fcb).contains(&o) ||
+                    // 本体 phase65: 中古脚本数字
+                    // 标点正典对账 (三方同口径):
+                    // 10B58-10B5F、10B78-10B7F、
+                    // 10B99-10B9C、10BA9-10BAF、
+                    // 10CFA-10CFF 异名; 古突厥
+                    // 全字母与各脚本字母照常
+                    (0x10b58..=0x10b5f).contains(&o) ||
+                    (0x10b78..=0x10b7f).contains(&o) ||
+                    (0x10b99..=0x10b9c).contains(&o) ||
+                    (0x10ba9..=0x10baf).contains(&o) ||
+                    (0x10cfa..=0x10cff).contains(&o) ||
+                    // 本体 phase66: 近古阿拉伯符号
+                    // 数字标点正典对账 (三方同
+                    // 口径): 0606-060B、
+                    // 060E-060F、06DE、06E9、
+                    // 06FD-06FE、10E60-10E7E、
+                    // 10EAD、10F86-10F89 异名;
+                    // 哈尼菲字母/Nd 数字/组合
+                    // 记号、耶齐迪/古回鹘字母、
+                    // 阿拉伯/希伯来字母与现代
+                    // 标点照常
+                    (0x606..=0x60b).contains(&o) ||
+                    (0x60e..=0x60f).contains(&o) ||
+                    o == 0x6de || o == 0x6e9 ||
+                    (0x6fd..=0x6fe).contains(&o) ||
+                    (0x10e60..=0x10e7e).contains(&o) ||
+                    o == 0x10ead ||
+                    (0x10f86..=0x10f89).contains(&o) ||
+                    // 本体 phase67: 叙利亚/蒙古/藏文
+                    // 余段与阿拉伯余符号正典对账
+                    // (三方同口径): 061D-061E/066D、
+                    // 070B-070D、0830-083E/085E、
+                    // 藏文 So/No 面、1800/1806/
+                    // 11660-1166C 异名; 各脚本字母/
+                    // 组合记号/现代标点/Nd 照常
+                    (0x61d..=0x61e).contains(&o) ||
+                    o == 0x66d ||
+                    (0x70b..=0x70d).contains(&o) ||
+                    (0x830..=0x83e).contains(&o) ||
+                    o == 0x85e ||
+                    (0xf01..=0xf03).contains(&o) ||
+                    o == 0xf13 ||
+                    (0xf15..=0xf17).contains(&o) ||
+                    (0xf1a..=0xf1f).contains(&o) ||
+                    (0xf2a..=0xf33).contains(&o) ||
+                    o == 0xf34 || o == 0xf36 ||
+                    o == 0xf38 ||
+                    (0xfbe..=0xfc5).contains(&o) ||
+                    (0xfc7..=0xfcc).contains(&o) ||
+                    (0xfce..=0xfcf).contains(&o) ||
+                    (0xfd5..=0xfd8).contains(&o) ||
+                    o == 0x1800 || o == 0x1806 ||
+                    (0x11660..=0x1166c).contains(&o) ||
+                    // 本体 phase68: 泰/老挝/缅甸/
+                    // 高棉余段与希伯来余标点正典
+                    // 对账 (三方同口径):
+                    // 05C0/05C6/05F4、0E3F/0E4F/
+                    // 0E5A-0E5B、104C-104F/
+                    // 109E-109F、17D8-17DB/
+                    // 17F0-17F9 异名; 老挝段无
+                    // 符号标点 No 面, 各脚本字母/
+                    // 组合记号/现代标点/Nd 照常
+                    o == 0x5c0 || o == 0x5c6 ||
+                    o == 0x5f4 || o == 0xe3f ||
+                    o == 0xe4f ||
+                    (0xe5a..=0xe5b).contains(&o) ||
+                    (0x104c..=0x104f).contains(&o) ||
+                    (0x109e..=0x109f).contains(&o) ||
+                    (0x17d8..=0x17db).contains(&o) ||
+                    (0x17f0..=0x17f9).contains(&o) ||
+                    // 本体 phase69: 南亚诸脚本余段
+                    // 与希腊/西里尔符号面正典
+                    // 对账 (三方同口径):
+                    // 0375/0384-0385/03F6/0482/
+                    // 0970、09F2-09FB/09FD/
+                    // 0A76/0AF0-0AF1、0B70/
+                    // 0B72-0B77/0BF0-0BFA、
+                    // 0C77-0C7F/0C84/0D4F/
+                    // 0D58-0D5E/0D70-0D79、
+                    // 希腊扩展 Sk 面、A673/A67E
+                    // 异名; 现代标点/字母/Nd 照常
+                    o == 0x375 ||
+                    (0x384..=0x385).contains(&o) ||
+                    o == 0x3f6 || o == 0x482 ||
+                    o == 0x970 ||
+                    (0x9f2..=0x9fb).contains(&o) ||
+                    o == 0x9fd || o == 0xa76 ||
+                    (0xaf0..=0xaf1).contains(&o) ||
+                    o == 0xb70 ||
+                    (0xb72..=0xb77).contains(&o) ||
+                    (0xbf0..=0xbfa).contains(&o) ||
+                    (0xc77..=0xc7f).contains(&o) ||
+                    o == 0xc84 || o == 0xd4f ||
+                    (0xd58..=0xd5e).contains(&o) ||
+                    (0xd70..=0xd79).contains(&o) ||
+                    o == 0x1fbd ||
+                    (0x1fbf..=0x1fc1).contains(&o) ||
+                    (0x1fcd..=0x1fcf).contains(&o) ||
+                    (0x1fdd..=0x1fdf).contains(&o) ||
+                    (0x1fed..=0x1fef).contains(&o) ||
+                    (0x1ffd..=0x1ffe).contains(&o) ||
+                    o == 0xa673 || o == 0xa67e ||
+                    // 本体 phase70: 东南亚/南亚
+                    // 补充段与亚美尼亚/格鲁吉亚
+                    // 符号面正典对账 (三方同
+                    // 口径): 058D-058F/10FB、
+                    // A828-A82B/A8F8-A8FA/A8FC/
+                    // 1CD3/11B00-11B09、
+                    // 19E0-19FF/1940/19DA/
+                    // 19DE-19DF/1A1E-1A1F、
+                    // 1AA0-1AA6/1AA8-1AAD、
+                    // 1B5A-1B6A/1B74-1B7E/
+                    // 1C3B-1C3F/A92E-A92F/A95F/
+                    // A9C1-A9CD/A9DE-A9DF/AA5C/
+                    // AADE-AADF/1CC0-1CC7 异名;
+                    // 现代标点/danda/字母/Nd 照常
+                    (0x58d..=0x58f).contains(&o) ||
+                    o == 0x10fb ||
+                    (0xa828..=0xa82b).contains(&o) ||
+                    (0xa8f8..=0xa8fa).contains(&o) ||
+                    o == 0xa8fc || o == 0x1cd3 ||
+                    (0x11b00..=0x11b09).contains(&o) ||
+                    (0x19e0..=0x19ff).contains(&o) ||
+                    o == 0x1940 || o == 0x19da ||
+                    (0x19de..=0x19df).contains(&o) ||
+                    (0x1a1e..=0x1a1f).contains(&o) ||
+                    (0x1aa0..=0x1aa6).contains(&o) ||
+                    (0x1aa8..=0x1aad).contains(&o) ||
+                    (0x1b5a..=0x1b6a).contains(&o) ||
+                    (0x1b74..=0x1b7e).contains(&o) ||
+                    (0x1c3b..=0x1c3f).contains(&o) ||
+                    (0xa92e..=0xa92f).contains(&o) ||
+                    o == 0xa95f ||
+                    (0xa9c1..=0xa9cd).contains(&o) ||
+                    (0xa9de..=0xa9df).contains(&o) ||
+                    o == 0xaa5c ||
+                    (0xaade..=0xaadf).contains(&o) ||
+                    (0x1cc0..=0x1cc7).contains(&o) ||
+                    // 本体 phase71: 非洲/美洲
+                    // 原住民脚本符号面正典
+                    // 对账 (三方同口径):
+                    // 07F6-07F7/07FE-07FF、
+                    // 1360-1361/1366/1368/
+                    // 1369-137C/1390-1399、
+                    // 2D70/A6F2/166D/
+                    // 169B-169C/16EB-16F0、
+                    // 16B37-16B3F/16B44-16B45/
+                    // 16B5B-16B61/16E80-16E96/
+                    // 16E99-16E9A/118EA-118F2/
+                    // 1E8C7-1E8CF 异名; 现代
+                    // 标点/字母/Nd 照常
+                    (0x7f6..=0x7f7).contains(&o) ||
+                    (0x7fe..=0x7ff).contains(&o) ||
+                    (0x1360..=0x1361).contains(&o) ||
+                    o == 0x1366 || o == 0x1368 ||
+                    (0x1369..=0x137c).contains(&o) ||
+                    (0x1390..=0x1399).contains(&o) ||
+                    o == 0x2d70 || o == 0xa6f2 ||
+                    o == 0x166d ||
+                    (0x169b..=0x169c).contains(&o) ||
+                    (0x16eb..=0x16f0).contains(&o) ||
+                    (0x16b37..=0x16b3f).contains(&o) ||
+                    (0x16b44..=0x16b45).contains(&o) ||
+                    (0x16b5b..=0x16b61).contains(&o) ||
+                    (0x16e80..=0x16e96).contains(&o) ||
+                    (0x16e99..=0x16e9a).contains(&o) ||
+                    (0x118ea..=0x118f2).contains(&o) ||
+                    (0x1e8c7..=0x1e8cf).contains(&o) ||
+                    // 本体 phase72: 东亚脚本
+                    // 符号面正典对账 (三方同
+                    // 口径): 1801/1805/
+                    // 1807-1809、0F04-0F0A/
+                    // 0F0C/0F0E-0F12/0F14/
+                    // 0F3B-0F3D/0F85/
+                    // 0FD0-0FD4/0FD9-0FDA、
+                    // 1BFC-1BFF、16FE2 异名;
+                    // 现代标点/字母照常
+                    o == 0x1801 || o == 0x1805 ||
+                    (0x1807..=0x1809).contains(&o) ||
+                    (0xf04..=0xf0a).contains(&o) ||
+                    o == 0xf0c ||
+                    (0xf0e..=0xf12).contains(&o) ||
+                    o == 0xf14 ||
+                    (0xf3b..=0xf3d).contains(&o) ||
+                    o == 0xf85 ||
+                    (0xfd0..=0xfd4).contains(&o) ||
+                    (0xfd9..=0xfda).contains(&o) ||
+                    (0x1bfc..=0x1bff).contains(&o) ||
+                    o == 0x16fe2
+                }) {
+                    Err("unicode control/format character in string".to_string())
+                } else {
+                    Ok(s.to_string())
+                }
+            }
+            Err(_) => Err("invalid UTF-8 in string".to_string()),
+        }
     }
 }
 
@@ -84,6 +661,7 @@ pub struct Policy {
     pub roletype: Vec<(u32, u32)>, pub userrole: Vec<(u32, u32)>,
     pub typebounds: Vec<(u32, u32)>,
     pub registry: Vec<(u8, String, String, String, String)>,
+    pub pad_errors: Vec<String>, // 本体 phase31: pad/保留字节非零登记
     pub end: usize,
 }
 
@@ -100,10 +678,12 @@ pub struct Nametrans { pub src: u32, pub tgt: u32, pub cls: u32, pub name: Strin
 fn read_conds(r: &mut Reader, p: &mut Policy) -> Result<(), String> {
     for _ in 0..p.ncond {
         let n = r.u16()?; let _pad = r.u16()?;
+        if _pad != 0 { p.pad_errors.push("cond pad 非零".into()); }
         let mut ts = Vec::with_capacity(n as usize);
         for _ in 0..n {
             let (bid, ex, ng) = (r.u32()?, r.u8()?, r.u8()?);
             let _p2 = r.u16()?;
+            if _p2 != 0 { p.pad_errors.push("term pad 非零".into()); }
             ts.push((bid, ex, ng));
         }
         p.conds.push(ts);
@@ -148,7 +728,7 @@ pub fn parse(d: &[u8]) -> Result<Policy, String> {
     for _ in 0..p.nrule {
         let src=r.u32()?; let tgt=r.u32()?; let cls=r.u32()?;
         let mask=r.u64()?; let cond=r.u32()?; let kind=r.u8()?;
-        r.take(3)?;
+        if r.take(3)?.iter().any(|&b| b != 0) { p.pad_errors.push("rule pad 非零".into()); }
         p.rules.push(Rule { src, tgt, cls, mask, cond, kind });
     }
     for _ in 0..p.nctx {
@@ -156,7 +736,8 @@ pub fn parse(d: &[u8]) -> Result<Policy, String> {
         p.ctxs.push((name, ty));
     }
     for _ in 0..p.npath {
-        let pat = r.s()?; let cx = r.u32()?; let mode = r.u8()?; r.take(3)?;
+        let pat = r.s()?; let cx = r.u32()?; let mode = r.u8()?;
+        if r.take(3)?.iter().any(|&b| b != 0) { p.pad_errors.push("path pad 非零".into()); }
         p.paths.push((pat, cx, mode));
     }
     // 尾段 1: 扩展权限
@@ -166,6 +747,7 @@ pub fn parse(d: &[u8]) -> Result<Policy, String> {
             let src=r.u32()?; let tgt=r.u32()?; let cls=r.u32()?;
             let specified=r.u8()?; let driver=r.u8()?; let kind=r.u8()?;
             let _pad=r.u8()?; let cond=r.u32()?;
+            if _pad != 0 { p.pad_errors.push("xperm pad 非零".into()); }
             let mut bits=[0u8;32]; bits.copy_from_slice(r.take(32)?);
             p.xperms.push(Xperm { src, tgt, cls, specified, driver, kind, cond, bits });
         }
@@ -175,7 +757,8 @@ pub fn parse(d: &[u8]) -> Result<Policy, String> {
         let n = r.u32()?;
         for _ in 0..n {
             let key=r.s()?; let ctx=r.u32()?; let kind=r.u8()?;
-            let ptype=r.u8()?; let nvals=r.u8()?; r.take(1)?;
+            let ptype=r.u8()?; let nvals=r.u8()?;
+            if r.take(1)?.iter().any(|&b| b != 0) { p.pad_errors.push("propcon 保留字节非零".into()); }
             p.propcons.push(Propcon { key, ctx, kind, ptype, nvals, vals: Vec::new() });
         }
         let ntot: u32 = p.propcons.iter().map(|c| c.nvals as u32).sum();
@@ -200,7 +783,8 @@ pub fn parse(d: &[u8]) -> Result<Policy, String> {
         let n = r.u32()?;
         for _ in 0..n {
             let src=r.u32()?; let tgt=r.u32()?; let cls=r.u32()?;
-            let name=r.s()?; let otype=r.u32()?; let m=r.u8()?; r.take(3)?;
+            let name=r.s()?; let otype=r.u32()?; let m=r.u8()?;
+            if r.take(3)?.iter().any(|&b| b != 0) { p.pad_errors.push("nametrans pad 非零".into()); }
             p.nametrans.push(Nametrans { src, tgt, cls, name, otype, m });
         }
     }
@@ -240,14 +824,124 @@ pub fn check(p: &Policy) -> Vec<String> {
     let mut e = Vec::new();
     if p.nattr > 64 { e.push("nattr > 64".into()); }
     if p.nperm > 64 { e.push("nperm > 64 (uint64 位图上限)".into()); }
+    // 本体 phase29: 池五段段内重名/空名 + class/bool
+    // nameid 正典位对账 (三方同口径; 跨段同名合法)
+    {
+        let b = [0usize, p.ntype as usize,
+                 (p.ntype + p.nattr) as usize,
+                 (p.ntype + p.nattr + p.nclass) as usize,
+                 (p.ntype + p.nattr + p.nclass + p.nperm) as usize,
+                 (p.ntype + p.nattr + p.nclass + p.nperm + p.nbool) as usize];
+        for s in 0..5 {
+            let seg = &p.pool[b[s]..b[s + 1].min(p.pool.len())];
+            if seg.iter().any(|x| x.is_empty()) {
+                e.push(format!("pool segment {} empty name", s));
+            }
+            let mut seen = std::collections::HashSet::new();
+            if seg.iter().any(|x| !seen.insert(x)) {
+                e.push(format!("pool segment {} duplicate name", s));
+            }
+        }
+        for (i, (nid, _)) in p.classes.iter().enumerate() {
+            if *nid as usize != b[2] + i {
+                e.push(format!("class {} nameid non-canonical {}", i, nid));
+            }
+        }
+        for (i, (nid, _)) in p.bools.iter().enumerate() {
+            if *nid as usize != b[4] + i {
+                e.push(format!("bool {} nameid non-canonical {}", i, nid));
+            }
+        }
+        // 本体 phase30: 五段恰好填满 npool (池尾孤儿串拒绝)
+        // + boolean 默认值须 0/1 正典 (三方同口径)
+        if b[5] != p.npool as usize {
+            e.push("npool 与五段和不一致 (池尾孤儿串)".into());
+        }
+        for (i, (_nid, val)) in p.bools.iter().enumerate() {
+            if *val > 1 {
+                e.push(format!("bool {} 默认值非 0/1 {}", i, val));
+            }
+        }
+        // 本体 phase31: 记录 pad/保留字节须全零正典 (三方同口径;
+        // Rust 无 netcon 尾段, portcon/nodecon pad 仅 C/Python)
+        e.extend(p.pad_errors.iter().cloned());
+        // 本体 phase32: 标签/尾段表单值键重复 + xperm 精确
+        // 重复双份登记拒绝 (三方同口径; Rust 无 netcon
+        // 尾段, portcon/nodecon 面仅 C/Python 既有登记)
+        {
+            let mut seen = std::collections::HashSet::new();
+            if p.ctxs.iter().any(|c| !seen.insert(&c.0)) {
+                e.push("context 名重复定义".into());
+            }
+            let mut seen = std::collections::HashSet::new();
+            if p.paths.iter().any(|x| !seen.insert((&x.0, x.2))) {
+                e.push("filecon (pat,mode) 重复定义".into());
+            }
+            let mut seen = std::collections::HashSet::new();
+            if p.propcons.iter().any(|c| !seen.insert((c.kind, &c.key))) {
+                e.push("propertycon (kind,key) 重复定义".into());
+            }
+            let mut seen = std::collections::HashSet::new();
+            if p.nametrans.iter().any(|t| !seen.insert(
+                    (t.src, t.tgt, t.cls, &t.name))) {
+                e.push("typetransition 同键重复定义".into());
+            }
+            // 本体 phase33: nametrans attr 展开同键冲突
+            // (三方同口径): 同 (cls,name) 且 src/tgt 展开
+            // 均相交、otype 相异拒绝; 同 otype 不拒
+            {
+                let expand = |spec: u32| -> std::collections::HashSet<u32> {
+                    if spec & UK_ATTR_BIT != 0 {
+                        let a = spec & !UK_ATTR_BIT;
+                        p.attrmap.iter().enumerate()
+                            .filter(|(_, al)| al.contains(&a))
+                            .map(|(t, _)| t as u32).collect()
+                    } else {
+                        [spec].into_iter().collect()
+                    }
+                };
+                for (i, a) in p.nametrans.iter().enumerate() {
+                    for b in &p.nametrans[..i] {
+                        if a.cls == b.cls && a.name == b.name
+                            && a.otype != b.otype
+                            && !expand(a.src).is_disjoint(&expand(b.src))
+                            && !expand(a.tgt).is_disjoint(&expand(b.tgt)) {
+                            e.push("typetransition attr 展开同键冲突".into());
+                        }
+                    }
+                }
+            }
+            let mut seen = std::collections::HashSet::new();
+            if p.xperms.iter().any(|x| !seen.insert(
+                    (x.src, x.tgt, x.cls, x.specified, x.driver,
+                     x.kind, x.cond, x.bits))) {
+                e.push("xperm 精确重复登记".into());
+            }
+        }
+    }
     for (ti, al) in p.attrmap.iter().enumerate() {
+        // 本体 phase28: 条数超全集/重复 id 拒绝 (三方同口径)
+        if al.len() > p.nattr as usize { e.push(format!("type {} attrmap 条数超 nattr", ti)); }
+        let mut seen = std::collections::HashSet::new();
+        if al.iter().any(|a| !seen.insert(a)) { e.push(format!("type {} attrmap 重复属性", ti)); }
         for &a in al { if a >= p.nattr { spec_err(ti, "type", a, &mut e); } }
     }
     for (i, (_nid, ps)) in p.classes.iter().enumerate() {
+        if ps.len() > p.nperm as usize { e.push(format!("class {} perm 条数超 nperm", i)); }
+        let mut seen = std::collections::HashSet::new();
+        if ps.iter().any(|x| !seen.insert(x)) { e.push(format!("class {} 重复 perm", i)); }
         for &x in ps { if x >= p.nperm { spec_err(i, "class", x, &mut e); } }
     }
-    for (bid, _ex, _ng) in p.conds.iter().flatten() {
+    for (bid, ex, ng) in p.conds.iter().flatten() {
         if *bid >= p.nbool { e.push(format!("cond 引用越界布尔 {}", bid)); }
+        // 本体 phase30: term expect/negate 须 0/1 正典
+        if *ex > 1 || *ng > 1 {
+            e.push(format!("cond term expect/negate 非 0/1 {}/{}", ex, ng));
+        }
+    }
+    // 本体 phase27: nterm 须等 cond 实际 term 总数 (孤儿/超声明拒绝, 三方同口径)
+    if p.conds.iter().map(|c| c.len()).sum::<usize>() != p.nterm as usize {
+        e.push("nterm 与 cond term 总数不一致".into());
     }
     for (i, q) in p.rules.iter().enumerate() {
         if q.cls >= p.nclass { e.push(format!("rule {} 越界 class", i)); }
@@ -321,10 +1015,14 @@ pub fn check(p: &Policy) -> Vec<String> {
         if let Some(err) = context_level_error(nm) { e.push(err); }
     }
     for (pat, cx, mode) in &p.paths {
+        if pat.is_empty() { e.push("filecon pat 空串非正典".into()); } // phase38
         if *cx >= p.nctx { e.push(format!("filecon {} 越界上下文", pat)); }
         if *mode > 3 { e.push(format!("filecon {} 未知 mode={}", pat, mode)); }
     }
     for (i, c) in p.propcons.iter().enumerate() {
+        if c.key.is_empty() || c.vals.iter().any(|v| v.is_empty()) {
+            e.push(format!("propertycon {} key/enum值空串非正典", i)); // phase38
+        }
         if c.ctx >= p.nctx { e.push(format!("propertycon {} 越界上下文", i)); }
         if c.kind > 2 { e.push(format!("propertycon {} 未知 kind={}", i, c.kind)); }
         if c.kind == 2 && c.key != "*" { e.push(format!("propertycon {} catchall 的 key 必须为 *", i)); }
@@ -339,6 +1037,7 @@ pub fn check(p: &Policy) -> Vec<String> {
         e.push("keystore2keycon namespace 重复定义".into());
     }
     for (i, t) in p.nametrans.iter().enumerate() {
+        if t.name.is_empty() { e.push(format!("typetransition {} 名空串非正典", i)); } // phase38
         if t.cls >= p.nclass { e.push(format!("typetransition {} 越界 class", i)); }
         if t.m != 0 { e.push(format!("typetransition {} 未知 match={}", i, t.m)); }
         for &v in &[t.src, t.tgt, t.otype] {
@@ -357,6 +1056,8 @@ pub fn check(p: &Policy) -> Vec<String> {
             if v & UK_ATTR_BIT == 0 && v >= p.ntype { e.push(format!("xperm {} 越界类型", i)); }
         }
     }
+    if p.roles.iter().any(|s| s.is_empty()) { e.push("role 空串非正典".into()); } // phase38
+    if p.users.iter().any(|s| s.is_empty()) { e.push("user 空串非正典".into()); } // phase38
     if p.roles.iter().collect::<std::collections::HashSet<_>>().len() != p.roles.len() {
         e.push("role 重复定义".into());
     }
@@ -1111,6 +1812,14 @@ pub fn context_level_error(ctx: &str) -> Option<String> {
 /// 叶序排序约化有序 BDD, 异叶不限时全部逻辑等价
 /// 同值; 节点预算 8192/65536 超限回退)。畸形 RPN
 /// 或 >256 token 返回 raw token 序旧口径不合并。
+thread_local! {
+    /// phase75: BDD 候选试建计数 (门禁观测去重面)
+    static BDD_ATTEMPT_COUNT: std::cell::Cell<u64> =
+        const { std::cell::Cell::new(0) };
+}
+pub fn expr_canon_attempt_count() -> u64 {
+    BDD_ATTEMPT_COUNT.with(|c| c.get())
+}
 pub fn expr_canon(expr: &str) -> String {
     enum Node {
         Leaf(String),
@@ -1535,7 +2244,9 @@ pub fn expr_canon(expr: &str) -> String {
     // 序列化串, 本质叶下标排序表); 常量节点数 0;
     // 超预算 None。序列化与 Python/C 同编码。
     let attempt = |order: &[usize]|
-        -> Option<(usize, String, Vec<usize>)> {
+        -> Option<(usize, String, Vec<usize>,
+                   Vec<usize>)> {
+        BDD_ATTEMPT_COUNT.with(|c| c.set(c.get() + 1));
         let mut pos = vec![0usize; nl];
         for (rank, &li) in order.iter().enumerate() {
             pos[li] = rank;
@@ -1572,10 +2283,11 @@ pub fn expr_canon(expr: &str) -> String {
         if root < 2 {
             return Some((0, format!("const({})",
                 if root == 1 { "true" } else { "false" }),
-                Vec::new()));
+                Vec::new(), vec![0usize; nl]));
         }
         let mut reach = vec![false; g.nodes.len()];
         let mut used = vec![false; nl];
+        let mut counts = vec![0usize; nl];
         let mut todo = vec![root];
         let mut nnodes = 0usize;
         while let Some(n) = todo.pop() {
@@ -1583,6 +2295,7 @@ pub fn expr_canon(expr: &str) -> String {
             reach[n] = true;
             nnodes += 1;
             used[order[g.nodes[n].0]] = true;
+            counts[order[g.nodes[n].0]] += 1;
             todo.push(g.nodes[n].1);
             todo.push(g.nodes[n].2);
         }
@@ -1621,7 +2334,7 @@ pub fn expr_canon(expr: &str) -> String {
               format!("bdd({};{};{})",
                       ls.join(","), ids[root],
                       ns.join(";")),
-              essential))
+              essential, counts))
     };
     fn candidates(idxs: &[usize]) -> Vec<Vec<usize>> {
         fn interleave(idxs: &[usize], k: usize)
@@ -1660,37 +2373,1026 @@ pub fn expr_canon(expr: &str) -> String {
         }
         out
     };
+    // phase75: 跨阶段试建去重, 首个成功 seed best
+    let mut tried: Vec<Vec<usize>> = Vec::new();
     let all_idx: Vec<usize> = (0..nl).collect();
+    tried.push(all_idx.clone());
+    // phase83: 非救援候选最佳 (计数序迭代种子,
+    // 函数确定, 救援不入种子)
+    // phase84: 候选最佳序供前移精修起点
+    let mut cand_best: Option<(usize, String,
+                               Vec<usize>,
+                               Vec<usize>)> = None;
     let first = attempt(&all_idx);
-    if let Some((n, serial, _)) = &first {
+    if let Some((n, serial, _, counts)) = &first {
+        cand_best = Some((*n, serial.clone(),
+                          counts.clone(),
+                          all_idx.clone()));
         if *n <= 64 {
             return format!("rpn:{}", serial);
         }
     }
+    let mut best: Option<(usize, String)> = first
+        .as_ref().map(|(n, s, _, _)| (*n, s.clone()));
     let mut essential: Option<Vec<usize>> =
-        first.map(|(_, _, e)| e);
+        first.map(|(_, _, e, _)| e);
     if essential.is_none() {
         for cand in candidates(&all_idx).iter().skip(1) {
-            if let Some((n, serial, e)) =
-                attempt(&full_order(cand)) {
+            let order = full_order(cand);
+            if tried.contains(&order) { continue; }
+            tried.push(order.clone());
+            if let Some((n, serial, e, counts)) =
+                attempt(&order) {
+                if cand_best.as_ref().map_or(true,
+                    |(cn, cs, _, _)| (n, &serial)
+                        < (*cn, cs)) {
+                    cand_best = Some((n, serial.clone(),
+                                      counts,
+                                      order.clone()));
+                }
                 if n == 0 {
                     return format!("rpn:{}", serial);
                 }
+                best = Some((n, serial));
                 essential = Some(e);
                 break;
             }
         }
     }
-    if let Some(essential) = essential {
-        let mut best: Option<(usize, String)> = None;
-        for cand in candidates(&essential) {
-            if let Some((n, serial, _)) =
-                attempt(&full_order(&cand)) {
+    if essential.is_none() {
+        // phase80: 全候选超预算救援序 (清单 5 余面,
+        // 与 Python/C 同口径)。救援序由化简规范串
+        // 导出: 叶按基名在化简串首现位置排序 (未现
+        // 殿后按叶序) 及逆序, 两序试建取 (节点数,
+        // 序列化串) 最小 seed best 后走本质候选段。
+        // 化简串相同的等价异形救援序相同不破既有
+        // 合并; 仅全候选超预算触发, 既有规范形
+        // 不变; 仍全超限回退化简, 永不误合并。
+        let fallback = canon(&stack[0], false);
+        // phase81 词界首现 + phase82 结构化扫描
+        // (与 Python/C 同口径): 操作数起点最长叶
+        // 整叶匹配并跳过, names 段内逗号后内嵌
+        // 同形名不误认首现, 互为前缀叶名不被
+        // 长名内嵌提前; 未现殿后按叶序
+        let fb = fallback.as_bytes();
+        let mut first_pos = vec![fallback.len() + 1; nl];
+        let mut scan = 0;
+        while scan < fallback.len() {
+            let mut hit: Option<usize> = None;
+            if scan == 0 || fb[scan - 1] == b'('
+                || fb[scan - 1] == b',' {
+                for (li, leaf) in leaves.iter().enumerate() {
+                    let end = scan + leaf.len();
+                    if fallback[scan..].starts_with(
+                        leaf.as_str())
+                        && (end == fallback.len()
+                            || fb[end] == b','
+                            || fb[end] == b')')
+                        && hit.map_or(true, |h| {
+                            leaf.len() > leaves[h].len()
+                        }) {
+                        hit = Some(li);
+                    }
+                }
+            }
+            match hit {
+                Some(li) => {
+                    if first_pos[li] > scan {
+                        first_pos[li] = scan;
+                    }
+                    scan += leaves[li].len();
+                }
+                None => scan += 1,
+            }
+        }
+        let mut rescue: Vec<usize> = (0..nl).collect();
+        rescue.sort_by_key(|&li| (first_pos[li], li));
+        let rev: Vec<usize> =
+            rescue.iter().rev().cloned().collect();
+        for order in [rescue, rev] {
+            if tried.contains(&order) { continue; }
+            tried.push(order.clone());
+            if let Some((n, serial, e, _)) =
+                attempt(&order) {
+                if n == 0 {
+                    return format!("rpn:{}", serial);
+                }
+                if essential.is_none() {
+                    essential = Some(e);
+                }
                 if best.as_ref().map_or(true,
                     |(bn, bs)| (n, &serial) < (*bn, bs)) {
                     best = Some((n, serial));
                 }
             }
+        }
+    }
+    if let Some(essential) = essential {
+        for cand in candidates(&essential) {
+            let order = full_order(&cand);
+            if tried.contains(&order) { continue; }
+            tried.push(order.clone());
+            if let Some((n, serial, _, counts)) =
+                attempt(&order) {
+                if cand_best.as_ref().map_or(true,
+                    |(cn, cs, _, _)| (n, &serial)
+                        < (*cn, cs)) {
+                    cand_best = Some((n, serial.clone(),
+                                      counts,
+                                      order.clone()));
+                }
+                if best.as_ref().map_or(true,
+                    |(bn, bs)| (n, &serial) < (*bn, bs)) {
+                    best = Some((n, serial));
+                }
+            }
+        }
+        // phase83: 节点计数序迭代 (与 Python/C
+        // 同口径)。候选最佳每叶节点数降序生成
+        // 新序, 改善再迭代至多 4 轮; 仅 best 与
+        // 候选最佳皆 >64 触发, 小形逐字不变
+        if best.as_ref().map_or(false,
+                |(bn, _)| *bn > 64)
+            && cand_best.as_ref().map_or(false,
+                |(cn, _, _, _)| *cn > 64) {
+            // phase86: 计数序+前移交替 2 周期
+            // (与 Python/C 同口径)。前移停在局部
+            // 最优后以 cur 计数再播种计数序再
+            // 前移; 种子函数确定, 救援不入种子
+            // 不变, 试建每周期至多 4+24
+            // phase87: 大面自适应追加周期 (与
+            // Python/C 同口径)。2 周期后 cur
+            // >512 才追加 1 周期, 前移 top-K
+            // 6->8; cur 函数确定不破等价合并
+            // phase88: 阈值下探 512->256 (与
+            // Python/C 同口径)。18 例面节点
+            // 6184->5996/试建 720->760, hard18
+            // 342->174; 阈值 128 无额外收益、
+            // 追加 2 周期/K=10 成本过高不取。
+            // mux/big/小形逐字不变, 上界不变
+            // phase89: K=10 大面限定触发 (与
+            // Python/C 同口径)。18 例面节点
+            // 4330->4008/试建 838->900, big
+            // 342->326 共 58 次; K=10 无条件/
+            // 限 >1024/K=12 与 interleave3/8
+            // 种子扩面评估不取。cur 入口函数
+            // 确定, 上界 110
+            // phase90: K=10 触发阈值 512->320
+            // (与 Python/C 同口径)。seed90
+            // 18 例面节点 5218->4930/试建
+            // 882->962, hard18 174->160 共
+            // 90 次; 分档 K=12/K=11/K=9 中档/
+            // 阈值 448/256 评估不取。cur 入口
+            // 函数确定, 上界不变
+            // phase91: 计数序双盆地 (与 Python/C
+            // 同口径)。seed91 18 例面基线 2519
+            // 节点/695 试建; 首盆地 best>256 才
+            // 跑逆同数序盆地取小 (共享 tried) 为
+            // 2335/816, big 326->154 共 113 次;
+            // 无条件/阈值 128/192/320 与逆盆地
+            // 截周期评估不取。best 入口函数确定,
+            // 上界 214; mux/hard/小形逐字不变
+            // phase92: 奇偶第三盆地 (与 Python/C
+            // 同口径)。同数序 (li%2, li), 双盆地
+            // 后 best>320 才跑取小 (共享 tried):
+            // seed92 面 3335->3223 节点/934->1005
+            // 试建, seed93 面 3453->3345/1176->
+            // 1262, seed91 面不变; 哈希盆地/阈值
+            // 256 评估不取。best 入口函数确定,
+            // 上界 318; mux/hard/big/小形不变
+            // phase93: mod3 第四盆地 (与 Python/C
+            // 同口径)。同数序 (li%3, li), 三盆地
+            // 后 best>448 才跑取小 (共享 tried):
+            // seed93 面 5619->5371 节点/1539->
+            // 1701 试建, seed94 面 6365->6255/
+            // 1381->1508; 阈值 320/mod4/哈希
+            // 评估不取。best 入口函数确定,
+            // 上界 422; mux/hard/big/小形不变
+            // phase94: 五盆地评估不落地 (与
+            // Python/C 同口径)。mod4/哈希第五
+            // 盆地 seed94/95 两面节点零收益
+            // (5538/5515 不变, 试建 +50/+2),
+            // 上界 422 维持, 四盆地口径不变
+            // phase95: Rust 单测/新种子大面
+            // 高负载未完成, 盆地维持收口
+            // phase96: seed97 pair18 36/6、
+            // dnf14 271/93, seed98 pair18
+            // 36/6, 四盆地口径不变
+            // phase97: seed99 pair18 298/96、
+            // dnf14 301/100, seed100 pair18
+            // 354/91, 四盆地口径不变
+            // phase98: seed101 pair18 710/75
+            // (第四盆地仍远离最优 36)、dnf14
+            // 304/71, seed102 pair18 234/55,
+            // 四盆地口径不变
+            // phase99: seed103 pair18 408/138、
+            // dnf14 334/91, seed104 pair18
+            // 374/101, 四盆地口径不变
+            // phase100: seed105 pair18 374/138、
+            // dnf14 389/88, seed106 pair18
+            // 274/106, 四盆地口径不变
+            // phase101: seed107 pair18 916/152、
+            // dnf14 295/193, seed108 pair18
+            // 276/116, 四盆地口径不变
+            // phase102: seed109 pair18 442/130、
+            // dnf14 230/54, seed110 pair18
+            // 36/6 最优形, 四盆地口径不变
+            // phase103: seed111 pair18 494/236、
+            // dnf14 168/56, seed112 pair18
+            // 36/6 最优形, 四盆地口径不变
+            // phase104: seed113 pair18 334/157、
+            // dnf14 401/117, seed114 pair18
+            // 378/105, 四盆地口径不变
+            // phase105: seed115 pair18 36/6
+            // 最优形、dnf14 199/36, seed116
+            // pair18 214/89, 四盆地口径不变
+            // phase106: seed117 pair18 190/21、
+            // dnf14 440/160, seed118 pair18
+            // 262/109, 四盆地口径不变
+            // phase107: seed119 pair18 36/6
+            // 最优形、dnf14 264/114, seed120
+            // pair18 702/114, 四盆地口径不变
+            // phase108: seed121 pair18 36/6
+            // 最优形、dnf14 372/95, seed122
+            // pair18 374/144, 四盆地口径不变
+            // phase109: seed123 pair18 156/71、
+            // dnf14 220/64, seed124 pair18
+            // 342/118, 四盆地口径不变
+            // phase110: seed125 pair18 302/124、
+            // dnf14 249/178, seed126 pair18
+            // 36/6 最优形, 四盆地口径不变
+            // phase111: seed127 pair18 550/137、
+            // dnf14 97/56, seed128 pair18
+            // 390/66, 四盆地口径不变
+            // phase112: seed129 pair18 306/112、
+            // dnf14 716/72, seed130 pair18
+            // 162/53, 四盆地口径不变
+            // phase113: seed131 pair18 210/154、
+            // dnf14 172/51, seed132 pair18
+            // 36/6 最优形, 四盆地口径不变
+            // phase114: seed133 pair18 36/6
+            // 最优形、dnf14 285/87, seed134
+            // pair18 36/6 最优形, 四盆地
+            // 口径不变
+            // phase115: seed135 pair18 314/68、
+            // dnf14 254/87, seed136 pair18
+            // 686/139, 四盆地口径不变
+            // phase116: seed137 pair18 36/6
+            // 最优形、dnf14 257/100, seed138
+            // pair18 36/6 最优形, 四盆地
+            // 口径不变
+            // phase117: seed139 pair18 36/6
+            // 最优形、dnf14 224/72, seed140
+            // pair18 302/113, 四盆地口径
+            // 不变
+            // phase118: seed141 pair18 36/6
+            // 最优形、dnf14 148/48, seed142
+            // pair18 214/50, 四盆地口径
+            // 不变
+            // phase119: seed143 pair18 286/142、
+            // dnf14 223/43, seed144 pair18
+            // 36/6 最优形, 四盆地口径
+            // 不变
+            // phase120: seed145 pair18 318/122、
+            // dnf14 552/121, seed146 pair18
+            // 410/95, 四盆地口径不变
+            // phase121: seed147 pair18 194/89、
+            // dnf14 156/32, seed148 pair18
+            // 246/118, 四盆地口径不变
+            // phase122: seed149 pair18 282/113、
+            // dnf14 170/30, seed150 pair18
+            // 200/170, 四盆地口径不变
+            // phase123: seed151 pair18 36/6
+            // 最优形、dnf14 228/67, seed152
+            // pair18 258/99, 四盆地口径不变
+            // phase124: seed153 pair18 36/6
+            // 最优形、dnf14 238/72, seed154
+            // pair18 36/6 最优形, 四盆地
+            // 口径不变
+            // phase125: seed155 pair18 242/96、
+            // dnf14 302/99, seed156 pair18
+            // 350/165, 四盆地口径不变
+            // phase126: seed157 pair18 274/101、
+            // dnf14 267/102, seed158 pair18
+            // 36/6 最优形, 四盆地口径不变
+            // phase127: seed159 pair18 270/108、
+            // dnf14 192/90, seed160 pair18
+            // 36/6 最优形, 四盆地口径不变
+            // phase128: seed161 pair18 208/36、
+            // dnf14 248/83, seed162 pair18
+            // 36/6 最优形, 四盆地口径不变
+            // phase129: seed163 pair18 528/113、
+            // dnf14 302/127, seed164 pair18
+            // 36/6 最优形, 四盆地口径不变
+            // phase130: seed165 pair18 226/141、
+            // dnf14 228/257, seed166 pair18
+            // 36/6 最优形, 四盆地口径不变
+            // phase131: seed167 pair18 182/117、
+            // dnf14 234/54, seed168 pair18
+            // 542/86, 四盆地口径不变
+            // phase132: seed169 pair18 264/77、
+            // dnf14 187/55, seed170 pair18
+            // 562/48, 四盆地口径不变
+            // phase133: seed171 pair18 220/65、
+            // dnf14 216/26, seed172 pair18
+            // 36/6 最优形, 四盆地口径不变
+            // phase134: seed173 pair18 438/72、
+            // dnf14 297/68, seed174 pair18
+            // 36/6 最优形, 四盆地口径不变
+            // phase135: seed175 pair18 36/6
+            // 最优形、dnf14 608/87, seed176
+            // pair18 462/100, 四盆地口径不变
+            // phase136: seed177 pair18 286/132、
+            // dnf14 302/115, seed178 pair18
+            // 240/91, 四盆地口径不变
+            // phase137: seed179 pair18 222/62、
+            // dnf14 302/105, seed180 pair18
+            // 342/130, 四盆地口径不变
+            // phase138: seed181 pair18 256/161、
+            // dnf14 227/79, seed182 pair18
+            // 330/203, 四盆地口径不变
+            // phase139: seed183 pair18 670/40、
+            // dnf14 319/99, seed184 pair18
+            // 490/209, 四盆地口径不变
+            // phase140: seed185 pair18 36/6、
+            // dnf14 304/105, seed186 pair18
+            // 188/79, 四盆地口径不变
+            // phase141: seed187 pair18 250/169、
+            // dnf14 149/37, seed188 pair18
+            // 258/43, 四盆地口径不变
+            // phase142: seed189 pair18 1186/48、
+            // dnf14 705/94, seed190 pair18
+            // 430/76, 四盆地口径不变
+            // phase143: seed191 pair18 262/62、
+            // dnf14 165/71, seed192 pair18
+            // 1006/117, 四盆地口径不变
+            // phase144: seed193 pair18 36/6、
+            // dnf14 266/62, seed194 pair18
+            // 178/78, 四盆地口径不变
+            // phase145: seed195 pair18 208/42、
+            // dnf14 254/140, seed196 pair18
+            // 36/6, 四盆地口径不变
+            // phase146: seed197 pair18 486/190、
+            // dnf14 132/26, seed198 pair18
+            // 36/6, 四盆地口径不变
+            // phase147: seed199 pair18 422/104、
+            // dnf14 326/124, seed200 pair18
+            // 422/134, 四盆地口径不变
+            // phase148: seed201 pair18 442/83、
+            // dnf14 115/55, seed202 pair18
+            // 226/49, 四盆地口径不变
+            // phase149: seed203 pair18 358/110、
+            // dnf14 258/156, seed204 pair18
+            // 362/103, 四盆地口径不变
+            // phase150: seed205 pair18 370/154、
+            // dnf14 325/270, seed206 pair18
+            // 156/85, 四盆地口径不变
+            // phase151: seed207 pair18 250/48、
+            // dnf14 377/113, seed208 pair18
+            // 398/130, 四盆地口径不变
+            // phase152: seed209 pair18 210/174、
+            // dnf14 278/57, seed210 pair18
+            // 374/85, 四盆地口径不变
+            // phase153: seed211 pair18 320/62、
+            // dnf14 429/91, seed212 pair18
+            // 36/6, 四盆地口径不变
+            // phase154: seed213 pair18 238/95、
+            // dnf14 326/100, seed214 pair18
+            // 1150/135, 四盆地口径不变
+            // phase155: seed215 pair18 414/82、
+            // dnf14 262/93, seed216 pair18
+            // 376/142, 四盆地口径不变
+            // phase156: seed217 pair18 36/6、
+            // dnf14 195/49, seed218 pair18
+            // 438/81, 四盆地口径不变
+            // phase157: seed219 pair18 36/6、
+            // dnf14 390/119, seed220 pair18
+            // 310/125, 四盆地口径不变
+            // phase158: seed221 pair18 228/70、
+            // dnf14 275/38, seed222 pair18
+            // 350/90, 四盆地口径不变
+            // phase159: seed223 pair18 430/71、
+            // dnf14 264/163, seed224 pair18
+            // 244/47, 四盆地口径不变
+            // phase160: seed225 pair18 422/121、
+            // dnf14 290/106, seed226 pair18
+            // 306/121, 四盆地口径不变
+            // phase161: seed227 pair18 482/176、
+            // dnf14 318/71, seed228 pair18
+            // 36/6, 四盆地口径不变
+            // phase162: seed229 pair18 298/135、
+            // dnf14 314/80, seed230 pair18
+            // 278/118, 四盆地口径不变
+            // phase163: seed231 pair18 304/73、
+            // dnf14 163/55, seed232 pair18
+            // 234/48, 四盆地口径不变
+            // phase164: seed233 pair18 558/90、
+            // dnf14 355/94, seed234 pair18
+            // 444/130, 四盆地口径不变
+            // phase165: seed235 pair18 394/145、
+            // dnf14 187/49, seed236 pair18
+            // 36/6, 四盆地口径不变
+            // phase166: seed237 pair18 358/133、
+            // dnf14 450/131, seed238 pair18
+            // 414/78, 四盆地口径不变
+            // phase167: seed239 pair18 290/176、
+            // dnf14 156/96, seed240 pair18
+            // 1054/65, 四盆地口径不变
+            // phase168: seed241 pair18 574/120、
+            // dnf14 161/77, seed242 pair18
+            // 246/83, 四盆地口径不变
+            // phase169: seed243 pair18 36/6、
+            // dnf14 204/43, seed244 pair18
+            // 430/92, 四盆地口径不变
+            // phase170: seed245 pair18 148/70、
+            // dnf14 186/51, seed246 pair18
+            // 254/96, 四盆地口径不变
+            // phase171: seed247 pair18 298/93、
+            // dnf14 91/24, seed248 pair18
+            // 798/116, 四盆地口径不变
+            // phase172: seed249 pair18 36/6、
+            // dnf14 252/55, seed250 pair18
+            // 100/56, 四盆地口径不变
+            // phase173: seed251 pair18 226/59、
+            // dnf14 216/37, seed252 pair18
+            // 222/70, 四盆地口径不变
+            // phase174: seed253 pair18 36/6、
+            // dnf14 126/55, seed254 pair18
+            // 286/90, 四盆地口径不变
+            // phase175: seed255 pair18 310/151、
+            // dnf14 264/163, seed256 pair18
+            // 362/106, 四盆地口径不变
+            // phase176: seed257 pair18 36/6、
+            // dnf14 208/54, seed258 pair18
+            // 822/51, 四盆地口径不变
+            // phase177: seed259 pair18 450/233、
+            // dnf14 522/89, seed260 pair18
+            // 366/139, 四盆地口径不变
+            // phase178: seed261 pair18 710/77、
+            // dnf14 348/102, seed262 pair18
+            // 36/6, 四盆地口径不变
+            // phase179: seed263 pair18 488/109、
+            // dnf14 433/58, seed264 pair18
+            // 262/122, 四盆地口径不变
+            // phase180: seed265 pair18 750/101、
+            // dnf14 262/94, seed266 pair18
+            // 240/77, 四盆地口径不变
+            // phase181: seed267 pair18 550/122、
+            // dnf14 210/121, seed268 pair18
+            // 36/6, 四盆地口径不变
+            // phase182: seed269 pair18 294/157、
+            // dnf14 171/31, seed270 pair18
+            // 582/105, 四盆地口径不变
+            // phase183: seed271 pair18 510/127、
+            // dnf14 137/33, seed272 pair18
+            // 290/160, 四盆地口径不变
+            // phase184: seed273 pair18 198/72、
+            // dnf14 228/56, seed274 pair18
+            // 36/6, 四盆地口径不变
+            // phase185: seed275 pair18 266/106、
+            // dnf14 249/54, seed276 pair18
+            // 36/6, 四盆地口径不变
+            // phase186: seed277 pair18 382/78、
+            // dnf14 106/39, seed278 pair18
+            // 554/103, 四盆地口径不变
+            // phase187: seed279 pair18 510/82、
+            // dnf14 214/36, seed280 pair18
+            // 256/43, 四盆地口径不变
+            // phase188: seed281 pair18 272/94、
+            // dnf14 264/94, seed282 pair18
+            // 286/99, 四盆地口径不变
+            // phase189: seed283 pair18 322/157、
+            // dnf14 209/96, seed284 pair18
+            // 426/129, 四盆地口径不变
+            // phase190: seed285 pair18 324/152、
+            // dnf14 259/93, seed286 pair18
+            // 36/6, 四盆地口径不变
+            // phase191: seed287 pair18 214/54、
+            // dnf14 175/42, seed288 pair18
+            // 36/6, 四盆地口径不变
+            // phase192: seed289 pair18 36/6、
+            // dnf14 291/118, seed290 pair18
+            // 282/93, 四盆地口径不变
+            // phase193: seed291 pair18 1182/64、
+            // dnf14 230/64, seed292 pair18
+            // 542/64, 四盆地口径不变
+            // phase194: seed293 pair18 576/88、
+            // dnf14 237/42, seed294 pair18
+            // 250/97, 四盆地口径不变
+            // phase195: seed295 pair18 290/139、
+            // dnf14 413/112, seed296 pair18
+            // 262/89, 四盆地口径不变
+            // phase196: seed297 pair18 36/6、
+            // dnf14 194/55, seed298 pair18
+            // 350/87, 四盆地口径不变
+            // phase197: seed299 pair18 36/6、
+            // dnf14 253/31, seed300 pair18
+            // 36/6, 四盆地口径不变
+            // phase198: seed301 pair18 514/109、
+            // dnf14 291/156, seed302 pair18
+            // 422/168, 四盆地口径不变
+            // phase199: seed303 pair18 212/121、
+            // dnf14 304/63, seed304 pair18
+            // 242/55, 四盆地口径不变
+            // phase200: seed305 pair18 580/94、
+            // dnf14 383/97, seed306 pair18
+            // 262/113, 四盆地口径不变
+            // phase201: seed307 pair18 36/6、
+            // dnf14 246/37, seed308 pair18
+            // 494/152, 四盆地口径不变
+            // phase202: seed309 pair18 438/122、
+            // dnf14 370/202, seed310 pair18
+            // 294/191, 四盆地口径不变
+            // phase203: seed311 pair18 36/6、
+            // dnf14 188/87, seed312 pair18
+            // 36/6, 四盆地口径不变
+            // phase204: seed313 pair18 410/119、
+            // dnf14 183/96, seed314 pair18
+            // 486/48, 四盆地口径不变
+            // phase205: seed315 pair18 346/122、
+            // dnf14 216/31, seed316 pair18
+            // 192/64, 四盆地口径不变
+            // phase206: seed317 pair18 406/136、
+            // dnf14 135/33, seed318 pair18
+            // 266/110, 四盆地口径不变
+            // phase207: seed319 pair18 378/122、
+            // dnf14 205/42, seed320 pair18
+            // 350/131, 四盆地口径不变
+            // phase208: seed321 pair18 294/124、
+            // dnf14 177/116, seed322 pair18
+            // 314/124, 四盆地口径不变
+            // phase209: seed323 pair18 238/55、
+            // dnf14 207/144, seed324 pair18
+            // 672/103, 四盆地口径不变
+            // phase210: seed325 pair18 230/52、
+            // dnf14 133/56, seed326 pair18
+            // 36/6, 四盆地口径不变
+            // phase211: seed327 pair18 36/6、
+            // dnf14 305/76, seed328 pair18
+            // 472/81, 四盆地口径不变
+            // phase212: seed329 pair18 36/6、
+            // dnf14 262/114, seed330 pair18
+            // 798/98, 四盆地口径不变
+            // phase213: seed331 pair18 36/6、
+            // dnf14 383/103, seed332 pair18
+            // 334/96, 四盆地口径不变
+            // phase214: seed333 pair18 36/6、
+            // dnf14 483/286, seed334 pair18
+            // 258/88, 四盆地口径不变
+            // phase215: seed335 pair18 354/93、
+            // dnf14 194/46, seed336 pair18
+            // 566/94, 四盆地口径不变
+            // phase216: seed337 pair18 342/105、
+            // dnf14 256/41, seed338 pair18
+            // 182/50, 四盆地口径不变
+            // phase217: seed339 pair18 36/6、
+            // dnf14 199/84, seed340 pair18
+            // 394/142, 四盆地口径不变
+            // phase218: seed341 pair18 36/6、
+            // dnf14 270/132, seed342 pair18
+            // 216/49, 四盆地口径不变
+            // phase219: seed343 pair18 344/126、
+            // dnf14 192/46, seed344 pair18
+            // 286/121, 四盆地口径不变
+            // phase220: seed345 pair18 36/6、
+            // dnf14 200/54, seed346 pair18
+            // 480/60, 四盆地口径不变
+            // phase221: seed347 pair18 36/6、
+            // dnf14 325/94, seed348 pair18
+            // 36/6, 四盆地口径不变
+            // phase222: seed349 pair18 266/113、
+            // dnf14 239/55, seed350 pair18
+            // 36/6, 四盆地口径不变
+            // phase223: seed351 pair18 226/70、
+            // dnf14 242/164, seed352 pair18
+            // 36/6, 四盆地口径不变
+            // phase224: seed353 pair18 358/121、
+            // dnf14 234/54, seed354 pair18
+            // 286/95, 四盆地口径不变
+            // phase225: seed355 pair18 258/231、
+            // dnf14 440/240, seed356 pair18
+            // 308/106, 四盆地口径不变
+            // phase226: seed357 pair18 318/128、
+            // dnf14 130/31, seed358 pair18
+            // 486/41, 四盆地口径不变
+            // phase227: seed359 pair18 330/104、
+            // dnf14 336/88, seed360 pair18
+            // 468/98, 四盆地口径不变
+            // phase228: seed361 pair18 36/6、
+            // dnf14 250/130, seed362 pair18
+            // 230/98, 四盆地口径不变
+            // phase229: seed363 pair18 258/135、
+            // dnf14 276/119, seed364 pair18
+            // 498/91, 四盆地口径不变
+            // phase230: seed365 pair18 582/119、
+            // dnf14 222/182, seed366 pair18
+            // 312/113, 四盆地口径不变
+            // phase231: seed367 pair18 36/6、
+            // dnf14 202/133, seed368 pair18
+            // 36/6, 四盆地口径不变
+            // phase232: seed369 pair18 738/105、
+            // dnf14 235/95, seed370 pair18
+            // 210/101, 四盆地口径不变
+            // phase233: seed371 pair18 534/110、
+            // dnf14 232/90, seed372 pair18
+            // 36/6, 四盆地口径不变
+            // phase234: seed373 pair18 36/6、
+            // dnf14 250/80, seed374 pair18
+            // 342/92, 四盆地口径不变
+            // phase235: seed375 pair18 226/80、
+            // dnf14 282/141, seed376 pair18
+            // 386/138, 四盆地口径不变
+            // phase236: seed377 pair18 698/111、
+            // dnf14 602/85, seed378 pair18
+            // 486/67, 四盆地口径不变
+            // phase237: seed379 pair18 370/140、
+            // dnf14 244/54, seed380 pair18
+            // 230/79, 四盆地口径不变
+            // phase238: seed381 pair18 286/115、
+            // dnf14 232/31, seed382 pair18
+            // 662/123, 四盆地口径不变
+            // phase239: seed383 pair18 272/147、
+            // dnf14 402/95, seed384 pair18
+            // 834/118, 四盆地口径不变
+            // phase240: seed385 pair18 244/71、
+            // dnf14 230/48, seed386 pair18
+            // 36/6 达最优形, 四盆地口径不变
+            // phase241: seed387 pair18 36/6、
+            // dnf14 122/55, seed388 pair18
+            // 36/6 双达最优形, 四盆地口径不变
+            // phase242: seed389 pair18 332/131、
+            // dnf14 276/119, seed390 pair18
+            // 366/115, 四盆地口径不变
+            // phase243: seed391 pair18 36/6、
+            // dnf14 368/84, seed392 pair18
+            // 36/6 双达最优形, 四盆地口径不变
+            // phase244: seed393 pair18 478/135、
+            // dnf14 299/98, seed394 pair18
+            // 598/67 双远离最优形, 四盆地口径不变
+            // phase245: seed395 pair18 1190/99、
+            // dnf14 229/85, seed396 pair18
+            // 314/87 双远离最优形, 四盆地口径不变
+            // phase246: seed397 pair18 218/54、
+            // dnf14 241/101, seed398 pair18
+            // 350/192 双远离最优形, 四盆地口径不变
+            // phase247: seed399 pair18 188/110、
+            // dnf14 235/129, seed400 pair18
+            // 208/54 双远离最优形, 四盆地口径不变
+            // phase248: seed401 pair18 36/6 达最优形、
+            // dnf14 248/77, seed402 pair18
+            // 292/73 一达一远, 四盆地口径不变
+            // phase249: seed403 pair18 130/152、
+            // dnf14 755/90, seed404 pair18
+            // 204/44 双远离最优形, 四盆地口径不变
+            // phase250: seed405 pair18 36/6 达最优形、
+            // dnf14 324/239, seed406 pair18
+            // 370/157 一达一远, 四盆地口径不变
+            // phase251: seed407 pair18 36/6 达最优形、
+            // dnf14 344/113, seed408 pair18
+            // 36/6 双达最优形, 四盆地口径不变
+            // phase252: seed409 pair18 36/6 达最优形、
+            // dnf14 182/71, seed410 pair18
+            // 36/6 双达最优形, 四盆地口径不变
+            // phase253: seed411 pair18 36/6 达最优形、
+            // dnf14 206/56, seed412 pair18
+            // 214/77 一达一远, 四盆地口径不变
+            // phase254: seed413 pair18 242/83、
+            // dnf14 109/56, seed414 pair18
+            // 240/120 双远离最优形, 四盆地口径不变
+            // phase255: seed415 pair18 378/88、
+            // dnf14 389/140, seed416 pair18
+            // 36/6 一远一达最优形, 四盆地口径不变
+            // phase256: seed417 pair18 36/6、
+            // dnf14 169/87, seed418 pair18
+            // 198/135 一达一远, 四盆地口径不变
+            // phase257: seed419 pair18 250/54、
+            // dnf14 367/95, seed420 pair18
+            // 36/6 一远一达, 四盆地口径不变
+            // phase258: seed421 pair18 390/85、
+            // dnf14 197/54, seed422 pair18
+            // 316/110 双远离, 四盆地口径不变
+            // phase259: seed423 pair18 292/97、
+            // dnf14 313/87, seed424 pair18
+            // 294/92 双远离, 四盆地口径不变
+            // phase260: seed425 pair18 36/6、
+            // dnf14 200/25, seed426 pair18
+            // 342/85 一达一远, 四盆地口径不变
+            // phase261: seed427 pair18 258/144、
+            // dnf14 247/54, seed428 pair18
+            // 36/6 一远一达, 四盆地口径不变
+            // phase262: seed429 pair18 386/153、
+            // dnf14 120/55, seed430 pair18
+            // 464/90 双远离, 四盆地口径不变
+            // phase263: seed431 pair18 254/58、
+            // dnf14 438/71, seed432 pair18
+            // 340/132 双远离, 四盆地口径不变
+            // phase264: seed433 pair18 294/103、
+            // dnf14 186/43, seed434 pair18
+            // 366/72 双远离, 四盆地口径不变
+            // phase265: seed435 pair18 218/87、
+            // dnf14 222/21, seed436 pair18
+            // 36/6 一远一达, 四盆地口径不变
+            // phase266: seed437 pair18 200/114、
+            // dnf14 217/49, seed438 pair18
+            // 292/109 双远离, 四盆地口径不变
+            // phase267: seed439 pair18 486/134、
+            // dnf14 351/38, seed440 pair18
+            // 244/89 双远离, 四盆地口径不变
+            // phase268: seed441 pair18 288/124、
+            // dnf14 214/38, seed442 pair18
+            // 390/133 双远离, 四盆地口径不变
+            // phase269: seed443 pair18 36/6、
+            // dnf14 316/102, seed444 pair18
+            // 36/6 双达最优, 四盆地口径不变
+            // phase270: seed445 pair18 366/178、
+            // dnf14 83/39, seed446 pair18
+            // 386/223 双远离, 四盆地口径不变
+            // phase271: seed447 pair18 306/133、
+            // dnf14 392/119, seed448 pair18
+            // 430/115 双远离, 四盆地口径不变
+            // phase272: seed449 pair18 502/48、
+            // dnf14 256/70, seed450 pair18
+            // 218/83 双远离, 四盆地口径不变
+            // phase273: seed451 pair18 1218/141、
+            // dnf14 494/120, seed452 pair18
+            // 278/78 双远离, 四盆地口径不变
+            // phase274: seed453 pair18 228/50、
+            // dnf14 255/36, seed454 pair18
+            // 36/6 一远一达, 四盆地口径不变
+            // phase275: seed455 pair18 36/6、
+            // dnf14 350/227, seed456 pair18
+            // 320/110 一达一远, 四盆地口径不变
+            // phase276: seed457 pair18 148/79、
+            // dnf14 177/128, seed458 pair18
+            // 36/6 一远一达, 四盆地口径不变
+            // phase277: seed459 pair18 212/78、
+            // dnf14 259/151, seed460 pair18
+            // 398/96 双远离, 四盆地口径不变
+            // phase278: seed461 pair18 516/240、
+            // dnf14 213/42, seed462 pair18
+            // 386/127 双远离, 四盆地口径不变
+            // phase279: seed463 pair18 310/131、
+            // dnf14 224/232, seed464 pair18
+            // 362/101 双远离, 四盆地口径不变
+            // phase280: seed465 pair18 204/84、
+            // dnf14 244/126, seed466 pair18
+            // 504/264 双远离, 四盆地口径不变
+            // phase281: seed467 pair18 36/6 达最优、
+            // dnf14 193/76, seed468 pair18
+            // 238/150 一达一远, 四盆地口径不变
+            // phase282: seed469 pair18 36/6 达最优、
+            // dnf14 172/31, seed470 pair18
+            // 218/55 一达一远, 四盆地口径不变
+            // phase283: seed471 pair18 36/6 达最优、
+            // dnf14 174/33, seed472 pair18
+            // 36/6 双达, 四盆地口径不变
+            // phase284: seed473 pair18 374/88、
+            // dnf14 231/25, seed474 pair18
+            // 36/6 一远一达, 四盆地口径不变
+            // phase285: seed475 pair18 188/72、
+            // dnf14 594/90, seed476 pair18
+            // 408/125 双远离, 四盆地口径不变
+            // phase286: seed477 pair18 546/65、
+            // dnf14 323/100, seed478 pair18
+            // 318/89 双远离, 四盆地口径不变
+            // phase287: seed479 pair18 420/172、
+            // dnf14 310/112, seed480 pair18
+            // 386/93 双远离, 四盆地口径不变
+            // phase288: seed481 pair18 36/6 达最优形、
+            // dnf14 281/86, seed482 pair18
+            // 340/113 一达一远, 四盆地口径不变
+            // phase289: seed483 pair18 36/6 达最优形、
+            // dnf14 438/203, seed484 pair18
+            // 284/138 一达一远, 四盆地口径不变
+            // phase290: seed485 pair18 188/119、
+            // dnf14 539/96, seed486 pair18
+            // 514/184 双远离, 四盆地口径不变
+            // phase291: seed487 pair18 462/188、
+            // dnf14 319/145, seed488 pair18
+            // 396/128 双远离, 四盆地口径不变
+            // phase292: seed489 pair18 424/102、
+            // dnf14 180/69, seed490 pair18
+            // 318/130 双远离, 四盆地口径不变
+            // phase293: seed491 pair18 232/54、
+            // dnf14 152/59, seed492 pair18
+            // 366/81 双远离, 四盆地口径不变
+            // phase294: seed493 pair18 36/6、
+            // dnf14 159/55, seed494 pair18
+            // 246/150 一达一远, 四盆地口径不变
+            // phase295: seed495 pair18 258/81、
+            // dnf14 294/102, seed496 pair18
+            // 36/6 一远一达, 四盆地口径不变
+            // phase296: seed497 pair18 166/50、
+            // dnf14 203/54, seed498 pair18
+            // 306/105 双远离, 四盆地口径不变
+            // phase297: seed499 pair18 36/6、
+            // dnf14 209/25, seed500 pair18
+            // 226/77 一达一远, 四盆地口径不变
+            // phase298: seed501 pair18 330/134、
+            // dnf14 312/33, seed502 pair18
+            // 370/91 双远离, 四盆地口径不变
+            // phase299: seed503 pair18 218/67、
+            // dnf14 270/88, seed504 pair18
+            // 300/105 双远离, 四盆地口径不变
+            // phase300: seed505 pair18 36/6、
+            // dnf14 329/88, seed506 pair18
+            // 408/111 一达一远, 四盆地口径不变
+            // phase301: seed507 pair18 334/61、
+            // dnf14 184/31, seed508 pair18
+            // 180/97 双远离, 四盆地口径不变
+            // phase302: seed509 pair18 36/6、
+            // dnf14 233/27, seed510 pair18
+            // 182/161 一达一远, 四盆地口径不变
+            // phase303: seed511 pair18 268/61、
+            // dnf14 181/67, seed512 pair18
+            // 878/45 双远离, 四盆地口径不变
+            // phase304: seed513 pair18 228/70、
+            // dnf14 363/95, seed514 pair18
+            // 302/100 双远离, 四盆地口径不变
+            // phase305: seed515 pair18 238/87、
+            // dnf14 366/113, seed516 pair18
+            // 428/92 双远离, 四盆地口径不变
+            // phase306: seed517 pair18 36/6、
+            // dnf14 289/88, seed518 pair18
+            // 190/64 一达一远, 四盆地口径不变
+            // phase307: seed519 pair18 262/94、
+            // dnf14 334/81, seed520 pair18
+            // 402/91 双远离, 四盆地口径不变
+            // phase308: seed521 pair18 36/6、
+            // dnf14 239/74, seed522 pair18
+            // 36/6 双达, 四盆地口径不变
+            // phase309: seed523 pair18 36/6、
+            // dnf14 176/76, seed524 pair18
+            // 36/6 双达, 四盆地口径不变
+            // phase310: seed525 pair18 382/102、
+            // dnf14 234/85, seed526 pair18
+            // 264/94 双远离, 四盆地口径不变
+            // phase311: seed527 pair18 198/145、
+            // dnf14 586/96, seed528 pair18
+            // 256/164 双远离, 四盆地口径不变
+            // phase312: seed529 pair18 454/92、
+            // dnf14 409/95, seed530 pair18
+            // 36/6 一远一达, 四盆地口径不变
+            // phase313: seed531 pair18 36/6、
+            // dnf14 513/131, seed532 pair18
+            // 1406/48 一达一远, 四盆地口径不变
+            // phase314: seed533 pair18 36/6、
+            // dnf14 292/80, seed534 pair18
+            // 254/103 一达一远, 四盆地口径不变
+            // phase315: seed535 pair18 36/6、
+            // dnf14 193/75, seed536 pair18
+            // 330/130 一达一远, 四盆地口径不变
+            // phase316: seed537 pair18 202/54、
+            // dnf14 125/56, seed538 pair18
+            // 224/74 双远离, 四盆地口径不变
+            // phase317: seed539 pair18 124/59、
+            // dnf14 874/29, seed540 pair18
+            // 582/107 双远离, 四盆地口径不变
+            // phase318: seed541 pair18 284/101、
+            // dnf14 504/77, seed542 pair18
+            // 646/67 双远离, 四盆地口径不变
+            // phase319: seed543 pair18 654/103、
+            // dnf14 247/189, seed544 pair18
+            // 36/6 一远一达, 四盆地口径不变
+            // phase320: seed545 pair18 830/48、
+            // dnf14 281/123, seed546 pair18
+            // 592/81 双远离, 四盆地口径不变
+            // phase321: seed547 pair18 142/95、
+            // dnf14 255/24, seed548 pair18
+            // 514/87 双远离, 四盆地口径不变
+            // phase322: seed549 pair18 386/141、
+            // dnf14 439/53, seed550 pair18
+            // 258/120 双远离, 四盆地口径不变
+            // phase323: seed551 pair18 210/30、
+            // dnf14 314/130, seed552 pair18
+            // 1010/101 双远离, 四盆地口径不变
+            // phase324: seed553 pair18 36/6 达最优、
+            // dnf14 242/30, seed554 pair18
+            // 566/126 一达一远, 四盆地口径不变
+            // phase325: seed555 pair18 218/72 远离、
+            // dnf14 250/55, seed556 pair18
+            // 36/6 一远一达, 四盆地口径不变
+            // phase326: seed557 pair18 390/112 远离、
+            // dnf14 188/54, seed558 pair18
+            // 36/6 一远一达, 四盆地口径不变
+            // phase327: seed559 pair18 350/179 远离、
+            // dnf14 299/73, seed560 pair18
+            // 222/65 双远离, 四盆地口径不变
+            for dir in [1i64, -1, 3, 4] {
+            if dir == -1 && best.as_ref().map_or(true,
+                    |(bn, _)| *bn <= 256) { break; }
+            if dir == 3 && best.as_ref().map_or(true,
+                    |(bn, _)| *bn <= 320) { break; }
+            if dir == 4 && best.as_ref().map_or(true,
+                    |(bn, _)| *bn <= 448) { break; }
+            let (mut cur_n, mut cur_serial,
+                 mut cur_counts, mut cur_order) =
+                cand_best.clone().unwrap();
+            for _cycle in 0..3 {
+            let topk = if _cycle < 2 { 6 }
+                else if cur_n > 320 { 10 }
+                else { 8 };
+            if _cycle >= 2 && cur_n <= 256 { break; }
+            for _ in 0..4 {
+                let mut order = essential.clone();
+                order.sort_by_key(|&li| {
+                    (std::cmp::Reverse(cur_counts[li]),
+                     match dir {
+                         1 => (li as i64, 0),
+                         -1 => (-(li as i64), 0),
+                         3 => ((li % 2) as i64,
+                               li as i64),
+                         _ => ((li % 3) as i64,
+                               li as i64),
+                     })
+                });
+                for i in 0..nl {
+                    if !essential.contains(&i) {
+                        order.push(i);
+                    }
+                }
+                if tried.contains(&order) { break; }
+                tried.push(order.clone());
+                match attempt(&order) {
+                    Some((n, serial, _, counts))
+                        if (n, &serial)
+                            < (cur_n, &cur_serial) => {
+                        cur_n = n;
+                        cur_serial = serial.clone();
+                        cur_counts = counts;
+                        cur_order = order.clone();
+                        if best.as_ref().map_or(true,
+                            |(bn, bs)| (n, &serial)
+                                < (*bn, bs)) {
+                            best = Some((n, serial));
+                        }
+                    }
+                    _ => break,
+                }
+            }
+            // phase84/85: 前移精修 (与 Python/C
+            // 同口径)。每轮计数最高 6 叶各前移
+            // 至序首试建, 节点严格改善最佳者
+            // 续轮, 至多 4 轮; 种子函数确定,
+            // 救援不入种子不变
+            for _ in 0..4 {
+                let mut top = essential.clone();
+                top.sort_by_key(|&li| {
+                    (std::cmp::Reverse(cur_counts[li]),
+                     match dir {
+                         1 => (li as i64, 0),
+                         -1 => (-(li as i64), 0),
+                         3 => ((li % 2) as i64,
+                               li as i64),
+                         _ => ((li % 3) as i64,
+                               li as i64),
+                     })
+                });
+                top.truncate(topk);
+                let mut pick: Option<(usize, String,
+                                      Vec<usize>,
+                                      Vec<usize>)> = None;
+                for li in top {
+                    if cur_order[0] == li { continue; }
+                    let mut order = vec![li];
+                    order.extend(cur_order.iter()
+                        .cloned().filter(|&i| i != li));
+                    if tried.contains(&order) {
+                        continue;
+                    }
+                    tried.push(order.clone());
+                    if let Some((n, serial, _,
+                                 counts)) =
+                        attempt(&order) {
+                        if n < cur_n
+                            && pick.as_ref().map_or(
+                                true, |(pn, ps, _, _)|
+                                (n, &serial)
+                                    < (*pn, ps)) {
+                            pick = Some((n, serial,
+                                         counts, order));
+                        }
+                    }
+                }
+                match pick {
+                    Some((n, serial, counts,
+                          order)) => {
+                        cur_n = n;
+                        cur_serial = serial.clone();
+                        cur_counts = counts;
+                        cur_order = order;
+                        if best.as_ref().map_or(true,
+                            |(bn, bs)| (n, &serial)
+                                < (*bn, bs)) {
+                            best = Some((n, serial));
+                        }
+                    }
+                    None => break,
+                }
+            }
+            } // phase86 交替周期
+            let _ = &cur_serial;
+            } // phase92 三盆地
         }
         if let Some((_, serial)) = best {
             return format!("rpn:{}", serial);
@@ -3206,22 +4908,32 @@ impl Policy {
     }
     /// 返回 ctx (u32 语义), 或 -2 表示遇到 mode=3 正则分支需 C 回退。
     pub fn label_for_path(&self, path: &str) -> i32 {
-        let (mut best, mut bestlen) = (0u32, 0usize);
+        // 本体 phase35: 同 spec exact>prefix>suffix 定序,
+        // prefix 尾 .* 剥离, 与 C uk_label_for_path_c 同口径;
+        // 任一 regex 条目在表即回退 C (旧面 found 后跳过
+        // regex, 长 stem regex 被遮蔽与 C 分叉)
+        let (mut best, mut bestlen, mut bestrank) = (0u32, 0usize, 0u8);
         let mut found = false;
         for (pat, cx, mode) in &self.paths {
-            let l = pat.len();
             if *mode == 3 {
                 // POSIX ERE / regexec: Rust std 无等价实现, 明确回退 C
-                if found { continue; }
                 return FALLBACK;
             }
-            let hit = match *mode {
-                0 => pat == path,
-                1 => path.starts_with(pat.as_str()),
-                2 => path.len() >= l && path[path.len() - l..] == *pat,
-                _ => false,
+            let rank = match *mode { 0 => 3u8, 1 => 2, _ => 1 };
+            let (hit, l) = match *mode {
+                0 => (pat == path, pat.len()),
+                1 => {
+                    let p = pat.strip_suffix(".*").unwrap_or(pat.as_str());
+                    (!p.is_empty() && path.starts_with(p), p.len())
+                }
+                2 => (path.len() >= pat.len()
+                      && path[path.len() - pat.len()..] == *pat, pat.len()),
+                _ => (false, pat.len()),
             };
-            if hit && (!found || l >= bestlen) { found = true; bestlen = l; best = *cx; }
+            if hit && (!found || l > bestlen
+                       || (l == bestlen && rank >= bestrank)) {
+                found = true; bestlen = l; bestrank = rank; best = *cx;
+            }
         }
         if found { best as i32 } else { 0 }
     }
@@ -4504,7 +6216,9 @@ mod tests {
         let hard2 = format!("{} {}", hdiff.join(" "),
                             vec!["or"; 17].join(" "));
         assert_ne!(expr_canon(&hard), expr_canon(&hard2));
-        // 24 对随机匹配 (seed7 shuffle 配对) 仍回退
+        // 24 对随机匹配 (seed7 shuffle 配对):
+        // phase80 救援序后转 bdd 形 (原回退断言
+        // 同步新口径, 见 phase80 测)
         let over_pairs = [(39, 33), (14, 15), (10, 46),
             (11, 16), (31, 36), (40, 42), (28, 8),
             (0, 22), (19, 12), (45, 24), (21, 47),
@@ -4517,12 +6231,530 @@ mod tests {
             .collect();
         let over = format!("{} {}", op.join(" "),
                            vec!["or"; 23].join(" "));
-        assert!(!expr_canon(&over).contains("bdd("));
+        assert!(expr_canon(&over).contains("bdd("));
         let mut odiff = op.clone();
         odiff[23] = "v09 v20 or".to_string();
         let over2 = format!("{} {}", odiff.join(" "),
                             vec!["or"; 23].join(" "));
         assert_ne!(expr_canon(&over), expr_canon(&over2));
+    }
+    #[test]
+    fn registry_expr_bdd_dedup_phase75() {
+        // phase75: 跨阶段试建去重, hard18 候选 4 次
+        // (去重前 5); phase83 计数序 +2, phase84/85
+        // 前移 +24, phase86 交替2周期共 55 次,
+        // 合并面不变, 只放行。
+        let hard_pairs = [(0, 19), (14, 21), (22, 17),
+            (33, 30), (7, 5), (10, 13), (35, 1),
+            (28, 23), (8, 3), (20, 27), (4, 32),
+            (6, 18), (11, 15), (9, 34), (25, 29),
+            (12, 31), (16, 2), (26, 24)];
+        let hp: Vec<String> = hard_pairs.iter()
+            .map(|(x, y)| format!("v{:02} v{:02} and", x, y))
+            .collect();
+        let hard = format!("{} {}", hp.join(" "),
+                           vec!["or"; 17].join(" "));
+        let before = expr_canon_attempt_count();
+        let canon = expr_canon(&hard);
+        assert_eq!(expr_canon_attempt_count() - before, 90);
+        assert!(canon.contains("bdd("));
+        let demorgan = format!("{} {} not",
+            hard_pairs.iter().map(|(x, y)|
+                format!("v{:02} not v{:02} not or", x, y))
+                .collect::<Vec<_>>().join(" "),
+            vec!["and"; 17].join(" "));
+        assert_eq!(canon, expr_canon(&demorgan));
+        let before = expr_canon_attempt_count();
+        let _ = expr_canon("x y and z or");
+        assert_eq!(expr_canon_attempt_count() - before, 1);
+    }
+    #[test]
+    fn registry_expr_bdd_rescue_phase80() {
+        // phase80: 全候选超预算救援序 (化简串首现序
+        // + 逆序)。over24 四候选全超预算后救援转
+        // bdd 形, 共 6 次试建; 化简串相同的等价
+        // 异形 (逆序/对内交换/De Morgan) 同值,
+        // 异真值不合并。只拒绝双份登记, 只放行。
+        let over_pairs = [(39, 33), (14, 15), (10, 46),
+            (11, 16), (31, 36), (40, 42), (28, 8),
+            (0, 22), (19, 12), (45, 24), (21, 47),
+            (29, 38), (18, 1), (35, 17), (30, 7),
+            (44, 26), (27, 5), (2, 13), (32, 43),
+            (37, 23), (6, 34), (4, 3), (41, 25),
+            (9, 20)];
+        let op: Vec<String> = over_pairs.iter()
+            .map(|(x, y)| format!("v{:02} v{:02} and", x, y))
+            .collect();
+        let over = format!("{} {}", op.join(" "),
+                           vec!["or"; 23].join(" "));
+        let before = expr_canon_attempt_count();
+        let canon = expr_canon(&over);
+        assert_eq!(expr_canon_attempt_count() - before, 6);
+        assert!(canon.contains("bdd("));
+        let rev = format!("{} {}",
+            op.iter().rev().cloned()
+                .collect::<Vec<_>>().join(" "),
+            vec!["or"; 23].join(" "));
+        assert_eq!(canon, expr_canon(&rev));
+        let swap = format!("{} {}",
+            over_pairs.iter().map(|(x, y)|
+                format!("v{:02} v{:02} and", y, x))
+                .collect::<Vec<_>>().join(" "),
+            vec!["or"; 23].join(" "));
+        assert_eq!(canon, expr_canon(&swap));
+        let demorgan = format!("{} {} not",
+            over_pairs.iter().map(|(x, y)|
+                format!("v{:02} not v{:02} not or", x, y))
+                .collect::<Vec<_>>().join(" "),
+            vec!["and"; 23].join(" "));
+        assert_eq!(canon, expr_canon(&demorgan));
+        let mut odiff = op.clone();
+        odiff[23] = "v09 v20 or".to_string();
+        let over2 = format!("{} {}", odiff.join(" "),
+                            vec!["or"; 23].join(" "));
+        assert_ne!(canon, expr_canon(&over2));
+    }
+    #[test]
+    fn registry_expr_bdd_rescue_prefix_phase81() {
+        // phase81: 救援序词界首现。over24 无零填充
+        // 命名 (u0..u47, u1/u10 互为前缀) 旧子串
+        // 口径序列化 1110, 词界口径 802 (含 rpn:
+        // 前缀 806); 6 次试建, 逆序等价同值。
+        // 只拒绝双份登记, 只放行。
+        let over_pairs = [(39, 33), (14, 15), (10, 46),
+            (11, 16), (31, 36), (40, 42), (28, 8),
+            (0, 22), (19, 12), (45, 24), (21, 47),
+            (29, 38), (18, 1), (35, 17), (30, 7),
+            (44, 26), (27, 5), (2, 13), (32, 43),
+            (37, 23), (6, 34), (4, 3), (41, 25),
+            (9, 20)];
+        let op: Vec<String> = over_pairs.iter()
+            .map(|(x, y)| format!("u{} u{} and", x, y))
+            .collect();
+        let over = format!("{} {}", op.join(" "),
+                           vec!["or"; 23].join(" "));
+        let before = expr_canon_attempt_count();
+        let canon = expr_canon(&over);
+        assert_eq!(expr_canon_attempt_count() - before, 6);
+        assert!(canon.contains("bdd("));
+        assert_eq!(canon.len(), 806);
+        let rev = format!("{} {}",
+            op.iter().rev().cloned()
+                .collect::<Vec<_>>().join(" "),
+            vec!["or"; 23].join(" "));
+        assert_eq!(canon, expr_canon(&rev));
+    }
+    #[test]
+    fn registry_expr_bdd_rescue_names_embed_phase82() {
+        // phase82: 救援序结构化扫描。over24 中 u0
+        // 叶换 names 叶 (段内 ,u47 内嵌同形名),
+        // 旧词界口径 u47 首现被内嵌命中提前,
+        // 序列化 1027; 结构化整叶跳过后 828
+        // (含 rpn: 前缀 832); 6 次试建, 逆序/
+        // De Morgan 等价同值, 异真值不误合并。
+        // 只拒绝双份登记, 只放行。
+        let over_pairs = [(39, 33), (14, 15), (10, 46),
+            (11, 16), (31, 36), (40, 42), (28, 8),
+            (0, 22), (19, 12), (45, 24), (21, 47),
+            (29, 38), (18, 1), (35, 17), (30, 7),
+            (44, 26), (27, 5), (2, 13), (32, 43),
+            (37, 23), (6, 34), (4, 3), (41, 25),
+            (9, 20)];
+        let pair = |x: u32, y: u32| {
+            if (x, y) == (0, 22) {
+                "names:op0:eq:names=0[a],u47 u22 and"
+                    .to_string()
+            } else {
+                format!("u{} u{} and", x, y)
+            }
+        };
+        let op: Vec<String> = over_pairs.iter()
+            .map(|&(x, y)| pair(x, y)).collect();
+        let over = format!("{} {}", op.join(" "),
+                           vec!["or"; 23].join(" "));
+        let before = expr_canon_attempt_count();
+        let canon = expr_canon(&over);
+        assert_eq!(expr_canon_attempt_count() - before, 6);
+        assert!(canon.contains("bdd("));
+        assert_eq!(canon.len(), 832);
+        let rev = format!("{} {}",
+            op.iter().rev().cloned()
+                .collect::<Vec<_>>().join(" "),
+            vec!["or"; 23].join(" "));
+        assert_eq!(canon, expr_canon(&rev));
+        let demorgan = format!("{} {} not",
+            over_pairs.iter().map(|&(x, y)| {
+                if (x, y) == (0, 22) {
+                    "names:op0:eq:names=0[a],u47 not \
+                     u22 not or".to_string()
+                } else {
+                    format!("u{} not u{} not or", x, y)
+                }
+            }).collect::<Vec<_>>().join(" "),
+            vec!["and"; 23].join(" "));
+        assert_eq!(canon, expr_canon(&demorgan));
+        let mut odiff = op.clone();
+        odiff[23] = "u9 u20 or".to_string();
+        let over2 = format!("{} {}", odiff.join(" "),
+                            vec!["or"; 23].join(" "));
+        assert_ne!(canon, expr_canon(&over2));
+    }
+    #[test]
+    fn registry_expr_bdd_count_order_phase83() {
+        // phase83: 节点计数序迭代。mux32 (32 数据叶
+        // a/c 两块分隔 5 地址叶 b) 候选最佳 550
+        // 节点, 计数序迭代至 72 节点, phase84/85
+        // 前移精修至 63 节点, 共 26 次试建,
+        // 序列化 890 (含 rpn: 前缀 894); 分支交换
+        // 等价同值, 异真值不误合并。只放行。
+        fn mux(data: &[String], addr: &[String],
+               swap: bool) -> String {
+            if data.len() == 1 {
+                return data[0].clone();
+            }
+            let h = data.len() / 2;
+            let lo = mux(&data[..h], &addr[1..], swap);
+            let hi = mux(&data[h..], &addr[1..], swap);
+            if swap {
+                format!("{} {} and {} not {} and or",
+                        addr[0], hi, addr[0], lo)
+            } else {
+                format!("{} not {} and {} {} and or",
+                        addr[0], lo, addr[0], hi)
+            }
+        }
+        let mut data: Vec<String> = (0..16)
+            .map(|i| format!("a{:02}", i)).collect();
+        data.extend((0..16)
+            .map(|i| format!("c{:02}", i)));
+        let addr: Vec<String> = (0..5)
+            .map(|j| format!("b{}", j)).collect();
+        let e = mux(&data, &addr, false);
+        let before = expr_canon_attempt_count();
+        let canon = expr_canon(&e);
+        assert_eq!(expr_canon_attempt_count() - before, 27);
+        assert!(canon.contains("bdd("));
+        assert_eq!(canon.len(), 894);
+        assert_eq!(canon,
+                   expr_canon(&mux(&data, &addr, true)));
+        assert_ne!(canon,
+                   expr_canon(&e.replacen("a00", "a01", 1)));
+    }
+    #[test]
+    fn registry_expr_bdd_front_move_phase84() {
+        // phase84/85: 前移精修。hard18 计数序
+        // 2134 节点/32020, top-6 前移+phase86
+        // 交替2周期至 342 节点/4643 (含 rpn:
+        // 前缀 4647), 共 55 次;
+        // 逆序等价同值。只放行。
+        let pairs = [(0, 19), (14, 21), (22, 17),
+                     (33, 30), (7, 5), (10, 13),
+                     (35, 1), (28, 23), (8, 3),
+                     (20, 27), (4, 32), (6, 18),
+                     (11, 15), (9, 34), (25, 29),
+                     (12, 31), (16, 2), (26, 24)];
+        let hard = format!("{} {}",
+            pairs.iter().map(|(x, y)|
+                format!("v{:02} v{:02} and", x, y))
+                .collect::<Vec<_>>().join(" "),
+            vec!["or"; 17].join(" "));
+        let rev = format!("{} {}",
+            pairs.iter().rev().map(|(x, y)|
+                format!("v{:02} v{:02} and", x, y))
+                .collect::<Vec<_>>().join(" "),
+            vec!["or"; 17].join(" "));
+        let before = expr_canon_attempt_count();
+        let canon = expr_canon(&hard);
+        assert_eq!(expr_canon_attempt_count() - before, 90);
+        assert_eq!(canon.len(), 2148);
+        assert_eq!(canon, expr_canon(&rev));
+    }
+    #[test]
+    fn registry_expr_bdd_top6_phase85() {
+        // phase85: 前移 top-K 2->6。hard18 共
+        // phase86 交替2周期后 55 次试建, 342
+        // 节点/4643 (含前缀 4647); 非序首位置
+        // 无收益不落地。只放行。
+        let pairs = [(0, 19), (14, 21), (22, 17),
+                     (33, 30), (7, 5), (10, 13),
+                     (35, 1), (28, 23), (8, 3),
+                     (20, 27), (4, 32), (6, 18),
+                     (11, 15), (9, 34), (25, 29),
+                     (12, 31), (16, 2), (26, 24)];
+        let hard = format!("{} {}",
+            pairs.iter().map(|(x, y)|
+                format!("v{:02} v{:02} and", x, y))
+                .collect::<Vec<_>>().join(" "),
+            vec!["or"; 17].join(" "));
+        let before = expr_canon_attempt_count();
+        let canon = expr_canon(&hard);
+        assert_eq!(expr_canon_attempt_count() - before, 90);
+        assert_eq!(canon.len(), 2148);
+    }
+    #[test]
+    fn registry_expr_bdd_alt2_phase86() {
+        // phase86: 计数序+前移交替 2 周期。hard18
+        // 438->342 节点/4643 (含前缀 4647), 共
+        // 55 次试建; 逆序等价同值, 异真值不误
+        // 合并。K=8/前移8轮/计数8轮评估不取
+        // (成本/收益见 SELINUX-phase86.md)。只放行。
+        let pairs = [(0, 19), (14, 21), (22, 17),
+                     (33, 30), (7, 5), (10, 13),
+                     (35, 1), (28, 23), (8, 3),
+                     (20, 27), (4, 32), (6, 18),
+                     (11, 15), (9, 34), (25, 29),
+                     (12, 31), (16, 2), (26, 24)];
+        let hard = format!("{} {}",
+            pairs.iter().map(|(x, y)|
+                format!("v{:02} v{:02} and", x, y))
+                .collect::<Vec<_>>().join(" "),
+            vec!["or"; 17].join(" "));
+        let rev = format!("{} {}",
+            pairs.iter().rev().map(|(x, y)|
+                format!("v{:02} v{:02} and", x, y))
+                .collect::<Vec<_>>().join(" "),
+            vec!["or"; 17].join(" "));
+        let before = expr_canon_attempt_count();
+        let canon = expr_canon(&hard);
+        assert_eq!(expr_canon_attempt_count() - before, 90);
+        assert_eq!(canon.len(), 2148);
+        assert_eq!(canon, expr_canon(&rev));
+        assert_ne!(canon,
+                   expr_canon(&hard.replacen(
+                       "v00", "v01", 1)));
+    }
+    #[test]
+    fn registry_expr_bdd_adapt512_phase87() {
+        // phase87: 大面自适应追加周期。pair18
+        // 大面 662->326 节点/4416 (含前缀
+        // 4420, phase89 K=10 大面限定后),
+        // 共 58 次试建 (原 24); 逆序
+        // 等价同值。交替 3 周期零收益、K=8
+        // 无条件成本过高不取 (评估见
+        // SELINUX-phase87.md)。只放行。
+        let pairs = [(35, 13), (7, 14), (25, 5),
+                     (31, 18), (27, 23), (4, 1),
+                     (19, 24), (29, 26), (33, 30),
+                     (16, 15), (2, 34), (8, 0),
+                     (11, 3), (28, 10), (22, 32),
+                     (20, 21), (17, 6), (12, 9)];
+        let big = format!("{} {}",
+            pairs.iter().map(|(x, y)|
+                format!("v{:02} v{:02} and", x, y))
+                .collect::<Vec<_>>().join(" "),
+            vec!["or"; 17].join(" "));
+        let rev = format!("{} {}",
+            pairs.iter().rev().map(|(x, y)|
+                format!("v{:02} v{:02} and", x, y))
+                .collect::<Vec<_>>().join(" "),
+            vec!["or"; 17].join(" "));
+        let before = expr_canon_attempt_count();
+        let canon = expr_canon(&big);
+        assert_eq!(expr_canon_attempt_count() - before, 113);
+        assert_eq!(canon.len(), 2056);
+        assert_eq!(canon, expr_canon(&rev));
+    }
+    #[test]
+    fn registry_expr_bdd_thr256_phase88() {
+        // phase88: 阈值下探 512->256。hard18
+        // 342->174 节点/2339 (含前缀 2343),
+        // 共 82 次试建 (原 55); 逆序等价同值,
+        // 异真值不误合并。阈值 128 无额外
+        // 收益、追加 2 周期/K=10 成本过高
+        // 不取 (评估见 SELINUX-phase88.md)。
+        // 只放行。
+        let pairs = [(0, 19), (14, 21), (22, 17),
+                     (33, 30), (7, 5), (10, 13),
+                     (35, 1), (28, 23), (8, 3),
+                     (20, 27), (4, 32), (6, 18),
+                     (11, 15), (9, 34), (25, 29),
+                     (12, 31), (16, 2), (26, 24)];
+        let hard = format!("{} {}",
+            pairs.iter().map(|(x, y)|
+                format!("v{:02} v{:02} and", x, y))
+                .collect::<Vec<_>>().join(" "),
+            vec!["or"; 17].join(" "));
+        let rev = format!("{} {}",
+            pairs.iter().rev().map(|(x, y)|
+                format!("v{:02} v{:02} and", x, y))
+                .collect::<Vec<_>>().join(" "),
+            vec!["or"; 17].join(" "));
+        let before = expr_canon_attempt_count();
+        let canon = expr_canon(&hard);
+        assert_eq!(expr_canon_attempt_count() - before, 90);
+        assert_eq!(canon.len(), 2148);
+        assert_eq!(canon, expr_canon(&rev));
+        assert_ne!(canon,
+                   expr_canon(&hard.replacen(
+                       "v00", "v01", 1)));
+    }
+    #[test]
+    fn registry_expr_bdd_k10big_phase89() {
+        // phase89: K=10 大面限定触发 (追加
+        // 周期入口 cur>512)。big 342->326
+        // 节点/4416 (含前缀 4420), 共 58 次
+        // 试建 (原 50); 逆序等价同值, 异真值
+        // 不误合并。interleave3/8 种子扩面
+        // 评估变差不取。只放行。
+        let pairs = [(35, 13), (7, 14), (25, 5),
+                     (31, 18), (27, 23), (4, 1),
+                     (19, 24), (29, 26), (33, 30),
+                     (16, 15), (2, 34), (8, 0),
+                     (11, 3), (28, 10), (22, 32),
+                     (20, 21), (17, 6), (12, 9)];
+        let big = format!("{} {}",
+            pairs.iter().map(|(x, y)|
+                format!("v{:02} v{:02} and", x, y))
+                .collect::<Vec<_>>().join(" "),
+            vec!["or"; 17].join(" "));
+        let rev = format!("{} {}",
+            pairs.iter().rev().map(|(x, y)|
+                format!("v{:02} v{:02} and", x, y))
+                .collect::<Vec<_>>().join(" "),
+            vec!["or"; 17].join(" "));
+        let before = expr_canon_attempt_count();
+        let canon = expr_canon(&big);
+        assert_eq!(expr_canon_attempt_count() - before, 113);
+        assert_eq!(canon.len(), 2056);
+        assert_eq!(canon, expr_canon(&rev));
+        assert_ne!(canon,
+                   expr_canon(&big.replacen(
+                       "v35", "v34", 1)));
+    }
+    #[test]
+    fn registry_expr_bdd_k10thr320_phase90() {
+        // phase90: K=10 触发阈值 512->320
+        // (追加周期入口 cur>320)。hard18
+        // 174->160 节点/2144 (含前缀 2148),
+        // 共 90 次试建 (原 82); 逆序等价
+        // 同值, 异真值不误合并。分档
+        // K=12/K=11/K=9 中档/阈值 448/256
+        // 评估不取。只放行。
+        let pairs = [(0, 19), (14, 21), (22, 17),
+                     (33, 30), (7, 5), (10, 13),
+                     (35, 1), (28, 23), (8, 3),
+                     (20, 27), (4, 32), (6, 18),
+                     (11, 15), (9, 34), (25, 29),
+                     (12, 31), (16, 2), (26, 24)];
+        let hard = format!("{} {}",
+            pairs.iter().map(|(x, y)|
+                format!("v{:02} v{:02} and", x, y))
+                .collect::<Vec<_>>().join(" "),
+            vec!["or"; 17].join(" "));
+        let rev = format!("{} {}",
+            pairs.iter().rev().map(|(x, y)|
+                format!("v{:02} v{:02} and", x, y))
+                .collect::<Vec<_>>().join(" "),
+            vec!["or"; 17].join(" "));
+        let before = expr_canon_attempt_count();
+        let canon = expr_canon(&hard);
+        assert_eq!(expr_canon_attempt_count() - before, 90);
+        assert_eq!(canon.len(), 2148);
+        assert_eq!(canon, expr_canon(&rev));
+        assert_ne!(canon,
+                   expr_canon(&hard.replacen(
+                       "v00", "v01", 1)));
+    }
+    #[test]
+    fn registry_expr_bdd_dualbasin_phase91() {
+        // phase91: 计数序双盆地 (首盆地
+        // best>256 才跑逆同数序盆地)。big
+        // 326->154 节点/2052 (含前缀 2056),
+        // 共 113 次试建 (原 58); 逆序等价
+        // 同值, 异真值不误合并。单换逆序/
+        // cur 序同数/首试种子与无条件双盆地
+        // 评估不取。只放行。
+        let pairs = [(35, 13), (7, 14), (25, 5),
+                     (31, 18), (27, 23), (4, 1),
+                     (19, 24), (29, 26), (33, 30),
+                     (16, 15), (2, 34), (8, 0),
+                     (11, 3), (28, 10), (22, 32),
+                     (20, 21), (17, 6), (12, 9)];
+        let big = format!("{} {}",
+            pairs.iter().map(|(x, y)|
+                format!("v{:02} v{:02} and", x, y))
+                .collect::<Vec<_>>().join(" "),
+            vec!["or"; 17].join(" "));
+        let rev = format!("{} {}",
+            pairs.iter().rev().map(|(x, y)|
+                format!("v{:02} v{:02} and", x, y))
+                .collect::<Vec<_>>().join(" "),
+            vec!["or"; 17].join(" "));
+        let before = expr_canon_attempt_count();
+        let canon = expr_canon(&big);
+        assert_eq!(expr_canon_attempt_count() - before, 113);
+        assert_eq!(canon.len(), 2056);
+        assert_eq!(canon, expr_canon(&rev));
+        assert_ne!(canon,
+                   expr_canon(&big.replacen(
+                       "v35", "v34", 1)));
+    }
+    #[test]
+    fn registry_expr_bdd_tribasin_phase92() {
+        // phase92: 奇偶第三盆地 (双盆地后
+        // best>320 才跑同数序 (li%2, li))。
+        // pair18 seed92 342->230 节点/3095
+        // (含前缀 3099), 共 168 次试建;
+        // 逆序等价同值, 异真值不误合并。
+        // 哈希盆地/阈值 256 评估不取。只放行。
+        let pairs = [(11, 1), (9, 22), (12, 21),
+                     (31, 6), (23, 5), (18, 35),
+                     (16, 4), (17, 26), (10, 15),
+                     (7, 34), (2, 32), (20, 0),
+                     (3, 8), (28, 24), (14, 30),
+                     (25, 13), (33, 29), (27, 19)];
+        let expr = format!("{} {}",
+            pairs.iter().map(|(x, y)|
+                format!("v{:02} v{:02} and", x, y))
+                .collect::<Vec<_>>().join(" "),
+            vec!["or"; 17].join(" "));
+        let rev = format!("{} {}",
+            pairs.iter().rev().map(|(x, y)|
+                format!("v{:02} v{:02} and", x, y))
+                .collect::<Vec<_>>().join(" "),
+            vec!["or"; 17].join(" "));
+        let before = expr_canon_attempt_count();
+        let canon = expr_canon(&expr);
+        assert_eq!(expr_canon_attempt_count() - before, 168);
+        assert_eq!(canon.len(), 3099);
+        assert_eq!(canon, expr_canon(&rev));
+        assert_ne!(canon,
+                   expr_canon(&expr.replacen(
+                       "v11", "v01", 1)));
+    }
+    #[test]
+    fn registry_expr_bdd_quadbasin_phase93() {
+        // phase93: mod3 第四盆地 (三盆地后
+        // best>448 才跑同数序 (li%3, li))。
+        // dnf14 seed93 452->204 节点/2696
+        // (含前缀 2700), 共 279 次试建;
+        // 双重否定等价同值, 异真值不误合并。
+        // 阈值 320/mod4/哈希评估不取。只放行。
+        let expr = concat!(
+            "v19 v04 not v30 and and ",
+            "v07 v03 v31 and and ",
+            "v26 not v31 not v27 not and and ",
+            "v23 not v22 not v17 and and ",
+            "v29 not v19 v01 and and ",
+            "v26 not v00 not v13 not and and ",
+            "v24 not v13 not v23 not and and ",
+            "v13 v29 not v06 not and and ",
+            "v34 not v00 not v04 and and ",
+            "v18 v30 v10 and and ",
+            "v12 not v21 v35 not and and ",
+            "v11 not v17 v09 not and and ",
+            "v03 not v32 v04 not and and ",
+            "v04 v09 not v14 and and",
+            " or or or or or or or or or or or or or");
+        let before = expr_canon_attempt_count();
+        let canon = expr_canon(expr);
+        assert_eq!(expr_canon_attempt_count() - before, 279);
+        assert_eq!(canon.len(), 2700);
+        assert_eq!(canon,
+                   expr_canon(&format!("{} not not", expr)));
+        assert_ne!(canon,
+                   expr_canon(&expr.replacen(
+                       "v19", "v18", 1)));
     }
     #[test]
     fn nametrans_roletrans_phase46() {

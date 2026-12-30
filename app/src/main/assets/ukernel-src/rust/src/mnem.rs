@@ -46,17 +46,18 @@ impl Default for UkRsMnemOut {
 /// 严格对齐 C 的 a64_suffix: 逐字符处理, 非法字符返回 0 但
 /// 已写入的 Acq/Rel/size/fixed 保持 (调用方 sz 跨表项共享)。
 fn suffix(s: &[u8], acq: &mut u32, rel: &mut u32, sz: &mut u32, fixed: &mut c_int) -> c_int {
+    // decode phase55: 文法 [a][l][b|h] 与 C a64_suffix_c 同口径
+    // (此前任意序/重复放行 ldaddaa/ldxrbb); 失败已写字段保持。
     *acq = 0; *rel = 0; *fixed = 0;
-    for &c in s {
-        match c {
-            b'a' => *acq = 1,
-            b'l' => *rel = 1,
-            b'b' => { *sz = 0; *fixed = 1; }
-            b'h' => { *sz = 1; *fixed = 1; }
-            _ => return 0,
-        }
+    let mut i = 0;
+    if s.get(i) == Some(&b'a') { *acq = 1; i += 1; }
+    if s.get(i) == Some(&b'l') { *rel = 1; i += 1; }
+    match s.get(i) {
+        Some(b'b') => { *sz = 0; *fixed = 1; i += 1; }
+        Some(b'h') => { *sz = 1; *fixed = 1; i += 1; }
+        _ => {}
     }
-    1
+    if i == s.len() { 1 } else { 0 }
 }
 
 fn exact(table: &[(&str, u32, u32)], mn: &[u8]) -> (c_int, u32, u32) {
@@ -109,6 +110,8 @@ pub unsafe extern "C" fn uk_rs_mnem_table(
     ("str",3,0),("ldr",3,1),("strb",0,0),("ldrb",0,1),
     ("strh",1,0),("ldrh",1,1),("ldrsw",2,2),("ldrsb",0,2),("ldrsh",1,2),
     ("stur",3,0),("ldur",3,1),
+    ("sturb",0,0),("ldurb",0,1),("sturh",1,0),("ldurh",1,1),
+    ("ldursw",2,2),("ldursb",0,2),("ldursh",1,2),
     ("sttr",3,0),("ldtr",3,1),("sttrb",0,0),("ldtrb",0,1),
     ("sttrh",1,0),("ldtrh",1,1),("ldtrsw",2,2),("ldtrsb",0,2),
     ("ldtrsh",1,2),

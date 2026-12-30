@@ -16,7 +16,8 @@ use std::ffi::{c_char, c_int, CStr};
 use std::panic::catch_unwind;
 
 /// 返回: 1=新增 (out_name 已填截断名), 0=已存在且 pass!=1 (无操作),
-/// -1=重复定义 (pass==1), -2=溢出 (err="too many symbols"), -99=参数错误。
+/// -1=重复定义 (pass==1), -99=参数错误。decode phase153: 符号表
+/// 堆动态扩容, 无 512 上限 (旧 -2 溢出面撤销)。
 ///
 /// # Safety
 /// name 为 NUL 结尾 C 字符串; sym_names 指向 nsym 个 NUL 结尾字符串指针
@@ -29,7 +30,7 @@ pub unsafe extern "C" fn uk_rs_sym_add(
     err: *mut c_char, err_cap: usize,
 ) -> c_int {
     catch_unwind(|| {
-        if name.is_null() || out_name.is_null() || name_cap == 0 || nsym > 512 { return -99; }
+        if name.is_null() || out_name.is_null() || name_cap == 0 { return -99; } // phase153
         let full = match CStr::from_ptr(name).to_bytes() { x => x };
         let names: Vec<&[u8]> = if nsym > 0 && !sym_names.is_null() {
             let ns = unsafe { std::slice::from_raw_parts(sym_names, nsym) };
@@ -38,14 +39,6 @@ pub unsafe extern "C" fn uk_rs_sym_add(
         // strcmp(已截断存储名, 完整输入名)
         if names.iter().any(|n| *n == full) {
             return if pass == 1 { -1 } else { 0 };
-        }
-        if nsym >= 512 {
-            if !err.is_null() && err_cap > 0 {
-                let z = b"too many symbols"; let k = z.len().min(err_cap - 1);
-                unsafe { std::ptr::copy_nonoverlapping(z.as_ptr(), err as *mut u8, k);
-                         *err.add(k) = 0; }
-            }
-            return -2;
         }
         // snprintf(...,80,"%s",name): 截断到 79 字节
         let k = full.len().min(name_cap.min(80) - 1);
@@ -66,7 +59,7 @@ pub unsafe extern "C" fn uk_rs_sym_find(
     name: *const c_char, sym_names: *const *const c_char, nsym: usize,
 ) -> c_int {
     catch_unwind(|| {
-        if name.is_null() || nsym > 512 { return -99; }
+        if name.is_null() { return -99; } // phase153 无符号数上限
         let full = unsafe { CStr::from_ptr(name).to_bytes() };
         if nsym == 0 || sym_names.is_null() { return -1; }
         let ns = unsafe { std::slice::from_raw_parts(sym_names, nsym) };
@@ -109,12 +102,13 @@ mod tests {
                                            arr.as_ptr(), 1) }, -1);
     }
     #[test]
-    fn overflow() {
+    fn no_symbol_cap_phase153() {
+        // phase153: 512 以上符号数不再溢出拒绝
         let mut out = [0 as c_char; 80]; let mut err = [0 as c_char; 64];
         let r = unsafe { uk_rs_sym_add(b"z\0".as_ptr() as *const c_char, 0, 0, 0,
                                        std::ptr::null(), 512, 2,
                                        out.as_mut_ptr(), 80, err.as_mut_ptr(), 64) };
-        assert_eq!(r, -2);
-        assert_eq!(unsafe { CStr::from_ptr(err.as_ptr()).to_bytes() }, b"too many symbols");
+        assert_eq!(r, 1);
+        assert_eq!(unsafe { CStr::from_ptr(out.as_ptr()).to_bytes() }, b"z");
     }
 }

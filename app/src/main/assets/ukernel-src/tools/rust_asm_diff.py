@@ -57,10 +57,12 @@ def parse_reg(s):
 def parse_num(s):
     """对齐 strtoll(s,&e,0): 0x/0 前缀、+/-、int32 范围、不允许尾随字符。"""
     if not s: return None
-    m = re.fullmatch(r'([+-]?)(0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)', s)
+    # decode phase99: 0b/0B 二进制
+    m = re.fullmatch(r'([+-]?)(0[xX][0-9a-fA-F]+|0[bB][01]+|0[0-7]*|[1-9][0-9]*)', s)
     if not m: return None
     sign, d = m.group(1), m.group(2)
     if d.startswith(('0x','0X')): n = int(d, 16)
+    elif d.startswith(('0b','0B')): n = int(d, 2)
     elif len(d) > 1 and d.startswith('0'): n = int(d[1:] or '0', 8)
     else: n = int(d, 10)
     if sign == '-': n = -n

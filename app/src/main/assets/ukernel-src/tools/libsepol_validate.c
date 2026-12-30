@@ -31,8 +31,12 @@ int main(int argc, char **argv) {
     h = sepol_handle_create();
     if (sepol_policydb_create(&p)) { fprintf(stderr, "sepol_policydb_create failed\n"); return 2; }
     if (sepol_policydb_from_image(h, data, (size_t)n, p)) {
-        printf("libsepol: REJECT (from_image failed), bytes=%ld\n", n);
-        sepol_policydb_free(p); sepol_handle_destroy(h); free(data); return 1;
+        /* phase71 实测 (libsepol 3.5): from_image 失败时已内部释放
+         * policydb, 再 sepol_policydb_free(p) 必 SIGSEGV (垃圾文件与
+         * v34/v35 超版本夹具均复现 rc=139)。失败路径只释放 handle/data。 */
+        printf("libsepol: REJECT (from_image failed), bytes=%ld kern_vers=%d..%d\n",
+               n, sepol_policy_kern_vers_min(), sepol_policy_kern_vers_max());
+        sepol_handle_destroy(h); free(data); return 1;
     }
     if (sepol_policydb_to_image(h, p, &img, &len)) {
         printf("libsepol: REJECT (to_image failed), bytes=%ld\n", n);

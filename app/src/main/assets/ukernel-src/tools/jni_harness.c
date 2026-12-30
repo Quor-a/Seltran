@@ -28,6 +28,7 @@ jstring Java_org_ukernel_UkBridge_profiles(JNIEnv *, jclass);
 jstring Java_org_ukernel_UkBridge_terminal(JNIEnv *, jclass, jstring, jstring, jstring, jint, jstring, jint, jint, jint);
 jstring Java_org_ukernel_UkBridge_machineCaps(JNIEnv *, jclass);
 jstring Java_org_ukernel_UkBridge_findingExport(JNIEnv *, jclass);
+jstring Java_org_ukernel_UkBridge_findingExportPage(JNIEnv *, jclass, jint, jint, jlong);
 jstring Java_org_ukernel_UkBridge_deviceVirt(JNIEnv *, jclass, jstring, jstring);
 jstring Java_org_ukernel_UkBridge_registerDeviceHost(JNIEnv *, jclass, jobject);
 jint JNI_OnLoad(JavaVM *, void *);
@@ -94,11 +95,15 @@ static jobject stub_call_object_method(JNIEnv *env, jobject o, jmethodID m, ...)
 static jobject stub_new_global_ref(JNIEnv *env, jobject o) { (void)env; return o; }
 static void stub_delete_ref(JNIEnv *env, jobject o) { (void)env; (void)o; }
 static void stub_exception_clear(JNIEnv *env) { (void)env; }
+static jobject stub_new_local_ref(JNIEnv *env, jobject o) { (void)env; return o; }
+static jobject stub_exception_occurred(JNIEnv *env) { (void)env; return NULL; }
+static jint stub_throw(JNIEnv *env, jobject o) { (void)env; (void)o; return 0; }
 static struct JNINativeInterface_ NI = {
     stub_gets, stub_rels, stub_new, stub_len, stub_bytes, stub_relbytes,
     stub_exception_check, stub_get_object_class, stub_get_method_id,
     stub_call_object_method, stub_new_global_ref, stub_delete_ref,
-    stub_delete_ref, stub_exception_clear
+    stub_delete_ref, stub_exception_clear,
+    stub_new_local_ref, stub_exception_occurred, stub_throw
 };
 /* 真实 JNI C ABI: 导出函数收到 JNIEnv* (二重指针), (*env)->fn(env, ...) */
 static const struct JNINativeInterface_ *ENV_BASE = &NI;
@@ -142,7 +147,38 @@ int main(int argc, char **argv) {
     if (!strcmp(mode, "profiles")) { show(Java_org_ukernel_UkBridge_profiles(ENV, NULL)); return 0; }
     if (!strcmp(mode, "machineCaps")) { show(Java_org_ukernel_UkBridge_machineCaps(ENV, NULL)); return 0; }
     if (!strcmp(mode, "findingExport")) { show(Java_org_ukernel_UkBridge_findingExport(ENV, NULL)); return 0; }
+    if (!strcmp(mode, "findingExportPage")) {
+        show(Java_org_ukernel_UkBridge_findingExportPage(ENV, NULL,
+            argc > 2 ? (jint)atoi(argv[2]) : 0,
+            argc > 3 ? (jint)atoi(argv[3]) : 0,
+            argc > 4 ? (jlong)atoll(argv[4]) : 0));
+        return 0;
+    }
     if (!strcmp(mode, "gpuExecutor")) { show(Java_org_ukernel_UkBridge_gpuExecutor(ENV, NULL, argc > 2 ? (jint)atoi(argv[2]) : 0, 0)); return 0; }
+    if (!strcmp(mode, "gpuRouteSeq")) {
+        /* MACHINE-DIRECT phase12: 同进程序列 (gpuExecutor 查询
+         * -> vgpu caps -> 虚拟 mobile -> gpuExecutor 查询 ->
+         * 注销执行器), 五行 JSON 账本逐行可断言。 */
+        struct _jstring ja, jg;
+        show(Java_org_ukernel_UkBridge_gpuExecutor(ENV, NULL, 0, 0));
+        ja.s = "vgpu"; jg.s = "";
+        show(Java_org_ukernel_UkBridge_deviceVirt(ENV, NULL, &ja, &jg));
+        ja.s = "mobile";
+        show(Java_org_ukernel_UkBridge_deviceVirt(ENV, NULL, &ja, &jg));
+        show(Java_org_ukernel_UkBridge_gpuExecutor(ENV, NULL, 0, 0));
+        show(Java_org_ukernel_UkBridge_gpuExecutor(ENV, NULL, -1, 0));
+        return 0;
+    }
+    if (!strcmp(mode, "gpuExecSeq")) {
+        /* MACHINE-DIRECT phase13: 同进程序列 (查询 -> api=4
+         * 执行一帧 -> 查询 -> 非法 api), 账本由 GPU 执行本身
+         * 从 0x0 变 simulate, 非法 api 不增位。 */
+        show(Java_org_ukernel_UkBridge_gpuExecutor(ENV, NULL, 0, 0));
+        show(Java_org_ukernel_UkBridge_gpuExecutor(ENV, NULL, 4, 0));
+        show(Java_org_ukernel_UkBridge_gpuExecutor(ENV, NULL, 0, 0));
+        show(Java_org_ukernel_UkBridge_gpuExecutor(ENV, NULL, 99, 0));
+        return 0;
+    }
     if (!strcmp(mode, "deviceHostFp")) {
         struct _jstring ja, jg;
         show(Java_org_ukernel_UkBridge_registerDeviceHost(
@@ -150,6 +186,26 @@ int main(int argc, char **argv) {
         ja.s = "set_mode"; jg.s = "fingerprint real";
         show(Java_org_ukernel_UkBridge_deviceVirt(ENV, NULL, &ja, &jg));
         ja.s = "fp_auth"; jg.s = "7";
+        show(Java_org_ukernel_UkBridge_deviceVirt(ENV, NULL, &ja, &jg));
+        return 0;
+    }
+    if (!strcmp(mode, "deviceRouteSeq")) {
+        /* MACHINE-DIRECT phase11: 同进程序列 (虚拟 -> init 重建
+         * -> 虚拟 -> 注册宿主 -> 真档 -> 注销 -> 虚拟), 六行
+         * JSON 依次打印, 账本 route_executed 逐行可断言。 */
+        struct _jstring ja, jg;
+        ja.s = "mobile"; jg.s = "";
+        show(Java_org_ukernel_UkBridge_deviceVirt(ENV, NULL, &ja, &jg));
+        ja.s = "init"; jg.s = "123";
+        show(Java_org_ukernel_UkBridge_deviceVirt(ENV, NULL, &ja, &jg));
+        ja.s = "mobile"; jg.s = "";
+        show(Java_org_ukernel_UkBridge_deviceVirt(ENV, NULL, &ja, &jg));
+        show(Java_org_ukernel_UkBridge_registerDeviceHost(
+            ENV, NULL, (jobject)(void *)3));
+        show(Java_org_ukernel_UkBridge_deviceVirt(ENV, NULL, &ja, &jg));
+        { jstring r = Java_org_ukernel_UkBridge_registerDeviceHost(
+              ENV, NULL, NULL);
+          if (r) { free((void *)r->s); free(r); } }
         show(Java_org_ukernel_UkBridge_deviceVirt(ENV, NULL, &ja, &jg));
         return 0;
     }
@@ -178,6 +234,29 @@ int main(int argc, char **argv) {
             argc > 4 ? (jint)atoi(argv[4]) : 37, &jp,
             argc > 5 ? (jint)atoi(argv[5]) : 0, 24, 80));
         free(p); return 0;
+    }
+    if (!strcmp(mode, "terminal2")) {
+        /* 同进程两轮 terminal (真机验收每项独立 JNI 会话同形):
+         * terminal2 <rootfs1> <input1> <rootfs2> <input2> [shell]
+         * 两行 JSON 依次打印。跨会话持久/不同 rootfs 隔离门禁用。 */
+        struct _jstring jr, jsh, jin, jp;
+        char *p2; size_t n2 = 0;
+        if (argc < 6) return usage();
+        p = read_all(argv[3], &n);
+        p2 = read_all(argv[5], &n2);
+        if (!p || !p2) {
+            fprintf(stderr, "cannot read input\n");
+            free(p); free(p2); return 2;
+        }
+        jsh.s = argc > 6 ? argv[6] : "/bin/uksh";
+        jp.s = "uk:minimal";
+        jr.s = argv[2]; jin.s = p;
+        show(Java_org_ukernel_UkBridge_terminal(
+            ENV, NULL, &jr, &jsh, &jin, 37, &jp, 0, 24, 80));
+        jr.s = argv[4]; jin.s = p2;
+        show(Java_org_ukernel_UkBridge_terminal(
+            ENV, NULL, &jr, &jsh, &jin, 37, &jp, 0, 24, 80));
+        free(p); free(p2); return 0;
     }
     if (argc < 3) return usage();
     p = read_all(argv[2], &n);

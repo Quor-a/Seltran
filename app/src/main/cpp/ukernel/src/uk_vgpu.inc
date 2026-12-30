@@ -5,6 +5,29 @@
 #define UK_VGPU_INC
 #include <math.h> /* phase42 HDR PQ/HLG OETF (pow/log/sqrt) */
 
+/* phase144: per-client 持有位图 (非单字掩码):
+ * client c = word[c/64] bit c%64; 越界 test=0,
+ * set/clear 无操作 (调用面已先判 client 合法)。 */
+static int uk_holder_test(const uint64_t *w, int client) {
+    return client >= 0 &&
+           client < (int)UK_VGPU_MAX_CLIENTS &&
+           (w[client >> 6] & (1ull << (client & 63))) != 0;
+}
+static void uk_holder_set(uint64_t *w, int client) {
+    if (client >= 0 && client < (int)UK_VGPU_MAX_CLIENTS)
+        w[client >> 6] |= 1ull << (client & 63);
+}
+static void uk_holder_clear(uint64_t *w, int client) {
+    if (client >= 0 && client < (int)UK_VGPU_MAX_CLIENTS)
+        w[client >> 6] &= ~(1ull << (client & 63));
+}
+static int uk_holder_any(const uint64_t *w) {
+    uint32_t i;
+    for (i = 0; i < UK_VGPU_HOLDER_WORDS; i++)
+        if (w[i]) return 1;
+    return 0;
+}
+
 typedef struct {
     int used; int owner;          /* client id, -1 空 */
     uint32_t kind; uint64_t bytes;
@@ -25,8 +48,10 @@ typedef struct {
      * + GEM_OPEN 客户端 (open_mask 每 client 一 ref, 同
      * client 重复 open 同句柄不叠加, 同 PRIME import 口径)。
      * refs 归零才真释放; owner 先关句柄对象仍保活。 */
-    uint32_t refs, flink_name, open_mask;
-    uint32_t open_writable_mask; /* phase76: open_mask
+    uint32_t refs, flink_name;
+    uint64_t open_mask[UK_VGPU_HOLDER_WORDS]; /* phase144 位图 */
+    uint64_t open_writable_mask[UK_VGPU_HOLDER_WORDS];
+    /* phase76: open_mask
      * 持有者中可写子集 (PRIME fd writable/GEM_OPEN/
      * legacy import 模板铸权时定, 句柄关闭清位) */
     int owner_handle;
@@ -63,7 +88,7 @@ struct uk_vgpu {
     uk_vgpu_mode mode; int mode_set;
     uint8_t *fb[2]; int fb_front; /* 双缓冲 RGBA8 */
     uint64_t frame_seq;
-    uk_vgpu_event events[128]; uint32_t ev_head, ev_len;
+    uk_vgpu_event events[UK_VGPU_EVENT_RING]; uint32_t ev_head, ev_len;
     uint32_t ev_gen; /* phase132: 入环代际 (epoll ET 边沿) */
     uk_vgpu_stats st;
     /* DRM 面: master client (-1 无), fb 表 (id>=100 -> 对象 id) */
@@ -104,7 +129,41 @@ struct uk_vgpu {
               * 2=BT2020 3=SMPTE240M, COLOR_RANGE
               * 0=limited 1=full (默认 0/0) */
              uint32_t color_encoding, color_range; }
-        plane, cursor_plane, overlay_plane; /* 三 plane 同形状态 */
+        plane, cursor_plane, overlay_plane, plane2;
+    /* phase145 第二显示状态 (opt-in): 独立 mode/enable/
+     * 附着/primary plane2 绑定, 不与主屏合成/present 混 */
+    uint32_t display_count;
+    uk_vgpu_mode mode2; int mode2_set;
+    /* phase149 第二显示 scanout 合成缓冲: 独立双缓冲
+     * RGBA8 (mode2 尺寸), plane2 合成进 back 后翻转
+     * front, readback_front2 取 front 差分。无宿主
+     * 执行器 present 面, 不冒充上屏。fb2_w/h 为已
+     * 分配尺寸, mode2 变更不一致时重分配清零。
+     * phase150: 合成后套管线2/HDR2, front2_src 为
+     * 编码前线性源快照 + 当时设置签名 (同主屏
+     * phase50/52), readback 设置变更后重编码;
+     * 未编码帧不留快照 (front 本身即线性源)。 */
+    uint8_t *fb2[2]; int fb2_front;
+    uint32_t fb2_w, fb2_h;
+    uint64_t frame2_seq;
+    uint8_t *front2_src; int front2_src_valid;
+    int front2_hdr_encoded, front2_crtc_encoded;
+    uint64_t front2_color_sig;
+    int crtc2_active, crtc2_enabled;
+    uint32_t conn2_crtc_id;
+    /* phase146 第二显示 atomic/legacy SETPROPERTY 独立态:
+     * MODE_ID/DPMS/connector 色彩/HDR/link 与 CRTC 色彩
+     * 管线均与主屏分离, 不串主屏合成/present。IN/OUT
+     * fence phase152 起 per-CRTC 独立镜像/pending/发行。 */
+    uint32_t mode2_blob_id, dpms2;
+    uint32_t conn2_colorspace, conn2_broadcast_rgb;
+    uint32_t conn2_max_bpc, conn2_hdr_blob_id;
+    uint32_t conn2_link_status;
+    uint8_t conn2_hdr_data[32];
+    uint32_t degamma2_blob_id, gamma2_blob_id, ctm2_blob_id;
+    uint8_t degamma2_data[8192], gamma2_data[8192];
+    uint32_t degamma2_entries, gamma2_entries;
+    uint8_t ctm2_data[72];
     /* phase57 legacy cursor: 位置/热点 (MOVE 只改位置,
      * BO 只改图面+热点, plane 落点 = 位置-热点) 与内部
      * fb id (handle 登记成 fb 复用 cursor plane 合成;
@@ -195,11 +254,15 @@ struct uk_vgpu {
     uint32_t degamma_entries, gamma_entries;
     uint8_t ctm_data[72];
     int32_t in_fence_fd; uint64_t out_fence_ptr;
+    /* phase152 IN/OUT fence per-CRTC: plane2/CRTC2 独立
+     * 镜像, 不与主屏 plane/CRTC 共用登记面 */
+    int32_t in_fence_fd2; uint64_t out_fence_ptr2;
     uint32_t in_formats_blob_id;
     /* phase22: EDID/WRITEBACK 系统 blob + writeback 状态 +
      * IN_FENCE 登记表 + atomic TEST_ONLY 校验上下文。 */
     uint32_t edid_blob_id, wb_formats_blob_id;
     uint32_t wb_fb_id; uint64_t wb_out_fence_ptr;
+    uint32_t wb_crtc_id; /* phase151 WB 附着 CRTC (0=旧隐式主屏) */
     /* phase64: fence 登记表 kind 0=外部登记/syncobj 导出
      * (不淘汰), 1=atomic OUT_FENCE 发行 (表满淘汰最旧,
      * seq 序; phase68 起 guest close 注销登记回收槽,
@@ -215,6 +278,13 @@ struct uk_vgpu {
               * 原 fd 关闭只置 orig_closed, 末 alias 关
               * 才真注销; cloexec per-fd 标志 */
              uint32_t alias_refs; int orig_closed;
+             /* phase166 排队快照持有引用: 批命名过的已
+              * 登记 fence (已 signal 非等待面为主) 入队
+              * 时 queue_refs++, guest 关/注销/槽淘汰只
+              * 置 orig_closed 延期真释放, 批出队才减;
+              * 未 signal 等待 fence 末引用关仍 drop
+              * ECANCELED 不靠持有悬挂。 */
+             uint32_t queue_refs;
              int cloexec;
              /* phase72 status flags (O_APPEND|O_NONBLOCK):
               * open file description 面, 原 fd 与 alias
@@ -222,12 +292,14 @@ struct uk_vgpu {
               * per-fd。槽位 memset 分配/释放不串旧值。 */
              uint32_t status_flags; } fence_fds[16];
     uint64_t out_fence_ptrs[8], wb_out_fence_ptrs[8];
-    uint32_t out_fence_n, wb_out_fence_n;
+    uint64_t out_fence2_ptrs[8]; /* phase152 第二屏桶 */
+    uint32_t out_fence_n, wb_out_fence_n, out_fence2_n;
     int atomic_applying;
     /* phase86: 本批 atomic 显式设了 connector CRTC_ID
      * 时, MODE_ID 的 set_mode 自动附着让位显式值
      * (应用序无关, 终态以显式为准)。 */
     int atomic_conn_explicit;
+    int atomic_conn2_explicit; /* phase146 */
     /* phase102: atomic 批内 MODE_ID=0 的 disable flush
      * 延迟到应用遍结束按终态判定 (内核 atomic 只观
      * 终态, 中间 disable 不可观测): 同批后设新模式
@@ -243,6 +315,7 @@ struct uk_vgpu {
      * 后同批 MODE_ID 的 set_mode 不得把终态
      * inactive 的 vblank 重新打开)。 */
     int atomic_active_touched;
+    int atomic2_flush_pending; /* phase147 CRTC2 同面 */
     /* phase108: 本批设过 MODE_ID (非零) 时批末亦按
      * 终态 ACTIVE 对齐 vblank: 无显式 ACTIVE 的批
      * 保留此前 ACTIVE, inactive 设新模式不得借
@@ -260,7 +333,8 @@ struct uk_vgpu {
      * signaled/submitted_point 为 timeline 面。export_fds
      * 为 EXPORT_SYNC_FILE 登记的 fence fd (信号时同步
      * signal, RESET 不回滚已导出 fence)。 */
-    struct { int used; uint32_t handle, holder_mask;
+    struct { int used; uint32_t handle;
+             uint64_t holder_mask[UK_VGPU_HOLDER_WORDS];
              uint32_t fd_refs, ev_refs;
              int binary_signaled, has_fence;
              uint64_t signaled_point, submitted_point;
@@ -339,6 +413,78 @@ struct uk_vgpu {
              uint32_t fd_idx, fd_gen; } prime_maps[32];
     uint32_t next_prime_map_gen;
     int atomic_test_only;
+    /* phase160: NONBLOCK atomic 校验遍收集未 signal
+     * IN_FENCE fd (去重 cap 16), 整批过校验后入队;
+     * 每 ioctl 入口清零防 legacy 面串扰 */
+    int atomic_nonblock;
+    int32_t atomic_wait_fds[16];
+    uint32_t atomic_wait_n;
+    int in_fence_draining; /* phase160 drain 重入守卫 */
+    /* phase168: drop 路径 (client 关/reset、waiter
+     * 注销/关/淘汰) 丢队首后已 signal 后继须立即
+     * drain, 不悬挂等无关触发; ioctl 进行中 (OUT
+     * fence 淘汰等) 只记 pending, 顶层 ioctl 收口
+     * 再 drain 防嵌套重放与外层批交错。 */
+    int in_fence_drain_pending;
+    uint32_t drm_ioctl_depth;
+    /* phase169: 执行器回调 (present/present2/draw/
+     * compute) 所在公开操作 (present/present_vsync/
+     * present2/present2_vsync/submit) 深度: 回调内
+     * signal/close 等解开排队批只记 pending, 最外层
+     * 操作收口再 drain, 不在回调中嵌套重放 atomic
+     * 与外层翻转/记账/完成事件交错。嵌套操作
+     * (回调内 submit/present) 计数不提前放行。 */
+    uint32_t executor_op_depth;
+    /* phase170: 回调内 reset/close 生命周期代次:
+     * device_reset 递增 reset_gen, client_close/
+     * client_reset 递增 client_gen[槽] (槽复用不
+     * 回退)。外层 present/submit 入口捕获代次,
+     * 回调后代次变即中止 -EIO: 不写已释放对象
+     * (compute 写回 UAF)、不向复用 client 槽投
+     * 完成事件/写 fence_status、reset 后不翻转/
+     * 不计数/不复活 scene_base 与 vsync 记账。 */
+    uint64_t reset_gen;
+    uint64_t client_gen[UK_VGPU_MAX_CLIENTS];
+    /* phase171: 执行器回调 (present/draw/compute) 深度:
+     * 回调内对同一 vgpu 再入 present 家族 (present/
+     * present2/present_vsync/present2_vsync, 含 ioctl
+     * flip 直达 present_inner) 一律 -EBUSY 拒绝, 不
+     * 翻转/不计数/不记 vsync 账, 外层恰完成一次;
+     * 非回调嵌套 (submit JOB_PRESENT/present_vsync
+     * 调 present) 不受影响。phase172: 回调内对同一
+     * vgpu 再入 uk_vgpu_submit 同样 -EBUSY 拒绝, 不
+     * 推进 fence/不记 submits/jobs/不投完成事件/不
+     * 执行内层 job; 跨实例 submit 不受影响。
+     * phase173: 回调内对同一 vgpu 发变更类 DRM
+     * ioctl (atomic/对象/master/cap/syncobj/lease/
+     * prime/wait 等非纯查询面) 与 prime guest-fd
+     * SYNC/SET_NAME 同样 -EBUSY 拒绝, 不改状态/不
+     * 写 arg/不计 iocs; 纯查询 ioctl (VERSION/GET
+     * 家族/OBJ_GETPROPERTIES/SYNCOBJ_QUERY 等)
+     * 照常放行计数, 未知 nr 回调内 fail-closed
+     * -EBUSY (回调外维持 -ENOTTY); 跨实例不受影响。
+     * phase174: 回调内对同一 vgpu 调非 ioctl 公开
+     * 变更入口 (alloc/free/write/export/import、
+     * client_open/identity/quota、set_mode/
+     * back_buffer、set_executor/destroy、显示数、
+     * 事件 poll 消费、guest-fd dup/flags/close、
+     * prime mmap 写/ref/release、in-fence cancel/
+     * expire、fence 注销) 同样 -EBUSY 拒绝 (void
+     * 入口 no-op、back_buffer 回 NULL、计数入口
+     * 回 0), 不改状态/不写 out; 纯查询 (read/
+     * prime mmap read/info、guest-fd poll/get、
+     * get_*) 照常放行, phase169/170 生命周期面
+     * (fence register/signal、client_close/
+     * client_reset/device_reset) 维持既有代次/
+     * deferral 口径放行; 跨实例不受影响。 */
+    uint32_t executor_cb_depth; /* phase171 */
+    /* phase167: drain 重放中的快照持有身份 (fd +
+     * 入队时 signaled 态): 已 signal 持有 fence 关后
+     * 同号重登记未 signal (新 fence 复用号) 不翻转
+     * 重放判定, guest 同步面仍看新登记。 */
+    int32_t drain_hold_fds[64];
+    uint8_t drain_hold_signaled[64];
+    uint32_t drain_nhold;
     struct { int used; uint32_t blob_id; uint32_t len;
              uint8_t data[8192]; } blobs[16]; /* phase51 容 1024 项 LUT */
     uint32_t next_blob_id;
@@ -351,6 +497,13 @@ struct uk_vgpu {
      * 重锚相位 (帧号只 +1, inactive 时长不计
      * missed/不跳号, 同内核计数冻结口径) */
     int vsync_reanchor;
+    /* phase147: 第二显示独立 vblank 节拍 (mode2 hz
+     * 周期, 帧号/相位/锚定与主屏分离, 不串主屏
+     * present/flip; off 冻结+恢复重锚同 phase105) */
+    uint64_t vsync2_next_ns, vsync2_last_ns, vsync2_frames;
+    uint64_t vsync2_missed, vsync2_early; /* phase158 */
+    uint64_t vsync2_max_jitter; /* phase159 */
+    int vsync2_anchored, vsync2_reanchor;
     /* phase66 pending flip: 节拍锚定后 legacy PAGE_FLIP /
      * atomic PAGE_FLIP_EVENT 完成登记为 pending, 目标帧
      * = vsync_frames+1, EVENT 到帧才投递 (此前同步即
@@ -363,6 +516,18 @@ struct uk_vgpu {
     int pending_flip, pending_flip_client, pending_flip_event;
     uint64_t pending_flip_target, pending_flip_frame_seq;
     uint64_t pending_flip_user_data;
+    /* phase148: 第二显示独立 pending flip (legacy
+     * PAGE_FLIP CRTC2 / atomic EVENT 只触第二屏时
+     * 登记, 目标帧走 vsync2 节拍, 与主屏 pending
+     * 互不阻塞; plane2_unbound 同 primary_unbound
+     * old_fb 口径: 显式解绑/RMFB 后 flip -EBUSY,
+     * 再绑/SETCRTC2 带 fb 清除)。phase149 flip 同步
+     * 合成 scanout2 翻转, pending 只管完成事件,
+     * 无执行器 present 不冒充上屏。 */
+    int pending_flip2, pending_flip2_client, pending_flip2_event;
+    uint64_t pending_flip2_target, pending_flip2_frame_seq;
+    uint64_t pending_flip2_user_data;
+    int plane2_unbound;
     /* phase67 WAIT_VBLANK EVENT 到帧投递队列: 节拍
      * 锚定后 EVENT 不再同步入环 (phase65 同步投递
      * 偏差), 登记队列到目标帧才投递; 目标已过/
@@ -374,11 +539,134 @@ struct uk_vgpu {
      * device reset 全清。 */
     struct { int used; int client; uint64_t target;
              uint64_t deliver_frame; uint64_t user_data;
-             uint64_t seq; uint32_t queue; } vblank_evq[32];
+             uint64_t seq; uint32_t queue;
+             uint32_t crtc; /* phase147: 0 主屏 1 第二屏 */ }
+        vblank_evq[UK_VGPU_VBLANK_EVQ];
     /* phase96: queue 区分 WAIT_VBLANK EVENT 与
      * CRTC_QUEUE_SEQUENCE 共用同一到帧队列/插入序 */
     uint64_t next_vblank_ev_seq;
+    /* phase160 per-CRTC IN_FENCE 异步等待队列: NONBLOCK
+     * atomic 批整批快照 (objs/counts/props/vals/user_data
+     * + 提交时 guest mem 回调供 OUT_FENCE 写回), 每屏
+     * FIFO cap 4, [0]=主屏 (双屏批入此) [1]=第二屏。
+     * signal 时队首全 fence 就绪才真应用重放。 */
+    struct uk_vgpu_in_fence_entry { int used; int client;
+             uint32_t flags;
+             int touch_main, touch_crtc2; /* phase161 */
+             uint64_t queued_ns; /* phase162 入队时钟戳 */
+             uint64_t user_data; uint32_t nobj;
+             uint32_t objs[8]; uint32_t counts[8];
+             uint32_t nprop; uint32_t props[64];
+             uint64_t vals[64];
+             int32_t wait_fds[16]; uint32_t nwait;
+             /* phase166 快照持有表: prop17 命名的已登记
+              * fence 原号去重 (<=64 props), 与槽
+              * queue_refs 同源, 出队逐一释放。 */
+             int32_t hold_fds[64]; uint32_t nhold;
+             /* phase167 入队时 signaled 态与 hold_fds
+              * 同序: 重放按快照身份判定, 同号重登记
+              * 改态不影响本批。 */
+             uint8_t hold_signaled[64];
+             uk_vgpu_guest_mem_fn mem; void *mem_user; }
+        in_fence_q[2][4];
 };
+
+/* phase174: 回调内非 ioctl 公开变更入口守卫 (见
+ * executor_cb_depth 口径注释)。内部路径 (ioctl
+ * inner/drain 重放) 不在回调深度内执行, 不受影响;
+ * 变更 ioctl 已由 phase173 先行拒绝。
+ * phase182: guest mem 回调同口径——ioctl 进行中
+ * (drm_ioctl_depth) 与 drain 重放 OUT_FENCE 写回
+ * 期 (in_fence_draining) mem 回调重入公开变更
+ * 入口同样拒绝 (此前 destroy 在 mem 回调内释放
+ * vgpu、外层 ioctl 继续用已释放实例)。ioctl 内
+ * 内部合法调用 (dumb alloc/free、atomic/legacy
+ * set_mode、OUT_FENCE 写回失败 fence 注销、
+ * close_range/close_cloexec/dup 内层 close) 改走
+ * *_inner 直达路径不经守卫, 不误伤; 纯查询与
+ * fence register/signal 维持放行, 跨实例不受
+ * 影响。phase183: 破坏性生命周期 (client_close/
+ * client_reset/device_reset) mem 回调内同拒 (见
+ * uk_vgpu_mem_lifecycle_blocked), 执行器回调内
+ * 维持 phase169/170 代次放行口径。 */
+static int uk_vgpu_cb_mutation_blocked(const uk_vgpu *v) {
+    return v && (v->executor_cb_depth ||
+                 v->drm_ioctl_depth ||
+                 v->in_fence_draining); /* phase174/182 */
+}
+
+/* phase183: 破坏性生命周期 mem 回调重入守卫。
+ * phase169/170 在执行器回调内放行 client_close/
+ * client_reset/device_reset, 靠代次守卫中止外层
+ * present/submit; 但 guest mem 回调跑在进行中的
+ * DRM ioctl (drm_ioctl_depth) 或 drain 重放
+ * (in_fence_draining) 之下, 外层 ioctl/重放无代次
+ * 中止面, 仍续用已被释放的对象/队列/KMS 态,
+ * ioctl 包装收口还往已清/已复用 client 槽写
+ * iocs/drain 记账。此二深度在场时三入口一律
+ * -EBUSY (device_reset void no-op, 守卫先于校验,
+ * NULL v 仍 -EINVAL/no-op); fence register/signal
+ * 维持放行 (drain 由 phase168 延期到 ioctl/drain
+ * 收口), 执行器回调 (非 ioctl 中) 维持
+ * phase169/170 放行, 跨实例不受影响。lease 末
+ * 引用关 lessee 走 client_close_inner 直达 (其
+ * 公开 guest-fd close 入口已由 phase182 守卫)。 */
+static int uk_vgpu_mem_lifecycle_blocked(
+        const uk_vgpu *v) { /* phase183 */
+    return v && (v->drm_ioctl_depth ||
+                 v->in_fence_draining);
+}
+
+/* phase181: in-fence cancel/expire 重入守卫。guest
+ * mem 回调在 ioctl 进行中 (drm_ioctl_depth) 与 drain
+ * 重放 OUT_FENCE 写回期 (in_fence_draining) 均可重入
+ * 本实例: 此前只守执行器回调, mem 回调内 cancel/
+ * expire 真出队已老化排队批、投 ECANCELED 事件并
+ * 释放持有, 与外层 ioctl/重放交错。现三深度任一
+ * 在场 cancel -EBUSY (先于查找)、expire 回 0, 队列/
+ * 占位/分账/事件环保留; 跨实例不受影响, 内部
+ * cancel_at 直达路径不经此守卫。phase182 其余
+ * 变更入口同扩 (内部合法调用改走 *_inner)。 */
+static int uk_vgpu_in_fence_reentry_blocked(
+        const uk_vgpu *v) { /* phase181 */
+    return v && (v->executor_cb_depth ||
+                 v->drm_ioctl_depth ||
+                 v->in_fence_draining);
+}
+
+/* phase149 scanout2 缓冲生命周期: clear 释放双缓冲
+ * (disable/RMFB plane2/回单屏/reset), frame2_seq
+ * 保留单调 (同 frame_seq 口径); ensure 按 mode2
+ * 尺寸分配, 尺寸变更重分配清零不留陈旧帧。 */
+static void uk_vgpu_scanout2_clear(uk_vgpu *v) {
+    free(v->fb2[0]); free(v->fb2[1]);
+    v->fb2[0] = v->fb2[1] = NULL;
+    v->fb2_front = 0; v->fb2_w = v->fb2_h = 0;
+    free(v->front2_src); v->front2_src = NULL;
+    v->front2_src_valid = 0;
+    v->front2_hdr_encoded = v->front2_crtc_encoded = 0;
+    v->front2_color_sig = 0;
+}
+static int uk_vgpu_scanout2_ensure(uk_vgpu *v) {
+    size_t bytes;
+    if (v->display_count < 2 || !v->mode2_set ||
+        !v->mode2.w || !v->mode2.h)
+        return -UK_VGPU_EINVAL;
+    if (v->fb2[0] && v->fb2[1] &&
+        v->fb2_w == v->mode2.w && v->fb2_h == v->mode2.h)
+        return 0;
+    uk_vgpu_scanout2_clear(v);
+    bytes = (size_t)v->mode2.w * v->mode2.h * 4;
+    v->fb2[0] = (uint8_t *)calloc(1, bytes);
+    v->fb2[1] = (uint8_t *)calloc(1, bytes);
+    if (!v->fb2[0] || !v->fb2[1]) {
+        uk_vgpu_scanout2_clear(v);
+        return -UK_VGPU_ENOMEM;
+    }
+    v->fb2_w = v->mode2.w; v->fb2_h = v->mode2.h;
+    v->fb2_front = 0;
+    return 0;
+}
 
 /* phase121: 事件环按相对位置删除 (保序压缩) 与按
  * client 清理。client 关闭/reset 此前只丢 pending/
@@ -387,14 +675,14 @@ struct uk_vgpu {
 static void uk_vgpu_event_remove(uk_vgpu *v, uint32_t pos) {
     uint32_t i;
     for (i = pos; i + 1 < v->ev_len; i++)
-        v->events[(v->ev_head + i) % 128] =
-            v->events[(v->ev_head + i + 1) % 128];
+        v->events[(v->ev_head + i) % UK_VGPU_EVENT_RING] =
+            v->events[(v->ev_head + i + 1) % UK_VGPU_EVENT_RING];
     if (v->ev_len) v->ev_len--;
 }
 static void uk_vgpu_event_purge_client(uk_vgpu *v, int client) {
     uint32_t i = 0;
     while (i < v->ev_len) {
-        if (v->events[(v->ev_head + i) % 128].client == client)
+        if (v->events[(v->ev_head + i) % UK_VGPU_EVENT_RING].client == client)
             uk_vgpu_event_remove(v, i);
         else
             i++;
@@ -408,6 +696,20 @@ static void uk_vgpu_vblank_set(uk_vgpu *v, int on) {
     if (!on && v->vblank_enabled && v->vsync_anchored)
         v->vsync_reanchor = 1;
     v->vblank_enabled = on;
+}
+/* phase147: 第二屏 vblank 使能派生面 (双屏 opt-in +
+ * mode2/enable/ACTIVE 全齐才有节拍, 同 phase104
+ * 主屏 ACTIVE 口径; 单独 MODE_ID inactive 不复活) */
+static int uk_vgpu_vblank2_on(const uk_vgpu *v) {
+    return v->display_count >= 2 && v->mode2_set &&
+           v->crtc2_enabled && v->crtc2_active;
+}
+/* phase158 公开面: 单屏/mode2 未设隐藏回 0 (同
+ * get_mode2 口径), 双屏回 mode2 hz 周期。 */
+uint64_t uk_vgpu_vsync2_period_ns(const uk_vgpu *v) {
+    if (!v || v->display_count < 2 || !v->mode2_set ||
+        !v->mode2.hz) return 0;
+    return 1000000000ull / v->mode2.hz;
 }
 
 static const uk_vgpu_mode uk_vgpu_mode_table[] = {
@@ -679,6 +981,391 @@ static uint32_t *uk_guest_fd_alias_refs(uk_vgpu *v, int kind,
     if (kind == 4) return &v->prime_fds[idx].alias_refs;
     return &v->leases[idx].alias_refs;
 }
+/* phase160: IN_FENCE 等待队列助手。前向声明供 drain
+ * 重放 atomic 与 fence 就绪判定 (定义在后)。 */
+static int uk_vgpu_fence_fd_check(uk_vgpu *v, int32_t fd);
+static void uk_vgpu_in_fence_drain(uk_vgpu *v); /* phase168 */
+static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
+                      uint32_t cmd, uint8_t *arg,
+                      uint32_t arg_bytes,
+                      uk_vgpu_guest_mem_fn mem, void *mem_user);
+static void uk_vgpu_push_event(uk_vgpu *v, int client,
+                               uint32_t queue, uint64_t fence,
+                               int status, uint64_t frame_seq);
+static void uk_drm_wr32(uint8_t *a, uint32_t off, uint32_t x);
+static void uk_drm_wr64(uint8_t *a, uint32_t off, uint64_t x);
+uint32_t uk_vgpu_in_fence_queue_depth(const uk_vgpu *v,
+                                      int second) {
+    uint32_t i, n = 0;
+    if (!v) return 0;
+    for (i = 0; i < 4; i++)
+        if (v->in_fence_q[second ? 1 : 0][i].used) n++;
+    return n;
+}
+/* phase161: 排队 EVENT 批持有触及屏的 flip 事件占位
+ * (同 pending flip 互斥口径): 此前排队期间第二
+ * EVENT commit/legacy flip 照常接受, 锚定下先到者
+ * drain 置 pending 后后到者重放 -EBUSY 静默丢弃,
+ * 同步者更越过排队批先投事件。占位随条目出队/
+ * 丢弃自动释放, drain 重放时条目已出队不自拦。 */
+static int uk_vgpu_in_fence_event_claim(const uk_vgpu *v,
+                                        int second) {
+    int q; uint32_t i;
+    if (!v) return 0;
+    for (q = 0; q < 2; q++)
+        for (i = 0; i < 4; i++) {
+            const struct uk_vgpu_in_fence_entry *e =
+                &v->in_fence_q[q][i];
+            if (e->used &&
+                (e->flags & UK_DRM_MODE_PAGE_FLIP_EVENT) &&
+                (second ? e->touch_crtc2 : e->touch_main))
+                return 1;
+        }
+    return 0;
+}
+static void uk_vgpu_in_fence_remove_at(uk_vgpu *v, int q,
+                                       uint32_t idx) {
+    uint32_t i;
+    for (i = idx; i + 1 < 4; i++)
+        v->in_fence_q[q][i] = v->in_fence_q[q][i + 1];
+    memset(&v->in_fence_q[q][3], 0, sizeof(v->in_fence_q[q][3]));
+}
+/* phase166: fence 槽真释放 (清登记 + syncobj export
+ * 跟踪), 不 drop 排队批 (调用方决定: 末引用关 drop
+ * 等待批, 快照持有释放时无持有者即无等待批)。 */
+static void uk_vgpu_fence_true_release(uk_vgpu *v, uint32_t i) {
+    int32_t fd = v->fence_fds[i].fd;
+    uint32_t j;
+    memset(&v->fence_fds[i], 0, sizeof(v->fence_fds[i]));
+    for (j = 0; j < 64; j++) {
+        uint32_t e;
+        if (!v->syncobjs[j].used) continue;
+        for (e = 0; e < 4; e++)
+            if (v->syncobjs[j].export_fds[e] == fd)
+                v->syncobjs[j].export_fds[e] = 0;
+    }
+}
+/* phase166: 批出队释放快照持有; 末持有且原号已关、
+ * 无 alias 时槽真释放 (此前关/注销/淘汰延期面)。 */
+static void uk_vgpu_in_fence_release_holds(
+        uk_vgpu *v,
+        const struct uk_vgpu_in_fence_entry *e) {
+    uint32_t j, i;
+    for (j = 0; j < e->nhold; j++) {
+        if (uk_guest_fd_find(v, e->hold_fds[j], 1, &i) != 1)
+            continue;
+        if (v->fence_fds[i].queue_refs)
+            v->fence_fds[i].queue_refs--;
+        if (!v->fence_fds[i].queue_refs &&
+            !v->fence_fds[i].alias_refs &&
+            v->fence_fds[i].orig_closed)
+            uk_vgpu_fence_true_release(v, i);
+    }
+}
+/* phase163: EVENT 批未应用出队时投失败事件唤醒等待者
+ * (phase162 cancel 面抽出共用): 每触及屏一条
+ * PAGE_FLIP, status 为负 errno, user_data 原样, 第二
+ * 屏事件时刻走 vsync2 时钟; 非 EVENT 批不投。回是否
+ * 真投了 (供 drop_notified 分账)。条目须已出队 (预留
+ * 随出队释放, 事件转环内不双占)。 */
+static int uk_vgpu_in_fence_notify(
+        uk_vgpu *v, const struct uk_vgpu_in_fence_entry *e,
+        int status) {
+    if (!(e->flags & UK_DRM_MODE_PAGE_FLIP_EVENT)) return 0;
+    if (e->touch_main) {
+        uk_vgpu_push_event(v, e->client,
+                           UK_VGPU_EVENT_PAGE_FLIP,
+                           v->vsync_frames, status,
+                           v->vsync_frames);
+        v->events[(v->ev_head + v->ev_len - 1) %
+                  UK_VGPU_EVENT_RING].user_data = e->user_data;
+    }
+    if (e->touch_crtc2) {
+        uk_vgpu_push_event(v, e->client,
+                           UK_VGPU_EVENT_PAGE_FLIP,
+                           v->vsync2_frames, status,
+                           v->vsync2_frames);
+        v->events[(v->ev_head + v->ev_len - 1) %
+                  UK_VGPU_EVENT_RING].user_data = e->user_data;
+        v->events[(v->ev_head + v->ev_len - 1) %
+                  UK_VGPU_EVENT_RING].time_ns =
+            v->vsync2_last_ns;
+    }
+    return e->touch_main || e->touch_crtc2;
+}
+/* notify_status=0 静默丢弃 (client 关闭/reset、device
+ * reset: 事件环随之清理/失效, 投事件会复活陈旧面);
+ * 非零为失败事件 status (phase163)。 */
+static void uk_vgpu_in_fence_drop_at(uk_vgpu *v, int q,
+                                     uint32_t idx,
+                                     int notify_status) {
+    struct uk_vgpu_in_fence_entry e = v->in_fence_q[q][idx];
+    uk_vgpu_in_fence_remove_at(v, q, idx);
+    if (q) v->st.in_fence_dropped2++;
+    else v->st.in_fence_dropped++;
+    if (notify_status &&
+        uk_vgpu_in_fence_notify(v, &e, notify_status)) {
+        if (q) v->st.in_fence_drop_notified2++;
+        else v->st.in_fence_drop_notified++;
+    }
+    uk_vgpu_in_fence_release_holds(v, &e); /* phase166 */
+}
+/* phase160: 按 client/fd 丢弃排队批 (reset/注销收口) */
+static void uk_vgpu_in_fence_drop_client(uk_vgpu *v, int client) {
+    int q; uint32_t i;
+    for (q = 0; q < 2; q++)
+        for (i = 0; i < 4;)
+            if (v->in_fence_q[q][i].used &&
+                v->in_fence_q[q][i].client == client)
+                uk_vgpu_in_fence_drop_at(v, q, i, 0);
+            else i++;
+    uk_vgpu_in_fence_drain(v); /* phase168 后继唤醒 */
+}
+static void uk_vgpu_in_fence_drop_fd(uk_vgpu *v, int32_t fd) {
+    int q; uint32_t i, j;
+    for (q = 0; q < 2; q++)
+        for (i = 0; i < 4;) {
+            int hit = 0;
+            if (v->in_fence_q[q][i].used)
+                for (j = 0; j < v->in_fence_q[q][i].nwait; j++)
+                    if (v->in_fence_q[q][i].wait_fds[j] == fd)
+                        hit = 1;
+            /* phase163: 注销/淘汰丢弃投 ECANCELED */
+            if (hit) uk_vgpu_in_fence_drop_at(
+                         v, q, i, -UK_VGPU_ECANCELED);
+            else i++;
+        }
+    uk_vgpu_in_fence_drain(v); /* phase168 后继唤醒 */
+}
+static void uk_vgpu_in_fence_clear(uk_vgpu *v, int q,
+                                   int notify_status) {
+    while (v->in_fence_q[q][0].used)
+        uk_vgpu_in_fence_drop_at(v, q, 0, notify_status);
+}
+/* phase160: 重放合成 guest mem: 快照数组走固定高地址段,
+ * 其余 (OUT_FENCE 写回探活/写) 透传提交时回调。 */
+struct uk_vgpu_in_fence_replay {
+    const void *objs; const void *counts;
+    const void *props; const void *vals;
+    uk_vgpu_guest_mem_fn mem; void *mem_user;
+};
+#define UK_VGPU_IFQ_BASE 0xF0000000ull
+static int uk_vgpu_in_fence_mem(void *user, uint64_t addr,
+                                void *buf, uint32_t bytes,
+                                int write) {
+    struct uk_vgpu_in_fence_replay *r = user;
+    const uint8_t *src = NULL;
+    uint64_t off = 0;
+    if (addr >= UK_VGPU_IFQ_BASE &&
+        addr < UK_VGPU_IFQ_BASE + 0x1000) {
+        uint64_t rel = addr - UK_VGPU_IFQ_BASE;
+        if (rel < 0x100) { src = r->objs; off = rel; }
+        else if (rel < 0x200) { src = r->counts; off = rel - 0x100; }
+        else if (rel < 0x400) { src = r->props; off = rel - 0x200; }
+        else { src = r->vals; off = rel - 0x400; }
+        if (!write) memcpy(buf, src + off, bytes);
+        return 0; /* 快照段写忽略 (只读重放) */
+    }
+    if (!r->mem) return -14; /* EFAULT */
+    return r->mem(r->mem_user, addr, buf, bytes, write);
+}
+/* phase160: signal 后 drain: 每屏队首全 fence 就绪才
+ * 重放真应用 (整批重校验, NONBLOCK 位剥除防再入队),
+ * 队首未就绪整屏停 (不越序), 坏 fence/应用失败丢弃
+ * 计 dropped 继续下一队首。 */
+static void uk_vgpu_in_fence_drain(uk_vgpu *v) {
+    int q;
+    if (!v) return;
+    /* phase168: 重入/ioctl 中只记 pending (顶层
+     * ioctl 收口或本轮 drain 末再推进); phase169:
+     * 执行器操作中同理 (最外层操作收口再推进) */
+    if (v->in_fence_draining || v->drm_ioctl_depth ||
+        v->executor_op_depth) {
+        v->in_fence_drain_pending = 1;
+        return;
+    }
+    v->in_fence_drain_pending = 0;
+    v->in_fence_draining = 1;
+    for (q = 0; q < 2; q++) {
+        while (v->in_fence_q[q][0].used) {
+            uint32_t j; int ready = 1, bad = 0, rc;
+            uint8_t arg[56];
+            struct uk_vgpu_in_fence_replay rp;
+            struct uk_vgpu_in_fence_entry e =
+                v->in_fence_q[q][0];
+            for (j = 0; j < e.nwait; j++) {
+                int crc = uk_vgpu_fence_fd_check(v, e.wait_fds[j]);
+                if (crc == -UK_VGPU_EAGAIN) ready = 0;
+                else if (crc && !bad) bad = crc;
+            }
+            if (!ready && !bad) break;
+            /* 出队 (不计 dropped, 结果在下方分账) */
+            { uint32_t i;
+              for (i = 0; i + 1 < 4; i++)
+                  v->in_fence_q[q][i] = v->in_fence_q[q][i + 1];
+              memset(&v->in_fence_q[q][3], 0,
+                     sizeof(v->in_fence_q[q][3])); }
+            if (bad) {
+                if (q) v->st.in_fence_dropped2++;
+                else v->st.in_fence_dropped++;
+                /* phase163: 坏 fence 丢弃投失败事件 */
+                if (uk_vgpu_in_fence_notify(v, &e, bad)) {
+                    if (q) v->st.in_fence_drop_notified2++;
+                    else v->st.in_fence_drop_notified++;
+                }
+                uk_vgpu_in_fence_release_holds(v, &e);
+                continue;
+            }
+            rp.objs = e.objs; rp.counts = e.counts;
+            rp.props = e.props; rp.vals = e.vals;
+            rp.mem = e.mem; rp.mem_user = e.mem_user;
+            memset(arg, 0, sizeof(arg));
+            uk_drm_wr32(arg, 0,
+                        e.flags & ~UK_DRM_MODE_ATOMIC_NONBLOCK);
+            uk_drm_wr32(arg, 4, e.nobj);
+            uk_drm_wr64(arg, 8, UK_VGPU_IFQ_BASE);
+            uk_drm_wr64(arg, 16, UK_VGPU_IFQ_BASE + 0x100);
+            uk_drm_wr64(arg, 24, UK_VGPU_IFQ_BASE + 0x200);
+            uk_drm_wr64(arg, 32, UK_VGPU_IFQ_BASE + 0x400);
+            uk_drm_wr64(arg, 48, e.user_data);
+            /* phase167 重放期挂快照持有身份供
+             * fence_fd_check 按入队态判定 */
+            memcpy(v->drain_hold_fds, e.hold_fds,
+                   e.nhold * sizeof(int32_t));
+            memcpy(v->drain_hold_signaled, e.hold_signaled,
+                   e.nhold);
+            v->drain_nhold = e.nhold;
+            rc = uk_vgpu_drm_ioctl_inner(
+                v, e.client, UK_DRM_IOCTL_MODE_ATOMIC, arg, 56,
+                uk_vgpu_in_fence_mem, &rp);
+            v->drain_nhold = 0;
+            if (rc == 0) {
+                if (q) v->st.in_fence_applied2++;
+                else v->st.in_fence_applied++;
+            } else {
+                if (q) v->st.in_fence_dropped2++;
+                else v->st.in_fence_dropped++;
+                /* phase163: 重放失败投重放 errno 事件 */
+                if (uk_vgpu_in_fence_notify(v, &e, rc)) {
+                    if (q) v->st.in_fence_drop_notified2++;
+                    else v->st.in_fence_drop_notified++;
+                }
+            }
+            uk_vgpu_in_fence_release_holds(v, &e); /* phase166 */
+        }
+    }
+    v->in_fence_draining = 0;
+    if (v->in_fence_drain_pending) /* phase168 */
+        uk_vgpu_in_fence_drain(v);
+}
+/* phase169: 执行器操作深度进出; 最外层退出时推进
+ * 回调期间记的 pending (仍在 ioctl/drain 中时 drain
+ * 自行再记 pending, 由其收口推进)。 */
+static void uk_vgpu_executor_op_begin(uk_vgpu *v) {
+    if (v) v->executor_op_depth++;
+}
+static void uk_vgpu_executor_op_end(uk_vgpu *v) {
+    if (!v || !v->executor_op_depth) return;
+    if (--v->executor_op_depth == 0 &&
+        v->in_fence_drain_pending)
+        uk_vgpu_in_fence_drain(v);
+}
+/* phase171: 执行器回调深度进出 (present 家族重入守卫)。
+ * phase175: 进程级回调深度同计 (route-note 全局 setter
+ * 无实例参数, 回调内换绑/清除会偷走外层记账)。 */
+static uint32_t uk_vgpu_cb_depth_global; /* phase175 */
+static void uk_vgpu_executor_cb_begin(uk_vgpu *v) { /* phase171 */
+    if (v) v->executor_cb_depth++; /* phase171 */
+    uk_vgpu_cb_depth_global++; /* phase175 */
+}
+static void uk_vgpu_executor_cb_end(uk_vgpu *v) { /* phase171 */
+    if (v && v->executor_cb_depth) v->executor_cb_depth--;
+    if (uk_vgpu_cb_depth_global) uk_vgpu_cb_depth_global--; /* phase175 */
+}
+/* MACHINE-DIRECT phase8: GPU 执行证据记账。集成层
+ * 登记记账回调入 phase6 单一账本, 未登记无操作。
+ * host_ok=宿主执行器回调真完成: 后端真机 (is_real)
+ * 才记 passthrough (tier 0), 软件后端回调/离屏回退/
+ * 软件 draw-compute 记 simulate (tier 4), 不冒充
+ * 直通; 回调失败调用方不记。只放行不变。 */
+static uk_route_note_fn uk_vgpu_route_note_fn;
+void uk_vgpu_set_route_note(uk_route_note_fn fn) {
+    /* phase175: 回调内换绑/清除 no-op, 外层 present/
+     * draw/compute 回调后 route_note 仍记原登记面;
+     * 回调外照常换绑。 */
+    if (uk_vgpu_cb_depth_global) return; /* phase175 */
+    uk_vgpu_route_note_fn = fn; /* MACHINE-DIRECT phase8 */
+}
+static void uk_vgpu_route_note(uk_vgpu *v, int host_ok) {
+    if (uk_vgpu_route_note_fn)
+        uk_vgpu_route_note_fn(
+            (host_ok && v && v->is_real) ? 0 : 4); /* phase8 */
+}
+/* phase170: 代次是否已被回调内 reset/close 推进 */
+static int uk_vgpu_gen_changed(const uk_vgpu *v,
+                               uint64_t reset_gen,
+                               int client,
+                               uint64_t client_gen) {
+    return v->reset_gen != reset_gen ||
+           (client >= 0 &&
+            v->client_gen[client] != client_gen);
+}
+/* phase162: 取消一条排队批 (出队不应用, EVENT 批投
+ * ECANCELED 取消事件唤醒等待者)。调用方已定位条目。 */
+static void uk_vgpu_in_fence_cancel_at(uk_vgpu *v, int q,
+                                       uint32_t idx) {
+    struct uk_vgpu_in_fence_entry e = v->in_fence_q[q][idx];
+    uk_vgpu_in_fence_remove_at(v, q, idx);
+    if (q) v->st.in_fence_cancelled2++;
+    else v->st.in_fence_cancelled++;
+    uk_vgpu_in_fence_notify(v, &e, -UK_VGPU_ECANCELED);
+    uk_vgpu_in_fence_release_holds(v, &e); /* phase166 */
+}
+int uk_vgpu_in_fence_cancel(uk_vgpu *v, int client, int second,
+                            uint64_t user_data) {
+    int q = second ? 1 : 0;
+    uint32_t i;
+    if (!v) return -UK_VGPU_EINVAL;
+    /* phase174/180/181: 执行器/guest mem 回调内已
+     * 老化排队批 cancel 同 -EBUSY 守卫先于查找,
+     * 队列/占位/分账保留 */
+    if (uk_vgpu_in_fence_reentry_blocked(v))
+        return -UK_VGPU_EBUSY; /* phase181 */
+    for (i = 0; i < 4; i++) {
+        const struct uk_vgpu_in_fence_entry *e =
+            &v->in_fence_q[q][i];
+        if (e->used && e->client == client &&
+            e->user_data == user_data) {
+            uk_vgpu_in_fence_cancel_at(v, q, i);
+            /* 队首取消后已 signal 后继不悬挂 */
+            uk_vgpu_in_fence_drain(v);
+            return 0;
+        }
+    }
+    return -UK_VGPU_ENOENT;
+}
+uint32_t uk_vgpu_in_fence_expire(uk_vgpu *v, uint64_t now_ns,
+                                 uint64_t timeout_ns) {
+    int q; uint32_t i, n = 0;
+    if (!v || !timeout_ns) return 0;
+    /* phase174/180/181: 执行器/guest mem 回调内
+     * 看门狗 expire 回 0, 已老化排队批不被回调
+     * 顺手清掉 */
+    if (uk_vgpu_in_fence_reentry_blocked(v))
+        return 0; /* phase181 */
+    for (q = 0; q < 2; q++)
+        for (i = 0; i < 4;)
+            if (v->in_fence_q[q][i].used &&
+                v->in_fence_q[q][i].queued_ns &&
+                now_ns >= v->in_fence_q[q][i].queued_ns &&
+                now_ns - v->in_fence_q[q][i].queued_ns >=
+                    timeout_ns) {
+                uk_vgpu_in_fence_cancel_at(v, q, i);
+                n++;
+            } else i++;
+    if (n) uk_vgpu_in_fence_drain(v);
+    return n;
+}
 int uk_vgpu_fence_fd_register(uk_vgpu *v, int32_t fd, int signaled) {
     uint32_t i;
     if (!v || fd < 0) return -UK_VGPU_EINVAL;
@@ -687,14 +1374,27 @@ int uk_vgpu_fence_fd_register(uk_vgpu *v, int32_t fd, int signaled) {
         return -UK_VGPU_EINVAL;
     for (i = 0; i < 16; i++)
         if (v->fence_fds[i].used && v->fence_fds[i].fd == fd) {
-            v->fence_fds[i].signaled = !!signaled;
+            /* phase178: 活 fence 单调不降级——原号未关
+             * 或 alias 保活时重登记 signaled=0 不得把已
+             * signal 面打回未 signal; 仅 phase167 原号
+             * 已关且无 alias 引用 (队列快照持有) 的同号
+             * 复用才按新 fence 取登记值。 */
+            if (!v->fence_fds[i].orig_closed ||
+                v->fence_fds[i].alias_refs)
+                v->fence_fds[i].signaled =
+                    v->fence_fds[i].signaled || !!signaled;
+            else
+                v->fence_fds[i].signaled = !!signaled;
             v->fence_fds[i].orig_closed = 0; /* 集成层重登记复活原号 */
+            if (signaled) uk_vgpu_in_fence_drain(v); /* phase160 */
             return 0;
         }
     for (i = 0; i < 16; i++) if (!v->fence_fds[i].used) {
         memset(&v->fence_fds[i], 0, sizeof(v->fence_fds[i]));
         v->fence_fds[i].used = 1; v->fence_fds[i].fd = fd;
-        v->fence_fds[i].signaled = !!signaled; return 0;
+        v->fence_fds[i].signaled = !!signaled;
+        if (signaled) uk_vgpu_in_fence_drain(v); /* phase160 */
+        return 0;
     }
     return -UK_VGPU_ENOSPC;
 }
@@ -705,26 +1405,44 @@ int uk_vgpu_fence_fd_signal(uk_vgpu *v, int32_t fd) {
      * 同一登记对象 */
     if (uk_guest_fd_resolve(v, fd, &i) == 1 ||
         uk_guest_fd_find(v, fd, 1, &i) == 1) {
-        v->fence_fds[i].signaled = 1; return 0;
+        v->fence_fds[i].signaled = 1;
+        uk_vgpu_in_fence_drain(v); /* phase160 signal 推进队列 */
+        return 0;
     }
     return -2;
 }
-int uk_vgpu_fence_fd_unregister(uk_vgpu *v, int32_t fd) {
+static int uk_vgpu_fence_fd_unregister_inner(uk_vgpu *v,
+                                             int32_t fd) {
     uint32_t i;
     if (!v || fd < 0) return -UK_VGPU_EINVAL;
     for (i = 0; i < 16; i++)
         if (v->fence_fds[i].used && v->fence_fds[i].fd == fd &&
             !v->fence_fds[i].orig_closed) {
             /* phase69: alias 保活时只关原号, 末 alias
-             * 关才真注销 (guest_fd_close 收口) */
+             * 关才真注销 (guest_fd_close 收口);
+             * phase166: 排队快照持有时同延期, 已
+             * signal 面批出队才真释放, 未 signal 等待
+             * 面末 guest 引用注销仍 drop ECANCELED。 */
             if (v->fence_fds[i].alias_refs)
                 v->fence_fds[i].orig_closed = 1;
-            else
+            else if (v->fence_fds[i].queue_refs) {
+                v->fence_fds[i].orig_closed = 1;
+                if (!v->fence_fds[i].signaled)
+                    uk_vgpu_in_fence_drop_fd(v, fd);
+            } else {
                 memset(&v->fence_fds[i], 0,
                        sizeof(v->fence_fds[i]));
+                /* phase160: fence 真注销, 等它的排队批
+                 * 丢弃不悬挂 (alias 保活不丢) */
+                uk_vgpu_in_fence_drop_fd(v, fd);
+            }
             return 0;
         }
     return -2;
+}
+int uk_vgpu_fence_fd_unregister(uk_vgpu *v, int32_t fd) {
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY; /* phase177/182 守卫先于校验 */
+    return uk_vgpu_fence_fd_unregister_inner(v, fd);
 }
 /* phase74: IN_FENCE 校验三态。已登记 fence (含
  * alias 保活) 回 signaled 真状态 (未 signal 整批
@@ -737,6 +1455,37 @@ int uk_vgpu_fence_fd_unregister(uk_vgpu *v, int32_t fd) {
  * 不冒充已校验)。 */
 static int uk_vgpu_fence_fd_check(uk_vgpu *v, int32_t fd) {
     uint32_t i;
+    /* phase165: drain/重放期按 fence 对象身份判定,
+     * 不按 guest fd 号存活判定: 排队批提交后 guest
+     * 关原号 (dup alias 保活) 或关提交所用 alias
+     * (原号保活), 对象仍登记且已 signal 时旧面恒
+     * -EINVAL 坏 fence 丢弃整批。draining 期原号
+     * allow_closed 查找 (alias 先摊平到原号); guest
+     * 同步提交不在 draining 期, 直用已关原号维持
+     * -EINVAL。真释放 (末引用) 由 drop_fd 先行丢弃
+     * 排队批, 不靠此处冒充坏 fence。 */
+    if (v->in_fence_draining) {
+        uint32_t ai, hj;
+        int32_t target = fd;
+        if (uk_guest_fd_alias_find(v, fd, &ai))
+            target = v->fd_aliases[ai].target;
+        /* phase167: 本批快照入队时已 signal 的持有
+         * fence 按快照身份放行: 关后同号重登记未
+         * signal 是新 fence, 不翻转本批重放 (此前
+         * 槽 signaled 被改 0, 重放 -EAGAIN 整批
+         * dropped)。入队未 signal 的等待面仍看
+         * 活态。guest 同步提交不在 draining 期,
+         * 看新登记态不变。 */
+        for (hj = 0; hj < v->drain_nhold; hj++)
+            if (v->drain_hold_fds[hj] == target &&
+                v->drain_hold_signaled[hj])
+                return 0;
+        if (uk_guest_fd_find(v, target, 1, &i) == 1)
+            return v->fence_fds[i].signaled ? 0
+                                            : -UK_VGPU_EAGAIN;
+        if (fd >= 0x4000) return -UK_VGPU_EINVAL;
+        return 0;
+    }
     if (uk_guest_fd_resolve(v, fd, &i) == 1)
         return v->fence_fds[i].signaled ? 0 : -UK_VGPU_EAGAIN;
     if (fd >= 0x4000) return -UK_VGPU_EINVAL;
@@ -753,7 +1502,8 @@ static int uk_vgpu_fence_fd_check(uk_vgpu *v, int32_t fd) {
  * (其 fd 导入随之 -EINVAL, IN_FENCE phase74 起
  * 合成号段未登记同 -EINVAL); 外部/导出登记不淘汰, 全表皆
  * 外部登记时 -ENOSPC (校验遍先行拦截, 不半应用)。 */
-static int uk_vgpu_out_fence_issue(uk_vgpu *v, int32_t *fd_out) {
+static int uk_vgpu_out_fence_issue(uk_vgpu *v, int second,
+                                   int32_t *fd_out) {
     uint32_t i, slot = 16, oldest = 16;
     for (i = 0; i < 16; i++) {
         if (!v->fence_fds[i].used) { slot = i; break; }
@@ -761,12 +1511,15 @@ static int uk_vgpu_out_fence_issue(uk_vgpu *v, int32_t *fd_out) {
          * (dup fd 仍指向它, 淘汰即悬空) */
         if (v->fence_fds[i].kind == 1 &&
             !v->fence_fds[i].alias_refs &&
+            !v->fence_fds[i].queue_refs && /* phase166 */
             (oldest == 16 ||
              v->fence_fds[i].seq < v->fence_fds[oldest].seq))
             oldest = i;
     }
     if (slot == 16) slot = oldest;
     if (slot == 16) return -UK_VGPU_ENOSPC;
+    if (v->fence_fds[slot].used) /* phase160 淘汰丢排队批 */
+        uk_vgpu_in_fence_drop_fd(v, v->fence_fds[slot].fd);
     memset(&v->fence_fds[slot], 0, sizeof(v->fence_fds[slot]));
     v->fence_fds[slot].used = 1;
     v->fence_fds[slot].fd = uk_vgpu_synth_fd_alloc(
@@ -774,20 +1527,26 @@ static int uk_vgpu_out_fence_issue(uk_vgpu *v, int32_t *fd_out) {
     v->fence_fds[slot].signaled = 1;
     v->fence_fds[slot].kind = 1;
     v->fence_fds[slot].seq = ++v->next_out_fence_seq;
-    v->st.atomic_out_fences++;
+    if (second) v->st.atomic_out_fences2++; /* phase152 */
+    else v->st.atomic_out_fences++;
     *fd_out = v->fence_fds[slot].fd;
     return 0;
 }
 static void uk_vgpu_out_fence_pending_clear(uk_vgpu *v) {
     v->out_fence_n = 0; v->wb_out_fence_n = 0;
+    v->out_fence2_n = 0; /* phase152 */
     v->out_fence_ptr = 0; v->wb_out_fence_ptr = 0;
+    v->out_fence_ptr2 = 0;
 }
+/* kind: 0=主屏桶 1=writeback 桶 2=第二屏桶 (phase152) */
 static void uk_vgpu_out_fence_pending_add(uk_vgpu *v,
-                                          int writeback,
+                                          int kind,
                                           uint64_t ptr) {
-    uint64_t *tab = writeback ? v->wb_out_fence_ptrs
+    uint64_t *tab = kind == 1 ? v->wb_out_fence_ptrs
+                  : kind == 2 ? v->out_fence2_ptrs
                               : v->out_fence_ptrs;
-    uint32_t *n = writeback ? &v->wb_out_fence_n
+    uint32_t *n = kind == 1 ? &v->wb_out_fence_n
+                : kind == 2 ? &v->out_fence2_n
                             : &v->out_fence_n;
     uint32_t i;
     if (!ptr) return;
@@ -810,6 +1569,24 @@ static void uk_vgpu_kms_defaults(uk_vgpu *v) {
     memset(&v->plane, 0, sizeof(v->plane));
     memset(&v->cursor_plane, 0, sizeof(v->cursor_plane));
     memset(&v->overlay_plane, 0, sizeof(v->overlay_plane));
+    memset(&v->plane2, 0, sizeof(v->plane2));
+    v->plane2.alpha = 65535; v->plane2.rotation = 1;
+    v->plane2.blend_mode = 2; v->plane2.zpos = 0;
+    v->crtc2_active = 0; v->crtc2_enabled = 0;
+    v->plane2_unbound = 0; /* phase148 */
+    uk_vgpu_scanout2_clear(v); /* phase149 reset 清 scanout2 */
+    if (v->vsync2_anchored) v->vsync2_reanchor = 1; /* phase147 */
+    v->mode2_set = 0; v->conn2_crtc_id = 0;
+    v->mode2_blob_id = 0; v->dpms2 = 3; /* phase146 Off */
+    v->conn2_colorspace = 0; v->conn2_broadcast_rgb = 0;
+    v->conn2_max_bpc = 8; v->conn2_hdr_blob_id = 0;
+    v->conn2_link_status = 0;
+    memset(v->conn2_hdr_data, 0, sizeof(v->conn2_hdr_data));
+    v->degamma2_blob_id = v->gamma2_blob_id = v->ctm2_blob_id = 0;
+    memset(v->degamma2_data, 0, sizeof(v->degamma2_data));
+    memset(v->gamma2_data, 0, sizeof(v->gamma2_data));
+    v->degamma2_entries = v->gamma2_entries = 0;
+    memset(v->ctm2_data, 0, sizeof(v->ctm2_data));
     v->plane.alpha = v->cursor_plane.alpha =
         v->overlay_plane.alpha = 65535;
     v->plane.rotation = v->cursor_plane.rotation =
@@ -835,13 +1612,17 @@ static void uk_vgpu_kms_defaults(uk_vgpu *v) {
     memset(v->gamma_data, 0, sizeof(v->gamma_data));
     v->degamma_entries = v->gamma_entries = 0;
     memset(v->ctm_data, 0, sizeof(v->ctm_data));
-    v->wb_fb_id = 0; v->wb_out_fence_ptr = 0;
+    v->wb_fb_id = 0; v->wb_out_fence_ptr = 0; v->wb_crtc_id = 0;
     v->in_fence_fd = -1; v->out_fence_ptr = 0;
+    v->in_fence_fd2 = -1; v->out_fence_ptr2 = 0; /* phase152 */
     v->out_fence_n = 0; v->wb_out_fence_n = 0; /* phase64 */
+    v->out_fence2_n = 0;
     v->atomic_applying = 0; v->atomic_conn_explicit = 0;
+    v->atomic_conn2_explicit = 0; /* phase146 */
     v->atomic_disable_flush_pending = 0; /* phase102 */
     v->atomic_active_flush_pending = 0; /* phase103 */
     v->atomic_active_touched = 0; /* phase104 */
+    v->atomic2_flush_pending = 0; /* phase147 */
     v->atomic_mode_touched = 0; /* phase108 */
     /* phase57: legacy cursor 位置/热点回默认; cursor_fb_id
      * 保留 (内部 fb 槽随 reset 清表, id 不复用给 guest)*/
@@ -872,6 +1653,7 @@ uk_vgpu *uk_vgpu_create(uint32_t backend, uint32_t vendor_id,
     if (v->vram_view < UK_VGPU_VRAM_VIEW_MIN) v->vram_view = UK_VGPU_VRAM_VIEW_MIN;
     if (v->vram_view > UK_VGPU_VRAM_VIEW_MAX) v->vram_view = UK_VGPU_VRAM_VIEW_MAX;
     v->mode = uk_vgpu_mode_table[2]; /* 默认 1920x1080@60, 未 set 不分配 fb */
+    v->display_count = 1; /* phase145 默认单屏 */
     v->drm_master = -1; v->next_fb_id = 100; v->next_blob_id = 200;
     v->next_magic_seq = 0; v->next_gem_name = 1; /* phase60 */
     uk_vgpu_kms_defaults(v); /* phase54 单一来源 */
@@ -944,14 +1726,40 @@ static uint64_t uk_vgpu_fb_hash(const uk_vgpu *v, const uint8_t *fb) {
 void uk_vgpu_destroy(uk_vgpu *v) {
     uint32_t i;
     if (!v) return;
+    if (uk_vgpu_cb_mutation_blocked(v)) return; /* phase174 */
     uk_vgpu_free_fb(v);
+    uk_vgpu_scanout2_clear(v); /* phase149 */
     for (i = 0; i < UK_VGPU_MAX_OBJECTS; i++) free(v->objs[i].data);
     free(v);
 }
 void uk_vgpu_set_executor(uk_vgpu *v, const uk_vgpu_executor *ex) {
     if (!v) return;
+    if (uk_vgpu_cb_mutation_blocked(v)) return; /* phase174 */
     if (ex) { v->ex = *ex; v->has_executor = 1; }
     else { memset(&v->ex, 0, sizeof(v->ex)); v->has_executor = 0; }
+}
+int uk_vgpu_set_display_count(uk_vgpu *v, uint32_t n) {
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY; /* phase177 守卫先于校验 */
+    if (!v || (n != 1 && n != 2)) return -UK_VGPU_EINVAL;
+    if (n == 1 && v->crtc2_enabled) return -UK_VGPU_EBUSY;
+    v->display_count = n;
+    if (n == 1) { v->pending_flip2 = 0; /* phase148 */
+                  uk_vgpu_in_fence_clear(v, 1, -UK_VGPU_ECANCELED); /* phase160/163 回单屏通知 */
+                  if (v->wb_crtc_id == UK_DRM_CRTC2_ID) {
+                      v->wb_crtc_id = 0; v->wb_fb_id = 0;
+                  } /* phase151 回单屏清 WB 第二屏附着 */
+                  v->in_fence_fd2 = -1; /* phase152 回单屏清
+                   * 第二屏 fence 镜像/pending */
+                  v->out_fence_ptr2 = 0; v->out_fence2_n = 0;
+                  uk_vgpu_scanout2_clear(v); /* phase149 */
+                  v->conn2_crtc_id = 0; v->plane2.fb_id = 0;
+                  v->plane2.crtc_id = 0; v->crtc2_active = 0;
+                  v->mode2_set = 0; v->mode2_blob_id = 0;
+                  v->dpms2 = 3; } /* phase146 */
+    return 0;
+}
+uint32_t uk_vgpu_display_count(const uk_vgpu *v) {
+    return v ? v->display_count : 0;
 }
 void uk_vgpu_get_caps(const uk_vgpu *v, uk_vgpu_caps *out) {
     if (!v || !out) return;
@@ -973,6 +1781,10 @@ void uk_vgpu_get_caps(const uk_vgpu *v, uk_vgpu_caps *out) {
     out->queue_count = UK_VGPU_MAX_QUEUES;
     out->max_fb_w = UK_VGPU_FB_MAX_W; out->max_fb_h = UK_VGPU_FB_MAX_H;
 }
+/* phase144: 位图字数钉版 (见 uk_vgpu.h) */
+typedef char uk_vgpu_holder_words_check[
+    (UK_VGPU_MAX_CLIENTS <=
+     UK_VGPU_HOLDER_WORDS * 64u) ? 1 : -1];
 static int uk_vgpu_client_ok(const uk_vgpu *v, int client) {
     return v && client >= 0 && client < (int)UK_VGPU_MAX_CLIENTS &&
            v->clients[client].used;
@@ -982,6 +1794,7 @@ static int uk_vgpu_client_open_inner(uk_vgpu *v,
                                      int is_render) {
     uint32_t i;
     if (!v) return -UK_VGPU_EINVAL;
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY; /* phase174 */
     for (i = 0; i < UK_VGPU_MAX_CLIENTS; i++)
         if (!v->clients[i].used) {
             memset(&v->clients[i], 0, sizeof(v->clients[i]));
@@ -1021,6 +1834,7 @@ int uk_vgpu_client_set_identity(uk_vgpu *v, int client,
      * root 的 kuid 非 0 不认证, phase137 口径);
      * 此前只 SET_MASTER/AUTH_MAGIC/lease 置位,
      * guest root open 回 auth=0 且被 AUTH 门拦。 */
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY; /* phase177 守卫先于校验 */
     if (!uk_vgpu_client_ok(v, client) || !pid)
         return -UK_VGPU_EINVAL;
     if (v->clients[client].pid &&
@@ -1102,8 +1916,13 @@ static int uk_drm_lease_held_obj(const uk_vgpu *v, int client,
 static uint32_t uk_drm_lease_filter_crtcs(const uk_vgpu *v,
                                           int client,
                                           uint32_t mask) {
-    return uk_drm_lease_held_obj(v, client, UK_DRM_CRTC_ID)
-        ? mask & 1u : 0;
+    uint32_t out = 0;
+    if (uk_drm_lease_held_obj(v, client, UK_DRM_CRTC_ID))
+        out |= mask & 1u;
+    if (v->display_count >= 2 &&
+        uk_drm_lease_held_obj(v, client, UK_DRM_CRTC2_ID))
+        out |= mask & 2u;
+    return out;
 }
 /* phase91: 对象查找 lease 面 (内核
  * __drm_mode_object_find + drm_mode_object_lease_
@@ -1121,7 +1940,10 @@ static int uk_drm_lease_required_obj(uint32_t obj) {
            obj == UK_DRM_WRITEBACK_CONNECTOR_ID ||
            obj == UK_DRM_PLANE_ID ||
            obj == UK_DRM_CURSOR_PLANE_ID ||
-           obj == UK_DRM_OVERLAY_PLANE_ID;
+           obj == UK_DRM_OVERLAY_PLANE_ID ||
+           obj == UK_DRM_CRTC2_ID ||
+           obj == UK_DRM_CONNECTOR2_ID ||
+           obj == UK_DRM_PLANE2_ID;
 }
 static int uk_drm_obj_findable(const uk_vgpu *v, int client,
                                uint32_t obj) {
@@ -1318,11 +2140,11 @@ static uint32_t uk_drm_getfb_mint(uk_vgpu *v, int client,
     if (!o->used) return 0;
     if (o->owner == client && o->owner_handle)
         return (uint32_t)obj;
-    if (!(o->open_mask & (1u << client))) {
-        o->open_mask |= 1u << client;
+    if (!(uk_holder_test(o->open_mask, client))) {
+        uk_holder_set(o->open_mask, client);
         o->refs++;
     }
-    o->open_writable_mask |= 1u << client;
+    uk_holder_set(o->open_writable_mask, client);
     return (uint32_t)obj;
 }
 /* phase94: PAGE_FLIP primary plane / CURSOR cursor
@@ -1359,9 +2181,10 @@ static void uk_drm_lease_revoke(uk_vgpu *v, uint32_t li) {
             v->leases[i].lessor == lessee)
             uk_drm_lease_revoke(v, i);
 }
-int uk_vgpu_client_close(uk_vgpu *v, int client) {
+static int uk_vgpu_client_close_inner(uk_vgpu *v, int client) {
     uint32_t i;
     if (!uk_vgpu_client_ok(v, client)) return -UK_VGPU_EINVAL;
+    v->client_gen[client]++; /* phase170 */
     for (i = 0; i < UK_VGPU_MAX_OBJECTS; i++) {
         if (!v->objs[i].used) continue;
         /* phase60: 只关本 client 的句柄 ref, flink name /
@@ -1370,9 +2193,9 @@ int uk_vgpu_client_close(uk_vgpu *v, int client) {
             v->objs[i].owner_handle)
             uk_vgpu_obj_owner_drop(v, i);
         if (v->objs[i].used &&
-            (v->objs[i].open_mask & (1u << client))) {
-            v->objs[i].open_mask &= ~(1u << client);
-            v->objs[i].open_writable_mask &= ~(1u << client);
+            uk_holder_test(v->objs[i].open_mask, client)) {
+            uk_holder_clear(v->objs[i].open_mask, client);
+            uk_holder_clear(v->objs[i].open_writable_mask, client);
             uk_vgpu_obj_drop_ref(v, i);
         }
     }
@@ -1380,8 +2203,8 @@ int uk_vgpu_client_close(uk_vgpu *v, int client) {
      * eventfd ref 保活的对象不强杀 (同 GEM 口径) */
     for (i = 0; i < 64; i++) {
         if (!v->syncobjs[i].used) continue;
-        v->syncobjs[i].holder_mask &= ~(1u << client);
-        if (!v->syncobjs[i].holder_mask &&
+        uk_holder_clear(v->syncobjs[i].holder_mask, client);
+        if (!uk_holder_any(v->syncobjs[i].holder_mask) &&
             !v->syncobjs[i].fd_refs && !v->syncobjs[i].ev_refs)
             memset(&v->syncobjs[i], 0, sizeof(v->syncobjs[i]));
     }
@@ -1411,8 +2234,11 @@ int uk_vgpu_client_close(uk_vgpu *v, int client) {
      * (事件不投给已关闭 client, 不阻塞后续 flip) */
     if (v->pending_flip && v->pending_flip_client == client)
         v->pending_flip = 0;
+    if (v->pending_flip2 && v->pending_flip2_client == client)
+        v->pending_flip2 = 0; /* phase148 */
+    uk_vgpu_in_fence_drop_client(v, client); /* phase160 */
     /* phase67: 本 client 排队 vblank 事件随关闭丢弃 */
-    for (i = 0; i < 32; i++)
+    for (i = 0; i < UK_VGPU_VBLANK_EVQ; i++)
         if (v->vblank_evq[i].used &&
             v->vblank_evq[i].client == client)
             v->vblank_evq[i].used = 0;
@@ -1422,7 +2248,13 @@ int uk_vgpu_client_close(uk_vgpu *v, int client) {
     memset(&v->clients[client], 0, sizeof(v->clients[client]));
     return 0;
 }
+int uk_vgpu_client_close(uk_vgpu *v, int client) {
+    /* phase183: mem 回调内拒绝, 守卫先于校验 */
+    if (uk_vgpu_mem_lifecycle_blocked(v)) return -UK_VGPU_EBUSY;
+    return uk_vgpu_client_close_inner(v, client);
+}
 int uk_vgpu_client_set_quota(uk_vgpu *v, int client, uint64_t quota) {
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY; /* phase177 守卫先于校验 */
     if (!uk_vgpu_client_ok(v, client)) return -UK_VGPU_EINVAL;
     v->clients[client].quota = quota;
     return 0;
@@ -1443,9 +2275,9 @@ static uk_vgpu_obj *uk_vgpu_obj_get(uk_vgpu *v, int client, int obj,
      * (含内部 writeback 以 owner 身份调用)。 */
     if (o->owner != client &&
         !(client >= 0 && client < (int)UK_VGPU_MAX_CLIENTS &&
-          (o->open_mask & (1u << client)) &&
+          (uk_holder_test(o->open_mask, client)) &&
           (!writable ||
-           (o->open_writable_mask & (1u << client))))) {
+           (uk_holder_test(o->open_writable_mask, client))))) {
         *err = -UK_VGPU_EPERM; return NULL;
     }
     *err = 0; return o;
@@ -1455,8 +2287,8 @@ static int uk_vgpu_obj_touch(uk_vgpu_obj *o) {
     o->data = (uint8_t *)calloc(1, o->bytes ? (size_t)o->bytes : 1);
     return o->data ? 0 : -1;
 }
-int uk_vgpu_alloc(uk_vgpu *v, int client, uint32_t kind,
-                  uint64_t bytes) {
+static int uk_vgpu_alloc_inner(uk_vgpu *v, int client,
+                               uint32_t kind, uint64_t bytes) {
     uint32_t i;
     if (!uk_vgpu_client_ok(v, client) || !bytes ||
         kind < UK_VGPU_OBJ_BUFFER || kind > UK_VGPU_OBJ_SCANOUT)
@@ -1480,7 +2312,12 @@ int uk_vgpu_alloc(uk_vgpu *v, int client, uint32_t kind,
         }
     return -UK_VGPU_ENOSPC;
 }
-int uk_vgpu_free(uk_vgpu *v, int client, int obj) {
+int uk_vgpu_alloc(uk_vgpu *v, int client, uint32_t kind,
+                  uint64_t bytes) {
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY; /* phase177/182 守卫先于校验 */
+    return uk_vgpu_alloc_inner(v, client, kind, bytes);
+}
+static int uk_vgpu_free_inner(uk_vgpu *v, int client, int obj) {
     uk_vgpu_obj *o;
     if (!uk_vgpu_client_ok(v, client) || obj < 1 ||
         obj > (int)UK_VGPU_MAX_OBJECTS)
@@ -1497,17 +2334,22 @@ int uk_vgpu_free(uk_vgpu *v, int client, int obj) {
         uk_vgpu_obj_owner_drop(v, (uint32_t)obj - 1);
         return 0;
     }
-    if (o->open_mask & (1u << client)) {
-        o->open_mask &= ~(1u << client);
-        o->open_writable_mask &= ~(1u << client);
+    if (uk_holder_test(o->open_mask, client)) {
+        uk_holder_clear(o->open_mask, client);
+        uk_holder_clear(o->open_writable_mask, client);
         uk_vgpu_obj_drop_ref(v, (uint32_t)obj - 1);
         return 0;
     }
     return -UK_VGPU_EPERM;
 }
+int uk_vgpu_free(uk_vgpu *v, int client, int obj) {
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY; /* phase177/182 守卫先于校验 */
+    return uk_vgpu_free_inner(v, client, obj);
+}
 int uk_vgpu_write(uk_vgpu *v, int client, int obj, uint64_t off,
                   const void *data, uint32_t bytes) {
     int err; uk_vgpu_obj *o;
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY; /* phase177 守卫先于校验 */
     if (!uk_vgpu_client_ok(v, client) || (!data && bytes))
         return -UK_VGPU_EINVAL;
     o = uk_vgpu_obj_get(v, client, obj, 1, &err);
@@ -1534,6 +2376,7 @@ int uk_vgpu_read(uk_vgpu *v, int client, int obj, uint64_t off,
 }
 int uk_vgpu_export(uk_vgpu *v, int client, int obj, int writable) {
     int err; uk_vgpu_obj *o;
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY; /* phase177 守卫先于校验 */
     if (!uk_vgpu_client_ok(v, client)) return -UK_VGPU_EINVAL;
     o = uk_vgpu_obj_get(v, client, obj, 1, &err);
     if (!o) return err;
@@ -1545,6 +2388,7 @@ int uk_vgpu_export(uk_vgpu *v, int client, int obj, int writable) {
 }
 int uk_vgpu_import(uk_vgpu *v, int client, int obj) {
     uk_vgpu_obj *o;
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY; /* phase177 守卫先于校验 */
     if (!uk_vgpu_client_ok(v, client) || obj < 1 ||
         obj > (int)UK_VGPU_MAX_OBJECTS)
         return -UK_VGPU_EINVAL;
@@ -1555,10 +2399,10 @@ int uk_vgpu_import(uk_vgpu *v, int client, int obj) {
     /* phase76: 铸 per-client 句柄 ref, 写权按导入
      * 时刻模板定格; 已持有者重复 import 不改权利
      * (owner 后改模板不给旧持有者提权)。 */
-    if (!(o->open_mask & (1u << client))) {
-        o->open_mask |= 1u << client;
+    if (!(uk_holder_test(o->open_mask, client))) {
+        uk_holder_set(o->open_mask, client);
         if (o->export_writable)
-            o->open_writable_mask |= 1u << client;
+            uk_holder_set(o->open_writable_mask, client);
         o->refs++;
     }
     return obj;
@@ -1571,14 +2415,30 @@ int uk_vgpu_import(uk_vgpu *v, int client, int obj) {
  * 成功并丢环内最旧事件 (可驱逐他人 flip 事件),
  * 排队事件无预留, submit 刷屏可在投递时驱逐。
  * 现 guest DRM 事件按环容量预留: 环内 + 排队预留
- * (vblank_evq + pending flip EVENT) < 128 才准入;
+ * (vblank_evq + pending flip EVENT) < 128 才准入
+ * (phase142 物理环/排队槽 per-client 定容后,
+ * 物理槽位判定只作兜底, 账本口径不变);
  * submit 入环尊重预留容量且永不驱逐 DRM 事件。 */
 static uint32_t uk_vgpu_event_reserved(const uk_vgpu *v) {
     uint32_t i, n = 0;
-    for (i = 0; i < 32; i++)
+    int q;
+    for (i = 0; i < UK_VGPU_VBLANK_EVQ; i++)
         if (v->vblank_evq[i].used) n++;
     if (v->pending_flip && v->pending_flip_event) n++;
-    return n;
+    if (v->pending_flip2 && v->pending_flip2_event) n++;
+    /* phase161: 排队 EVENT 批持有预留 (双屏批占 2),
+     * 此前只在入队时查 can_reserve 不入账, 其他事件
+     * 填满 128 后 drain 重放 -ENOMEM 静默丢批 */
+    for (q = 0; q < 2; q++)
+        for (i = 0; i < 4; i++) {
+            const struct uk_vgpu_in_fence_entry *e =
+                &v->in_fence_q[q][i];
+            if (e->used &&
+                (e->flags & UK_DRM_MODE_PAGE_FLIP_EVENT))
+                n += (uint32_t)(e->touch_main +
+                                e->touch_crtc2);
+        }
+    return n; /* phase148 双屏 pending 各占预留 */
 }
 static int uk_vgpu_event_is_drm(uint32_t queue) {
     return queue == UK_VGPU_EVENT_PAGE_FLIP ||
@@ -1590,7 +2450,7 @@ static int uk_vgpu_event_is_drm(uint32_t queue) {
  * submit 即堵 B 的 WAIT_VBLANK/QUEUE_SEQUENCE/
  * PAGE_FLIP EVENT 预留 -ENOMEM, 与 per-file 口径
  * 不符。现准入看自身环内 DRM 事件 + 自身排队
- * 预留 < 128; 物理环仍全局 128 格, 还须总预留 <
+ * 预留 < 128; phase142 物理环 4096 格, 还须总预留 <
  * 空位 + 可驱逐非 DRM 事件数, 保证投递时真有
  * 槽位 (环满全 DRM 时仍 -ENOMEM 不假成功, 多
  * client 排队预留不超物理可回收槽位)。DRM
@@ -1605,36 +2465,72 @@ static int uk_vgpu_event_is_drm(uint32_t queue) {
  * 128 submit 即堵自身 WAIT_VBLANK -ENOMEM 且
  * 物理槽位本可驱逐自身 submit 回收。现 own
  * 只计自身 DRM 环内事件 + 自身排队预留。 */
-static int uk_vgpu_event_can_reserve(const uk_vgpu *v,
-                                     int client) {
+static int uk_vgpu_event_can_reserve_n(const uk_vgpu *v,
+                                     int client, uint32_t need) {
     uint32_t i, own = 0, evictable = 0;
     for (i = 0; i < v->ev_len; i++) {
         const uk_vgpu_event *x =
-            &v->events[(v->ev_head + i) % 128];
+            &v->events[(v->ev_head + i) % UK_VGPU_EVENT_RING];
         if (x->client == client &&
             uk_vgpu_event_is_drm(x->queue)) own++;
         if (!uk_vgpu_event_is_drm(x->queue)) evictable++;
     }
-    for (i = 0; i < 32; i++)
+    for (i = 0; i < UK_VGPU_VBLANK_EVQ; i++)
         if (v->vblank_evq[i].used &&
             v->vblank_evq[i].client == client) own++;
     if (v->pending_flip && v->pending_flip_event &&
         v->pending_flip_client == client) own++;
-    if (own >= 128) return 0;
-    return uk_vgpu_event_reserved(v) <
-           (128 - v->ev_len) + evictable;
+    if (v->pending_flip2 && v->pending_flip2_event &&
+        v->pending_flip2_client == client) own++;
+    { int q; /* phase161 自身排队 EVENT 预留入账 */
+      for (q = 0; q < 2; q++)
+          for (i = 0; i < 4; i++) {
+              const struct uk_vgpu_in_fence_entry *e =
+                  &v->in_fence_q[q][i];
+              if (e->used && e->client == client &&
+                  (e->flags & UK_DRM_MODE_PAGE_FLIP_EVENT))
+                  own += (uint32_t)(e->touch_main +
+                                    e->touch_crtc2);
+          } }
+    if (own + need > UK_VGPU_EVENT_PER_CLIENT) return 0;
+    return uk_vgpu_event_reserved(v) + need - 1 <
+           (UK_VGPU_EVENT_RING - v->ev_len) + evictable;
+}
+static int uk_vgpu_event_can_reserve(const uk_vgpu *v,
+                                     int client) {
+    return uk_vgpu_event_can_reserve_n(v, client, 1);
 }
 static void uk_vgpu_push_event(uk_vgpu *v, int client, uint32_t queue,
                                uint64_t fence, int status,
                                uint64_t frame_seq) {
     uk_vgpu_event *e;
-    uint32_t cap = 128;
+    uint32_t cap = UK_VGPU_EVENT_RING;
     /* submit 等非 DRM 事件不得占用已预留空间;
      * DRM 事件入环时预留已准入 (同步面调用方先查
-     * can_reserve, 排队面投递时预留转环内)。 */
+     * can_reserve, 排队面投递时预留转环内)。
+     * phase142: 非 DRM 事件 per-client 上限 128
+     * (同 DRM 账本量级): 自身已满先驱逐自身最旧
+     * 非 DRM 事件计数, 他人事件与 DRM 事件不动;
+     * 物理环 4096 只作全 client 满额时的兜底。 */
     if (!uk_vgpu_event_is_drm(queue)) {
-        uint32_t r = uk_vgpu_event_reserved(v);
-        cap = r < 128 ? 128 - r : 0;
+        uint32_t r = uk_vgpu_event_reserved(v), i, own = 0;
+        uint32_t pos = UK_VGPU_EVENT_RING;
+        cap = r < UK_VGPU_EVENT_RING ?
+              UK_VGPU_EVENT_RING - r : 0;
+        for (i = 0; i < v->ev_len; i++) {
+            const uk_vgpu_event *x =
+                &v->events[(v->ev_head + i) %
+                           UK_VGPU_EVENT_RING];
+            if (x->client == client &&
+                !uk_vgpu_event_is_drm(x->queue)) {
+                if (pos == UK_VGPU_EVENT_RING) pos = i;
+                own++;
+            }
+        }
+        if (own >= UK_VGPU_EVENT_PER_CLIENT) {
+            v->st.events_dropped++;
+            uk_vgpu_event_remove(v, pos);
+        }
     }
     if (v->ev_len >= cap) {
         /* phase121: 环满优先丢入队 client 自身最旧
@@ -1644,10 +2540,10 @@ static void uk_vgpu_push_event(uk_vgpu *v, int client, uint32_t queue,
          * phase123: 只丢非 DRM 事件 (DRM 事件有
          * 预留不得驱逐); 环内全是 DRM 事件时丢
          * 本次入队事件并计数。 */
-        uint32_t i, pos = 128;
+        uint32_t i, pos = UK_VGPU_EVENT_RING;
         for (i = 0; i < v->ev_len; i++) {
             const uk_vgpu_event *x =
-                &v->events[(v->ev_head + i) % 128];
+                &v->events[(v->ev_head + i) % UK_VGPU_EVENT_RING];
             if (x->client == client &&
                 !uk_vgpu_event_is_drm(x->queue)) {
                 pos = i; break;
@@ -1656,16 +2552,17 @@ static void uk_vgpu_push_event(uk_vgpu *v, int client, uint32_t queue,
         /* phase127: 只有 DRM 事件入环可驱逐他人
          * 非 DRM 事件 (预留分账物理槽位); submit
          * 无自身事件时丢本次入队, 不驱逐他人。 */
-        if (pos == 128 && uk_vgpu_event_is_drm(queue))
+        if (pos == UK_VGPU_EVENT_RING &&
+            uk_vgpu_event_is_drm(queue))
             for (i = 0; i < v->ev_len; i++)
                 if (!uk_vgpu_event_is_drm(
-                        v->events[(v->ev_head + i) % 128]
+                        v->events[(v->ev_head + i) % UK_VGPU_EVENT_RING]
                             .queue)) { pos = i; break; }
         v->st.events_dropped++;
-        if (pos == 128) return; /* 本次事件被丢, 已计数 */
+        if (pos == UK_VGPU_EVENT_RING) return; /* 本次丢, 已计数 */
         uk_vgpu_event_remove(v, pos);
     }
-    e = &v->events[(v->ev_head + v->ev_len) % 128];
+    e = &v->events[(v->ev_head + v->ev_len) % UK_VGPU_EVENT_RING];
     e->client = client; e->queue = queue; e->fence = fence;
     e->status = status; e->frame_seq = frame_seq;
     e->user_data = 0;
@@ -1674,13 +2571,18 @@ static void uk_vgpu_push_event(uk_vgpu *v, int client, uint32_t queue,
     v->ev_gen++;
 }
 int uk_vgpu_poll_event(uk_vgpu *v, uk_vgpu_event *out) {
-    if (!v || !out || !v->ev_len) return 0;
+    /* phase179: 守卫先于 NULL out 校验 (同 phase177
+     * int 变更入口口径), 回调内 poll(v,NULL) 回
+     * -EBUSY 不被 0 掩盖; 回调外 NULL v/out 仍 0。 */
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY; /* phase174/179 */
+    if (!v || !out) return 0;
+    if (!v->ev_len) return 0;
     *out = v->events[v->ev_head];
-    v->ev_head = (v->ev_head + 1) % 128; v->ev_len--;
+    v->ev_head = (v->ev_head + 1) % UK_VGPU_EVENT_RING; v->ev_len--;
     return 1;
 }
-/* phase132: per-file DRM 事件 (phase131 候选)。物理
- * 环仍全局 128 格 (phase127 分账), 但 guest read/
+/* phase132: per-file DRM 事件 (phase131 候选)。
+ * phase142 物理环 per-client 定容后, guest read/
  * poll 按 open 的 client 只见自身 DRM 事件: 取环内
  * 最旧的自身 DRM 事件并保序压缩, 他人事件与 submit
  * 完成事件 (非 DRM, 内核无此 read 面) 不动。 */
@@ -1689,7 +2591,7 @@ uint32_t uk_vgpu_drm_event_pending(uk_vgpu *v, int client) {
     if (!v) return 0;
     for (i = 0; i < v->ev_len; i++) {
         const uk_vgpu_event *x =
-            &v->events[(v->ev_head + i) % 128];
+            &v->events[(v->ev_head + i) % UK_VGPU_EVENT_RING];
         if (x->client == client &&
             uk_vgpu_event_is_drm(x->queue)) n++;
     }
@@ -1698,10 +2600,11 @@ uint32_t uk_vgpu_drm_event_pending(uk_vgpu *v, int client) {
 int uk_vgpu_poll_drm_event_client(uk_vgpu *v, int client,
                                   uk_vgpu_event *out) {
     uint32_t i;
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY; /* phase174/179 守卫先于 NULL out */
     if (!v || !out) return 0;
     for (i = 0; i < v->ev_len; i++) {
         const uk_vgpu_event *x =
-            &v->events[(v->ev_head + i) % 128];
+            &v->events[(v->ev_head + i) % UK_VGPU_EVENT_RING];
         if (x->client == client &&
             uk_vgpu_event_is_drm(x->queue)) {
             *out = *x;
@@ -1726,7 +2629,7 @@ static void uk_vgpu_flip_register(uk_vgpu *v, int client,
             uk_vgpu_push_event(v, client,
                                UK_VGPU_EVENT_PAGE_FLIP,
                                frame_seq, 0, frame_seq);
-            v->events[(v->ev_head + v->ev_len - 1) % 128]
+            v->events[(v->ev_head + v->ev_len - 1) % UK_VGPU_EVENT_RING]
                 .user_data = user_data;
             v->st.pageflip_events++;
         }
@@ -1750,61 +2653,125 @@ static void uk_vgpu_flip_complete(uk_vgpu *v) {
                            UK_VGPU_EVENT_PAGE_FLIP,
                            v->pending_flip_frame_seq, 0,
                            v->pending_flip_frame_seq);
-        v->events[(v->ev_head + v->ev_len - 1) % 128]
+        v->events[(v->ev_head + v->ev_len - 1) % UK_VGPU_EVENT_RING]
             .user_data = v->pending_flip_user_data;
         v->st.pageflip_events++;
     }
     v->pending_flip = 0;
 }
+/* phase148: 第二屏 flip 完成登记。锚定 vsync2
+ * 节拍时 pending 到下一帧投递 (事件时刻走第二
+ * 屏时钟); 未锚定或登记时第二屏已 off (atomic
+ * EVENT 同批关屏) 同步投递不悬挂。frame_seq =
+ * 目标帧 (vsync2_frames+1)。调用方保证无
+ * pending2 (EBUSY 先行)。 */
+static void uk_vgpu_flip2_register(uk_vgpu *v, int client,
+                                   uint64_t user_data,
+                                   int want_event) {
+    uint64_t target = v->vsync2_frames + 1;
+    if (!v->vsync2_anchored || !uk_vgpu_vblank2_on(v)) {
+        if (want_event) {
+            uk_vgpu_push_event(v, client,
+                               UK_VGPU_EVENT_PAGE_FLIP,
+                               target, 0, target);
+            v->events[(v->ev_head + v->ev_len - 1) %
+                      UK_VGPU_EVENT_RING].user_data = user_data;
+            v->events[(v->ev_head + v->ev_len - 1) %
+                      UK_VGPU_EVENT_RING].time_ns =
+                v->vsync2_last_ns;
+            v->st.pageflip2_events++;
+        }
+        return;
+    }
+    v->pending_flip2 = 1;
+    v->pending_flip2_client = client;
+    v->pending_flip2_event = want_event;
+    v->pending_flip2_target = target;
+    v->pending_flip2_frame_seq = target;
+    v->pending_flip2_user_data = user_data;
+    v->st.pageflip2_queued++;
+}
+static void uk_vgpu_flip2_deliver(uk_vgpu *v) {
+    if (v->pending_flip2_event) {
+        uk_vgpu_push_event(v, v->pending_flip2_client,
+                           UK_VGPU_EVENT_PAGE_FLIP,
+                           v->pending_flip2_frame_seq, 0,
+                           v->pending_flip2_frame_seq);
+        v->events[(v->ev_head + v->ev_len - 1) %
+                  UK_VGPU_EVENT_RING].user_data =
+            v->pending_flip2_user_data;
+        v->events[(v->ev_head + v->ev_len - 1) %
+                  UK_VGPU_EVENT_RING].time_ns =
+            v->vsync2_last_ns;
+        v->st.pageflip2_events++;
+    }
+    v->pending_flip2 = 0;
+}
+/* vsync2 节拍推进到目标帧时完成 pending2 */
+static void uk_vgpu_flip2_complete(uk_vgpu *v) {
+    if (!v->pending_flip2 ||
+        v->vsync2_frames < v->pending_flip2_target)
+        return;
+    uk_vgpu_flip2_deliver(v);
+}
 /* phase67: WAIT_VBLANK EVENT 登记。锚定后排队到帧
  * 投递, 队列满 -ENOMEM 零副作用; 未锚定同步投递
  * 旧口径。vblank_events 于投递时计数。 */
-static int uk_vgpu_vblank_event_queue(uk_vgpu *v, int client,
-                                      uint64_t target,
+static int uk_vgpu_vblank_event_queue_crtc(uk_vgpu *v, int client,
+                                      uint32_t crtc, uint64_t target,
                                       uint64_t user_data) {
     uint32_t i;
+    int anchored = crtc ? v->vsync2_anchored : v->vsync_anchored;
+    uint64_t frames = crtc ? v->vsync2_frames : v->vsync_frames;
     /* phase123: 事件预留无空间 -ENOMEM 零副作用 */
     if (!uk_vgpu_event_can_reserve(v, client))
         return -UK_VGPU_ENOMEM;
-    if (!v->vsync_anchored) {
+    if (!anchored) {
         uk_vgpu_push_event(v, client, UK_VGPU_EVENT_VBLANK,
                            target, 0, target);
-        v->events[(v->ev_head + v->ev_len - 1) % 128]
+        v->events[(v->ev_head + v->ev_len - 1) % UK_VGPU_EVENT_RING]
             .user_data = user_data;
+        if (crtc) /* phase147 事件时刻走第二屏时钟 */
+            v->events[(v->ev_head + v->ev_len - 1) %
+                      UK_VGPU_EVENT_RING].time_ns =
+                v->vsync2_last_ns;
         v->st.vblank_events++;
+        if (crtc) v->st.vblank_events2++; /* phase153 */
         return 0;
     }
-    for (i = 0; i < 32; i++)
+    for (i = 0; i < UK_VGPU_VBLANK_EVQ; i++)
         if (!v->vblank_evq[i].used) break;
-    if (i == 32) return -UK_VGPU_ENOMEM;
+    if (i == UK_VGPU_VBLANK_EVQ) return -UK_VGPU_ENOMEM;
     v->vblank_evq[i].used = 1;
     v->vblank_evq[i].client = client;
     v->vblank_evq[i].target = target;
     v->vblank_evq[i].deliver_frame =
-        target > v->vsync_frames
-            ? target : v->vsync_frames + 1;
+        target > frames ? target : frames + 1;
     v->vblank_evq[i].user_data = user_data;
     v->vblank_evq[i].seq = ++v->next_vblank_ev_seq;
     v->vblank_evq[i].queue = UK_VGPU_EVENT_VBLANK;
+    v->vblank_evq[i].crtc = crtc; /* phase147 */
     v->st.vblank_queued++;
+    if (crtc) v->st.vblank_queued2++; /* phase153 */
     return 0;
 }
 /* phase96: CRTC_QUEUE_SEQUENCE 未来帧登记。与
  * WAIT_VBLANK EVENT 未锚定同步投递不同, 本面本
  * 就是异步排队 API: 未锚定也真排队, 节拍锚定
  * 推进到目标帧才投递, 不假装已到达。队列与
- * WAIT_VBLANK 共用 32 槽/插入序, 满 -ENOMEM
+ * WAIT_VBLANK 共用排队槽/插入序 (phase142
+ * 4096 槽 per-client 定容), 满 -ENOMEM
  * 零副作用。调用方保证 target > 当前帧。 */
-static int uk_vgpu_crtc_seq_event_queue(uk_vgpu *v, int client,
-                                        uint64_t target,
+static int uk_vgpu_crtc_seq_event_queue_crtc(uk_vgpu *v, int client,
+                                        uint32_t crtc, uint64_t target,
                                         uint64_t user_data) {
     uint32_t i;
     /* phase123: 事件预留无空间 -ENOMEM 零副作用 */
     if (!uk_vgpu_event_can_reserve(v, client))
         return -UK_VGPU_ENOMEM;
-    for (i = 0; i < 32; i++)
+    for (i = 0; i < UK_VGPU_VBLANK_EVQ; i++)
         if (!v->vblank_evq[i].used) break;
-    if (i == 32) return -UK_VGPU_ENOMEM;
+    if (i == UK_VGPU_VBLANK_EVQ) return -UK_VGPU_ENOMEM;
     v->vblank_evq[i].used = 1;
     v->vblank_evq[i].client = client;
     v->vblank_evq[i].target = target;
@@ -1812,39 +2779,52 @@ static int uk_vgpu_crtc_seq_event_queue(uk_vgpu *v, int client,
     v->vblank_evq[i].user_data = user_data;
     v->vblank_evq[i].seq = ++v->next_vblank_ev_seq;
     v->vblank_evq[i].queue = UK_VGPU_EVENT_CRTC_SEQUENCE;
+    v->vblank_evq[i].crtc = crtc; /* phase147 */
     v->st.crtc_seq_queued++;
+    if (crtc) v->st.crtc_seq_queued2++; /* phase153 */
     return 0;
 }
 /* 节拍推进后投递全部到帧 vblank 事件 (插入序;
  * 同帧与 pending flip 同到时 flip 事件先投)。
  * phase101: force=1 为 CRTC disable flush 面, 不看
  * deliver_frame 全投 (见 uk_vgpu_crtc_disable_flush)。 */
-static void uk_vgpu_vblank_events_deliver(uk_vgpu *v, int force) {
+static void uk_vgpu_vblank_events_deliver_crtc(uk_vgpu *v,
+                                               uint32_t crtc,
+                                               int force) {
+    uint64_t frames = crtc ? v->vsync2_frames : v->vsync_frames;
     for (;;) {
-        uint32_t i, best = 32;
-        for (i = 0; i < 32; i++) {
+        uint32_t i, best = UK_VGPU_VBLANK_EVQ;
+        for (i = 0; i < UK_VGPU_VBLANK_EVQ; i++) {
             if (!v->vblank_evq[i].used ||
+                v->vblank_evq[i].crtc != crtc ||
                 (!force &&
-                 v->vsync_frames < v->vblank_evq[i].deliver_frame))
+                 frames < v->vblank_evq[i].deliver_frame))
                 continue;
-            if (best == 32 ||
+            if (best == UK_VGPU_VBLANK_EVQ ||
                 v->vblank_evq[i].seq < v->vblank_evq[best].seq)
                 best = i;
         }
-        if (best == 32) return;
+        if (best == UK_VGPU_VBLANK_EVQ) return;
         uk_vgpu_push_event(v, v->vblank_evq[best].client,
                            v->vblank_evq[best].queue
                                ? v->vblank_evq[best].queue
                                : UK_VGPU_EVENT_VBLANK,
                            v->vblank_evq[best].target, 0,
                            v->vblank_evq[best].target);
-        v->events[(v->ev_head + v->ev_len - 1) % 128]
+        v->events[(v->ev_head + v->ev_len - 1) % UK_VGPU_EVENT_RING]
             .user_data = v->vblank_evq[best].user_data;
+        if (crtc) /* phase147 */
+            v->events[(v->ev_head + v->ev_len - 1) %
+                      UK_VGPU_EVENT_RING].time_ns =
+                v->vsync2_last_ns;
         if (v->vblank_evq[best].queue ==
-            UK_VGPU_EVENT_CRTC_SEQUENCE)
+            UK_VGPU_EVENT_CRTC_SEQUENCE) {
             v->st.crtc_seq_events++;
-        else
+            if (crtc) v->st.crtc_seq_events2++; /* phase153 */
+        } else {
             v->st.vblank_events++;
+            if (crtc) v->st.vblank_events2++; /* phase153 */
+        }
         v->vblank_evq[best].used = 0;
     }
 }
@@ -1869,13 +2849,33 @@ static void uk_vgpu_crtc_disable_flush(uk_vgpu *v) {
                                UK_VGPU_EVENT_PAGE_FLIP,
                                v->pending_flip_frame_seq, 0,
                                v->pending_flip_frame_seq);
-            v->events[(v->ev_head + v->ev_len - 1) % 128]
+            v->events[(v->ev_head + v->ev_len - 1) % UK_VGPU_EVENT_RING]
                 .user_data = v->pending_flip_user_data;
             v->st.pageflip_events++;
         }
         v->pending_flip = 0;
     }
-    uk_vgpu_vblank_events_deliver(v, 1);
+    uk_vgpu_vblank_events_deliver_crtc(v, 0, 1);
+}
+static void uk_vgpu_vblank_events_deliver(uk_vgpu *v, int force) {
+    uk_vgpu_vblank_events_deliver_crtc(v, 0, force);
+}
+/* phase147: CRTC2 on->off 转移 (ACTIVE=0/DPMS 非 On/
+ * MODE_ID=0/SETCRTC2 disable/RMFB plane2): 冻结帧号
+ * 并标记恢复重锚, 已排队第二屏事件 force 投递不
+ * 悬挂 (同 phase101 主屏口径), 主屏队列不动。
+ * atomic 批内延迟到批末终态判定 (同批恢复不投)。 */
+static void uk_vgpu_vblank2_flush(uk_vgpu *v) {
+    /* phase148: pending2 flip 事件先投 (同主屏
+     * disable flush 序), 再 force 投排队第二屏事件 */
+    if (v->pending_flip2) uk_vgpu_flip2_deliver(v);
+    uk_vgpu_vblank_events_deliver_crtc(v, 1, 1);
+}
+static void uk_vgpu_vblank2_transition(uk_vgpu *v, int was_on) {
+    if (!was_on || uk_vgpu_vblank2_on(v)) return;
+    if (v->vsync2_anchored) v->vsync2_reanchor = 1;
+    if (v->atomic_applying) v->atomic2_flush_pending = 1;
+    else uk_vgpu_vblank2_flush(v);
 }
 int uk_vgpu_fence_wait(uk_vgpu *v, int client, uint32_t queue,
                        uint64_t fence) {
@@ -1906,7 +2906,11 @@ uint32_t uk_vgpu_modes(const uk_vgpu *v, uk_vgpu_mode *out,
 static void uk_drm_dpms_sync(uk_vgpu *v) {
     v->dpms = (v->conn_crtc_id && v->crtc_active) ? 0 : 3;
 }
-int uk_vgpu_set_mode(uk_vgpu *v, uk_vgpu_mode *inout) {
+static void uk_drm_dpms2_sync(uk_vgpu *v) { /* phase146 */
+    v->dpms2 = (v->conn2_crtc_id && v->crtc2_active) ? 0 : 3;
+}
+static int uk_vgpu_set_mode_inner(uk_vgpu *v,
+                                  uk_vgpu_mode *inout) {
     uint32_t i, best = 0; uint64_t bestd = ~0ull; size_t bytes;
     if (!v || !inout || !inout->w || !inout->h)
         return -UK_VGPU_EINVAL;
@@ -1947,16 +2951,22 @@ int uk_vgpu_set_mode(uk_vgpu *v, uk_vgpu_mode *inout) {
     uk_vgpu_fill_edid_mode(v->blobs[1].data, v->mode);
     return 0;
 }
+int uk_vgpu_set_mode(uk_vgpu *v, uk_vgpu_mode *inout) {
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY; /* phase177/182 守卫先于校验 */
+    return uk_vgpu_set_mode_inner(v, inout);
+}
 void uk_vgpu_get_mode(const uk_vgpu *v, uk_vgpu_mode *out) {
     if (v && out) *out = v->mode;
 }
 uint8_t *uk_vgpu_back_buffer(uk_vgpu *v, uint32_t *stride_bytes) {
     if (!v || !v->mode_set) return NULL;
+    if (uk_vgpu_cb_mutation_blocked(v)) return NULL; /* phase174 */
     if (stride_bytes) *stride_bytes = v->mode.w * 4;
     return v->fb[1 - v->fb_front];
 }
 /* phase42 HDR OETF LUT 构建 (定义在 writeback 面, 同源) */
 static int uk_drm_hdr_build_lut(uk_vgpu *v, uint8_t lut[256]);
+static int uk_drm_hdr_build_lut2(uk_vgpu *v, uint8_t lut[256]);
 /* phase48 CRTC 色彩管线 DEGAMMA -> CTM -> GAMMA (KMS
  * 序, 定义在 writeback 面同源): 无 CTM 时 degamma+gamma
  * 合并逐通道 256 LUT; 有 CTM 时 degamma 归一表 + 矩阵
@@ -1970,27 +2980,33 @@ struct uk_drm_color_pipe {
 };
 static int uk_drm_color_pipe_build(uk_vgpu *v,
                                    struct uk_drm_color_pipe *p);
+static int uk_drm_color_pipe_build2(uk_vgpu *v,
+                                    struct uk_drm_color_pipe *p);
 static void uk_drm_color_pipe_px(const struct uk_drm_color_pipe *p,
                                  uint8_t *r, uint8_t *g, uint8_t *b);
 /* phase50 色彩设置签名: 管线三级在场位 + 数据 + HDR 在场
  * 位 + 元数据 FNV-1a。同内容重设 (新 blob id) 签名不变;
  * LUT reserved 字节差异只会多走源帧重编码, 结果同值。 */
-static uint64_t uk_vgpu_color_sig(const uk_vgpu *v) {
+static uint64_t uk_vgpu_color_sig_for(
+        uint32_t degamma_blob_id, const uint8_t *degamma_data,
+        uint32_t gamma_entries, const uint8_t *gamma_data,
+        uint32_t ctm_blob_id, const uint8_t *ctm_data,
+        uint32_t hdr_blob_id, const uint8_t *hdr_data) {
     uint64_t h = 1469598103934665603ull;
     const uint8_t *parts[4];
     size_t lens[4], i;
     int p;
-    uint8_t flags = (uint8_t)((v->degamma_blob_id ? 1 : 0) |
+    uint8_t flags = (uint8_t)((degamma_blob_id ? 1 : 0) |
                               /* phase58 legacy gamma 无 blob,
                                * entries 在场即管线在场*/
-                              (v->gamma_entries ? 2 : 0) |
-                              (v->ctm_blob_id ? 4 : 0) |
-                              (v->conn_hdr_blob_id ? 8 : 0));
+                              (gamma_entries ? 2 : 0) |
+                              (ctm_blob_id ? 4 : 0) |
+                              (hdr_blob_id ? 8 : 0));
     h ^= flags; h *= 1099511628211ull;
-    parts[0] = v->degamma_data; lens[0] = sizeof(v->degamma_data);
-    parts[1] = v->gamma_data;   lens[1] = sizeof(v->gamma_data);
-    parts[2] = v->ctm_data;     lens[2] = sizeof(v->ctm_data);
-    parts[3] = v->conn_hdr_data; lens[3] = sizeof(v->conn_hdr_data);
+    parts[0] = degamma_data; lens[0] = 8192;
+    parts[1] = gamma_data;   lens[1] = 8192;
+    parts[2] = ctm_data;     lens[2] = 72;
+    parts[3] = hdr_data;     lens[3] = 32;
     for (p = 0; p < 4; p++) {
         if (!(flags & (1 << p))) continue;
         for (i = 0; i < lens[p]; i++) {
@@ -1998,6 +3014,21 @@ static uint64_t uk_vgpu_color_sig(const uk_vgpu *v) {
         }
     }
     return h;
+}
+static uint64_t uk_vgpu_color_sig(const uk_vgpu *v) {
+    return uk_vgpu_color_sig_for(
+        v->degamma_blob_id, v->degamma_data,
+        v->gamma_entries, v->gamma_data,
+        v->ctm_blob_id, v->ctm_data,
+        v->conn_hdr_blob_id, v->conn_hdr_data);
+}
+/* phase150 第二屏色彩设置签名 (管线2/HDR2 同口径) */
+static uint64_t uk_vgpu_color_sig2(const uk_vgpu *v) {
+    return uk_vgpu_color_sig_for(
+        v->degamma2_blob_id, v->degamma2_data,
+        v->gamma2_entries, v->gamma2_data,
+        v->ctm2_blob_id, v->ctm2_data,
+        v->conn2_hdr_blob_id, v->conn2_hdr_data);
 }
 /* phase35: direct=1 为 guest 直 present (公开入口/job/
  * vsync/page-flip): 所呈 back 帧即 guest 新基底, 登记为
@@ -2031,9 +3062,14 @@ static int uk_vgpu_present_inner(uk_vgpu *v, uint64_t surface_handle,
                                  uint64_t *frame_seq_out, int direct) {
     int onscreen = 0;
     size_t bytes;
+    uint64_t reset_gen = v ? v->reset_gen : 0; /* phase170 */
     uint8_t hdr_lut[256], *linear = NULL;
     struct uk_drm_color_pipe pipe;
     int hdr_on, pipe_on;
+    /* phase176: 回调重入先于 mode 校验 -EBUSY, 与
+     * present2/vsync 家族同口径 (draw/compute 回调内
+     * mode 未设时不被 -EINVAL 掩盖); NULL 仍 -EINVAL。 */
+    if (v && v->executor_cb_depth) return -UK_VGPU_EBUSY; /* phase176 */
     if (!v || !v->mode_set) return -UK_VGPU_EINVAL;
     bytes = (size_t)v->mode.w * v->mode.h * 4;
     hdr_on = uk_drm_hdr_build_lut(v, hdr_lut);
@@ -2058,9 +3094,15 @@ static int uk_vgpu_present_inner(uk_vgpu *v, uint64_t surface_handle,
         }
     }
     if (surface_handle && v->has_executor && v->ex.present) {
-        int rc = v->ex.present(v->ex.user, v->fb[1 - v->fb_front],
-                               v->mode.w, v->mode.h, surface_handle);
-        if (rc == 0) onscreen = 1;
+        int rc;
+        uk_vgpu_executor_cb_begin(v); /* phase171 */
+        rc = v->ex.present(v->ex.user, v->fb[1 - v->fb_front],
+                           v->mode.w, v->mode.h, surface_handle);
+        uk_vgpu_executor_cb_end(v); /* phase171 */
+        if (rc == 0) {
+            onscreen = 1;
+            uk_vgpu_route_note(v, 1); /* phase8 宿主 present 真完成 */
+        }
         else if (rc != -UK_VGPU_ENODEV) {
             if (linear) { /* 失败恢复线性源, 重试不叠加 */
                 memcpy(v->fb[1 - v->fb_front], linear, bytes);
@@ -2069,6 +3111,12 @@ static int uk_vgpu_present_inner(uk_vgpu *v, uint64_t surface_handle,
             return rc;
         }
         /* ENODEV: 无宿主面回退离屏, 不假装上屏 */
+    }
+    /* phase170: 回调内 device_reset 后外层中止,
+     * 不翻转/计数/复活 scene_base */
+    if (uk_vgpu_gen_changed(v, reset_gen, -1, 0)) {
+        free(linear);
+        return -UK_VGPU_EIO;
     }
     if (direct) {
         const uint8_t *src = linear ? linear
@@ -2102,13 +3150,24 @@ static int uk_vgpu_present_inner(uk_vgpu *v, uint64_t surface_handle,
     v->front_color_sig = uk_vgpu_color_sig(v);
     v->frame_seq++;
     if (onscreen) v->st.presents_onscreen++;
-    else v->st.presents_offscreen++;
+    else {
+        v->st.presents_offscreen++;
+        uk_vgpu_route_note(v, 0); /* phase8 离屏 present 真完成 */
+    }
     if (frame_seq_out) *frame_seq_out = v->frame_seq;
     return onscreen ? 0 : 1;
 }
 int uk_vgpu_present(uk_vgpu *v, uint64_t surface_handle,
                     uint64_t *frame_seq_out) {
-    return uk_vgpu_present_inner(v, surface_handle, frame_seq_out, 1);
+    int rc;
+    /* phase182: mem 回调内公开 present 拒绝 (内部
+     * atomic commit 直达 present_inner 不受影响) */
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY;
+    uk_vgpu_executor_op_begin(v); /* phase169 */
+    rc = uk_vgpu_present_inner(v, surface_handle,
+                               frame_seq_out, 1);
+    uk_vgpu_executor_op_end(v); /* phase169 */
+    return rc;
 }
 /* phase52: front readback 与 writeback 捕获统一口径:
  * present 后色彩设置已变 (签名不一致) 时, readback 不再
@@ -2153,6 +3212,112 @@ int uk_vgpu_readback_front(uk_vgpu *v, uint8_t *rgba8, uint32_t bytes) {
         rgba8[i + 3] = src[i + 3];
     }
     return 0;
+}
+/* phase149 第二屏公开面: get_mode2 只在双屏且
+ * mode2 已设时回模式; readback_front2 取 scanout2
+ * front 帧 (RGBA8), 单屏/未设模式/无 scanout
+ * -EINVAL, 缓冲不足 -ENOSPC。离屏差分面, 不宣称
+ * 上屏。phase150: front 已套管线2/HDR2; 合成后
+ * 设置已变 (签名不一致) 时从线性源按当前设置
+ * 重编码 (同主屏 phase52), 不回陈旧编码帧、不
+ * 改写 front 本身, 重复 readback 幂等; alpha
+ * 不转换。防御: 已编码却无源快照直拷不双套。 */
+int uk_vgpu_get_mode2(const uk_vgpu *v, uk_vgpu_mode *out) {
+    if (!v || !out || v->display_count < 2 || !v->mode2_set)
+        return -UK_VGPU_EINVAL;
+    *out = v->mode2;
+    return 0;
+}
+int uk_vgpu_readback_front2(uk_vgpu *v, uint8_t *rgba8,
+                            uint32_t bytes) {
+    size_t need, i;
+    const uint8_t *src;
+    uint8_t hdr_lut[256];
+    struct uk_drm_color_pipe pipe;
+    int hdr_on, pipe_on;
+    if (!v || !rgba8 || v->display_count < 2 ||
+        !v->mode2_set || !v->fb2[v->fb2_front] ||
+        v->fb2_w != v->mode2.w || v->fb2_h != v->mode2.h)
+        return -UK_VGPU_EINVAL;
+    need = (size_t)v->mode2.w * v->mode2.h * 4;
+    if (bytes < need) return -UK_VGPU_ENOSPC;
+    if (uk_vgpu_color_sig2(v) == v->front2_color_sig ||
+        (!v->front2_src_valid &&
+         (v->front2_hdr_encoded || v->front2_crtc_encoded))) {
+        memcpy(rgba8, v->fb2[v->fb2_front], need);
+        return 0;
+    }
+    src = v->front2_src_valid && v->front2_src
+              ? v->front2_src : v->fb2[v->fb2_front];
+    hdr_on = uk_drm_hdr_build_lut2(v, hdr_lut);
+    pipe_on = uk_drm_color_pipe_build2(v, &pipe);
+    if (!hdr_on && !pipe_on) { /* 设置已移除: 线性源原样 */
+        memcpy(rgba8, src, need);
+        return 0;
+    }
+    for (i = 0; i < need; i += 4) {
+        uint8_t r = src[i], g = src[i + 1], b = src[i + 2];
+        if (pipe_on) uk_drm_color_pipe_px(&pipe, &r, &g, &b);
+        if (hdr_on) {
+            r = hdr_lut[r]; g = hdr_lut[g]; b = hdr_lut[b];
+        }
+        rgba8[i] = r; rgba8[i + 1] = g; rgba8[i + 2] = b;
+        rgba8[i + 3] = src[i + 3];
+    }
+    return 0;
+}
+/* phase157 第二屏 present: 见 uk_vgpu.h 口径。执行器
+ * 路径经 readback_front2 取当前设置重编码帧送 surface
+ * (临时缓冲, 分配失败 -ENOMEM 不计数不假装); 离屏
+ * 路径零拷贝只计数。 */
+int uk_vgpu_present2(uk_vgpu *v, uint64_t surface_handle,
+                     uint64_t *frame_seq_out) {
+    int onscreen = 0;
+    uint64_t reset_gen = v ? v->reset_gen : 0; /* phase170 */
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY; /* phase175/182 */
+    if (!v || v->display_count < 2 || !v->mode2_set ||
+        !v->fb2[v->fb2_front] ||
+        v->fb2_w != v->mode2.w || v->fb2_h != v->mode2.h)
+        return -UK_VGPU_EINVAL;
+    uk_vgpu_executor_op_begin(v); /* phase169 */
+    if (surface_handle && v->has_executor && v->ex.present) {
+        size_t need = (size_t)v->mode2.w * v->mode2.h * 4;
+        uint8_t *buf = (uint8_t *)malloc(need);
+        int rc;
+        if (!buf) {
+            uk_vgpu_executor_op_end(v); /* phase169 */
+            return -UK_VGPU_ENOMEM;
+        }
+        rc = uk_vgpu_readback_front2(v, buf, (uint32_t)need);
+        if (!rc) {
+            uk_vgpu_executor_cb_begin(v); /* phase171 */
+            rc = v->ex.present(v->ex.user, buf, v->mode2.w,
+                               v->mode2.h, surface_handle);
+            uk_vgpu_executor_cb_end(v); /* phase171 */
+            if (rc == 0)
+                uk_vgpu_route_note(v, 1); /* phase8 第二屏宿主真完成 */
+        }
+        free(buf);
+        if (rc == 0) onscreen = 1;
+        else if (rc != -UK_VGPU_ENODEV) {
+            uk_vgpu_executor_op_end(v); /* phase169 */
+            return rc;
+        }
+        /* ENODEV: 无宿主面回退离屏, 不假装上屏 */
+    }
+    if (uk_vgpu_gen_changed(v, reset_gen, -1, 0)) {
+        /* phase170 回调内 reset: 不计数 */
+        uk_vgpu_executor_op_end(v);
+        return -UK_VGPU_EIO;
+    }
+    if (onscreen) v->st.presents2_onscreen++;
+    else {
+        v->st.presents2_offscreen++;
+        uk_vgpu_route_note(v, 0); /* phase8 第二屏离屏真完成 */
+    }
+    if (frame_seq_out) *frame_seq_out = v->frame2_seq;
+    uk_vgpu_executor_op_end(v); /* phase169 */
+    return onscreen ? 0 : 1;
 }
 /* 软件光栅裁判 (无宿主执行器): 三角形列表 stride24
  * pos(xy)+color(rgba f32), clear 后重心插值写 back。 */
@@ -2231,6 +3396,16 @@ int uk_vgpu_submit(uk_vgpu *v, int client, uint32_t queue,
                    const uk_vgpu_job *jobs, uint32_t n,
                    uint64_t *fence_out) {
     uint32_t i; uint64_t fence, frame_seq = 0; int status = 0;
+    uint64_t reset_gen = v ? v->reset_gen : 0; /* phase170 */
+    uint64_t client_gen = (v && client >= 0 &&
+        client < (int)UK_VGPU_MAX_CLIENTS)
+        ? v->client_gen[client] : 0;
+    /* phase172: 执行器回调内对同一 vgpu 递归 submit
+     * -EBUSY 拒绝, 内层 fence/事件不与外层交错, 外层
+     * 恰完成一次; 跨实例深度独立不受影响。phase176:
+     * 守卫提到基本校验之前, 坏 client/queue/jobs 不
+     * 掩盖重入口径; NULL v 仍走校验 -EINVAL。 */
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY; /* phase176/182 */
     if (!uk_vgpu_client_ok(v, client) || queue >= UK_VGPU_MAX_QUEUES ||
         !jobs || !n || n > UK_VGPU_QUEUE_DEPTH)
         return -UK_VGPU_EINVAL;
@@ -2257,6 +3432,7 @@ int uk_vgpu_submit(uk_vgpu *v, int client, uint32_t queue,
                 return -UK_VGPU_EINVAL;
         }
     }
+    uk_vgpu_executor_op_begin(v); /* phase169 draw/compute 回调 */
     fence = ++v->clients[client].fence_seq[queue];
     if (fence_out) *fence_out = fence;
     v->st.submits++; v->st.jobs += n;
@@ -2293,11 +3469,17 @@ int uk_vgpu_submit(uk_vgpu *v, int client, uint32_t queue,
                 status = -UK_VGPU_ENOMEM; break;
             }
             if (v->has_executor && v->ex.draw) {
+                uk_vgpu_executor_cb_begin(v); /* phase171 */
                 status = v->ex.draw(v->ex.user, o->data, j->b, NULL,
                     0, v->mode.w, v->mode.h, j->c, 0,
                     v->fb[1 - v->fb_front]);
+                uk_vgpu_executor_cb_end(v); /* phase171 */
+                if (!status)
+                    uk_vgpu_route_note(v, 1); /* phase8 宿主 draw 真完成 */
             } else {
                 status = uk_vgpu_soft_draw(v, o->data, j->b, j->c);
+                if (!status)
+                    uk_vgpu_route_note(v, 0); /* phase8 软件 draw 真完成 */
             }
             break;
         }
@@ -2320,7 +3502,11 @@ int uk_vgpu_submit(uk_vgpu *v, int client, uint32_t queue,
             memcpy(A, oa->data, sizeof(A));
             memcpy(B, ob->data, sizeof(B));
             if (v->has_executor && v->ex.compute_matmul16) {
+                uk_vgpu_executor_cb_begin(v); /* phase171 */
                 status = v->ex.compute_matmul16(v->ex.user, A, B, C);
+                uk_vgpu_executor_cb_end(v); /* phase171 */
+                if (!status)
+                    uk_vgpu_route_note(v, 1); /* phase8 宿主 compute 真完成 */
             } else {
                 for (r = 0; r < 16; r++)
                     for (col = 0; col < 16; col++) {
@@ -2329,7 +3515,14 @@ int uk_vgpu_submit(uk_vgpu *v, int client, uint32_t queue,
                             s += A[r * 16 + k] * B[k * 16 + col];
                         C[r * 16 + col] = s;
                     }
+                uk_vgpu_route_note(v, 0); /* phase8 软件 compute 真完成 */
             }
+            /* phase170: 回调内 reset/close 已释放 oc,
+             * 写回前核代次防 UAF */
+            if (!status &&
+                uk_vgpu_gen_changed(v, reset_gen, client,
+                                    client_gen))
+                status = -UK_VGPU_EIO;
             if (!status) memcpy(oc->data, C, sizeof(C));
             break;
         }
@@ -2352,14 +3545,28 @@ int uk_vgpu_submit(uk_vgpu *v, int client, uint32_t queue,
         }
         default: status = -UK_VGPU_EINVAL; break;
         }
+        /* phase170: 回调内 reset/close 后停余 job */
+        if (!status &&
+            uk_vgpu_gen_changed(v, reset_gen, client,
+                                client_gen))
+            status = -UK_VGPU_EIO;
     }
-    v->clients[client].fence_status[queue] = status;
-    uk_vgpu_push_event(v, client, queue, fence, status, frame_seq);
+    /* phase170: 代次已变不向 reset/复用槽写状态/投事件 */
+    if (!uk_vgpu_gen_changed(v, reset_gen, client,
+                             client_gen)) {
+        v->clients[client].fence_status[queue] = status;
+        uk_vgpu_push_event(v, client, queue, fence, status,
+                           frame_seq);
+    }
+    uk_vgpu_executor_op_end(v); /* phase169 完成事件后推进 */
     return status;
 }
 int uk_vgpu_client_reset(uk_vgpu *v, int client) {
     uint32_t i;
+    /* phase183: mem 回调内拒绝, 守卫先于校验 */
+    if (uk_vgpu_mem_lifecycle_blocked(v)) return -UK_VGPU_EBUSY;
     if (!uk_vgpu_client_ok(v, client)) return -UK_VGPU_EINVAL;
+    v->client_gen[client]++; /* phase170 */
     for (i = 0; i < UK_VGPU_MAX_OBJECTS; i++)
         if (v->objs[i].used && v->objs[i].owner == client)
             uk_vgpu_obj_release(v, i);
@@ -2375,7 +3582,10 @@ int uk_vgpu_client_reset(uk_vgpu *v, int client) {
      * (此前残留投递给 reset 后 client 并占预留) */
     if (v->pending_flip && v->pending_flip_client == client)
         v->pending_flip = 0;
-    for (i = 0; i < 32; i++)
+    if (v->pending_flip2 && v->pending_flip2_client == client)
+        v->pending_flip2 = 0; /* phase148 */
+    uk_vgpu_in_fence_drop_client(v, client); /* phase160 */
+    for (i = 0; i < UK_VGPU_VBLANK_EVQ; i++)
         if (v->vblank_evq[i].used &&
             v->vblank_evq[i].client == client)
             v->vblank_evq[i].used = 0;
@@ -2385,6 +3595,8 @@ int uk_vgpu_client_reset(uk_vgpu *v, int client) {
 void uk_vgpu_device_reset(uk_vgpu *v) {
     uint32_t i;
     if (!v) return;
+    if (uk_vgpu_mem_lifecycle_blocked(v)) return; /* phase183 mem 回调内 no-op */
+    v->reset_gen++; /* phase170 */
     for (i = 0; i < UK_VGPU_MAX_OBJECTS; i++)
         if (v->objs[i].used) uk_vgpu_obj_release(v, i);
     for (i = 0; i < 16; i++) memset(&v->fbs[i], 0, sizeof(v->fbs[i]));
@@ -2401,7 +3613,11 @@ void uk_vgpu_device_reset(uk_vgpu *v) {
      * 不让新 master 读到 reset 前的 PAGE_FLIP/fence */
     v->ev_head = 0; v->ev_len = 0;
     v->pending_flip = 0; /* phase66 pending flip 随 reset 失效 */
+    v->pending_flip2 = 0; /* phase148 */
     memset(v->vblank_evq, 0, sizeof(v->vblank_evq)); /* phase67 */
+    uk_vgpu_in_fence_clear(v, 0, 0); /* phase160/163 reset 静默丢弃 */
+    uk_vgpu_in_fence_clear(v, 1, 0);
+    v->in_fence_drain_pending = 0; /* phase168 队列已清 */
     memset(v->fence_fds, 0, sizeof(v->fence_fds));
     /* phase61: syncobj/fd/eventfd 注册随 reset 全清
      * (force release 同对象面), handle/fd 序号保留不复用 */
@@ -2432,6 +3648,7 @@ void uk_vgpu_get_stats(const uk_vgpu *v, uk_vgpu_stats *out) {
     if (!v || !out) return;
     *out = v->st;
     out->clients_open = 0; out->objects_live = 0;
+    out->displays = v->display_count;
     for (i = 0; i < UK_VGPU_MAX_CLIENTS; i++)
         if (v->clients[i].used) out->clients_open++;
     for (i = 0; i < UK_VGPU_MAX_OBJECTS; i++)
@@ -2528,10 +3745,18 @@ uint64_t uk_vgpu_vsync_wait_ns(uk_vgpu *v, uint64_t now_ns) {
         v->vsync_reanchor) return 0; /* phase105 冻结/待重锚 */
     return v->vsync_next_ns > now_ns ? v->vsync_next_ns - now_ns : 0;
 }
+/* phase159 jitter 偏差: |now - 到期节拍|, 主/第二屏单源 */
+static uint64_t uk_vgpu_jitter_dev(uint64_t now_ns, uint64_t due_ns) {
+    return now_ns > due_ns ? now_ns - due_ns : due_ns - now_ns;
+}
 int uk_vgpu_present_vsync(uk_vgpu *v, uint64_t surface_handle,
                           uint64_t now_ns, uint64_t *sched_out,
                           uint64_t *frame_seq_out) {
-    uint64_t period, sched, missed_add = 0; int rc, early_add = 0;
+    uint64_t period, sched, missed_add = 0, jitter = 0;
+    int rc, early_add = 0, jitter_valid = 0;
+    /* phase175: 回调内重入先于参数校验 -EBUSY, out
+     * 哨兵/记账不动 (不被 EINVAL 掩盖口径) */
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY; /* phase175/182 */
     if (!v || !v->mode_set) return -UK_VGPU_EINVAL;
     period = uk_vgpu_vsync_period_ns(v);
     if (!period) return -UK_VGPU_EINVAL;
@@ -2548,30 +3773,42 @@ int uk_vgpu_present_vsync(uk_vgpu *v, uint64_t surface_handle,
      * 抵消 phase105 冻结口径。ENODEV 离屏回退 rc=1
      * 属成功照常提交。 */
     if (!v->vsync_anchored || v->vsync_reanchor) {
-        sched = now_ns; /* 首帧锚定相位 */
+        sched = now_ns; /* 首帧锚定相位, jitter 不计 */
     } else if (now_ns < v->vsync_next_ns) {
+        jitter = uk_vgpu_jitter_dev(now_ns, v->vsync_next_ns);
+        jitter_valid = 1;
         sched = v->vsync_next_ns; /* 提前提交计划下一节拍 */
         early_add = 1;
     } else if (now_ns == v->vsync_next_ns) {
         sched = now_ns;
+        jitter_valid = 1; /* 偏差 0 */
     } else {
         /* 迟到: 跳过错失节拍对齐相位, 不追赶连发 */
         uint64_t skip = (now_ns - v->vsync_next_ns) / period + 1;
         missed_add = skip;
         sched = v->vsync_next_ns + skip * period;
+        jitter = uk_vgpu_jitter_dev(now_ns, v->vsync_next_ns);
+        jitter_valid = 1;
     }
+    uk_vgpu_executor_op_begin(v); /* phase169 记账后推进 */
     rc = uk_vgpu_present(v, surface_handle, frame_seq_out);
-    if (rc < 0) return rc;
+    if (rc < 0) {
+        uk_vgpu_executor_op_end(v); /* phase169 */
+        return rc;
+    }
     v->vsync_reanchor = 0;
     v->vsync_anchored = 1;
     v->vsync_early += (uint64_t)early_add;
     v->vsync_missed += missed_add;
+    if (jitter_valid && jitter > v->vsync_max_jitter)
+        v->vsync_max_jitter = jitter; /* phase159 */
     v->vsync_last_ns = sched;
     v->vsync_next_ns = sched + period;
     v->vsync_frames++;
     uk_vgpu_flip_complete(v); /* phase66 到帧完成 pending flip */
     uk_vgpu_vblank_events_deliver(v, 0); /* phase67 到帧投递 */
     if (sched_out) *sched_out = sched;
+    uk_vgpu_executor_op_end(v); /* phase169 */
     return rc;
 }
 void uk_vgpu_vsync_get_stats(const uk_vgpu *v,
@@ -2586,6 +3823,80 @@ void uk_vgpu_vsync_get_stats(const uk_vgpu *v,
     out->missed = v->vsync_missed;
     out->early = v->vsync_early;
     out->max_jitter_ns = v->vsync_max_jitter;
+}
+/* phase158 第二屏 vsync 节拍面: 见 uk_vgpu.h 口径。
+ * 记账延迟提交同 phase106 (present2 失败不落
+ * anchored/reanchor/early/missed, out 不回写);
+ * vblank2 off 冻结同 phase105 (off 转移已由
+ * vblank2_transition 置 reanchor 并 flush 排队事件)。 */
+uint64_t uk_vgpu_vsync2_wait_ns(uk_vgpu *v, uint64_t now_ns) {
+    if (!v || !uk_vgpu_vblank2_on(v) || !v->vsync2_anchored ||
+        v->vsync2_reanchor) return 0;
+    return v->vsync2_next_ns > now_ns
+               ? v->vsync2_next_ns - now_ns : 0;
+}
+int uk_vgpu_present2_vsync(uk_vgpu *v, uint64_t surface_handle,
+                           uint64_t now_ns, uint64_t *sched_out,
+                           uint64_t *frame_seq_out) {
+    uint64_t period, sched, missed_add = 0, jitter = 0;
+    int rc, early_add = 0, jitter_valid = 0;
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY; /* phase175/182 */
+    if (!v || v->display_count < 2 || !v->mode2_set)
+        return -UK_VGPU_EINVAL;
+    period = uk_vgpu_vsync2_period_ns(v);
+    if (!period) return -UK_VGPU_EINVAL;
+    if (!uk_vgpu_vblank2_on(v)) return -UK_VGPU_EBUSY;
+    if (!v->vsync2_anchored || v->vsync2_reanchor) {
+        sched = now_ns; /* 首帧/恢复锚定相位, jitter 不计 */
+    } else if (now_ns < v->vsync2_next_ns) {
+        sched = v->vsync2_next_ns;
+        early_add = 1;
+        jitter = uk_vgpu_jitter_dev(now_ns, v->vsync2_next_ns);
+        jitter_valid = 1;
+    } else if (now_ns == v->vsync2_next_ns) {
+        sched = now_ns;
+        jitter_valid = 1; /* 偏差 0 */
+    } else {
+        uint64_t skip = (now_ns - v->vsync2_next_ns) / period + 1;
+        missed_add = skip;
+        sched = v->vsync2_next_ns + skip * period;
+        jitter = uk_vgpu_jitter_dev(now_ns, v->vsync2_next_ns);
+        jitter_valid = 1;
+    }
+    uk_vgpu_executor_op_begin(v); /* phase169 记账后推进 */
+    rc = uk_vgpu_present2(v, surface_handle, frame_seq_out);
+    if (rc < 0) {
+        uk_vgpu_executor_op_end(v); /* phase169 */
+        return rc;
+    }
+    v->vsync2_reanchor = 0;
+    v->vsync2_anchored = 1;
+    v->vsync2_early += (uint64_t)early_add;
+    v->vsync2_missed += missed_add;
+    if (jitter_valid && jitter > v->vsync2_max_jitter)
+        v->vsync2_max_jitter = jitter; /* phase159 */
+    v->vsync2_last_ns = sched;
+    v->vsync2_next_ns = sched + period;
+    v->vsync2_frames++;
+    uk_vgpu_flip2_complete(v);
+    uk_vgpu_vblank_events_deliver_crtc(v, 1, 0);
+    if (sched_out) *sched_out = sched;
+    uk_vgpu_executor_op_end(v); /* phase169 */
+    return rc;
+}
+void uk_vgpu_vsync2_get_stats(const uk_vgpu *v,
+                              uk_vgpu_vsync_stats *out) {
+    if (!v || !out) return;
+    memset(out, 0, sizeof(*out));
+    if (v->display_count < 2 || !v->mode2_set) return;
+    out->hz = v->mode2.hz;
+    out->period_ns = uk_vgpu_vsync2_period_ns(v);
+    out->next_vsync_ns = v->vsync2_next_ns;
+    out->last_present_ns = v->vsync2_last_ns;
+    out->frames = v->vsync2_frames;
+    out->missed = v->vsync2_missed;
+    out->early = v->vsync2_early;
+    out->max_jitter_ns = v->vsync2_max_jitter; /* phase159 */
 }
 int uk_vgpu_wait_vblank(uk_vgpu *v, uint64_t now_ns, uint32_t sequence,
                         uint64_t *sched_out, uint32_t *seq_out) {
@@ -2753,17 +4064,29 @@ static uint32_t uk_drm_obj_props(uk_vgpu *v, uint32_t obj_id,
         22, 23};
     static const uint32_t conn_props[] = {14, 15, 34, 35, 36, 37,
         38, 39};
-    static const uint32_t wb_props[] = {24, 25, 26};
+    static const uint32_t wb_props[] = {24, 25, 26, 38}; /* phase151 +CRTC_ID */
     const uint32_t *ids; uint32_t n, i;
-    (void)v; (void)obj_type;
+    (void)obj_type;
     switch (obj_id) {
     case UK_DRM_PLANE_ID: case UK_DRM_CURSOR_PLANE_ID:
-    case UK_DRM_OVERLAY_PLANE_ID:
+    case UK_DRM_OVERLAY_PLANE_ID: case UK_DRM_PLANE2_ID:
+        if (obj_id == UK_DRM_PLANE2_ID && v->display_count < 2)
+            return 0xFFFFFFFFu;
         ids = plane_props; n = 21; break;
     case UK_DRM_CRTC_ID: ids = crtc_props; n = 9; break;
+    case UK_DRM_CRTC2_ID:
+        if (v->display_count < 2) return 0xFFFFFFFFu;
+        ids = crtc_props; n = 9; break;
     case UK_DRM_CONNECTOR_ID: ids = conn_props; n = 8; break;
-    case UK_DRM_WRITEBACK_CONNECTOR_ID: ids = wb_props; n = 3; break;
-    case UK_DRM_ENCODER_ID: ids = NULL; n = 0; break;
+    case UK_DRM_CONNECTOR2_ID:
+        if (v->display_count < 2) return 0xFFFFFFFFu;
+        ids = conn_props; n = 8; break;
+    case UK_DRM_WRITEBACK_CONNECTOR_ID: ids = wb_props; n = 4; break;
+    case UK_DRM_ENCODER_ID: case UK_DRM_WRITEBACK_ENCODER_ID:
+        ids = NULL; n = 0; break; /* phase154 WB encoder 无属性 */
+    case UK_DRM_ENCODER2_ID:
+        if (v->display_count < 2) return 0xFFFFFFFFu;
+        ids = NULL; n = 0; break;
     default: return 0xFFFFFFFFu;
     }
     if (out) for (i = 0; i < n && i < cap; i++) out[i] = ids[i];
@@ -2774,6 +4097,8 @@ static struct uk_drm_plane_state *uk_drm_plane_state_of(
     if (plane_id == UK_DRM_PLANE_ID) return &v->plane;
     if (plane_id == UK_DRM_CURSOR_PLANE_ID) return &v->cursor_plane;
     if (plane_id == UK_DRM_OVERLAY_PLANE_ID) return &v->overlay_plane;
+    if (plane_id == UK_DRM_PLANE2_ID && v->display_count >= 2)
+        return &v->plane2;
     return NULL;
 }
 static int uk_drm_blob_len(uk_vgpu *v, uint32_t blob_id) {
@@ -2840,7 +4165,8 @@ static void uk_drm_fb_reap_closed(uk_vgpu *v) {
         if (!v->fbs[i].used || !v->fbs[i].closed) continue;
         id = v->fbs[i].fb_id;
         if (v->plane.fb_id == id || v->overlay_plane.fb_id == id ||
-            v->cursor_plane.fb_id == id || v->wb_fb_id == id)
+            v->cursor_plane.fb_id == id || v->plane2.fb_id == id ||
+            v->wb_fb_id == id)
             continue;
         uk_drm_fb_release_slot(v, i); /* phase99 drop obj ref */
     }
@@ -2855,7 +4181,8 @@ static void uk_drm_fb_reap_closed(uk_vgpu *v) {
  * 全幅只查原点 (phase20 零几何口径)。closed 已绑 fb
  * 几何含 closed 查 (phase59 保活, 新引用单项校验拒)。 */
 static int uk_drm_plane_geom_check(uk_vgpu *v,
-        const struct uk_drm_plane_state *sp, int fb_explicit) {
+        const struct uk_drm_plane_state *sp, int fb_explicit,
+        uint32_t expect_crtc) { /* phase146 跨屏配对 */
     uint32_t k, fbw = 0, fbh = 0;
     if (!sp->fb_id) return 0;
     if (fb_explicit && v->cursor_fb_id &&
@@ -2868,7 +4195,7 @@ static int uk_drm_plane_geom_check(uk_vgpu *v,
     if (!fbw || !fbh) return -2;
     /* phase111: 绑定终态 crtc 须真 CRTC (此前仅拒 0,
      * SETPLANE disable 残留 bogus crtc 可被 FB 单绑带活) */
-    if (sp->crtc_id != UK_DRM_CRTC_ID ||
+    if (sp->crtc_id != expect_crtc ||
         sp->crtc_w > UK_VGPU_FB_MAX_W ||
         sp->crtc_h > UK_VGPU_FB_MAX_H ||
         (uint64_t)sp->src_x + (sp->src_w ? sp->src_w : 1) >
@@ -2893,14 +4220,18 @@ static uint64_t uk_drm_prop_value(uk_vgpu *v, uint32_t obj_id,
         case 10: return (uint64_t)(int64_t)pl->crtc_y;
         case 11: return pl->crtc_w;
         case 12: return pl->crtc_h;
-        case 13: return obj_id == UK_DRM_PLANE_ID ?
+        case 13: return (obj_id == UK_DRM_PLANE_ID ||
+                    obj_id == UK_DRM_PLANE2_ID) ?
                     UK_DRM_PLANE_TYPE_PRIMARY :
                 obj_id == UK_DRM_CURSOR_PLANE_ID ?
                     UK_DRM_PLANE_TYPE_CURSOR :
                     UK_DRM_PLANE_TYPE_OVERLAY;
         case 16: return v->in_formats_blob_id;
-        case 17: return (uint64_t)(int64_t)v->in_fence_fd;
-        case 18: return v->out_fence_ptr;
+        case 17: return (uint64_t)(int64_t)
+            (obj_id == UK_DRM_PLANE2_ID ? v->in_fence_fd2
+                                        : v->in_fence_fd);
+        case 18: return obj_id == UK_DRM_PLANE2_ID ?
+            v->out_fence_ptr2 : v->out_fence_ptr; /* phase152 */
         case 27: return pl->alpha;
         case 28: return pl->rotation;
         case 29: return pl->blend_mode;
@@ -2924,6 +4255,30 @@ static uint64_t uk_drm_prop_value(uk_vgpu *v, uint32_t obj_id,
         default: return 0;
         }
     }
+    if (obj_id == UK_DRM_CRTC2_ID) { /* phase146 */
+        switch (prop_id) {
+        case 1: return (uint64_t)v->crtc2_active;
+        case 2: return v->mode2_blob_id;
+        case 17: return (uint64_t)(int64_t)v->in_fence_fd2;
+        case 18: return v->out_fence_ptr2; /* phase152 */
+        case 19: return v->degamma2_blob_id;
+        case 20: return v->gamma2_blob_id;
+        case 21: return v->ctm2_blob_id;
+        case 22: case 23: return 1024;
+        default: return 0;
+        }
+    }
+    if (obj_id == UK_DRM_CONNECTOR2_ID) { /* phase146 */
+        if (prop_id == 14) return v->dpms2;
+        if (prop_id == 15) return v->edid_blob_id;
+        if (prop_id == 34) return v->conn2_colorspace;
+        if (prop_id == 35) return v->conn2_broadcast_rgb;
+        if (prop_id == 36) return v->conn2_max_bpc;
+        if (prop_id == 37) return v->conn2_hdr_blob_id;
+        if (prop_id == 38) return v->conn2_crtc_id;
+        if (prop_id == 39) return v->conn2_link_status;
+        return 0;
+    }
     if (obj_id == UK_DRM_CONNECTOR_ID) {
         if (prop_id == 14) return v->dpms;
         if (prop_id == 15) return v->edid_blob_id;
@@ -2938,6 +4293,7 @@ static uint64_t uk_drm_prop_value(uk_vgpu *v, uint32_t obj_id,
         if (prop_id == 24) return v->wb_fb_id;
         if (prop_id == 25) return v->wb_formats_blob_id;
         if (prop_id == 26) return v->wb_out_fence_ptr;
+        if (prop_id == 38) return v->wb_crtc_id; /* phase151 */
     }
     return 0;
 }
@@ -2946,6 +4302,8 @@ static int uk_drm_prop_validate(uk_vgpu *v, uint32_t obj_id,
     uint32_t ids[32]; uint32_t n, i;
     const uk_drm_prop_def *def = uk_drm_prop_find(prop_id);
     if (!def) return -UK_VGPU_EINVAL;
+    /* phase146: 第二显示 atomic/legacy SETPROPERTY 已接
+     * 独立态; display_count<2 时 obj_props 回 FFFFFFFF 拒 */
     n = uk_drm_obj_props(v, obj_id, 0, ids, 32);
     if (n == 0xFFFFFFFFu) return -UK_VGPU_EINVAL;
     for (i = 0; i < n; i++) if (ids[i] == prop_id) break;
@@ -2963,8 +4321,24 @@ static int uk_drm_prop_validate(uk_vgpu *v, uint32_t obj_id,
         if (!val) return 0;
         if (val > 0xFFFFFFFFull) return -UK_VGPU_EINVAL;
         d = uk_drm_blob_data(v, (uint32_t)val, &len);
-        return (d && len == 88 && uk_drm_rd32(d, 4) &&
-                uk_drm_rd32(d, 24)) ? 0 : -UK_VGPU_EINVAL;
+        if (!(d && len == 88 && uk_drm_rd32(d, 4) &&
+              uk_drm_rd32(d, 24)))
+            return -UK_VGPU_EINVAL;
+        if (obj_id == UK_DRM_CRTC2_ID) {
+            /* phase146 第二屏模式表内精确, 校验遍拒
+             * 零副作用 (同 legacy SETCRTC2) */
+            uint32_t k, mw = uk_drm_rd32(d, 4),
+                     mh = uk_drm_rd32(d, 24),
+                     mhz = uk_drm_rd32(d, 44);
+            if (!mhz) mhz = 60;
+            for (k = 0; k < UK_VGPU_MAX_MODES; k++)
+                if (uk_vgpu_mode_table[k].w == mw &&
+                    uk_vgpu_mode_table[k].h == mh &&
+                    uk_vgpu_mode_table[k].hz == mhz)
+                    return 0;
+            return -UK_VGPU_EINVAL;
+        }
+        return 0;
     }
     case 3:
         /* phase110: >32bit id 别名校验遍拒 (此前截断
@@ -2973,8 +4347,21 @@ static int uk_drm_prop_validate(uk_vgpu *v, uint32_t obj_id,
         if (val > 0xFFFFFFFFull) return -UK_VGPU_EINVAL;
         return (!val || uk_drm_fb_exists(v, (uint32_t)val)) ?
             0 : -2; /* fb 不存在 ENOENT */
-    case 4: case 38: /* plane / connector CRTC_ID */
-        return (!val || val == UK_DRM_CRTC_ID) ? 0 : -UK_VGPU_EINVAL;
+    case 4: case 38: { /* plane / connector CRTC_ID */
+        /* phase151 WRITEBACK connector 可附着任一屏
+         * (CRTC2 须双屏), 0=分离/旧隐式主屏 */
+        if (obj_id == UK_DRM_WRITEBACK_CONNECTOR_ID)
+            return (!val || val == UK_DRM_CRTC_ID ||
+                    (val == UK_DRM_CRTC2_ID &&
+                     v->display_count >= 2)) ?
+                0 : -UK_VGPU_EINVAL;
+        /* phase146 跨屏值引用拒: plane2/connector2 只认
+         * CRTC2, 主屏对象只认 CRTC1 */
+        uint32_t want = (obj_id == UK_DRM_PLANE2_ID ||
+                         obj_id == UK_DRM_CONNECTOR2_ID) ?
+                        UK_DRM_CRTC2_ID : UK_DRM_CRTC_ID;
+        return (!val || val == want) ? 0 : -UK_VGPU_EINVAL;
+    }
     case 9: case 10: {
         int64_t s = (int64_t)val;
         return (s >= -4096 && s <= 4096) ? 0 : -UK_VGPU_EINVAL;
@@ -2992,6 +4379,29 @@ static int uk_drm_prop_validate(uk_vgpu *v, uint32_t obj_id,
          * -EINVAL, 未 signal 不拦 (phase22 口径) */
         if (v->atomic_test_only && rc == -UK_VGPU_EAGAIN)
             return 0;
+        /* phase160: NONBLOCK atomic 未 signal 不整批拒,
+         * 收集等待 fd (去重), 整批其余校验照常, 过后
+         * 入 per-CRTC 等待队列; 超 16 个不同 fence
+         * 维持 -EAGAIN 同步拒不半入队 */
+        if (v->atomic_nonblock && rc == -UK_VGPU_EAGAIN) {
+            uint32_t k, ai;
+            /* phase165: 等待 fd 规范化为登记原号入队
+             * (alias 摊平): 末引用释放/槽淘汰的
+             * drop_fd 按原号匹配, 提交用 alias 时旧面
+             * 匹配不上, 排队批悬挂到 drain 才坏 fence
+             * 丢弃; 同 fence 原号+alias 双写亦去重一
+             * 条。快照 vals 原样保留, 重放期身份判定
+             * 见 fence_fd_check phase165。 */
+            int32_t wait_fd = (int32_t)fd;
+            if (uk_guest_fd_alias_find(v, wait_fd, &ai))
+                wait_fd = v->fd_aliases[ai].target;
+            for (k = 0; k < v->atomic_wait_n; k++)
+                if (v->atomic_wait_fds[k] == wait_fd)
+                    return 0;
+            if (v->atomic_wait_n >= 16) return rc;
+            v->atomic_wait_fds[v->atomic_wait_n++] = wait_fd;
+            return 0;
+        }
         return rc;
     }
     case 19: case 20: { /* phase51: 1024 项广告, 256 兼容 */
@@ -3015,12 +4425,23 @@ static int uk_drm_prop_validate(uk_vgpu *v, uint32_t obj_id,
         /* phase110: 与 FB_ID 同口径显式拒 >32bit 别名
          * (此前全宽比较已拒, 统一口径防截断回归) */
         if (val > 0xFFFFFFFFull) return -UK_VGPU_EINVAL;
-        if (!v->mode_set) return -UK_VGPU_EINVAL;
+        /* phase151: 单项校验接受任一屏尺寸暂存 (同批
+         * 改附着+设 fb 时校验遍附着态未更新), atomic
+         * 终态再按终态附着严格核; 无任一模式拒 */
+        if (!v->mode_set && !v->mode2_set)
+            return -UK_VGPU_EINVAL;
         for (k = 0; k < 16; k++)
-            if (v->fbs[k].used && v->fbs[k].fb_id == val)
-                return (v->fbs[k].w == v->mode.w &&
-                        v->fbs[k].h == v->mode.h) ?
-                    0 : -UK_VGPU_EINVAL;
+            if (v->fbs[k].used && v->fbs[k].fb_id == val) {
+                int main_ok = v->mode_set &&
+                    v->fbs[k].w == v->mode.w &&
+                    v->fbs[k].h == v->mode.h;
+                int second_ok = v->display_count >= 2 &&
+                    v->mode2_set &&
+                    v->fbs[k].w == v->mode2.w &&
+                    v->fbs[k].h == v->mode2.h;
+                return (main_ok || second_ok) ? 0 :
+                    -UK_VGPU_EINVAL;
+            }
         return -UK_VGPU_EINVAL;
     }
     case 27: return val <= 65535 ? 0 : -UK_VGPU_EINVAL;
@@ -3075,6 +4496,10 @@ static int uk_drm_prop_apply(uk_vgpu *v, uint32_t obj_id,
                 if (!val && pl->fb_id) v->primary_unbound = 1;
                 else if (val) v->primary_unbound = 0;
             }
+            if (pl == &v->plane2) { /* phase148 */
+                if (!val && pl->fb_id) v->plane2_unbound = 1;
+                else if (val) v->plane2_unbound = 0;
+            }
             pl->fb_id = (uint32_t)val; return 0;
         case 4: pl->crtc_id = (uint32_t)val; return 0;
         case 5: pl->src_x = (uint32_t)val; return 0;
@@ -3085,10 +4510,21 @@ static int uk_drm_prop_apply(uk_vgpu *v, uint32_t obj_id,
         case 10: pl->crtc_y = (int32_t)val; return 0;
         case 11: pl->crtc_w = (uint32_t)val; return 0;
         case 12: pl->crtc_h = (uint32_t)val; return 0;
-        case 17: v->in_fence_fd = (int32_t)val; return 0;
-        case 18: v->out_fence_ptr = val;
-            if (v->atomic_applying)
-                uk_vgpu_out_fence_pending_add(v, 0, val);
+        case 17: /* phase152 plane2 独立镜像 */
+            if (obj_id == UK_DRM_PLANE2_ID)
+                v->in_fence_fd2 = (int32_t)val;
+            else v->in_fence_fd = (int32_t)val;
+            return 0;
+        case 18:
+            if (obj_id == UK_DRM_PLANE2_ID) {
+                v->out_fence_ptr2 = val;
+                if (v->atomic_applying)
+                    uk_vgpu_out_fence_pending_add(v, 2, val);
+            } else {
+                v->out_fence_ptr = val;
+                if (v->atomic_applying)
+                    uk_vgpu_out_fence_pending_add(v, 0, val);
+            }
             return 0;
         case 27: pl->alpha = (uint32_t)val; return 0;
         case 28: pl->rotation = (uint32_t)val; return 0;
@@ -3158,7 +4594,7 @@ static int uk_drm_prop_apply(uk_vgpu *v, uint32_t obj_id,
                     m.w = uk_drm_rd32(v->blobs[i].data, 4);
                     m.h = uk_drm_rd32(v->blobs[i].data, 24);
                     m.hz = uk_drm_rd32(v->blobs[i].data, 44);
-                    { int src = uk_vgpu_set_mode(v, &m);
+                    { int src = uk_vgpu_set_mode_inner(v, &m) /* phase182 内部直达 */;
                       /* phase102: 同批再 enable 终态
                        * 取消延迟 flush */
                       if (!src) {
@@ -3220,6 +4656,131 @@ static int uk_drm_prop_apply(uk_vgpu *v, uint32_t obj_id,
         }
         default: return -UK_VGPU_EINVAL;
         }
+    }
+    if (obj_id == UK_DRM_CRTC2_ID) { /* phase146 */
+        switch (prop_id) {
+        case 1: {
+            int was_on = uk_vgpu_vblank2_on(v); /* phase147 */
+            v->crtc2_active = (int)val;
+            uk_drm_dpms2_sync(v);
+            uk_vgpu_vblank2_transition(v, was_on);
+            return 0;
+        }
+        case 2: {
+            uint32_t i;
+            if (!val) {
+                int was_on = uk_vgpu_vblank2_on(v);
+                v->mode2_blob_id = 0;
+                v->crtc2_enabled = 0; v->crtc2_active = 0;
+                v->mode2_set = 0; v->conn2_crtc_id = 0;
+                uk_drm_dpms2_sync(v);
+                uk_vgpu_vblank2_transition(v, was_on);
+                return 0;
+            }
+            for (i = 0; i < 16; i++)
+                if (v->blobs[i].used &&
+                    v->blobs[i].blob_id == val &&
+                    v->blobs[i].len == 88) {
+                    uk_vgpu_mode m;
+                    m.w = uk_drm_rd32(v->blobs[i].data, 4);
+                    m.h = uk_drm_rd32(v->blobs[i].data, 24);
+                    m.hz = uk_drm_rd32(v->blobs[i].data, 44);
+                    if (!m.hz) m.hz = 60;
+                    /* 第二屏模式须表内精确 (同 legacy
+                     * SETCRTC2 口径), 不协商改主屏 */
+                    { uint32_t k; int in_table = 0;
+                      for (k = 0; k < UK_VGPU_MAX_MODES; k++)
+                          if (uk_vgpu_mode_table[k].w == m.w &&
+                              uk_vgpu_mode_table[k].h == m.h &&
+                              uk_vgpu_mode_table[k].hz == m.hz)
+                              in_table = 1;
+                      if (!in_table) return -UK_VGPU_EINVAL; }
+                    v->mode2 = m; v->mode2_set = 1;
+                    v->crtc2_enabled = 1;
+                    v->mode2_blob_id = (uint32_t)val;
+                    if (!v->atomic_conn2_explicit)
+                        v->conn2_crtc_id = UK_DRM_CRTC2_ID;
+                    uk_drm_dpms2_sync(v);
+                    return 0;
+                }
+            return -UK_VGPU_EINVAL;
+        }
+        case 17: v->in_fence_fd2 = (int32_t)val; return 0;
+        case 18: v->out_fence_ptr2 = val; /* phase152 */
+            if (v->atomic_applying)
+                uk_vgpu_out_fence_pending_add(v, 2, val);
+            return 0;
+        case 19: case 20: case 21: {
+            uint32_t *idp = prop_id == 19 ? &v->degamma2_blob_id
+                          : prop_id == 20 ? &v->gamma2_blob_id
+                                          : &v->ctm2_blob_id;
+            uint8_t *dst = prop_id == 19 ? v->degamma2_data
+                         : prop_id == 20 ? v->gamma2_data
+                                         : v->ctm2_data;
+            uint32_t cap = prop_id == 21 ? 72u : 8192u;
+            uint32_t *entp = prop_id == 19 ? &v->degamma2_entries
+                           : prop_id == 20 ? &v->gamma2_entries
+                                           : NULL;
+            const uint8_t *d; uint32_t len = 0;
+            if (!val) {
+                *idp = 0; memset(dst, 0, cap);
+                if (entp) *entp = 0;
+                return 0;
+            }
+            if (val > 0xFFFFFFFFull) return -UK_VGPU_EINVAL;
+            d = uk_drm_blob_data(v, (uint32_t)val, &len);
+            if (!d || (prop_id == 21 ? len != 72u
+                                     : (len != 8192u &&
+                                        len != 2048u)))
+                return -UK_VGPU_EINVAL;
+            memset(dst, 0, cap); memcpy(dst, d, len);
+            if (entp) *entp = len / 8;
+            *idp = (uint32_t)val;
+            return 0;
+        }
+        default: return -UK_VGPU_EINVAL;
+        }
+    }
+    if (obj_id == UK_DRM_CONNECTOR2_ID) { /* phase146 */
+        if (prop_id == 14) { /* DPMS 附着驱动 ACTIVE2 */
+            int was_on = uk_vgpu_vblank2_on(v); /* phase147 */
+            v->dpms2 = (uint32_t)val;
+            if (v->conn2_crtc_id)
+                v->crtc2_active = val == 0;
+            uk_vgpu_vblank2_transition(v, was_on);
+            return 0;
+        }
+        if (prop_id == 34) { v->conn2_colorspace = (uint32_t)val; return 0; }
+        if (prop_id == 35) { v->conn2_broadcast_rgb = (uint32_t)val; return 0; }
+        if (prop_id == 36) { v->conn2_max_bpc = (uint32_t)val; return 0; }
+        if (prop_id == 37) {
+            const uint8_t *d; uint32_t len = 0;
+            if (val > 0xFFFFFFFFull) return -UK_VGPU_EINVAL;
+            if (!val) {
+                v->conn2_hdr_blob_id = 0;
+                memset(v->conn2_hdr_data, 0,
+                       sizeof(v->conn2_hdr_data));
+                return 0;
+            }
+            d = uk_drm_blob_data(v, (uint32_t)val, &len);
+            if (!d || len != UK_DRM_HDR_METADATA_BYTES)
+                return -UK_VGPU_EINVAL;
+            v->conn2_hdr_blob_id = (uint32_t)val;
+            memset(v->conn2_hdr_data, 0, sizeof(v->conn2_hdr_data));
+            memcpy(v->conn2_hdr_data, d, len);
+            return 0;
+        }
+        if (prop_id == 38) {
+            v->conn2_crtc_id = (uint32_t)val;
+            uk_drm_dpms2_sync(v);
+            return 0;
+        }
+        if (prop_id == 39) {
+            if (v->conn2_link_status != 0)
+                v->conn2_link_status = (uint32_t)val;
+            return 0;
+        }
+        return -UK_VGPU_EINVAL;
     }
     if (obj_id == UK_DRM_CONNECTOR_ID) {
         if (prop_id == 14) {
@@ -3297,6 +4858,8 @@ static int uk_drm_prop_apply(uk_vgpu *v, uint32_t obj_id,
             if (v->atomic_applying)
                 uk_vgpu_out_fence_pending_add(v, 1, val);
             return 0; }
+        if (prop_id == 38) { /* phase151 附着屏 */
+            v->wb_crtc_id = (uint32_t)val; return 0; }
     }
     return -UK_VGPU_EINVAL;
 }
@@ -3330,7 +4893,10 @@ static int uk_drm_legacy_set_property(uk_vgpu *v, int client,
      * legacy 一次一 prop 整态: ACTIVE=1 或附着须已有
      * 模式 (enable), 否则 -EINVAL 零副作用 (atomic
      * 同口径整批终态查)。分离/ACTIVE=0 恒合法。 */
-    if (obj_id == UK_DRM_CONNECTOR_ID && prop_id == 38 && val) {
+    if ((obj_id == UK_DRM_CONNECTOR_ID ||
+         obj_id == UK_DRM_CONNECTOR2_ID ||
+         obj_id == UK_DRM_WRITEBACK_CONNECTOR_ID) &&
+        prop_id == 38 && val) { /* phase151 WB 同受租约过滤 */
         int vrc = uk_drm_value_ref_check(v, client,
                                          (uint32_t)val);
         if (vrc) return vrc;
@@ -3340,6 +4906,22 @@ static int uk_drm_legacy_set_property(uk_vgpu *v, int client,
         return -UK_VGPU_EINVAL;
     if (obj_id == UK_DRM_CONNECTOR_ID && prop_id == 38 && val &&
         !(v->crtc_enabled && v->mode_set))
+        return -UK_VGPU_EINVAL;
+    /* phase146 第二显示同口径终态查 */
+    if (obj_id == UK_DRM_CRTC2_ID && prop_id == 1 && val &&
+        !(v->crtc2_enabled && v->mode2_set))
+        return -UK_VGPU_EINVAL;
+    if (obj_id == UK_DRM_CONNECTOR2_ID && prop_id == 38 && val &&
+        !(v->crtc2_enabled && v->mode2_set))
+        return -UK_VGPU_EINVAL;
+    /* phase151 legacy WB 附着终态同 connector 口径 */
+    if (obj_id == UK_DRM_WRITEBACK_CONNECTOR_ID &&
+        prop_id == 38 && val == UK_DRM_CRTC_ID &&
+        !(v->crtc_enabled && v->mode_set))
+        return -UK_VGPU_EINVAL;
+    if (obj_id == UK_DRM_WRITEBACK_CONNECTOR_ID &&
+        prop_id == 38 && val == UK_DRM_CRTC2_ID &&
+        !(v->crtc2_enabled && v->mode2_set))
         return -UK_VGPU_EINVAL;
     if (pl && (prop_id == 3 || prop_id == 4 ||
                (prop_id >= 5 && prop_id <= 8) ||
@@ -3360,7 +4942,10 @@ static int uk_drm_legacy_set_property(uk_vgpu *v, int client,
             return -2; /* 内部 cursor fb 不可见 */
         if (snap.fb_id && snap.crtc_id) {
             rc = uk_drm_plane_geom_check(v, &snap,
-                                         prop_id == 3);
+                                         prop_id == 3,
+                                         pl == &v->plane2 ?
+                                             UK_DRM_CRTC2_ID :
+                                             UK_DRM_CRTC_ID);
             if (rc) return rc;
         }
     }
@@ -3795,18 +5380,29 @@ static uint8_t uk_drm_hdr_oetf_px(uint8_t c, uint32_t eotf,
 }
 /* 建 LUT 并返回 1=HDR 转换生效; 无元数据/eotf 非
  * PQ/HLG 返回 0 (调用方不查表, 旧口径逐字不变)。 */
-static int uk_drm_hdr_build_lut(uk_vgpu *v, uint8_t lut[256]) {
+static int uk_drm_hdr_build_lut_for(uint32_t blob_id,
+                                    const uint8_t *data,
+                                    uint8_t lut[256]) {
     uint32_t eotf, max_lum, i;
-    if (!v->conn_hdr_blob_id) return 0;
-    eotf = v->conn_hdr_data[4];
+    if (!blob_id) return 0;
+    eotf = data[4];
     if (eotf != UK_DRM_HDR_EOTF_ST2084 &&
         eotf != UK_DRM_HDR_EOTF_HLG)
         return 0;
-    max_lum = (uint32_t)v->conn_hdr_data[22] |
-              ((uint32_t)v->conn_hdr_data[23] << 8);
+    max_lum = (uint32_t)data[22] |
+              ((uint32_t)data[23] << 8);
     for (i = 0; i < 256; i++)
         lut[i] = uk_drm_hdr_oetf_px((uint8_t)i, eotf, max_lum);
     return 1;
+}
+static int uk_drm_hdr_build_lut(uk_vgpu *v, uint8_t lut[256]) {
+    return uk_drm_hdr_build_lut_for(v->conn_hdr_blob_id,
+                                    v->conn_hdr_data, lut);
+}
+/* phase150 connector2 HDR2 同源构建 */
+static int uk_drm_hdr_build_lut2(uk_vgpu *v, uint8_t lut[256]) {
+    return uk_drm_hdr_build_lut_for(v->conn2_hdr_blob_id,
+                                    v->conn2_hdr_data, lut);
 }
 /* phase48 CRTC 色彩管线 DEGAMMA -> CTM -> GAMMA:
  * LUT blob 为 drm_color_lut[entries] {u16 r,g,b,reserved}
@@ -3862,35 +5458,39 @@ static uint8_t uk_drm_pipe_quant(double x) {
     if (x >= 1.0) return 255;
     return (uint8_t)(x * 255.0 + 0.5);
 }
-static int uk_drm_color_pipe_build(uk_vgpu *v,
-                                   struct uk_drm_color_pipe *p) {
+static int uk_drm_color_pipe_build_for(
+        uint32_t degamma_blob_id, const uint8_t *degamma_data,
+        uint32_t degamma_entries,
+        const uint8_t *gamma_data, uint32_t gamma_entries,
+        uint32_t ctm_blob_id, const uint8_t *ctm_data,
+        struct uk_drm_color_pipe *p) {
     uint32_t i, chan;
     memset(p, 0, sizeof(*p));
-    if (!v->degamma_blob_id && v->gamma_entries < 2 &&
-        !v->ctm_blob_id)
+    if (!degamma_blob_id && gamma_entries < 2 &&
+        !ctm_blob_id)
         return 0;
-    p->has_ctm = !!v->ctm_blob_id;
+    p->has_ctm = !!ctm_blob_id;
     /* phase58: atomic blob 与 legacy SETGAMMA 同走
      * gamma_data/entries, 在场口径统一 entries */
-    p->has_gamma = v->gamma_entries >= 2;
+    p->has_gamma = gamma_entries >= 2;
     for (chan = 0; chan < 3; chan++)
         for (i = 0; i < 256; i++) {
-            p->deg[chan][i] = v->degamma_blob_id
-                ? uk_drm_lut_sample(v->degamma_data,
-                                    v->degamma_entries, chan,
+            p->deg[chan][i] = degamma_blob_id
+                ? uk_drm_lut_sample(degamma_data,
+                                    degamma_entries, chan,
                                     i / 255.0f)
                 : i / 255.0f;
             if (p->has_gamma)
                 p->gam[chan][i] =
-                    uk_drm_lut_sample(v->gamma_data,
-                                      v->gamma_entries, chan,
+                    uk_drm_lut_sample(gamma_data,
+                                      gamma_entries, chan,
                                       i / 255.0f);
         }
     if (p->has_ctm)
         for (i = 0; i < 9; i++) {
             uint64_t raw;
             double mag;
-            memcpy(&raw, v->ctm_data + i * 8, 8);
+            memcpy(&raw, ctm_data + i * 8, 8);
             mag = (double)(raw & 0x7FFFFFFFFFFFFFFFull) /
                   4294967296.0;
             p->ctm[i] = (raw >> 63) ? -mag : mag;
@@ -3901,6 +5501,22 @@ static int uk_drm_color_pipe_build(uk_vgpu *v,
                 p->lut[chan][i] = uk_drm_pipe_quant(
                     uk_drm_gamma_interp(p, chan, p->deg[chan][i]));
     return 1;
+}
+static int uk_drm_color_pipe_build(uk_vgpu *v,
+                                   struct uk_drm_color_pipe *p) {
+    return uk_drm_color_pipe_build_for(
+        v->degamma_blob_id, v->degamma_data, v->degamma_entries,
+        v->gamma_data, v->gamma_entries,
+        v->ctm_blob_id, v->ctm_data, p);
+}
+/* phase150 CRTC2 管线2 同源构建 */
+static int uk_drm_color_pipe_build2(uk_vgpu *v,
+                                    struct uk_drm_color_pipe *p) {
+    return uk_drm_color_pipe_build_for(
+        v->degamma2_blob_id, v->degamma2_data,
+        v->degamma2_entries,
+        v->gamma2_data, v->gamma2_entries,
+        v->ctm2_blob_id, v->ctm2_data, p);
 }
 static void uk_drm_color_pipe_px(const struct uk_drm_color_pipe *p,
                                  uint8_t *r, uint8_t *g, uint8_t *b) {
@@ -3935,15 +5551,20 @@ static void uk_drm_color_pipe_px(const struct uk_drm_color_pipe *p,
  * Pre-multiplied=源色已预乘像素 alpha。场景顺序 primary ->
  * overlay -> cursor (cursor 最上层), atomic/SETPLANE present
  * 前调用。返回 1=真合成过 (fb 数据在场), 0=无可合成。 */
-static int uk_drm_composite_plane(uk_vgpu *v,
-                                  struct uk_drm_plane_state *pl) {
+/* phase149: 合成核心参数化目标缓冲/尺寸, 主屏与
+ * 第二屏 scanout 共用同一 plane 合成语义 (格式/
+ * 旋转/缩放/alpha/blend), 不复制第二份实现。 */
+static int uk_drm_composite_plane_to(uk_vgpu *v,
+                                  struct uk_drm_plane_state *pl,
+                                  uint8_t *dst,
+                                  uint32_t dst_w, uint32_t dst_h) {
     uint32_t i, fbw, fbh, sw, sh, sx, sy, dw, dh, disp_w, disp_h;
     uint32_t rot, pa, x, y;
-    uint8_t *dst; const uint8_t *src, *src2 = NULL, *src3 = NULL;
+    const uint8_t *src, *src2 = NULL, *src3 = NULL;
     uint32_t spitch, sfmt, spitch2 = 0, soff = 0, soff2 = 0;
     uint32_t spitch3 = 0, soff3 = 0;
-    if (!v->mode_set || !pl->fb_id || !pl->crtc_id) return 0;
-    dst = v->fb[1 - v->fb_front]; if (!dst) return 0;
+    if (!dst || !dst_w || !dst_h ||
+        !pl->fb_id || !pl->crtc_id) return 0;
     src = NULL; spitch = 0; sfmt = UK_DRM_FORMAT_XRGB8888;
     fbw = fbh = 0;
     for (i = 0; i < 16; i++)
@@ -3988,7 +5609,7 @@ static int uk_drm_composite_plane(uk_vgpu *v,
     for (y = 0; y < dh; y++) {
         int32_t dy = pl->crtc_y + (int32_t)y;
         uint32_t Y0, Y1, fy;
-        if (dy < 0 || dy >= (int32_t)v->mode.h) continue;
+        if (dy < 0 || dy >= (int32_t)dst_h) continue;
         if (pl->scaling_filter == UK_DRM_SCALING_FILTER_NEAREST) {
             Y0 = Y1 = (uint32_t)((uint64_t)y * disp_h / dh); fy = 0;
         } else { /* 双线性: 像素中心对齐定点 (1/256) */
@@ -4003,7 +5624,7 @@ static int uk_drm_composite_plane(uk_vgpu *v,
             int32_t dx = pl->crtc_x + (int32_t)x;
             uint32_t X0, X1, fx, a_eff, t, acc[4];
             uint8_t r, g, b, a, *dp;
-            if (dx < 0 || dx >= (int32_t)v->mode.w) continue;
+            if (dx < 0 || dx >= (int32_t)dst_w) continue;
             if (pl->scaling_filter ==
                 UK_DRM_SCALING_FILTER_NEAREST) {
                 X0 = X1 = (uint32_t)((uint64_t)x * disp_w / dw);
@@ -4053,7 +5674,7 @@ static int uk_drm_composite_plane(uk_vgpu *v,
             g = (uint8_t)((acc[1] + 32768) >> 16);
             b = (uint8_t)((acc[2] + 32768) >> 16);
             a = (uint8_t)((acc[3] + 32768) >> 16);
-            dp = dst + ((uint64_t)dy * v->mode.w + dx) * 4;
+            dp = dst + ((uint64_t)dy * dst_w + dx) * 4;
             if (pl->blend_mode == 1) {
                 /* Pre-multiplied: 源色已含像素 alpha */
                 uint32_t inv = 255u - a * pa / 255u;
@@ -4082,6 +5703,8 @@ static int uk_drm_composite_plane(uk_vgpu *v,
     }
     return 1;
 }
+static int uk_drm_composite_plane(uk_vgpu *v,
+                                  struct uk_drm_plane_state *pl);
 /* 场景合成 (phase25 三 plane + phase26 zpos 序/基底快照):
  * 按 zpos 升序合成 (同值 primary<overlay<cursor 稳定序,
  * 默认 0/1/2 即 phase25 序); scene_composited 记录本次
@@ -4142,12 +5765,86 @@ static void uk_drm_composite_scene(uk_vgpu *v) {
         v->scene_expect_valid = 1;
     }
 }
+static int uk_drm_composite_plane(uk_vgpu *v,
+                                  struct uk_drm_plane_state *pl) {
+    if (!v->mode_set) return 0;
+    return uk_drm_composite_plane_to(v, pl,
+        v->fb[1 - v->fb_front], v->mode.w, v->mode.h);
+}
+/* phase149 第二屏 scanout 合成: plane2 合成进 fb2
+ * back (先清透明黑, 无 guest 基底面) 后翻转 front,
+ * 新 back 保留当前帧 (同主屏 present 口径)。
+ * plane2 无 fb 时合成空白帧 (解绑揭示空白, 不留
+ * 陈旧帧冒充当前输出)。仅 CRTC2 enable+active 时
+ * 调用方触发; 分配失败回 -ENOMEM 不翻转。返回
+ * 0 成功 (含空白帧) / 负 errno。frame2_seq 与
+ * scanout2_frames 逐帧推进, scanout2_composites
+ * 只计 plane2 真合成帧。无执行器 present, 不上屏。
+ * phase150: 合成后套 CRTC2 管线2 (degamma2->CTM2
+ * ->gamma2) 再套 connector2 HDR2 OETF (同主屏
+ * phase47/48 序); 每帧从 plane 线性源重合成,
+ * 重复 flip/commit 不叠加。编码帧留线性源快照
+ * + 设置签名供 readback_front2 重编码; 快照分配
+ * 失败 -ENOMEM 不翻转不假装。alpha 不转换 (空白
+ * 帧 alpha 保留)。scanout2_pipe/hdr_frames 只计
+ * 合成时生效帧, readback 重编码不计。 */
+static int uk_drm_composite_scene2(uk_vgpu *v) {
+    size_t bytes, i; int rc, composited = 0;
+    uint8_t hdr_lut[256], *linear = NULL, *back;
+    struct uk_drm_color_pipe pipe;
+    int hdr_on, pipe_on;
+    rc = uk_vgpu_scanout2_ensure(v);
+    if (rc) return rc;
+    bytes = (size_t)v->mode2.w * v->mode2.h * 4;
+    back = v->fb2[1 - v->fb2_front];
+    memset(back, 0, bytes);
+    if (v->plane2.fb_id && v->plane2.crtc_id)
+        composited = uk_drm_composite_plane_to(v, &v->plane2,
+            back, v->mode2.w, v->mode2.h);
+    hdr_on = uk_drm_hdr_build_lut2(v, hdr_lut);
+    pipe_on = uk_drm_color_pipe_build2(v, &pipe);
+    if (hdr_on || pipe_on) {
+        linear = (uint8_t *)malloc(bytes);
+        if (!linear) return -UK_VGPU_ENOMEM;
+        memcpy(linear, back, bytes);
+        for (i = 0; i < bytes; i += 4) {
+            uint8_t r = back[i];
+            uint8_t g = back[i + 1];
+            uint8_t b = back[i + 2];
+            if (pipe_on) uk_drm_color_pipe_px(&pipe, &r, &g, &b);
+            if (hdr_on) {
+                r = hdr_lut[r]; g = hdr_lut[g]; b = hdr_lut[b];
+            }
+            back[i] = r; back[i + 1] = g; back[i + 2] = b;
+        }
+    }
+    v->fb2_front = 1 - v->fb2_front;
+    /* 新 back 保留线性源 (编码时) 或当前帧, 同主屏
+     * phase47 口径; 下帧合成先清零重合成不累积 */
+    memcpy(v->fb2[1 - v->fb2_front],
+           linear ? linear : v->fb2[v->fb2_front], bytes);
+    free(v->front2_src);
+    v->front2_src = linear;
+    v->front2_src_valid = linear != NULL;
+    v->front2_hdr_encoded = hdr_on;
+    v->front2_crtc_encoded = pipe_on;
+    v->front2_color_sig = uk_vgpu_color_sig2(v);
+    v->frame2_seq++;
+    v->st.scanout2_frames++;
+    if (composited) v->st.scanout2_composites++;
+    if (pipe_on) v->st.scanout2_pipe_frames++;
+    if (hdr_on) v->st.scanout2_hdr_frames++;
+    return 0;
+}
 /* WRITEBACK 捕获: 把当前 CRTC 输出 (front 帧; 未 present 时
  * plane fb 对象) 逐行拷入 writeback fb 对象 (8888 同族直拷,
  * pitch 分别尊重)。捕获后 wb_fb_id 清零 (每 commit 重设,
  * 同 kernel writeback job 消费语义)。返回 0/负 errno。 */
 static int uk_drm_writeback_capture(uk_vgpu *v) {
     uint32_t i, y;
+    /* phase151: 附着 CRTC2 捕获第二屏 scanout2 front,
+     * CRTC1/0 (旧隐式) 捕获主屏, 口径分离不串 */
+    int wb2 = v->wb_crtc_id == UK_DRM_CRTC2_ID;
     if (!v->wb_fb_id) return 0;
     for (i = 0; i < 16; i++)
         if (v->fbs[i].used && v->fbs[i].fb_id == v->wb_fb_id) {
@@ -4162,7 +5859,29 @@ static int uk_drm_writeback_capture(uk_vgpu *v) {
             /* 源: plane fb 对象已被 guest 写入则捕获它, 否则
              * 当前 front 帧 (atomic 内捕获在 present 翻转前) */
             src = NULL; src_pitch = v->mode.w * 4;
-            if (v->plane.fb_id) {
+            if (wb2) {
+                /* phase151 第二屏源: scanout2 front (同
+                 * commit plane2 合成已翻转到 front, 或末
+                 * 帧); 设置已变且留线性源快照时改捕源帧
+                 * 按当前管线2/HDR2 重编码 (同 readback2
+                 * phase150), 不双套不回陈旧编码 */
+                if (v->display_count < 2 || !v->mode2_set ||
+                    !v->fb2[v->fb2_front] ||
+                    v->fb2_w != v->mode2.w ||
+                    v->fb2_h != v->mode2.h)
+                    return -UK_VGPU_EINVAL;
+                src = v->fb2[v->fb2_front];
+                src_pitch = v->mode2.w * 4;
+                src_front_encoded = v->front2_hdr_encoded;
+                src_front_crtc = v->front2_crtc_encoded;
+                if (v->front2_src_valid && v->front2_src &&
+                    uk_vgpu_color_sig2(v) !=
+                        v->front2_color_sig) {
+                    src = v->front2_src;
+                    src_front_encoded = 0;
+                    src_front_crtc = 0;
+                }
+            } else if (v->plane.fb_id) {
                 uint32_t j;
                 for (j = 0; j < 16; j++)
                     if (v->fbs[j].used &&
@@ -4173,7 +5892,7 @@ static int uk_drm_writeback_capture(uk_vgpu *v) {
                         src_pitch = v->fbs[j].pitch;
                     }
             }
-            if (v->scene_composited && v->mode_set &&
+            if (!wb2 && v->scene_composited && v->mode_set &&
                 v->fb[1 - v->fb_front]) {
                 /* phase25: 本 commit 真合成过任一 plane,
                  * back 即 CRTC 输出, 捕获合成帧; 未合成维持
@@ -4181,7 +5900,8 @@ static int uk_drm_writeback_capture(uk_vgpu *v) {
                 src = v->fb[1 - v->fb_front];
                 src_pitch = v->mode.w * 4;
             }
-            if (!src && v->mode_set && v->fb[v->fb_front]) {
+            if (!wb2 && !src && v->mode_set &&
+                v->fb[v->fb_front]) {
                 src = v->fb[v->fb_front];
                 /* phase47: front 已 OETF 编码, 捕获转换
                  * 不再二次套传递函数 (plane fb/合成 back
@@ -4220,15 +5940,23 @@ static int uk_drm_writeback_capture(uk_vgpu *v) {
               uint32_t src_pitch2 = 0, soff = 0, soff2 = 0;
               uint32_t src_pitch3 = 0, soff3 = 0;
               uk_vgpu_obj *o2 = NULL, *o3 = NULL;
-              uint32_t enc = v->plane.color_encoding;
-              uint32_t range = v->plane.color_range;
+              uint32_t enc = wb2 ? v->plane2.color_encoding
+                                 : v->plane.color_encoding;
+              uint32_t range = wb2 ? v->plane2.color_range
+                                   : v->plane.color_range;
+              uint32_t conn_cs = wb2 ? v->conn2_colorspace
+                                     : v->conn_colorspace;
+              uint32_t conn_br = wb2 ? v->conn2_broadcast_rgb
+                                     : v->conn_broadcast_rgb;
+              uint32_t conn_bpc = wb2 ? v->conn2_max_bpc
+                                      : v->conn_max_bpc;
               /* phase32 connector 输出面定编码口径: YCC 类
                * Colorspace 定 encoding, RGB/Default 回退
                * primary; Broadcast RGB Full/Limited 定
                * range, Automatic 回退 primary。源解码仍
                * enc/range (primary 输入面)。 */
               uint32_t enc_out = enc, range_out = range;
-              switch (v->conn_colorspace) {
+              switch (conn_cs) {
               case UK_DRM_COLORSPACE_BT709_YCC:
               case UK_DRM_COLORSPACE_XVYCC_709:
                   enc_out = UK_DRM_COLOR_ENCODING_BT709; break;
@@ -4242,10 +5970,9 @@ static int uk_drm_writeback_capture(uk_vgpu *v) {
                   enc_out = UK_DRM_COLOR_ENCODING_BT601; break;
               default: break; /* Default/RGB 类回退 primary */
               }
-              if (v->conn_broadcast_rgb ==
-                      UK_DRM_BROADCAST_RGB_FULL)
+              if (conn_br == UK_DRM_BROADCAST_RGB_FULL)
                   range_out = UK_DRM_COLOR_RANGE_FULL;
-              else if (v->conn_broadcast_rgb ==
+              else if (conn_br ==
                       UK_DRM_BROADCAST_RGB_LIMITED)
                   range_out = UK_DRM_COLOR_RANGE_LIMITED;
               /* phase42 HDR OETF LUT (PQ/HLG 才生效);
@@ -4253,11 +5980,13 @@ static int uk_drm_writeback_capture(uk_vgpu *v) {
                * phase48 CRTC 管线同理, 序管线 -> HDR */
               uint8_t hdr_lut[256];
               struct uk_drm_color_pipe pipe;
-              int hdr_on = !src_front_encoded &&
-                           uk_drm_hdr_build_lut(v, hdr_lut);
-              int pipe_on = !src_front_crtc &&
-                            uk_drm_color_pipe_build(v, &pipe);
-              if (v->plane.fb_id) { uint32_t j;
+              int hdr_on = !src_front_encoded && (wb2 ?
+                           uk_drm_hdr_build_lut2(v, hdr_lut) :
+                           uk_drm_hdr_build_lut(v, hdr_lut));
+              int pipe_on = !src_front_crtc && (wb2 ?
+                            uk_drm_color_pipe_build2(v, &pipe) :
+                            uk_drm_color_pipe_build(v, &pipe));
+              if (!wb2 && v->plane.fb_id) { uint32_t j;
                   for (j = 0; j < 16; j++)
                       if (v->fbs[j].used &&
                           v->fbs[j].fb_id == v->plane.fb_id &&
@@ -4316,7 +6045,8 @@ static int uk_drm_writeback_capture(uk_vgpu *v) {
                   return -UK_VGPU_EINVAL;
               if (sfmt == UK_DRM_FORMAT_YUV420 && !src3)
                   return -UK_VGPU_EINVAL;
-              for (y = 0; y < v->fbs[i].h && y < v->mode.h; y++) {
+              for (y = 0; y < v->fbs[i].h &&
+                   y < (wb2 ? v->mode2.h : v->mode.h); y++) {
                 if (!uk_drm_fmt_is_multi_yuv(dfmt) &&
                     (uint64_t)v->fbs[i].offset +
                         (uint64_t)y * v->fbs[i].pitch +
@@ -4463,8 +6193,8 @@ static int uk_drm_writeback_capture(uk_vgpu *v) {
                                  * eff=8 亮度 phase44 抖动量化
                                  * 后 <<8, 色度 phase45 抖动 <<8。 */
                                 uint32_t fbits = uk_drm_fmt_bits(dfmt);
-                                uint32_t eff = v->conn_max_bpc < fbits
-                                    ? v->conn_max_bpc : fbits;
+                                uint32_t eff = conn_bpc < fbits
+                                    ? conn_bpc : fbits;
                                 uint32_t Y16, U16, V16;
                                 uint8_t *yp = o->data +
                                     v->fbs[i].offset +
@@ -4566,12 +6296,14 @@ static int uk_drm_writeback_capture(uk_vgpu *v) {
                             o->data + v->fbs[i].offset +
                                       (uint64_t)y * v->fbs[i].pitch +
                                       (uint64_t)x * uk_drm_fmt_bpp(dfmt),
-                            r, g, b, a, x, y, v->conn_max_bpc);
+                            r, g, b, a, x, y, conn_bpc);
                     }
                 }
               }
             }
             v->wb_fb_id = 0;
+            if (wb2) v->st.writeback2_captures++;
+            else v->st.writeback_captures++;
             return 0;
         }
     return -2;
@@ -4583,12 +6315,13 @@ static int uk_syncobj_find(uk_vgpu *v, int client, uint32_t handle) {
     for (i = 0; i < 64; i++)
         if (v->syncobjs[i].used &&
             v->syncobjs[i].handle == handle &&
-            (v->syncobjs[i].holder_mask & (1u << client)))
+            uk_holder_test(v->syncobjs[i].holder_mask, client))
             return (int)i;
     return -1; /* 未知/非持有同 -EINVAL 不泄漏 */
 }
 static void uk_syncobj_maybe_free(uk_vgpu *v, uint32_t i) {
-    if (v->syncobjs[i].used && !v->syncobjs[i].holder_mask &&
+    if (v->syncobjs[i].used &&
+        !uk_holder_any(v->syncobjs[i].holder_mask) &&
         !v->syncobjs[i].fd_refs && !v->syncobjs[i].ev_refs)
         memset(&v->syncobjs[i], 0, sizeof(v->syncobjs[i]));
 }
@@ -4609,14 +6342,8 @@ static void uk_guest_fd_release(uk_vgpu *v, int kind,
     uint32_t j;
     if (kind == 1) {
         int32_t fd = v->fence_fds[i].fd;
-        memset(&v->fence_fds[i], 0, sizeof(v->fence_fds[i]));
-        for (j = 0; j < 64; j++) {
-            uint32_t e;
-            if (!v->syncobjs[j].used) continue;
-            for (e = 0; e < 4; e++)
-                if (v->syncobjs[j].export_fds[e] == fd)
-                    v->syncobjs[j].export_fds[e] = 0;
-        }
+        uk_vgpu_fence_true_release(v, i); /* phase166 */
+        uk_vgpu_in_fence_drop_fd(v, fd); /* phase160 */
     } else if (kind == 2) {
         uint32_t handle = v->syncobj_fds[i].handle;
         memset(&v->syncobj_fds[i], 0,
@@ -4640,7 +6367,7 @@ static void uk_guest_fd_release(uk_vgpu *v, int kind,
         int lessee = v->leases[i].lessee_client;
         /* client_close 级联撤销子租约并清本槽;
          * lessee 槽异常时直接清槽不残留 fd */
-        if (uk_vgpu_client_close(v, lessee) != 0)
+        if (uk_vgpu_client_close_inner(v, lessee) /* phase183 内部直达 */ != 0)
             memset(&v->leases[i], 0, sizeof(v->leases[i]));
     }
 }
@@ -4651,7 +6378,7 @@ static int *uk_guest_fd_orig_closed(uk_vgpu *v, int kind,
     if (kind == 4) return &v->prime_fds[idx].orig_closed;
     return &v->leases[idx].orig_closed;
 }
-int uk_vgpu_guest_fd_close(uk_vgpu *v, int32_t fd) {
+static int uk_vgpu_guest_fd_close_inner(uk_vgpu *v, int32_t fd) {
     uint32_t ai, idx;
     int kind;
     if (!v || fd < 0) return -UK_VGPU_EINVAL;
@@ -4665,8 +6392,16 @@ int uk_vgpu_guest_fd_close(uk_vgpu *v, int32_t fd) {
                 uk_guest_fd_alias_refs(v, kind, idx);
             if (*refs) (*refs)--;
             if (!*refs &&
-                *uk_guest_fd_orig_closed(v, kind, idx))
-                uk_guest_fd_release(v, kind, idx);
+                *uk_guest_fd_orig_closed(v, kind, idx)) {
+                /* phase166: 快照持有已 signal fence 延期
+                 * 真释放至批出队; 未 signal 等待面末
+                 * 引用关仍 drop ECANCELED。 */
+                if (kind == 1 && v->fence_fds[idx].queue_refs) {
+                    if (!v->fence_fds[idx].signaled)
+                        uk_vgpu_in_fence_drop_fd(v, target);
+                } else
+                    uk_guest_fd_release(v, kind, idx);
+            }
         }
         v->st.guest_fd_closes++;
         return 0;
@@ -4675,10 +6410,19 @@ int uk_vgpu_guest_fd_close(uk_vgpu *v, int32_t fd) {
     if (!kind) return -2;
     if (*uk_guest_fd_alias_refs(v, kind, idx))
         *uk_guest_fd_orig_closed(v, kind, idx) = 1;
-    else
+    else if (kind == 1 && v->fence_fds[idx].queue_refs) {
+        /* phase166 同 alias 面延期/drop 分工 */
+        v->fence_fds[idx].orig_closed = 1;
+        if (!v->fence_fds[idx].signaled)
+            uk_vgpu_in_fence_drop_fd(v, fd);
+    } else
         uk_guest_fd_release(v, kind, idx);
     v->st.guest_fd_closes++;
     return 0;
+}
+int uk_vgpu_guest_fd_close(uk_vgpu *v, int32_t fd) {
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY; /* phase177/182 守卫先于校验 */
+    return uk_vgpu_guest_fd_close_inner(v, fd);
 }
 uint32_t uk_vgpu_guest_fd_close_range(uk_vgpu *v,
                                       uint32_t first,
@@ -4686,6 +6430,7 @@ uint32_t uk_vgpu_guest_fd_close_range(uk_vgpu *v,
     int32_t cand[16 + 32 + 8 + 16 + 32];
     uint32_t i, n = 0, closed = 0;
     if (!v || first > last) return 0;
+    if (uk_vgpu_cb_mutation_blocked(v)) return 0; /* phase174 */
     for (i = 0; i < 16; i++)
         if (v->fence_fds[i].used &&
             !v->fence_fds[i].orig_closed)
@@ -4709,7 +6454,7 @@ uint32_t uk_vgpu_guest_fd_close_range(uk_vgpu *v,
     for (i = 0; i < n; i++)
         if ((uint32_t)cand[i] >= first &&
             (uint32_t)cand[i] <= last &&
-            uk_vgpu_guest_fd_close(v, cand[i]) == 0)
+            uk_vgpu_guest_fd_close_inner(v, cand[i]) /* phase182 内部直达 */ == 0)
             closed++;
     return closed;
 }
@@ -4742,7 +6487,7 @@ static int uk_guest_fd_dup_common(uk_vgpu *v, int32_t fd,
          * 失效须复查, 不假成功) */
         if (uk_guest_fd_alias_find(v, cand, NULL) ||
             uk_guest_fd_find(v, cand, 0, NULL))
-            uk_vgpu_guest_fd_close(v, cand);
+            uk_vgpu_guest_fd_close_inner(v, cand); /* phase182 内部直达 */
         kind = uk_guest_fd_find(v, target,
                                 target != fd, &idx);
         if (!kind) return -2;
@@ -4779,6 +6524,7 @@ static int uk_guest_fd_dup_common(uk_vgpu *v, int32_t fd,
 }
 int uk_vgpu_guest_fd_dup(uk_vgpu *v, int32_t fd, int cloexec,
                          int32_t min_fd, int32_t *new_fd) {
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY; /* phase177 守卫先于校验 */
     if (min_fd < 0) return -UK_VGPU_EINVAL;
     return uk_guest_fd_dup_common(v, fd, cloexec, -1,
                                   min_fd, new_fd);
@@ -4786,6 +6532,7 @@ int uk_vgpu_guest_fd_dup(uk_vgpu *v, int32_t fd, int cloexec,
 int uk_vgpu_guest_fd_dup_to(uk_vgpu *v, int32_t fd,
                             int32_t new_fd, int cloexec) {
     int32_t out;
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY; /* phase177 守卫先于校验 */
     if (new_fd < 0 || new_fd == fd) return -UK_VGPU_EINVAL;
     return uk_guest_fd_dup_common(v, fd, cloexec, new_fd,
                                   0, &out);
@@ -4818,7 +6565,7 @@ int uk_vgpu_guest_fd_poll(uk_vgpu *v, int32_t fd,
     if (v->leases[idx].revoked) return 0x8;
     if (events & 0x1u)
         for (i = 0; i < v->ev_len; i++)
-            if (v->events[(v->ev_head + i) % 128].client ==
+            if (v->events[(v->ev_head + i) % UK_VGPU_EVENT_RING].client ==
                 v->leases[idx].lessee_client)
                 return 0x1;
     return 0;
@@ -4844,6 +6591,7 @@ int uk_vgpu_guest_fd_get_cloexec(uk_vgpu *v, int32_t fd) {
 int uk_vgpu_guest_fd_set_cloexec(uk_vgpu *v, int32_t fd,
                                 int on) {
     int *p;
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY; /* phase177 守卫先于校验 */
     if (!v || fd < 0) return -UK_VGPU_EINVAL;
     p = uk_guest_fd_cloexec_ptr(v, fd);
     if (!p) return -2;
@@ -4881,6 +6629,7 @@ int uk_vgpu_guest_fd_get_flags(uk_vgpu *v, int32_t fd) {
 int uk_vgpu_guest_fd_set_flags(uk_vgpu *v, int32_t fd,
                                uint32_t flags) {
     uint32_t *p;
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY; /* phase177 守卫先于校验 */
     if (!v || fd < 0) return -UK_VGPU_EINVAL;
     p = uk_guest_fd_status_ptr(v, fd);
     if (!p) return -2;
@@ -4900,6 +6649,15 @@ int uk_vgpu_guest_fd_ioctl(uk_vgpu *v, int32_t fd,
     kind = uk_guest_fd_resolve(v, fd, &idx);
     if (!kind) return -2;
     if (kind != 4) return -UK_VGPU_ENOTTY;
+    /* phase173: 回调内 prime 变更 ioctl (SYNC 计数/
+     * SET_NAME) -EBUSY 拒绝, 不改计数/名字; 未知
+     * cmd 维持 -ENOTTY (无副作用面)。 */
+    if (uk_vgpu_cb_mutation_blocked(v) &&
+        (cmd == UK_DMA_BUF_IOCTL_SYNC ||
+         cmd == UK_DMA_BUF_IOCTL_SET_NAME ||
+         cmd == UK_DMA_BUF_IOCTL_SET_NAME_A ||
+         cmd == UK_DMA_BUF_IOCTL_SET_NAME_B))
+        return -UK_VGPU_EBUSY; /* phase173 */
     if (cmd == UK_DMA_BUF_IOCTL_SYNC) {
         uint64_t flags;
         if (!arg || bytes < 8) return -UK_VGPU_EINVAL;
@@ -4983,6 +6741,7 @@ int uk_vgpu_prime_fd_mmap(uk_vgpu *v, int32_t fd,
                           int32_t *token, uint64_t *size_out,
                           int *writable_out) {
     uint32_t idx, i; int kind, obj;
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY; /* phase177 守卫先于校验 */
     if (!v || fd < 0 || !token) return -UK_VGPU_EINVAL;
     if ((prot & ~7u) || (shared != 0 && shared != 1) ||
         !len || (off & 4095ull))
@@ -5024,6 +6783,7 @@ int uk_vgpu_prime_fd_mmap(uk_vgpu *v, int32_t fd,
 }
 int uk_vgpu_prime_mmap_ref(uk_vgpu *v, int32_t token) {
     uint32_t idx;
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY; /* phase174 */
     if (!uk_prime_map_find(v, token, &idx))
         return -UK_VGPU_EINVAL;
     v->prime_maps[idx].refs++;
@@ -5031,6 +6791,7 @@ int uk_vgpu_prime_mmap_ref(uk_vgpu *v, int32_t token) {
 }
 int uk_vgpu_prime_mmap_release(uk_vgpu *v, int32_t token) {
     uint32_t idx; int obj;
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY; /* phase174 */
     if (!uk_prime_map_find(v, token, &idx))
         return -UK_VGPU_EINVAL;
     if (--v->prime_maps[idx].refs) return 0;
@@ -5076,7 +6837,9 @@ int uk_vgpu_prime_mmap_read(uk_vgpu *v, int32_t token,
 int uk_vgpu_prime_mmap_write(uk_vgpu *v, int32_t token,
                              uint64_t off, const void *buf,
                              uint32_t len) {
-    uint32_t idx; uk_vgpu_obj *o = uk_prime_map_obj(v, token, &idx);
+    uint32_t idx; uk_vgpu_obj *o;
+    if (uk_vgpu_cb_mutation_blocked(v)) return -UK_VGPU_EBUSY; /* phase174 */
+    o = uk_prime_map_obj(v, token, &idx);
     if (!o || (len && !buf)) return -UK_VGPU_EINVAL;
     if (!v->prime_maps[idx].writable) return -UK_VGPU_EPERM;
     if (uk_prime_map_window(v, idx, off, len))
@@ -5128,6 +6891,7 @@ uint32_t uk_vgpu_guest_fd_cloexec_range(uk_vgpu *v,
                                         uint32_t last) {
     uint32_t i, n = 0;
     if (!v || first > last) return 0;
+    if (uk_vgpu_cb_mutation_blocked(v)) return 0; /* phase174 */
     for (i = 0; i < 16; i++)
         if (v->fence_fds[i].used &&
             !v->fence_fds[i].orig_closed &&
@@ -5172,6 +6936,7 @@ uint32_t uk_vgpu_guest_fd_close_cloexec(uk_vgpu *v) {
     int32_t cand[16 + 32 + 8 + 16 + 32];
     uint32_t i, n = 0, closed = 0;
     if (!v) return 0;
+    if (uk_vgpu_cb_mutation_blocked(v)) return 0; /* phase174 */
     for (i = 0; i < 16; i++)
         if (v->fence_fds[i].used &&
             !v->fence_fds[i].orig_closed &&
@@ -5195,7 +6960,7 @@ uint32_t uk_vgpu_guest_fd_close_cloexec(uk_vgpu *v) {
         if (v->fd_aliases[i].used && v->fd_aliases[i].cloexec)
             cand[n++] = v->fd_aliases[i].fd;
     for (i = 0; i < n; i++)
-        if (uk_vgpu_guest_fd_close(v, cand[i]) == 0)
+        if (uk_vgpu_guest_fd_close_inner(v, cand[i]) /* phase182 内部直达 */ == 0)
             closed++;
     return closed;
 }
@@ -5270,7 +7035,9 @@ static int uk_syncobj_alloc(uk_vgpu *v, int client, int signaled,
         v->syncobjs[i].used = 1;
         v->syncobjs[i].handle = uk_vgpu_seq_id_alloc(
             v, &v->next_syncobj_handle, 1, 1); /* phase119 */
-        v->syncobjs[i].holder_mask = 1u << client;
+        memset(v->syncobjs[i].holder_mask, 0,
+               sizeof(v->syncobjs[i].holder_mask));
+        uk_holder_set(v->syncobjs[i].holder_mask, client);
         v->syncobjs[i].binary_signaled = !!signaled;
         v->syncobjs[i].has_fence = !!signaled;
         *handle_out = v->syncobjs[i].handle;
@@ -5341,6 +7108,9 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
                       uint32_t arg_bytes,
                       uk_vgpu_guest_mem_fn mem, void *mem_user) {
     uint32_t nr = cmd & 0xFFu;
+    /* phase160: atomic 等待收集上下文每 ioctl 清零,
+     * 防失败批残留串 legacy SETPROPERTY 校验 */
+    v->atomic_nonblock = 0; v->atomic_wait_n = 0;
     { int grc = uk_drm_render_permit(v, client, nr);
       if (grc) return grc; } /* phase129 render permit 先行 */
     switch (nr) {
@@ -5472,7 +7242,7 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
         o = &v->objs[h - 1];
         if (!o->used ||
             !((o->owner == client && o->owner_handle) ||
-              (o->open_mask & (1u << client))))
+              (uk_holder_test(o->open_mask, client))))
             return -UK_VGPU_EINVAL;
         if (!o->flink_name) {
             o->flink_name = uk_vgpu_seq_id_alloc(
@@ -5500,15 +7270,15 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
         for (i = 0; i < UK_VGPU_MAX_OBJECTS; i++) {
             uk_vgpu_obj *o = &v->objs[i];
             if (!o->used || o->flink_name != name) continue;
-            if (!(o->open_mask & (1u << client))) {
-                o->open_mask |= 1u << client;
-                o->open_writable_mask |= 1u << client;
+            if (!(uk_holder_test(o->open_mask, client))) {
+                uk_holder_set(o->open_mask, client);
+                uk_holder_set(o->open_writable_mask, client);
                 o->refs++;
             } else if (o->owner != client) {
                 /* phase76: 持 name 打开即完整句柄,
                  * RO 导入者经 GEM_OPEN 升可写 (name
                  * 本身即共享凭证, 同内核口径) */
-                o->open_writable_mask |= 1u << client;
+                uk_holder_set(o->open_writable_mask, client);
             }
             uk_drm_wr32(arg, 4, i + 1);
             uk_drm_wr64(arg, 8, o->bytes);
@@ -5540,7 +7310,7 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
             return -UK_VGPU_EINVAL;
         idx = uk_syncobj_find(v, client, uk_drm_rd32(arg, 0));
         if (idx < 0) return -UK_VGPU_EINVAL;
-        v->syncobjs[idx].holder_mask &= ~(1u << client);
+        uk_holder_clear(v->syncobjs[idx].holder_mask, client);
         uk_syncobj_maybe_free(v, (uint32_t)idx);
         return 0;
     }
@@ -5624,7 +7394,7 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
                 if (v->syncobjs[i].used &&
                     v->syncobjs[i].handle ==
                         v->syncobj_fds[j].handle) {
-                    v->syncobjs[i].holder_mask |= 1u << client;
+                    uk_holder_set(v->syncobjs[i].holder_mask, client);
                     uk_drm_wr32(arg, 0, v->syncobjs[i].handle);
                     return 0;
                 }
@@ -5869,8 +7639,9 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
         }
         for (i = 0; i < count; i++) {
             uint32_t id = ids[i];
-            if (id == UK_DRM_ENCODER_ID)
-                return -UK_VGPU_EINVAL; /* encoder 不可租 */
+            if (id == UK_DRM_ENCODER_ID ||
+                id == UK_DRM_WRITEBACK_ENCODER_ID)
+                return -UK_VGPU_EINVAL; /* encoder 不可租 phase154 */
             if (id != UK_DRM_CRTC_ID &&
                 id != UK_DRM_CONNECTOR_ID &&
                 id != UK_DRM_WRITEBACK_CONNECTOR_ID &&
@@ -6033,13 +7804,24 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
     }
     case UK_DRM_IOCTL_MODE_GETRESOURCES_NR: {
         uint32_t fb_ids[16], nfb = 0, i;
-        uint32_t crtc_ids[1] = { UK_DRM_CRTC_ID };
-        uint32_t conn_ids[2] = { UK_DRM_CONNECTOR_ID,
-            UK_DRM_WRITEBACK_CONNECTOR_ID };
+        uint32_t crtc_ids[2] = { UK_DRM_CRTC_ID, UK_DRM_CRTC2_ID };
+        uint32_t conn_ids[3] = { UK_DRM_CONNECTOR_ID,
+            UK_DRM_WRITEBACK_CONNECTOR_ID, UK_DRM_CONNECTOR2_ID };
         uint32_t nconn = (v->clients[client].client_caps &
             (1u << UK_DRM_CLIENT_CAP_WRITEBACK_CONNECTORS)) ? 2 : 1;
-        uint32_t enc_ids[1] = { UK_DRM_ENCODER_ID };
+        uint32_t enc_ids[3] = { UK_DRM_ENCODER_ID,
+            UK_DRM_ENCODER2_ID, UK_DRM_WRITEBACK_ENCODER_ID };
         uint32_t ncrtc = 1, nenc = 1;
+        if (v->display_count >= 2) { /* phase145 第二显示 */
+            ncrtc = 2; nenc = 2; conn_ids[nconn++] =
+                UK_DRM_CONNECTOR2_ID;
+        }
+        /* phase154 WB encoder 随 WB connector 可见性:
+         * 未声明 cap 时不列 (默认计数不变), 声明后
+         * 附在屏 encoder 之后 */
+        if (v->clients[client].client_caps &
+            (1u << UK_DRM_CLIENT_CAP_WRITEBACK_CONNECTORS))
+            enc_ids[nenc++] = UK_DRM_WRITEBACK_ENCODER_ID;
         int li;
         if (arg_bytes < 64) return -UK_VGPU_EINVAL;
         /* phase62: lessee 只见已租 CRTC/connector
@@ -6053,9 +7835,13 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
         li = uk_drm_lease_of(v, client);
         if (li >= 0) {
             uint32_t k = 0;
-            ncrtc = (!v->leases[li].revoked &&
-                     uk_drm_lease_has(v, (uint32_t)li,
-                                      UK_DRM_CRTC_ID)) ? 1 : 0;
+            { uint32_t k2 = 0, j;
+              for (j = 0; j < ncrtc; j++)
+                  if (!v->leases[li].revoked &&
+                      uk_drm_lease_has(v, (uint32_t)li,
+                                       crtc_ids[j]))
+                      crtc_ids[k2++] = crtc_ids[j];
+              ncrtc = k2; }
             for (i = 0; i < nconn; i++)
                 if (!v->leases[li].revoked &&
                     uk_drm_lease_has(v, (uint32_t)li, conn_ids[i]))
@@ -6087,6 +7873,27 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
     case UK_DRM_IOCTL_MODE_GETCRTC_NR: {
         uint32_t conn[1] = { UK_DRM_CONNECTOR_ID };
         if (arg_bytes < 128) return -UK_VGPU_EINVAL;
+        if (uk_drm_rd32(arg, 12) == UK_DRM_CRTC2_ID) {
+            uint32_t conn2[1] = { UK_DRM_CONNECTOR2_ID };
+            int en2;
+            if (v->display_count < 2) return -2;
+            if (!uk_drm_obj_findable(v, client, UK_DRM_CRTC2_ID))
+                return -2;
+            en2 = v->crtc2_enabled && v->mode2_set;
+            uk_drm_wr32(arg, 8, en2 && v->conn2_crtc_id &&
+                uk_drm_lease_held_obj(v, client,
+                    UK_DRM_CONNECTOR2_ID) ?
+                uk_drm_write_ids(mem, mem_user,
+                    uk_drm_rd64(arg, 0), uk_drm_rd32(arg, 8),
+                    conn2, 1) : 0);
+            uk_drm_wr32(arg, 16, en2 ? v->plane2.fb_id : 0);
+            uk_drm_wr32(arg, 20, 0); uk_drm_wr32(arg, 24, 0);
+            uk_drm_wr32(arg, 28, 1024);
+            uk_drm_wr32(arg, 32, en2 ? 1 : 0);
+            if (en2) uk_drm_fill_modeinfo(arg + 36, v->mode2);
+            else memset(arg + 36, 0, 88);
+            return 0;
+        }
         if (uk_drm_rd32(arg, 12) != UK_DRM_CRTC_ID)
             return -2; /* ENOENT: 无此 CRTC */
         /* phase91: 未租 CRTC 的 lessee 直查 -ENOENT
@@ -6153,6 +7960,96 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
         if (arg_bytes < 128) return -UK_VGPU_EINVAL;
         { int grc = uk_drm_master_gate(v, client);
           if (grc) return grc; } /* phase94 permit 先行 */
+        if (uk_drm_rd32(arg, 12) == UK_DRM_CRTC2_ID) {
+            /* phase145 第二显示 legacy modeset: 独立
+             * mode/enable/附着/plane2 绑定, 不动主屏
+             * 合成/present/vblank。模式须在表内精确
+             * (内核 connector modes 口径), fb/connector
+             * 校验同主屏, 失败零副作用。 */
+            uk_vgpu_mode m2; uint32_t fb2, nc2, x2, y2, i2;
+            int crc2 = uk_drm_control_check(v, client,
+                                            UK_DRM_CRTC2_ID);
+            if (v->display_count < 2) return -2;
+            if (crc2) return crc2;
+            if (!uk_drm_rd32(arg, 32)) {
+                if (uk_drm_rd32(arg, 16) || uk_drm_rd32(arg, 8) ||
+                    uk_drm_rd32(arg, 20) || uk_drm_rd32(arg, 24))
+                    return -UK_VGPU_EINVAL;
+                { int was_on = uk_vgpu_vblank2_on(v);
+                  v->crtc2_active = 0; v->crtc2_enabled = 0;
+                  v->conn2_crtc_id = 0; v->mode2_blob_id = 0;
+                  v->mode2_set = 0; uk_drm_dpms2_sync(v);
+                  v->plane2.fb_id = v->plane2.crtc_id = 0;
+                  uk_vgpu_scanout2_clear(v); /* phase149 */
+                  uk_vgpu_vblank2_transition(v, was_on); }
+                uk_drm_fb_reap_closed(v);
+                return 0;
+            }
+            m2.w = uk_drm_rd32(arg, 40); m2.h = uk_drm_rd32(arg, 60);
+            m2.hz = uk_drm_rd32(arg, 80);
+            if (!m2.w || !m2.h) return -UK_VGPU_EINVAL;
+            if (!m2.hz) m2.hz = 60;
+            { int in_table = 0;
+              for (i2 = 0; i2 < UK_VGPU_MAX_MODES; i2++)
+                  if (uk_vgpu_mode_table[i2].w == m2.w &&
+                      uk_vgpu_mode_table[i2].h == m2.h &&
+                      uk_vgpu_mode_table[i2].hz == m2.hz)
+                      in_table = 1;
+              if (!in_table) return -UK_VGPU_EINVAL; }
+            fb2 = uk_drm_rd32(arg, 16); nc2 = uk_drm_rd32(arg, 8);
+            x2 = uk_drm_rd32(arg, 20); y2 = uk_drm_rd32(arg, 24);
+            if (nc2 > 16) return -UK_VGPU_EINVAL;
+            if (nc2) {
+                uint32_t ids2[16];
+                if (!mem || !uk_drm_rd64(arg, 0)) return -14;
+                rc = mem(mem_user, uk_drm_rd64(arg, 0), ids2,
+                         nc2 * 4, 0);
+                if (rc) return rc < 0 ? rc : -14;
+                for (i2 = 0; i2 < nc2; i2++) {
+                    uint32_t j2;
+                    if (ids2[i2] != UK_DRM_CONNECTOR2_ID)
+                        return -2;
+                    for (j2 = 0; j2 < i2; j2++)
+                        if (ids2[j2] == ids2[i2])
+                            return -UK_VGPU_EINVAL;
+                }
+            }
+            if (fb2) {
+                int found2 = 0;
+                for (i2 = 0; i2 < 16; i2++)
+                    if (v->fbs[i2].used && !v->fbs[i2].closed &&
+                        v->fbs[i2].fb_id == fb2 &&
+                        fb2 != v->cursor_fb_id) {
+                        found2 = 1;
+                        if ((uint64_t)x2 + m2.w > v->fbs[i2].w ||
+                            (uint64_t)y2 + m2.h > v->fbs[i2].h)
+                            return -UK_VGPU_EINVAL;
+                    }
+                if (!found2) return -2;
+            } else if (x2 || y2) return -UK_VGPU_EINVAL;
+            v->mode2 = m2; v->mode2_set = 1;
+            v->crtc2_enabled = 1; v->crtc2_active = 1;
+            v->mode2_blob_id = 0; /* legacy 无 blob */
+            v->conn2_crtc_id = nc2 ? UK_DRM_CRTC2_ID : 0;
+            uk_drm_dpms2_sync(v);
+            if (fb2) {
+                v->plane2_unbound = 0; /* phase148 */
+                v->plane2.crtc_id = UK_DRM_CRTC2_ID;
+                v->plane2.fb_id = fb2;
+                v->plane2.crtc_x = 0; v->plane2.crtc_y = 0;
+                v->plane2.crtc_w = m2.w; v->plane2.crtc_h = m2.h;
+                v->plane2.src_x = x2 << 16;
+                v->plane2.src_y = y2 << 16;
+                v->plane2.src_w = m2.w << 16;
+                v->plane2.src_h = m2.h << 16;
+                uk_drm_fb_reap_closed(v);
+            }
+            /* phase149: modeset 即 scanout2 合成一帧
+             * (带 fb 合成 plane2, 无 fb 空白帧不留陈旧) */
+            { int src2 = uk_drm_composite_scene2(v);
+              if (src2) return src2; }
+            return 0;
+        }
         if (uk_drm_rd32(arg, 12) != UK_DRM_CRTC_ID) return -2;
         { int crc = uk_drm_control_check(v, client,
                                          UK_DRM_CRTC_ID);
@@ -6210,7 +8107,7 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
                 (uint64_t)y + m.h > v->fbs[fbi].h)
                 return -UK_VGPU_EINVAL; /* src 矩形越 fb */
         } else if (x || y) return -UK_VGPU_EINVAL;
-        rc = uk_vgpu_set_mode(v, &m);
+        rc = uk_vgpu_set_mode_inner(v, &m) /* phase182 内部直达 */;
         if (rc) return rc;
         /* phase88: legacy SETCRTC 成功重置 link-status
          * Good (内核 update_output_state 口径, 旧
@@ -6334,6 +8231,33 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
          * (与文档"no clones"说法不符, 以源码
          * 为准), type 原样。 */
         if (arg_bytes < 20) return -UK_VGPU_EINVAL;
+        if (uk_drm_rd32(arg, 0) ==
+            UK_DRM_WRITEBACK_ENCODER_ID) {
+            /* phase154 WB encoder: VIRTUAL, crtc 随 WB
+             * 附着 (wb_crtc_id, lease 持有才回报同
+             * phase90), possible 覆盖双屏经 lease 过滤,
+             * clones 自身注册索引位 */
+            uk_drm_wr32(arg, 4, 5);
+            uk_drm_wr32(arg, 8, v->wb_crtc_id &&
+                uk_drm_lease_held_obj(v, client, v->wb_crtc_id)
+                ? v->wb_crtc_id : 0);
+            uk_drm_wr32(arg, 12,
+                uk_drm_lease_filter_crtcs(v, client, 3));
+            uk_drm_wr32(arg, 16,
+                v->display_count >= 2 ? 4 : 2);
+            return 0;
+        }
+        if (uk_drm_rd32(arg, 0) == UK_DRM_ENCODER2_ID) {
+            if (v->display_count < 2) return -2;
+            uk_drm_wr32(arg, 4, 5);
+            uk_drm_wr32(arg, 8, v->conn2_crtc_id &&
+                uk_drm_lease_held_obj(v, client, UK_DRM_CRTC2_ID)
+                ? v->conn2_crtc_id : 0);
+            uk_drm_wr32(arg, 12,
+                uk_drm_lease_filter_crtcs(v, client, 2));
+            uk_drm_wr32(arg, 16, 2); /* clones 自身 bit1 */
+            return 0;
+        }
         if (uk_drm_rd32(arg, 0) != UK_DRM_ENCODER_ID) return -2;
         uk_drm_wr32(arg, 4, 5); /* DRM_MODE_ENCODER_VIRTUAL */
         /* phase86 附着态 + phase90 lease 持有才回报 */
@@ -6349,7 +8273,11 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
         uint32_t cap_modes, i, nmodes;
         int is_wb;
         if (arg_bytes < 80) return -UK_VGPU_EINVAL;
+        if (uk_drm_rd32(arg, 52) == UK_DRM_CONNECTOR2_ID &&
+            v->display_count < 2)
+            return -2;
         if (uk_drm_rd32(arg, 52) != UK_DRM_CONNECTOR_ID &&
+            uk_drm_rd32(arg, 52) != UK_DRM_CONNECTOR2_ID &&
             uk_drm_rd32(arg, 52) != UK_DRM_WRITEBACK_CONNECTOR_ID)
             return -2;
         /* phase91: 未租 connector/writeback 的 lessee
@@ -6400,12 +8328,20 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
           uk_drm_wr32(arg, 36, np);
         }
         /* encoders 列表为 possible 集恒 1; encoder_id
-         * 为当前路由随附着态 (phase86) */
-        uk_drm_wr32(arg, 40, is_wb ? 0 :
+         * 为当前路由随附着态 (phase86)。phase154 WB
+         * connector 列自有 WB encoder, encoder_id 随
+         * CRTC_ID 附着 (0=分离/旧隐式主屏不冒充路由) */
+        if (uk_drm_rd32(arg, 52) == UK_DRM_CONNECTOR2_ID)
+            enc[0] = UK_DRM_ENCODER2_ID;
+        if (is_wb) enc[0] = UK_DRM_WRITEBACK_ENCODER_ID;
+        uk_drm_wr32(arg, 40,
             uk_drm_write_ids(mem, mem_user,
                 uk_drm_rd64(arg, 0), uk_drm_rd32(arg, 40), enc, 1));
-        uk_drm_wr32(arg, 44, is_wb || !v->conn_crtc_id ? 0 :
-                    UK_DRM_ENCODER_ID);
+        uk_drm_wr32(arg, 44, is_wb ?
+            (v->wb_crtc_id ? UK_DRM_WRITEBACK_ENCODER_ID : 0) :
+            uk_drm_rd32(arg, 52) == UK_DRM_CONNECTOR2_ID ?
+            (v->conn2_crtc_id ? UK_DRM_ENCODER2_ID : 0) :
+            (!v->conn_crtc_id ? 0 : UK_DRM_ENCODER_ID));
         uk_drm_wr32(arg, 56, is_wb ? 18 : 15); /* WRITEBACK/VIRTUAL */
         uk_drm_wr32(arg, 60, 1);
         uk_drm_wr32(arg, 64, 1); /* connection=connected */
@@ -6428,7 +8364,7 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
         pitch = wid * (bpp / 8);
         pitch = (pitch + 63) & ~63u; /* 64B 对齐登记 */
         size = (uint64_t)pitch * hgt;
-        obj = uk_vgpu_alloc(v, client, UK_VGPU_OBJ_SCANOUT, size);
+        obj = uk_vgpu_alloc_inner(v, client, UK_VGPU_OBJ_SCANOUT, size); /* phase182 内部直达 */
         if (obj < 0) return obj;
         v->objs[obj - 1].dumb_w = wid; /* phase57 几何登记 */
         v->objs[obj - 1].dumb_h = hgt;
@@ -6455,7 +8391,7 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
         if (arg_bytes < 4) return -UK_VGPU_EINVAL;
         { int grc = uk_drm_auth_gate(v, client);
           if (grc) return grc; } /* phase126 DRM_AUTH */
-        return uk_vgpu_free(v, client, (int)uk_drm_rd32(arg, 0));
+        return uk_vgpu_free_inner(v, client, (int)uk_drm_rd32(arg, 0)); /* phase182 内部直达 */
     case UK_DRM_IOCTL_MODE_ADDFB_NR: {
         /* phase125: ADDFB/ADDFB2/RMFB/CLOSEFB 内核表
          * DRM_MASTER|CONTROL_ALLOW, 此前无 master 门:
@@ -6563,6 +8499,15 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
                 if (v->cursor_plane.fb_id == id)
                     v->cursor_plane.fb_id =
                         v->cursor_plane.crtc_id = 0;
+                if (v->plane2.fb_id == id) {
+                    int was_on = uk_vgpu_vblank2_on(v);
+                    v->plane2.fb_id = v->plane2.crtc_id = 0;
+                    v->plane2_unbound = 1; /* phase148 */
+                    v->crtc2_enabled = 0; v->crtc2_active = 0;
+                    v->conn2_crtc_id = 0; uk_drm_dpms2_sync(v);
+                    uk_vgpu_scanout2_clear(v); /* phase149 */
+                    uk_vgpu_vblank2_transition(v, was_on);
+                }
                 if (v->wb_fb_id == id) {
                     v->wb_fb_id = 0; v->wb_out_fence_ptr = 0;
                 }
@@ -6868,6 +8813,75 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
             return -UK_VGPU_EINVAL;
         if (flags & UK_DRM_MODE_PAGE_FLIP_ASYNC)
             return -UK_VGPU_EINVAL; /* ASYNC_PAGE_FLIP cap=0 */
+        if (uk_drm_rd32(arg, 0) == UK_DRM_CRTC2_ID) {
+            /* phase148: 第二显示 legacy PAGE_FLIP 真面
+             * (此前 CRTC2 一律 -ENOENT, phase147 边界)。
+             * 序同主屏: flags -> crtc/plane2 租约 ->
+             * old_fb/vblank2 使能 -EBUSY -> fb 查找 ->
+             * 几何终态 -> pending2 -EBUSY -> EVENT
+             * 预留 -ENOMEM, 坏请求零副作用。成功只绑
+             * plane2 + 登记独立 pending2 完成事件
+             * (vsync2 节拍), 不进主屏合成/present;
+             * phase149 同步合成 scanout2 不冒充上屏; 主屏
+             * pending 不阻塞本面, 反之亦然。单屏
+             * CRTC2 隐藏 -ENOENT。 */
+            uint32_t i2, fbi2 = 0; int found2 = 0;
+            struct uk_drm_plane_state snap2;
+            if (v->display_count < 2) return -2;
+            { int crc = uk_drm_control_check(v, client,
+                                             UK_DRM_CRTC2_ID);
+              if (crc) return crc; }
+            { int prc = uk_drm_plane_lease_check(
+                  v, client, UK_DRM_PLANE2_ID);
+              if (prc) return prc; }
+            if (!uk_vgpu_vblank2_on(v) ||
+                (v->plane2_unbound && !v->plane2.fb_id))
+                return -UK_VGPU_EBUSY;
+            for (i2 = 0; i2 < 16; i2++)
+                if (v->fbs[i2].used && !v->fbs[i2].closed &&
+                    v->fbs[i2].fb_id == uk_drm_rd32(arg, 4) &&
+                    v->fbs[i2].fb_id != v->cursor_fb_id) {
+                    found2 = 1; fbi2 = i2; break;
+                }
+            if (!found2) return -2; /* ENOENT: 无此 fb */
+            snap2 = v->plane2;
+            snap2.crtc_id = UK_DRM_CRTC2_ID;
+            snap2.fb_id = v->fbs[fbi2].fb_id;
+            if (!snap2.crtc_w || !snap2.crtc_h) {
+                snap2.crtc_x = 0; snap2.crtc_y = 0;
+                snap2.crtc_w = v->mode2.w;
+                snap2.crtc_h = v->mode2.h;
+                snap2.src_x = 0; snap2.src_y = 0;
+                snap2.src_w = v->fbs[fbi2].w << 16;
+                snap2.src_h = v->fbs[fbi2].h << 16;
+            }
+            { int grc = uk_drm_plane_geom_check(
+                  v, &snap2, 1, UK_DRM_CRTC2_ID);
+              if (grc) return grc; }
+            if (v->pending_flip2 ||
+                uk_vgpu_in_fence_event_claim(v, 1)) {
+                v->st.pageflip2_busy++;
+                return -UK_VGPU_EBUSY;
+            }
+            if ((flags & UK_DRM_MODE_PAGE_FLIP_EVENT) &&
+                !uk_vgpu_event_can_reserve(v, client))
+                return -UK_VGPU_ENOMEM;
+            { int src2 = uk_vgpu_scanout2_ensure(v);
+              if (src2) return src2; } /* phase149 分配先行 */
+            v->plane2 = snap2;
+            v->plane2_unbound = 0;
+            uk_drm_fb_reap_closed(v);
+            /* phase149: flip 即 scanout2 合成翻转 (同主屏
+             * present 同步翻转, pending 只管事件) */
+            { int src2 = uk_drm_composite_scene2(v);
+              if (src2) return src2; }
+            v->st.pageflip2_calls++;
+            uk_vgpu_flip2_register(v, client,
+                                   uk_drm_rd64(arg, 16),
+                                   !!(flags &
+                                      UK_DRM_MODE_PAGE_FLIP_EVENT));
+            return 0;
+        }
         if (uk_drm_rd32(arg, 0) != UK_DRM_CRTC_ID) return -2;
         { int crc = uk_drm_control_check(v, client,
                                          UK_DRM_CRTC_ID);
@@ -6917,11 +8931,13 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
               snap.src_w = v->fbs[fbi].w << 16;
               snap.src_h = v->fbs[fbi].h << 16;
           }
-          grc = uk_drm_plane_geom_check(v, &snap, 1);
+          grc = uk_drm_plane_geom_check(v, &snap, 1,
+                                       UK_DRM_CRTC_ID);
           if (grc) return grc;
           /* phase66: pending flip 未到帧再 flip -EBUSY
            * (内核口径), 校验全过后判定, 零副作用 */
-          if (v->pending_flip) {
+          if (v->pending_flip ||
+              uk_vgpu_in_fence_event_claim(v, 0)) {
               v->st.pageflip_busy++;
               return -UK_VGPU_EBUSY;
           }
@@ -6955,7 +8971,7 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
          * 不代做拷贝/填充冒充 guest 已写。校验全过
          * 才记统计/刷新, 坏请求零副作用。 */
         uint32_t i, fb_id, flags, num, fbi = 0;
-        int found = 0, bound = 0;
+        int found = 0, bound = 0, bound2 = 0; /* phase149 */
         uint8_t clips[UK_DRM_MODE_FB_DIRTY_MAX_CLIPS * 8];
         if (arg_bytes < 24) return -UK_VGPU_EINVAL;
         /* phase124: DIRTYFB 内核表 DRM_MASTER|
@@ -7062,11 +9078,38 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
                               bound = 1;
               }
           } }
+        /* phase149: plane2 绑定 fb (含同 obj 别名)
+         * dirty 刷新 scanout2, 与主屏 bound 分账判定 */
+        if (v->plane2.fb_id && v->plane2.crtc_id) {
+            uint32_t j;
+            if (v->plane2.fb_id == fb_id) bound2 = 1;
+            for (j = 0; j < 16 && !bound2; j++) {
+                int a[3], b[3], x, y;
+                if (!v->fbs[j].used ||
+                    v->fbs[j].fb_id != v->plane2.fb_id)
+                    continue;
+                a[0] = v->fbs[j].obj; a[1] = v->fbs[j].obj2;
+                a[2] = v->fbs[j].obj3;
+                b[0] = v->fbs[fbi].obj;
+                b[1] = v->fbs[fbi].obj2;
+                b[2] = v->fbs[fbi].obj3;
+                for (x = 0; x < 3 && !bound2; x++)
+                    for (y = 0; y < 3; y++)
+                        if (a[x] >= 1 && a[x] == b[y])
+                            bound2 = 1;
+            }
+        }
         if (bound && v->mode_set) {
             uint64_t fs; int rc;
             uk_drm_composite_scene(v);
             rc = uk_vgpu_present_inner(v, 0, &fs, 0);
             if (rc < 0) return rc; /* phase114 统计成功后记 */
+            v->st.dirtyfb_refreshes++;
+        }
+        if (bound2 && v->mode2_set && v->crtc2_enabled &&
+            v->crtc2_active) {
+            int src2 = uk_drm_composite_scene2(v);
+            if (src2) return src2;
             v->st.dirtyfb_refreshes++;
         }
         v->st.dirtyfb_calls++;
@@ -7104,11 +9147,10 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
             return -UK_VGPU_EINVAL;
         if (!((v->objs[obj - 1].owner == client &&
                v->objs[obj - 1].owner_handle) ||
-              (v->objs[obj - 1].open_mask & (1u << client))))
+              uk_holder_test(v->objs[obj - 1].open_mask, client)))
             return -UK_VGPU_EINVAL;
         if ((flags & 2u) && v->objs[obj - 1].owner != client &&
-            !(v->objs[obj - 1].open_writable_mask &
-              (1u << client)))
+            !uk_holder_test(v->objs[obj - 1].open_writable_mask, client))
             return -UK_VGPU_EPERM;
         for (i = 0; i < 16; i++)
             if (!v->prime_fds[i].used) break;
@@ -7150,16 +9192,14 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
             !v->objs[obj - 1].used)
             return -UK_VGPU_EINVAL;
         if (v->objs[obj - 1].owner != client) {
-            if (!(v->objs[obj - 1].open_mask &
-                  (1u << client))) {
-                v->objs[obj - 1].open_mask |= 1u << client;
+            if (!uk_holder_test(v->objs[obj - 1].open_mask, client)) {
+                uk_holder_set(v->objs[obj - 1].open_mask, client);
                 v->objs[obj - 1].refs++;
             }
             /* RDWR fd 导入升可写 (凭证在手); RO fd
              * 导入不降已有可写句柄。 */
             if (v->prime_fds[idx].writable)
-                v->objs[obj - 1].open_writable_mask |=
-                    1u << client;
+                uk_holder_set(v->objs[obj - 1].open_writable_mask, client);
         }
         uk_drm_wr32(arg, 0, (uint32_t)obj);
         return 0;
@@ -7191,14 +9231,15 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
          * 下一次阻塞等待/宿主节拍/disable flush 投递。
          * 坏请求零副作用 (不投事件不记统计不锚定)。 */
         uint32_t type, seq_in, crtc;
-        /* phase115: target 全程 u64 (vsync_frames/
-         * pending_flip_target/event target 皆 u64):
-         * 此前截 u32 使 RELATIVE 大偏移绕回过去假
-         * 立即成功、frames 过 2^32 后 NEXTONMISS/
-         * FLIP/absolute0 的 +1 仍在过去、EVENT
-         * fence/deliver 丢高位。reply sequence 仍
-         * u32 自然回绕。 */
-        uint64_t target, period;
+        /* phase115: target 全程 u64, reply sequence
+         * u32 自然回绕。phase147: crtc 索引 1 =
+         * 第二显示独立节拍 (SECONDARY/HIGH_CRTC=1),
+         * 单屏/inactive -EINVAL 零副作用同主屏;
+         * 索引 >1 不存在 -EINVAL。帧号/相位/锚定/
+         * 事件队列逐 CRTC 分面, 阻塞推进只动本屏,
+         * FLIP 无 pending2 退化至少下一帧。 */
+        uint64_t target, period, *frames_p, *last_p, *next_p;
+        int *anchored_p, *reanchor_p;
         if (arg_bytes < 24) return -UK_VGPU_EINVAL;
         type = uk_drm_rd32(arg, 0);
         seq_in = uk_drm_rd32(arg, 4);
@@ -7212,88 +9253,81 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
             return -UK_VGPU_EINVAL; /* 未知位 */
         crtc = (type & UK_DRM_VBLANK_HIGH_CRTC_MASK) >> 1;
         if (type & UK_DRM_VBLANK_SECONDARY) crtc = 1;
-        if (crtc) return -UK_VGPU_EINVAL; /* 仅 CRTC0 */
-        period = uk_vgpu_vsync_period_ns(v);
-        /* phase97: 未 enable (legacy disable/MODE_ID=0,
-         * mode_set 残留) 亦无 vblank: 此前只查 mode_set,
-         * disable 后 WAIT_VBLANK 仍回帧号/投事件, 与
-         * phase96 GET_SEQUENCE inactive 全 0、QUEUE
-         * -EINVAL、phase95 PAGE_FLIP -EBUSY 口径不一致
-         * (内核 drm_vblank_get 未 enabled 回 -EINVAL)。
-         * 坏请求零副作用: 不投事件、不记统计、不回写
-         * reply。phase104: 显式 ACTIVE=0/DPMS 非 On
-         * 保留 enable 但 vblank 已 off, 同口径
-         * -EINVAL (内核 vblank_get 未 enabled),
-         * 不再回帧号/排队假装节拍在跑。 */
-        if (!period || !v->mode_set || !v->crtc_enabled ||
-            !v->vblank_enabled)
-            return -UK_VGPU_EINVAL; /* CRTC 未激活无 vblank */
+        if (crtc > 1) return -UK_VGPU_EINVAL;
+        if (crtc) {
+            period = uk_vgpu_vsync2_period_ns(v);
+            if (!period || !uk_vgpu_vblank2_on(v))
+                return -UK_VGPU_EINVAL;
+            frames_p = &v->vsync2_frames;
+            last_p = &v->vsync2_last_ns;
+            next_p = &v->vsync2_next_ns;
+            anchored_p = &v->vsync2_anchored;
+            reanchor_p = &v->vsync2_reanchor;
+        } else {
+            period = uk_vgpu_vsync_period_ns(v);
+            /* phase97/104: 未 enable/ACTIVE=0 无 vblank */
+            if (!period || !v->mode_set || !v->crtc_enabled ||
+                !v->vblank_enabled)
+                return -UK_VGPU_EINVAL;
+            frames_p = &v->vsync_frames;
+            last_p = &v->vsync_last_ns;
+            next_p = &v->vsync_next_ns;
+            anchored_p = &v->vsync_anchored;
+            reanchor_p = &v->vsync_reanchor;
+        }
         if (type & UK_DRM_VBLANK_RELATIVE)
-            target = v->vsync_frames + seq_in;
+            target = *frames_p + seq_in;
         else
-            target = seq_in ? seq_in
-                            : v->vsync_frames + 1;
+            target = seq_in ? seq_in : *frames_p + 1;
         if ((type & UK_DRM_VBLANK_NEXTONMISS) &&
-            target <= v->vsync_frames)
-            target = v->vsync_frames + 1;
+            target <= *frames_p)
+            target = *frames_p + 1;
         if ((type & UK_DRM_VBLANK_FLIP) &&
-            target <= v->vsync_frames)
-            target = v->vsync_frames + 1;
-        /* phase66: 有 pending flip 时 FLIP 等待目标不早
-         * 于其完成帧 (此前无 pending 概念只能退化) */
-        if ((type & UK_DRM_VBLANK_FLIP) && v->pending_flip &&
-            target < v->pending_flip_target)
-            target = v->pending_flip_target;
+            target <= *frames_p)
+            target = *frames_p + 1;
+        if (!crtc && (type & UK_DRM_VBLANK_FLIP) &&
+            v->pending_flip && target < v->pending_flip_target)
+            target = v->pending_flip_target; /* phase66 */
+        if (crtc && (type & UK_DRM_VBLANK_FLIP) &&
+            v->pending_flip2 && target < v->pending_flip2_target)
+            target = v->pending_flip2_target; /* phase148 */
         if (type & UK_DRM_VBLANK_EVENT) {
-            /* phase67: 锚定后排队到帧投递 (此前同步
-             * 入环), 队列满 -ENOMEM 零副作用不回
-             * reply; 未锚定同步投递旧口径 */
-            int qrc = uk_vgpu_vblank_event_queue(
-                v, client, target, uk_drm_rd64(arg, 8));
+            int qrc = uk_vgpu_vblank_event_queue_crtc(
+                v, client, crtc, target, uk_drm_rd64(arg, 8));
             if (qrc < 0) return qrc;
-            /* reply 回当前帧/时刻, 事件到目标帧投递 */
             uk_drm_wr32(arg, 0, type);
-            uk_drm_wr32(arg, 4, (uint32_t)v->vsync_frames);
-            uk_drm_wr64(arg, 8,
-                        v->vsync_last_ns / 1000000000ull);
+            uk_drm_wr32(arg, 4, (uint32_t)*frames_p);
+            uk_drm_wr64(arg, 8, *last_p / 1000000000ull);
             uk_drm_wr64(arg, 16,
-                        (v->vsync_last_ns % 1000000000ull) / 1000);
+                        (*last_p % 1000000000ull) / 1000);
             return 0;
         }
         v->st.vblank_waits++;
-        /* phase140: 阻塞形推进 guest 节拍。未来帧:
-         * frames/last_ns 步进到目标帧 (delta<=2^32 量级,
-         * period<=1e9, 乘积不溢 u64; last_ns 饱和防
-         * 宿主锚定极值回绕), 锚定并到帧投递。已过/
-         * 当前帧不推进, 只锚定 (next 自 last 续相位)。 */
-        if (target > v->vsync_frames) {
-            uint64_t delta = target - v->vsync_frames;
+        if (crtc) v->st.vblank_waits2++; /* phase153 */
+        /* phase140 阻塞推进本屏节拍 (口径同主屏) */
+        if (target > *frames_p) {
+            uint64_t delta = target - *frames_p;
             uint64_t step = delta * period;
-            v->vsync_last_ns =
-                step > ~0ull - v->vsync_last_ns
-                    ? ~0ull : v->vsync_last_ns + step;
-            v->vsync_frames = target;
-            v->vsync_next_ns = v->vsync_last_ns + period;
-            v->vsync_anchored = 1;
-            v->vsync_reanchor = 0;
+            *last_p = step > ~0ull - *last_p
+                          ? ~0ull : *last_p + step;
+            *frames_p = target;
+            *next_p = *last_p + period;
+            *anchored_p = 1;
+            *reanchor_p = 0;
             v->st.vblank_guest_ticks++;
-            uk_vgpu_flip_complete(v);
-            uk_vgpu_vblank_events_deliver(v, 0);
-        } else if (!v->vsync_anchored || v->vsync_reanchor) {
-            v->vsync_anchored = 1;
-            v->vsync_reanchor = 0;
-            v->vsync_next_ns = v->vsync_last_ns + period;
+            if (crtc) v->st.vblank_guest_ticks2++; /* phase153 */
+            if (!crtc) uk_vgpu_flip_complete(v);
+            else uk_vgpu_flip2_complete(v); /* phase148 */
+            uk_vgpu_vblank_events_deliver_crtc(v, crtc, 0);
+        } else if (!*anchored_p || *reanchor_p) {
+            *anchored_p = 1;
+            *reanchor_p = 0;
+            *next_p = *last_p + period;
         }
-        /* reply: 已过帧回当前帧 (无 NEXTONMISS 内核
-         * 口径), 未来帧推进后 frames==target 同值;
-         * tval 为推进后 last_ns (锚定相位与旧计划
-         * 时刻推算同值, 未锚定自模型时钟 0 步进)。 */
         uk_drm_wr32(arg, 0, type);
-        uk_drm_wr32(arg, 4, (uint32_t)v->vsync_frames);
-        uk_drm_wr64(arg, 8,
-                    v->vsync_last_ns / 1000000000ull);
-        uk_drm_wr64(arg, 16,
-                    (v->vsync_last_ns % 1000000000ull) / 1000);
+        uk_drm_wr32(arg, 4, (uint32_t)*frames_p);
+        uk_drm_wr64(arg, 8, *last_p / 1000000000ull);
+        uk_drm_wr64(arg, 16, (*last_p % 1000000000ull) / 1000);
         return 0;
     }
     case UK_DRM_IOCTL_CRTC_GET_SEQUENCE_NR: {
@@ -7311,19 +9345,29 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
          * active 时 sequence=vsync_frames (64 位,
          * 不截断 WAIT_VBLANK 的 u32), sequence_ns=
          * vsync_last_ns (未锚定 0 如实不编造时刻)。 */
-        int active;
+        int active; uint32_t cid = uk_drm_rd32(arg, 0);
         if (arg_bytes < 24) return -UK_VGPU_EINVAL;
-        if (uk_drm_rd32(arg, 0) != UK_DRM_CRTC_ID ||
-            !uk_drm_obj_findable(v, client, UK_DRM_CRTC_ID))
+        /* phase147: CRTC2 同面 (单屏隐藏 -ENOENT) */
+        if ((cid != UK_DRM_CRTC_ID && cid != UK_DRM_CRTC2_ID) ||
+            (cid == UK_DRM_CRTC2_ID && v->display_count < 2) ||
+            !uk_drm_obj_findable(v, client, cid))
             return -2; /* ENOENT: 无此/未持有 CRTC */
         /* phase104: active 以 vblank 使能为准,
          * ACTIVE=0 保留 enable 时回 inactive 全 0 */
-        active = v->mode_set && v->crtc_enabled &&
-                 v->vblank_enabled;
+        active = cid == UK_DRM_CRTC2_ID
+                     ? uk_vgpu_vblank2_on(v)
+                     : (v->mode_set && v->crtc_enabled &&
+                        v->vblank_enabled);
         uk_drm_wr32(arg, 4, active ? 1 : 0);
-        uk_drm_wr64(arg, 8, active ? v->vsync_frames : 0);
-        uk_drm_wr64(arg, 16, active ? v->vsync_last_ns : 0);
+        uk_drm_wr64(arg, 8, active ? (cid == UK_DRM_CRTC2_ID
+                                         ? v->vsync2_frames
+                                         : v->vsync_frames) : 0);
+        uk_drm_wr64(arg, 16, active ? (cid == UK_DRM_CRTC2_ID
+                                          ? v->vsync2_last_ns
+                                          : v->vsync_last_ns) : 0);
         v->st.crtc_seq_gets++;
+        if (cid == UK_DRM_CRTC2_ID)
+            v->st.crtc_seq_gets2++; /* phase153 */
         return 0;
     }
     case UK_DRM_IOCTL_CRTC_QUEUE_SEQUENCE_NR: {
@@ -7342,19 +9386,25 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
          * 写实际目标。事件 queue=
          * UK_VGPU_EVENT_CRTC_SEQUENCE, user_data
          * 原样。坏请求/队列满零副作用不回写。 */
-        uint32_t flags; uint64_t req, cur;
+        uint32_t flags, cid = uk_drm_rd32(arg, 0);
+        uint64_t req, cur;
         if (arg_bytes < 24) return -UK_VGPU_EINVAL;
-        if (uk_drm_rd32(arg, 0) != UK_DRM_CRTC_ID ||
-            !uk_drm_obj_findable(v, client, UK_DRM_CRTC_ID))
+        /* phase147: CRTC2 同面 (单屏隐藏 -ENOENT) */
+        if ((cid != UK_DRM_CRTC_ID && cid != UK_DRM_CRTC2_ID) ||
+            (cid == UK_DRM_CRTC2_ID && v->display_count < 2) ||
+            !uk_drm_obj_findable(v, client, cid))
             return -2; /* ENOENT 先于 flags (内核序) */
         flags = uk_drm_rd32(arg, 4);
         if (flags & ~(uint32_t)(UK_DRM_CRTC_SEQUENCE_RELATIVE |
                 UK_DRM_CRTC_SEQUENCE_NEXT_ON_MISS))
             return -UK_VGPU_EINVAL;
-        if (!v->mode_set || !v->crtc_enabled ||
-            !v->vblank_enabled)
+        if (cid == UK_DRM_CRTC2_ID ? !uk_vgpu_vblank2_on(v)
+                                   : (!v->mode_set ||
+                                      !v->crtc_enabled ||
+                                      !v->vblank_enabled))
             return -UK_VGPU_EINVAL; /* phase104 vblank 未启用 */
-        cur = v->vsync_frames;
+        cur = cid == UK_DRM_CRTC2_ID ? v->vsync2_frames
+                                     : v->vsync_frames;
         req = uk_drm_rd64(arg, 8);
         /* phase116: RELATIVE u64 溢出饱和不绕回:
          * 此前 cur+MAX 绕到过去立即投递假成功,
@@ -7379,14 +9429,21 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
             uk_vgpu_push_event(v, client,
                                UK_VGPU_EVENT_CRTC_SEQUENCE,
                                cur, 0, cur);
-            v->events[(v->ev_head + v->ev_len - 1) % 128]
+            v->events[(v->ev_head + v->ev_len - 1) % UK_VGPU_EVENT_RING]
                 .user_data = uk_drm_rd64(arg, 16);
+            if (cid == UK_DRM_CRTC2_ID) /* phase147 */
+                v->events[(v->ev_head + v->ev_len - 1) %
+                          UK_VGPU_EVENT_RING].time_ns =
+                    v->vsync2_last_ns;
             v->st.crtc_seq_events++;
+            if (cid == UK_DRM_CRTC2_ID)
+                v->st.crtc_seq_events2++; /* phase153 */
             uk_drm_wr64(arg, 8, cur);
             return 0;
         }
-        { int qrc = uk_vgpu_crtc_seq_event_queue(
-              v, client, req, uk_drm_rd64(arg, 16));
+        { int qrc = uk_vgpu_crtc_seq_event_queue_crtc(
+              v, client, cid == UK_DRM_CRTC2_ID ? 1 : 0, req,
+              uk_drm_rd64(arg, 16));
           if (qrc < 0) return qrc; /* 满 -ENOMEM 不回写 */ }
         uk_drm_wr64(arg, 8, req);
         return 0;
@@ -7534,11 +9591,13 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
     case UK_DRM_IOCTL_MODE_GETPLANE_RESOURCES_NR: {
         /* cursor plane 仅 UNIVERSAL_PLANES client cap 声明后
          * 可见 (drm 语义); 未声明只报 primary。 */
-        uint32_t ids[3] = { UK_DRM_PLANE_ID,
+        uint32_t ids[4] = { UK_DRM_PLANE_ID,
                             UK_DRM_CURSOR_PLANE_ID,
-                            UK_DRM_OVERLAY_PLANE_ID };
+                            UK_DRM_OVERLAY_PLANE_ID,
+                            UK_DRM_PLANE2_ID };
         uint32_t nids = (v->clients[client].client_caps &
             (1u << UK_DRM_CLIENT_CAP_UNIVERSAL_PLANES)) ? 3 : 1;
+        if (v->display_count >= 2) ids[nids++] = UK_DRM_PLANE2_ID;
         int li;
         if (arg_bytes < 16) return -UK_VGPU_EINVAL;
         /* phase62: lessee 只见已租 plane (revoked 全不见) */
@@ -7572,7 +9631,10 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
              * phase30 +NV16/NV24, phase31 +P012/P016,
              * phase46 +XR30/AR30/XB30/AB30 */
         if (arg_bytes < 32) return -UK_VGPU_EINVAL;
+        if (uk_drm_rd32(arg, 0) == UK_DRM_PLANE2_ID &&
+            v->display_count < 2) return -2;
         if (uk_drm_rd32(arg, 0) != UK_DRM_PLANE_ID &&
+            uk_drm_rd32(arg, 0) != UK_DRM_PLANE2_ID &&
             uk_drm_rd32(arg, 0) != UK_DRM_CURSOR_PLANE_ID &&
             uk_drm_rd32(arg, 0) != UK_DRM_OVERLAY_PLANE_ID) return -2;
         /* phase91: 未租 plane 直查 -ENOENT (内核
@@ -7583,14 +9645,17 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
         if (!uk_drm_obj_findable(v, client, uk_drm_rd32(arg, 0)))
             return -2;
         uk_drm_wr32(arg, 4,
-            uk_drm_lease_held_obj(v, client, UK_DRM_CRTC_ID)
+            uk_drm_lease_held_obj(v, client,
+                uk_drm_rd32(arg, 0) == UK_DRM_PLANE2_ID ?
+                UK_DRM_CRTC2_ID : UK_DRM_CRTC_ID)
             ? UK_PLANE_ST(v, uk_drm_rd32(arg, 0)).crtc_id : 0);
         uk_drm_wr32(arg, 8, UK_PLANE_ST(v, uk_drm_rd32(arg, 0)).fb_id);
         /* phase90: possible_crtcs 同 GETENCODER 经
          * lease 过滤 (内核 drm_mode_getplane 同
          * drm_lease_filter_crtcs)。 */
         uk_drm_wr32(arg, 12,
-            uk_drm_lease_filter_crtcs(v, client, 1));
+            uk_drm_lease_filter_crtcs(v, client,
+                uk_drm_rd32(arg, 0) == UK_DRM_PLANE2_ID ? 2 : 1));
         uk_drm_wr32(arg, 16, 0);
         uk_drm_wr32(arg, 20, uk_drm_write_ids(mem, mem_user,
             uk_drm_rd64(arg, 24), uk_drm_rd32(arg, 20), fmts, 18));
@@ -7606,7 +9671,10 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
          * find -> fb lookup -> crtc find (仅 fb 非零;
          * fb=0 disable 不查 crtc, crtc arg 忽略),
          * 几何/flags 查在后。 */
+        if (uk_drm_rd32(arg, 0) == UK_DRM_PLANE2_ID &&
+            v->display_count < 2) return -2;
         if (uk_drm_rd32(arg, 0) != UK_DRM_PLANE_ID &&
+            uk_drm_rd32(arg, 0) != UK_DRM_PLANE2_ID &&
             uk_drm_rd32(arg, 0) != UK_DRM_CURSOR_PLANE_ID &&
             uk_drm_rd32(arg, 0) != UK_DRM_OVERLAY_PLANE_ID) return -2;
         { int crc = uk_drm_control_check(v, client,
@@ -7616,8 +9684,10 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
             int crc;
             if (!uk_drm_fb_exists(v, uk_drm_rd32(arg, 8)))
                 return -2;
-            if (uk_drm_rd32(arg, 4) != UK_DRM_CRTC_ID)
-                return -2; /* 含 crtc=0: crtc find 失败 */
+            if (uk_drm_rd32(arg, 4) !=
+                (uk_drm_rd32(arg, 0) == UK_DRM_PLANE2_ID ?
+                 UK_DRM_CRTC2_ID : UK_DRM_CRTC_ID))
+                return -2; /* 含 crtc=0/跨屏配对: find 失败 */
             crc = uk_drm_control_check(v, client,
                                        uk_drm_rd32(arg, 4));
             if (crc) return crc; /* crtc arg 未租 */
@@ -7679,6 +9749,13 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
             else if (uk_drm_rd32(arg, 8))
                 v->primary_unbound = 0;
         }
+        if (uk_drm_rd32(arg, 0) == UK_DRM_PLANE2_ID) {
+            /* phase148 plane2 同口径 */
+            if (!uk_drm_rd32(arg, 8) && v->plane2.fb_id)
+                v->plane2_unbound = 1;
+            else if (uk_drm_rd32(arg, 8))
+                v->plane2_unbound = 0;
+        }
         if (!uk_drm_rd32(arg, 8)) {
             /* phase111: disable 忽略 crtc arg 与几何
              * (内核 drm_mode_setplane fb=0 不查 crtc,
@@ -7707,6 +9784,18 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
          * (primary->overlay->cursor) 后 present; primary
          * 不再只翻转未合成的 back, cursor 不再只登记。 */
         uk_drm_fb_reap_closed(v); /* phase59 */
+        if (uk_drm_rd32(arg, 0) == UK_DRM_PLANE2_ID) {
+            /* phase149: plane2 SETPLANE 进 scanout2 合成
+             * (不进主屏); CRTC2 未 active 只登记绑定,
+             * 后续 active/modeset 触发合成。解绑合成
+             * 空白帧揭示。 */
+            if (v->mode2_set && v->crtc2_enabled &&
+                v->crtc2_active) {
+                int src2 = uk_drm_composite_scene2(v);
+                if (src2) return src2;
+            }
+            return 0;
+        }
         if (v->mode_set) { /* phase27 fb=0 解绑亦场景揭示+present */
             uint64_t fs; int rc;
             uk_drm_composite_scene(v);
@@ -7944,6 +10033,10 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
         uint32_t flags, nobj, i, total = 0;
         uint32_t objs[8], counts[8];
         int conn_explicit = 0; /* phase86 校验遍回传 */
+        int conn2_explicit = 0; /* phase146 */
+        /* phase148: 本批触及屏 (objs 窥探定; 窥探
+         * 失败按主屏旧口径, 后续校验照常报错) */
+        int touch_main = 1, touch_crtc2 = 0;
         if (arg_bytes < 56) return -UK_VGPU_EINVAL;
         /* phase94: permit 门先于 atomic cap 查;
          * lessee (含 revoked) 逐对象 control_check
@@ -7965,13 +10058,43 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
          * -EINVAL (TEST_ONLY 同校验), 零副作用 */
         if (flags & UK_DRM_MODE_PAGE_FLIP_ASYNC)
             return -UK_VGPU_EINVAL;
-        /* phase66: pending flip 期间 atomic EVENT commit
-         * -EBUSY (TEST_ONLY 不排队 flip 不拦), 零副作用 */
-        if (v->pending_flip &&
-            (flags & UK_DRM_MODE_PAGE_FLIP_EVENT) &&
+        /* phase66/148: pending flip 期间 atomic EVENT
+         * commit -EBUSY (TEST_ONLY 不排队 flip 不拦),
+         * 零副作用; 按本批触及屏判定: 只触第二屏
+         * 不被主屏 pending 阻塞, 反之亦然, 双屏批
+         * 任一 pending 即拒。objs 窥探失败 (坏
+         * nobj/mem/指针) 按主屏旧口径判定, 随后
+         * 校验照常报错不掩盖。 */
+        if ((flags & UK_DRM_MODE_PAGE_FLIP_EVENT) &&
+            !(flags & UK_DRM_MODE_ATOMIC_TEST_ONLY) &&
+            nobj >= 1 && nobj <= 8 && mem) {
+            uint32_t peek[8], pi;
+            if (!mem(mem_user, uk_drm_rd64(arg, 8), peek,
+                     nobj * 4, 0)) {
+                touch_main = 0;
+                for (pi = 0; pi < nobj; pi++) {
+                    if (peek[pi] == UK_DRM_CRTC2_ID ||
+                        peek[pi] == UK_DRM_PLANE2_ID ||
+                        peek[pi] == UK_DRM_CONNECTOR2_ID ||
+                        peek[pi] == UK_DRM_ENCODER2_ID)
+                        touch_crtc2 = 1;
+                    else
+                        touch_main = 1;
+                }
+            }
+        }
+        if ((flags & UK_DRM_MODE_PAGE_FLIP_EVENT) &&
             !(flags & UK_DRM_MODE_ATOMIC_TEST_ONLY)) {
-            v->st.pageflip_busy++;
-            return -UK_VGPU_EBUSY;
+            if (touch_main && (v->pending_flip ||
+                uk_vgpu_in_fence_event_claim(v, 0))) {
+                v->st.pageflip_busy++;
+                return -UK_VGPU_EBUSY;
+            }
+            if (touch_crtc2 && (v->pending_flip2 ||
+                uk_vgpu_in_fence_event_claim(v, 1))) {
+                v->st.pageflip2_busy++;
+                return -UK_VGPU_EBUSY;
+            }
         }
         if (!nobj || nobj > 8 || !mem) return -UK_VGPU_EINVAL;
         if (mem(mem_user, uk_drm_rd64(arg, 8), objs, nobj * 4, 0) ||
@@ -7981,6 +10104,19 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
             total += counts[i];
             if (counts[i] > 16 || total > 64)
                 return -UK_VGPU_EINVAL;
+        }
+        /* phase149: 触及屏按已读 objs 全量判定 (此前
+         * 只 EVENT 批窥探), scanout2 触发据此; 与
+         * 窥探口径一致不改 pending 判定结果。 */
+        touch_main = 0; touch_crtc2 = 0;
+        for (i = 0; i < nobj; i++) {
+            if (objs[i] == UK_DRM_CRTC2_ID ||
+                objs[i] == UK_DRM_PLANE2_ID ||
+                objs[i] == UK_DRM_CONNECTOR2_ID ||
+                objs[i] == UK_DRM_ENCODER2_ID)
+                touch_crtc2 = 1;
+            else
+                touch_main = 1;
         }
         /* phase63: atomic 对象级租约过滤 (此前只粗粒度
          * 登记): 整批每个对象须 master_ok (lessee 仅
@@ -7993,14 +10129,20 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
         /* 校验遍 */
         v->atomic_test_only =
             !!(flags & UK_DRM_MODE_ATOMIC_TEST_ONLY);
+        /* phase160: NONBLOCK 未 signal IN_FENCE 收集入队
+         * (TEST_ONLY 不收集, 校验面已先行放行) */
+        v->atomic_nonblock =
+            !!(flags & UK_DRM_MODE_ATOMIC_NONBLOCK) &&
+            !v->atomic_test_only;
+        v->atomic_wait_n = 0;
         /* phase64: 清上轮失败残留 pending/镜像, 本批
          * out-fence 指针校验遍探活+计数 (坏指针整批
          * -EFAULT 零副作用, 此前 present 后才写回失败;
          * distinct>8 -EINVAL; fence 槽不足 -ENOSPC
          * 先行拦截不半应用)。TEST_ONLY 同探活不发行。 */
         uk_vgpu_out_fence_pending_clear(v);
-        { uint32_t off = 0, j, nf18 = 0, nf26 = 0;
-          uint64_t seen18[8], seen26[8];
+        { uint32_t off = 0, j, nf18 = 0, nf26 = 0, nf18_2 = 0;
+          uint64_t seen18[8], seen26[8], seen18_2[8]; /* phase152 */
           /* phase83: atomic 整态几何校验快照 (phase82 登记
            * 候选: 此前 prop 单项只查值域, src 矩形超 fb、
            * fb 无 crtc、crtc_w/h 天文数字仍可经 atomic
@@ -8011,15 +10153,20 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
            * 零几何保留既有默认口径 (phase20 FB+CRTC
            * 单设合法: src/crtc 尺寸 0 = 默认全幅, 合成
            * 面同口径), 只拦终态真越界/超上限。 */
-          struct uk_drm_plane_state snap[3];
-          int touched[3] = {0, 0, 0}, fb_set[3] = {0, 0, 0};
+          struct uk_drm_plane_state snap[4]; /* phase146 +plane2 */
+          int touched[4] = {0, 0, 0, 0}, fb_set[4] = {0, 0, 0, 0};
           /* phase86: CRTC/connector 终态跟踪 (重复 prop
            * 后值胜同应用遍): ACTIVE/MODE_ID/connector
            * CRTC_ID 本批显式值, 整批后查终态。 */
           int act_set = 0, mode_set_p = 0, conn_set = 0;
           uint64_t act_val = 0, mode_val = 0, conn_val = 0;
+          int act2_set = 0, mode2_set_p = 0, conn2_set = 0;
+          uint64_t act2_val = 0, mode2_val = 0, conn2_val = 0;
+          /* phase151 WB 终态跟踪 (附着屏+捕获 fb) */
+          int wb_crtc_set = 0, wb_fb_set = 0;
+          uint64_t wb_crtc_val = 0, wb_fb_val = 0;
           snap[0] = v->plane; snap[1] = v->cursor_plane;
-          snap[2] = v->overlay_plane;
+          snap[2] = v->overlay_plane; snap[3] = v->plane2;
           for (i = 0; i < nobj; i++) {
               for (j = 0; j < counts[i]; j++) {
                   uint32_t pid; uint64_t val; int rc;
@@ -8047,7 +10194,10 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
                   /* phase86: connector CRTC_ID 值引用同
                    * 受租约过滤 */
                   if (pid == 38 && val &&
-                      objs[i] == UK_DRM_CONNECTOR_ID) {
+                      (objs[i] == UK_DRM_CONNECTOR_ID ||
+                       objs[i] == UK_DRM_CONNECTOR2_ID ||
+                       objs[i] ==
+                           UK_DRM_WRITEBACK_CONNECTOR_ID)) {
                       int vrc = uk_drm_value_ref_check(
                           v, client, (uint32_t)val);
                       if (vrc) {
@@ -8077,12 +10227,30 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
                   } else if (objs[i] == UK_DRM_CONNECTOR_ID &&
                              pid == 38) {
                       conn_set = 1; conn_val = val;
+                  } else if (objs[i] == UK_DRM_CRTC2_ID &&
+                             pid == 1) {
+                      act2_set = 1; act2_val = val;
+                  } else if (objs[i] == UK_DRM_CRTC2_ID &&
+                             pid == 2) {
+                      mode2_set_p = 1; mode2_val = val;
+                  } else if (objs[i] == UK_DRM_CONNECTOR2_ID &&
+                             pid == 38) {
+                      conn2_set = 1; conn2_val = val;
+                  } else if (objs[i] ==
+                                 UK_DRM_WRITEBACK_CONNECTOR_ID &&
+                             pid == 38) {
+                      wb_crtc_set = 1; wb_crtc_val = val;
+                  } else if (objs[i] ==
+                                 UK_DRM_WRITEBACK_CONNECTOR_ID &&
+                             pid == 24) {
+                      wb_fb_set = 1; wb_fb_val = val;
                   }
                   { struct uk_drm_plane_state *cur =
                         uk_drm_plane_state_of(v, objs[i]);
                     if (cur) {
                         int si = cur == &v->plane ? 0 :
-                                 cur == &v->cursor_plane ? 1 : 2;
+                                 cur == &v->cursor_plane ? 1 :
+                                 cur == &v->overlay_plane ? 2 : 3;
                         struct uk_drm_plane_state *sp = &snap[si];
                         touched[si] = 1;
                         switch (pid) {
@@ -8101,8 +10269,15 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
                         }
                     } }
                   if ((pid == 18 || pid == 26) && val) {
-                      uint64_t *seen = pid == 18 ? seen18 : seen26;
-                      uint32_t *nf = pid == 18 ? &nf18 : &nf26;
+                      /* phase152: plane2/CRTC2 的 OUT 指针
+                       * 独立桶计数/探活, 与主屏/WB 分开 */
+                      int second = pid == 18 &&
+                          (objs[i] == UK_DRM_PLANE2_ID ||
+                           objs[i] == UK_DRM_CRTC2_ID);
+                      uint64_t *seen = pid == 26 ? seen26
+                                     : second ? seen18_2 : seen18;
+                      uint32_t *nf = pid == 26 ? &nf26
+                                   : second ? &nf18_2 : &nf18;
                       uint32_t k; int32_t probe;
                       for (k = 0; k < *nf; k++)
                           if (seen[k] == val) break;
@@ -8126,11 +10301,14 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
            * cursor fb -ENOENT, fb 须 crtc, crtc_w/h
            * <=4096, src 矩形落 fb 内)。 */
           { int si;
-            for (si = 0; si < 3; si++) {
+            for (si = 0; si < 4; si++) {
                 int grc;
                 if (!touched[si]) continue;
                 grc = uk_drm_plane_geom_check(v, &snap[si],
-                                              fb_set[si]);
+                                              fb_set[si],
+                                              si == 3 ?
+                                                  UK_DRM_CRTC2_ID :
+                                                  UK_DRM_CRTC_ID);
                 if (grc) {
                     v->atomic_test_only = 0;
                     return grc;
@@ -8157,15 +10335,85 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
             if ((final_active || final_conn) && !final_mode) {
                 v->atomic_test_only = 0;
                 return -UK_VGPU_EINVAL;
+            }
+            /* phase146 第二显示终态同查 */
+            conn2_explicit = conn2_set;
+            { int final_mode2 = mode2_set_p ? mode2_val != 0 :
+                    (v->crtc2_enabled && v->mode2_set);
+              int final_active2 = act2_set ? act2_val != 0 :
+                    (mode2_set_p && !mode2_val ? 0 :
+                     v->crtc2_active);
+              uint64_t final_conn2 = conn2_set ? conn2_val :
+                    (mode2_set_p ? (mode2_val ?
+                        UK_DRM_CRTC2_ID : 0) : v->conn2_crtc_id);
+              if ((final_active2 || final_conn2) && !final_mode2) {
+                  v->atomic_test_only = 0;
+                  return -UK_VGPU_EINVAL;
+              } } }
+          /* phase151 WB 终态严格核: 终态捕获 fb 非零时
+           * 尺寸须等于终态附着屏模式尺寸 (0=隐式主屏;
+           * 同批改附着/改模式按终态, 模式 blob 尺寸
+           * 同源), 目标屏无终态模式整批拒零副作用,
+           * TEST_ONLY 同口径。附着单独设 (fb=0) 不查
+           * 模式, 后续捕获批再核。 */
+          { uint64_t final_wb_fb = wb_fb_set ? wb_fb_val
+                                             : v->wb_fb_id;
+            if (final_wb_fb) {
+                uint64_t final_wb_crtc = wb_crtc_set ?
+                    wb_crtc_val : v->wb_crtc_id;
+                uint32_t tw = 0, th = 0, k;
+                int have_mode = 0, dims_ok = 0;
+                if (final_wb_crtc == UK_DRM_CRTC2_ID) {
+                    if (mode2_set_p && mode2_val) {
+                        const uint8_t *d; uint32_t len = 0;
+                        d = uk_drm_blob_data(v,
+                                (uint32_t)mode2_val, &len);
+                        if (d && len == 88) {
+                            tw = uk_drm_rd32(d, 4);
+                            th = uk_drm_rd32(d, 24);
+                            have_mode = tw && th;
+                        }
+                    } else if (!mode2_set_p && v->mode2_set) {
+                        tw = v->mode2.w; th = v->mode2.h;
+                        have_mode = 1;
+                    }
+                } else {
+                    if (mode_set_p && mode_val) {
+                        const uint8_t *d; uint32_t len = 0;
+                        d = uk_drm_blob_data(v,
+                                (uint32_t)mode_val, &len);
+                        if (d && len == 88) {
+                            tw = uk_drm_rd32(d, 4);
+                            th = uk_drm_rd32(d, 24);
+                            have_mode = tw && th;
+                        }
+                    } else if (!mode_set_p && v->mode_set) {
+                        tw = v->mode.w; th = v->mode.h;
+                        have_mode = 1;
+                    }
+                }
+                if (have_mode)
+                    for (k = 0; k < 16; k++)
+                        if (v->fbs[k].used &&
+                            v->fbs[k].fb_id == final_wb_fb)
+                            dims_ok = v->fbs[k].w == tw &&
+                                      v->fbs[k].h == th;
+                if (!dims_ok) {
+                    v->atomic_test_only = 0;
+                    return -UK_VGPU_EINVAL;
+                }
             } }
           if (!(flags & UK_DRM_MODE_ATOMIC_TEST_ONLY) &&
-              (nf18 || nf26)) {
+              (nf18 || nf26 || nf18_2)) {
               uint32_t k, avail = 0, need =
-                  (nf18 ? 1u : 0u) + (nf26 ? 1u : 0u);
+                  (nf18 ? 1u : 0u) + (nf26 ? 1u : 0u) +
+                  (nf18_2 ? 1u : 0u); /* phase152 三桶 */
               for (k = 0; k < 16; k++)
                   if (!v->fence_fds[k].used ||
                       (v->fence_fds[k].kind == 1 &&
-                       !v->fence_fds[k].alias_refs)) avail++;
+                       !v->fence_fds[k].alias_refs &&
+                       !v->fence_fds[k].queue_refs)) avail++;
+                       /* phase166 持有槽不可淘汰 */
               if (avail < need) {
                   v->atomic_test_only = 0;
                   return -UK_VGPU_ENOSPC;
@@ -8174,16 +10422,110 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
         }
         v->atomic_test_only = 0;
         if (flags & UK_DRM_MODE_ATOMIC_TEST_ONLY) return 0;
+        /* phase160: NONBLOCK 批唯一阻塞为未 signal
+         * IN_FENCE 时整批快照入 per-CRTC FIFO 队列回 0
+         * 不应用 (其余校验已全过; EVENT 预留同查, 满
+         * 队列 -EBUSY 同步拒零副作用)。signal 后 drain
+         * 重放整批重校验真应用。 */
+        if (v->atomic_wait_n) {
+            int q = (touch_crtc2 && !touch_main) ? 1 : 0;
+            uint32_t depth = uk_vgpu_in_fence_queue_depth(v, q);
+            struct uk_vgpu_in_fence_entry *e;
+            uint32_t j;
+            v->atomic_nonblock = 0;
+            if ((flags & UK_DRM_MODE_PAGE_FLIP_EVENT) &&
+                !uk_vgpu_event_can_reserve_n(v, client,
+                    (uint32_t)(touch_main + touch_crtc2)))
+                return -UK_VGPU_ENOMEM;
+            if (depth >= 4) return -UK_VGPU_EBUSY;
+            e = &v->in_fence_q[q][depth];
+            memset(e, 0, sizeof(*e));
+            e->used = 1; e->client = client; e->flags = flags;
+            e->touch_main = touch_main; /* phase161 */
+            e->touch_crtc2 = touch_crtc2;
+            /* phase162 入队时钟戳 (未锚定 0 永不超时) */
+            e->queued_ns = q ? v->vsync2_last_ns
+                             : v->vsync_last_ns;
+            e->user_data = uk_drm_rd64(arg, 48);
+            e->nobj = nobj; e->nprop = total;
+            memcpy(e->objs, objs, nobj * 4);
+            memcpy(e->counts, counts, nobj * 4);
+            for (j = 0; j < total; j++) {
+                if (mem(mem_user,
+                        uk_drm_rd64(arg, 24) + (uint64_t)j * 4,
+                        &e->props[j], 4, 0) ||
+                    mem(mem_user,
+                        uk_drm_rd64(arg, 32) + (uint64_t)j * 8,
+                        &e->vals[j], 8, 0)) {
+                    /* phase166 已取持有先释放不泄漏 */
+                    uk_vgpu_in_fence_release_holds(v, e);
+                    memset(e, 0, sizeof(*e));
+                    return -14; /* EFAULT 快照失败不入队 */
+                }
+                /* phase165: 快照 IN_FENCE_FD (prop17 全
+                 * 对象同义) alias 摊平为登记原号, 与
+                 * wait_fds 规范化同源; 否则提交用 alias
+                 * 后关 alias, 重放校验按已关 alias 号
+                 * -EINVAL 丢弃 (对象仍活)。 */
+                if (e->props[j] == 17) {
+                    int64_t fv = (int64_t)e->vals[j];
+                    uint32_t ai, fi, k;
+                    if (fv >= 0 && fv <= 0x7FFFFFFFll &&
+                        uk_guest_fd_alias_find(
+                            v, (int32_t)fv, &ai)) {
+                        e->vals[j] = (uint64_t)(int64_t)
+                            v->fd_aliases[ai].target;
+                        fv = (int64_t)e->vals[j];
+                    }
+                    /* phase166: 快照持有批命名的已登记
+                     * fence 身份 (含已 signal 非等待面):
+                     * 此前只持等待 fence, 已 signal 面
+                     * 排队后关/注销/淘汰, 重放校验
+                     * -EINVAL 整批坏 fence 丢弃。持有
+                     * 后真释放延期至批出队; 小号未登记
+                     * 面无槽不持 (phase21 口径不变)。 */
+                    if (fv >= 0 && fv <= 0x7FFFFFFFll &&
+                        uk_guest_fd_find(v, (int32_t)fv, 1,
+                                         &fi) == 1) {
+                        for (k = 0; k < e->nhold; k++)
+                            if (e->hold_fds[k] == (int32_t)fv)
+                                break;
+                        if (k == e->nhold && e->nhold < 64) {
+                            e->hold_fds[e->nhold] =
+                                (int32_t)fv;
+                            /* phase167 快照 signaled 态 */
+                            e->hold_signaled[e->nhold] =
+                                (uint8_t)v->fence_fds[fi]
+                                    .signaled;
+                            e->nhold++;
+                            v->fence_fds[fi].queue_refs++;
+                        }
+                    }
+                }
+            }
+            e->nwait = v->atomic_wait_n;
+            memcpy(e->wait_fds, v->atomic_wait_fds,
+                   e->nwait * sizeof(int32_t));
+            e->mem = mem; e->mem_user = mem_user;
+            v->atomic_wait_n = 0;
+            if (q) v->st.in_fence_queued2++;
+            else v->st.in_fence_queued++;
+            return 0;
+        }
+        v->atomic_nonblock = 0;
         /* phase123: EVENT 预留无空间 -ENOMEM 整批
          * 不应用零副作用 (校验后/应用前) */
         if ((flags & UK_DRM_MODE_PAGE_FLIP_EVENT) &&
-            !uk_vgpu_event_can_reserve(v, client))
-            return -UK_VGPU_ENOMEM;
+            !uk_vgpu_event_can_reserve_n(v, client,
+                (uint32_t)(touch_main + touch_crtc2)))
+            return -UK_VGPU_ENOMEM; /* phase148 双屏批预留 2 */
         /* 应用遍 (校验已过; MODE_ID set_mode 失败如实返回) */
         v->atomic_applying = 1; /* phase64 pending 收集 */
+        v->atomic2_flush_pending = 0; /* phase147 */
         v->atomic_active_touched = 0; /* phase104 */
         v->atomic_mode_touched = 0; /* phase108 */
         v->atomic_conn_explicit = conn_explicit; /* phase86 */
+        v->atomic_conn2_explicit = conn2_explicit; /* phase146 */
         { uint32_t off = 0, j;
           for (i = 0; i < nobj; i++) {
               for (j = 0; j < counts[i]; j++) {
@@ -8198,6 +10540,7 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
                   if (rc) {
                       v->atomic_applying = 0;
                       v->atomic_conn_explicit = 0;
+                      v->atomic_conn2_explicit = 0;
                       /* phase102: 应用遍中途失败且终态
                        * 已 disable, 延迟 flush 照投不悬挂 */
                       if ((v->atomic_disable_flush_pending &&
@@ -8205,6 +10548,9 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
                           (v->atomic_active_flush_pending &&
                            !v->crtc_active))
                           uk_vgpu_crtc_disable_flush(v);
+                      if (v->atomic2_flush_pending &&
+                          !uk_vgpu_vblank2_on(v))
+                          uk_vgpu_vblank2_flush(v);
                       /* phase104/108: 失败终态亦对齐
                        * vblank (显式 ACTIVE 或 MODE_ID) */
                       if (v->atomic_active_touched ||
@@ -8215,6 +10561,7 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
                       v->atomic_mode_touched = 0;
                       v->atomic_disable_flush_pending = 0;
                       v->atomic_active_flush_pending = 0;
+                      v->atomic2_flush_pending = 0;
                       uk_vgpu_out_fence_pending_clear(v);
                       return rc;
                   }
@@ -8223,6 +10570,7 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
           }
         }
         v->atomic_applying = 0; v->atomic_conn_explicit = 0;
+        v->atomic_conn2_explicit = 0;
         /* phase102: 批末终态判定延迟 flush (终态
          * disable 才投, 再 enable 已在 set_mode 取消) */
         if ((v->atomic_disable_flush_pending &&
@@ -8230,6 +10578,9 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
             (v->atomic_active_flush_pending &&
              !v->crtc_active))
             uk_vgpu_crtc_disable_flush(v);
+        if (v->atomic2_flush_pending &&
+            !uk_vgpu_vblank2_on(v))
+            uk_vgpu_vblank2_flush(v); /* phase147/148 */
         /* phase104/108: 显式 ACTIVE 或 MODE_ID 批按
          * 终态对齐 vblank (ACTIVE=0 后同批 MODE_ID
          * 不得重开; 无显式 ACTIVE 时保留此前 ACTIVE,
@@ -8242,11 +10593,27 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
         v->atomic_mode_touched = 0;
         v->atomic_disable_flush_pending = 0;
         v->atomic_active_flush_pending = 0;
+        v->atomic2_flush_pending = 0; /* phase147 */
         uk_drm_fb_reap_closed(v); /* phase59 */
         { int prc = 0; uint64_t fs = v->frame_seq;
           /* WRITEBACK 先捕获本 commit 的 CRTC 输出再 present
            * 翻转, 否则捕获到翻转后的空 back 帧 */
           uk_drm_composite_scene(v);
+          /* phase149: 触及第二屏的 atomic commit 合成
+           * scanout2 一帧 (active 终态; MODE_ID=0 终态
+           * 清 scanout 不留陈旧, ACTIVE=0 冻结 front)。
+           * 只触主屏批不刷第二屏。 */
+          if (touch_crtc2) {
+              if (!v->mode2_set)
+                  uk_vgpu_scanout2_clear(v);
+              else if (v->crtc2_enabled && v->crtc2_active) {
+                  int src2 = uk_drm_composite_scene2(v);
+                  if (src2) {
+                      uk_vgpu_out_fence_pending_clear(v);
+                      return src2;
+                  }
+              }
+          }
           if (v->wb_fb_id) {
               int wrc = uk_drm_writeback_capture(v);
               if (wrc) {
@@ -8271,27 +10638,42 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
            * 写回失败注销已发行 fd 不泄漏登记。 */
           { uint32_t k; int32_t fd;
             if (v->wb_out_fence_n) {
-                if (uk_vgpu_out_fence_issue(v, &fd)) {
+                if (uk_vgpu_out_fence_issue(v, 0, &fd)) {
                     uk_vgpu_out_fence_pending_clear(v);
                     return -UK_VGPU_ENOSPC;
                 }
                 for (k = 0; k < v->wb_out_fence_n; k++)
                     if (mem(mem_user, v->wb_out_fence_ptrs[k],
                             &fd, 4, 1)) {
-                        uk_vgpu_fence_fd_unregister(v, fd);
+                        uk_vgpu_fence_fd_unregister_inner(v, fd); /* phase182 内部直达 */
                         uk_vgpu_out_fence_pending_clear(v);
                         return -14;
                     }
             }
             if (v->out_fence_n) {
-                if (uk_vgpu_out_fence_issue(v, &fd)) {
+                if (uk_vgpu_out_fence_issue(v, 0, &fd)) {
                     uk_vgpu_out_fence_pending_clear(v);
                     return -UK_VGPU_ENOSPC;
                 }
                 for (k = 0; k < v->out_fence_n; k++)
                     if (mem(mem_user, v->out_fence_ptrs[k],
                             &fd, 4, 1)) {
-                        uk_vgpu_fence_fd_unregister(v, fd);
+                        uk_vgpu_fence_fd_unregister_inner(v, fd); /* phase182 内部直达 */
+                        uk_vgpu_out_fence_pending_clear(v);
+                        return -14;
+                    }
+            }
+            /* phase152 第二屏桶独立发行 fd (与主屏/WB
+             * 不同号, 同桶多指针同 fd) */
+            if (v->out_fence2_n) {
+                if (uk_vgpu_out_fence_issue(v, 1, &fd)) {
+                    uk_vgpu_out_fence_pending_clear(v);
+                    return -UK_VGPU_ENOSPC;
+                }
+                for (k = 0; k < v->out_fence2_n; k++)
+                    if (mem(mem_user, v->out_fence2_ptrs[k],
+                            &fd, 4, 1)) {
+                        uk_vgpu_fence_fd_unregister_inner(v, fd); /* phase182 内部直达 */
                         uk_vgpu_out_fence_pending_clear(v);
                         return -14;
                     }
@@ -8299,17 +10681,25 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
             uk_vgpu_out_fence_pending_clear(v);
           }
           if (flags & UK_DRM_MODE_PAGE_FLIP_EVENT) {
-              /* phase66: 锚定节拍登记 pending 到帧投递,
-               * 未锚定同步投递; present 失败不登记 */
-              if (prc < 0) {
-                  uk_vgpu_push_event(v, client,
-                                     UK_VGPU_EVENT_PAGE_FLIP,
-                                     fs, prc, fs);
-                  v->events[(v->ev_head + v->ev_len - 1) % 128]
-                      .user_data = uk_drm_rd64(arg, 48);
-              } else
-                  uk_vgpu_flip_register(v, client, fs,
-                                        uk_drm_rd64(arg, 48), 1);
+              /* phase66/148: 按触及屏登记完成事件:
+               * 主屏锚定 pending 到帧投递/未锚定同步,
+               * present 失败只主屏事件带状态; 第二屏
+               * 独立 pending2 (同批关屏则同步投递不
+               * 悬挂); 双屏批双事件同 user_data。 */
+              if (touch_main) {
+                  if (prc < 0) {
+                      uk_vgpu_push_event(v, client,
+                                         UK_VGPU_EVENT_PAGE_FLIP,
+                                         fs, prc, fs);
+                      v->events[(v->ev_head + v->ev_len - 1) % UK_VGPU_EVENT_RING]
+                          .user_data = uk_drm_rd64(arg, 48);
+                  } else
+                      uk_vgpu_flip_register(v, client, fs,
+                                            uk_drm_rd64(arg, 48), 1);
+              }
+              if (touch_crtc2)
+                  uk_vgpu_flip2_register(v, client,
+                                         uk_drm_rd64(arg, 48), 1);
           }
           return prc < 0 ? prc : 0;
         }
@@ -8327,19 +10717,70 @@ static int uk_vgpu_drm_ioctl_inner(uk_vgpu *v, int client,
  * MASTER, 内核 drm_ioctl_permit 在 handler 前回) 与
  * 未知 nr ENOTTY 回滚不计; handler 级错误照计;
  * 非 'd' 域/坏 client 入口即拒不计。 */
+/* phase173: 纯查询 ioctl 白名单 (只读状态写 arg,
+ * 不改 scene/对象/权限/事件队列; iocs 计数照常)。
+ * 其余 nr (变更类与未知) 执行器回调内一律
+ * fail-closed -EBUSY: 回调中途改 modeset/plane/
+ * 对象/master 会与外层翻转/记账/写回交错, 删外层
+ * 正呈的 dumb/fb 更使外层引用悬空。drain 重放走
+ * inner 不经此门 (executor_op_depth 延期保证重放
+ * 不在回调内), 非回调路径语义不变。 */
+static int uk_vgpu_drm_ioctl_is_query(uint32_t nr) { /* phase173 */
+    switch (nr) {
+    case UK_DRM_IOCTL_VERSION_NR:
+    case UK_DRM_IOCTL_GET_UNIQUE_NR:
+    case UK_DRM_IOCTL_GET_MAGIC_NR:
+    case UK_DRM_IOCTL_GET_CLIENT_NR:
+    case UK_DRM_IOCTL_GET_CAP_NR:
+    case UK_DRM_IOCTL_CRTC_GET_SEQUENCE_NR:
+    case UK_DRM_IOCTL_MODE_GETRESOURCES_NR:
+    case UK_DRM_IOCTL_MODE_GETCRTC_NR:
+    case UK_DRM_IOCTL_MODE_GETGAMMA_NR:
+    case UK_DRM_IOCTL_MODE_GETENCODER_NR:
+    case UK_DRM_IOCTL_MODE_GETCONNECTOR_NR:
+    case UK_DRM_IOCTL_MODE_GETPROPERTY_NR:
+    case UK_DRM_IOCTL_MODE_GETPROPBLOB_NR:
+    case UK_DRM_IOCTL_MODE_GETFB_NR:
+    case UK_DRM_IOCTL_MODE_GETPLANE_RESOURCES_NR:
+    case UK_DRM_IOCTL_MODE_GETPLANE_NR:
+    case UK_DRM_IOCTL_MODE_OBJ_GETPROPERTIES_NR:
+    case UK_DRM_IOCTL_MODE_GETFB2_NR:
+    case UK_DRM_IOCTL_MODE_LIST_LESSEES_NR:
+    case UK_DRM_IOCTL_MODE_GET_LEASE_NR:
+    case UK_DRM_IOCTL_SYNCOBJ_QUERY_NR:
+        return 1;
+    default:
+        return 0;
+    }
+}
 int uk_vgpu_drm_ioctl(uk_vgpu *v, int client, uint32_t cmd,
                       uint8_t *arg, uint32_t arg_bytes,
                       uk_vgpu_guest_mem_fn mem, void *mem_user) {
     int rc;
-    if (!v || !uk_vgpu_client_ok(v, client))
+    if (!v) return -UK_VGPU_EINVAL;
+    /* phase173: 回调内非查询 ioctl 拒绝在 iocs
+     * 计数与 inner 分发之前 (同 permit 门拒不计
+     * 口径), arg 不写、状态不动。phase176: 守卫
+     * 提到 client/域校验之前, 坏 client/非 'd' 域
+     * 不掩盖重入口径; 查询 ioctl 仍走正常校验。 */
+    if (uk_vgpu_cb_mutation_blocked(v) &&
+        !uk_vgpu_drm_ioctl_is_query(cmd & 0xFFu))
+        return -UK_VGPU_EBUSY; /* phase176/182 嵌套变更 ioctl 同拒 */
+    if (!uk_vgpu_client_ok(v, client))
         return -UK_VGPU_EINVAL;
     if ((cmd >> 8 & 0xFFu) != 0x64u)
         return -25; /* 非 'd' 域 ENOTTY */
     v->iocs_skip = 0;
     v->clients[client].iocs++;
+    v->drm_ioctl_depth++; /* phase168 */
     rc = uk_vgpu_drm_ioctl_inner(v, client, cmd, arg,
                                  arg_bytes, mem, mem_user);
+    v->drm_ioctl_depth--;
     if (v->iocs_skip) v->clients[client].iocs--;
+    /* phase168: ioctl 中 drop/signal 记的 pending
+     * 在顶层收口推进已 signal 后继 */
+    if (!v->drm_ioctl_depth && v->in_fence_drain_pending)
+        uk_vgpu_in_fence_drain(v);
     return rc;
 }
 

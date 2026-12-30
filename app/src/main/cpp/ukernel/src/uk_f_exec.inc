@@ -24,6 +24,16 @@ static int uk_read_guest_file(uk_kernel *k, const char *guest,
     guest = resolved;
     uk_memfs_path(k, guest, mpath, sizeof(mpath));
     fi = uk_file_find(k, mpath);
+    /* guest phase65: 下层硬链接另一名已 copy-up 改内容时,
+     * 本名无上层条目旧面直读宿主下层陈旧内容 (execve 主
+     * 文件/shebang 解释器/PT_INTERP/终端 shell 同走此面,
+     * open 面 phase62 已同源)。先 copy-up 本名入组克隆
+     * 组员当前内容/元数据再读上层, 下游 x 位/凭据判定
+     * 随之认组员 mode/属主; 无组员维持下层直读。 */
+    if (fi < 0 && uk_overlay_lower_sibling(k, guest) >= 0) {
+        int32_t cf = uk_overlay_copyup(k, guest, mpath);
+        if (cf >= 0) fi = cf;
+    }
     if (fi >= 0 && (k->files[fi].mode & 0170000u) != 0040000u &&
         (k->files[fi].mode & 0170000u) != 0120000u) {
         *out = (uint8_t *)xmalloc(k->files[fi].len + 1);
@@ -51,7 +61,7 @@ static int uk_read_guest_file(uk_kernel *k, const char *guest,
 }
 typedef struct {
     uint64_t entry, phoff; uint16_t phnum, type;
-    uint64_t span; char interp[128]; uint64_t phdr_va;
+    uint64_t span; char interp[2048]; /* XBIT-FIX37: 长 PT_INTERP (宿主 332 字符真跑, 旧 128 假拒) */ uint64_t phdr_va;
     int has_needed;             /* PT_DYNAMIC 含 DT_NEEDED */
 } uk_elf_info;
 /* RB9 (健壮性 phase5 P0): 畸形 ELF 单字节变异曾使 guest 以
@@ -63,11 +73,26 @@ static int uk_elf_info_parse(const uint8_t *b, size_t n, uk_elf_info *inf) {
     int i, nload = 0, entry_ok = 0;
     struct { uint64_t off, va, fsz, msz; uint32_t flags; } load[16];
     uint64_t dyn_off = 0, dyn_fsz = 0;
+    uint64_t relro_va = 0, relro_msz = 0;   /* RB9-LOADER-FIX phase1 */
+    /* RB9-LOADER-FIX phase2: 段计数/INTERP 文件范围/节头旁证。 */
+    int n_dyn_seg = 0, n_interp_seg = 0, n_phdr_seg = 0;
+    /* RB9-LOADER-FIX phase3: TLS/GNU_STACK/GNU_RELRO 重复计数。 */
+    int n_tls_seg = 0, n_stack_seg = 0, n_relro_seg = 0;
+    uint64_t interp_off = 0, interp_fsz = 0;
+    uint64_t tls_va = 0, tls_fsz = 0;   /* RB9-LOADER-FIX phase6 */
+    int sec_need_rela = 0, sec_need_jmprel = 0;
+    int sec_need_rel = 0, sec_need_relr = 0;
     memset(inf, 0, sizeof(*inf));
     if (n < 64 || memcmp(b, "\177ELF", 4) || b[4] != 2 || b[5] != 1)
         return -8; /* ENOEXEC */
     if (uk_e16(b + 18) != 183) return -8;
+    /* RB9-LOADER-FIX phase3: AArch64 e_flags 须为 0 (gABI
+     * 无定义位), 非零为畸形/异架构标记, 旧面照跑。 */
+    if (uk_e32(b + 48)) return -8;
     inf->type = uk_e16(b + 16);
+    /* RB9-LOADER-FIX phase2: exec 面只收 ET_EXEC/ET_DYN;
+     * ET_REL/ET_CORE/ET_NONE 旧面照跑 rc=0 (探针实证)。 */
+    if (inf->type != 2 && inf->type != 3) return -8;
     inf->entry = uk_e64(b + 24);
     inf->phoff = uk_e64(b + 32);
     inf->phnum = uk_e16(b + 56);
@@ -87,8 +112,22 @@ static int uk_elf_info_parse(const uint8_t *b, size_t n, uk_elf_info *inf) {
             uint64_t off = uk_e64(p + 8), va = uk_e64(p + 16);
             uint64_t fsz = uk_e64(p + 32), msz = uk_e64(p + 40);
             uint64_t end = va + msz;
+            uint64_t align = uk_e64(p + 48);
             if (fsz > msz || off > n || fsz > n - off || end < va)
                 return -8;
+            /* RB9-LOADER-FIX phase3: p_align 须 0/1/2 的幂,
+             * 且 va/off 对 align 同余 (gABI congruence, 否则
+             * mmap 映射错位); LOAD 内存区间不得重叠 (后段
+             * 覆盖前段内容)。rootfs 1072 个 arm64 ELF 全扫
+             * 无一例, 不误伤合法面。 */
+            if (align > 1 && (align & (align - 1))) return -8;
+            if (align > 1 && (va % align) != (off % align))
+                return -8;
+            { int j;
+              for (j = 0; j < nload; j++)
+                  if (msz && load[j].msz && va < load[j].va + load[j].msz &&
+                      load[j].va < end)
+                      return -8; }
             if (nload >= 16) return -8;
             load[nload].off = off; load[nload].va = va;
             load[nload].fsz = fsz; load[nload].msz = msz;
@@ -100,11 +139,16 @@ static int uk_elf_info_parse(const uint8_t *b, size_t n, uk_elf_info *inf) {
             if (inf->phoff >= off && inf->phoff < off + fsz)
                 inf->phdr_va = va + (inf->phoff - off);
         } else if (type == 2) {             /* PT_DYNAMIC */
+            /* RB9-LOADER-FIX phase2: 重复 DYNAMIC/INTERP/PHDR
+             * 显式拒 (旧面后者覆盖前者; dup PHDR 探针 rc=139)。 */
+            if (++n_dyn_seg > 1) return -8;
             dyn_off = uk_e64(p + 8); dyn_fsz = uk_e64(p + 32);
             if (dyn_off > n || dyn_fsz > n - dyn_off || dyn_fsz % 16)
                 return -8;
         } else if (type == 3) {             /* PT_INTERP */
             uint64_t off = uk_e64(p + 8), fsz = uk_e64(p + 32);
+            if (++n_interp_seg > 1) return -8;
+            interp_off = off; interp_fsz = fsz;
             /* batch-85: PT_INTERP 畸形 (fsz<2/末字节非 NUL) ENOEXEC;
              * RB9 例2: p_offset 错位使串首字节 NUL (空 interp)
              * 或内嵌 NUL 同样拒绝, 不冒充无 interp 静态镜像。 */
@@ -115,47 +159,225 @@ static int uk_elf_info_parse(const uint8_t *b, size_t n, uk_elf_info *inf) {
             memcpy(inf->interp, b + off, (size_t)fsz);
             inf->interp[fsz] = 0;
         } else if (type == 6) {             /* PT_PHDR */
+            if (++n_phdr_seg > 1) return -8;
+            /* RB9-LOADER-FIX phase6: PT_PHDR 非首项 oracle
+             * 崩 (-11, 与 INTERP/LOAD/RELRO 互换均崩, 其余
+             * 段互换 rc=0), 旧面照跑 rc=0 反向分叉; rootfs
+             * 1671 ELF 无一例 PHDR 非首 (943 无 PHDR)。 */
+            if (i != 0) return -8;
             inf->phdr_va = uk_e64(p + 16);
+        } else if (type == 0x6474e552u) {   /* PT_GNU_RELRO */
+            /* RB9-LOADER-FIX phase3: 单例段重复显式拒
+             * (TLS/GNU_STACK/GNU_RELRO, 旧面后者覆盖前者)。 */
+            if (++n_relro_seg > 1) return -8;
+            relro_va = uk_e64(p + 16); relro_msz = uk_e64(p + 40);
+        } else if (type == 7) {             /* PT_TLS */
+            uint64_t toff = uk_e64(p + 8), tva = uk_e64(p + 16);
+            uint64_t tfsz = uk_e64(p + 32), tmsz = uk_e64(p + 40);
+            uint64_t tal = uk_e64(p + 48);
+            if (++n_tls_seg > 1) return -8;
+            /* RB9-LOADER-FIX phase6: TLS 几何。msz=0/fsz>msz/
+             * va 与 off 对 align 不同余 oracle 崩或 127、
+             * 旧面 139/127/照跑; va 落 LOAD filesz 外
+             * (天文 va) 双崩。align=3/flags 任意/off 越界
+             * (ld.so 按 va 读) oracle rc=0 不拒; fsz=0
+             * tbss-only 合法形不拒。rootfs 全扫无坏形。 */
+            if (!tmsz || tfsz > tmsz) return -8;
+            /* RB9-LOADER-FIX phase8: TLS align 口径修正。
+             * 旧面 va/off 对 align 同余: off+1 与 align>64KiB
+             * (2^17..2^33) oracle 全 rc=0 (ld.so 按 va 读模板,
+             * off 不参与, 大 align 不按 va 同余分配), 旧面
+             * rc=2 过拒。真崩面是 va 本身错位 (va+1 align16/
+             * 2^17 oracle -11): 核 tva 对 min(align,64KiB)
+             * 对齐, align>64KiB 只核 16 对齐下限; align>8GiB
+             * guest ld.so 自身 127 不靠 loader 拒。 */
+            (void)toff;
+            if (tal > 1 && !(tal & (tal - 1))) {
+                uint64_t eff = tal > 65536 ? 16 : tal;
+                if (tva % eff) return -8;
+            }
+            tls_va = tva; tls_fsz = tfsz;
+        } else if (type == 0x6474e551u) {   /* PT_GNU_STACK */
+            if (++n_stack_seg > 1) return -8;
         }
     }
     if (!inf->span || !entry_ok || (inf->entry & 3)) return -8;
+    /* RB9-LOADER-FIX phase2: PT_DYNAMIC/PT_INTERP 文件范围须落
+     * 某 PT_LOAD filesz 内 (含其 LOAD fsz=0 变异形: dynamic
+     * 只在 BSS 面, 旧面 rc=139)。纯 BSS LOAD 本身不拒。 */
+    { uint64_t ranges[2][2] = {{dyn_off, dyn_fsz},
+                               {interp_off, interp_fsz}};
+      int ri;
+      for (ri = 0; ri < 2; ri++) {
+          int j, ok = 0;
+          if (!ranges[ri][1]) continue;
+          for (j = 0; j < nload && !ok; j++)
+              if (ranges[ri][0] >= load[j].off &&
+                  ranges[ri][0] - load[j].off <= load[j].fsz &&
+                  ranges[ri][1] <=
+                      load[j].fsz - (ranges[ri][0] - load[j].off))
+                  ok = 1;
+          if (!ok) return -8;
+      } }
+    /* RB9-LOADER-FIX phase6: TLS 模板 [va,va+fsz) 须落某
+     * PT_LOAD filesz 内 (天文 va 双崩旧面 139); fsz=0
+     * tbss-only 不核 va。 */
+    if (tls_fsz) {
+        int j, ok = 0;
+        for (j = 0; j < nload && !ok; j++)
+            if (tls_va >= load[j].va &&
+                tls_va - load[j].va <= load[j].fsz &&
+                tls_fsz <= load[j].fsz - (tls_va - load[j].va))
+                ok = 1;
+        if (!ok) return -8;
+    }
+    /* RB9-LOADER-FIX phase2: 节头旁证 (四删面)。PLT/RELA
+     * 三元组连同 PLTGOT/RELACOUNT 旁证一并删除时 dynamic
+     * 内无证据, guest rc=139; 节头在场且 .rela.plt/.rela.dyn
+     * 非空即必需对应 tag。无节头 (stripped) 不冒充证据,
+     * 节头/shstrtab 畸形只弃旁证不单独拒。 */
+    { uint64_t shoff = uk_e64(b + 40);
+      uint16_t shentsize = uk_e16(b + 58), shnum = uk_e16(b + 60);
+      uint16_t shstrndx = uk_e16(b + 62);
+      if (shoff && shentsize == 64 && shnum && shstrndx < shnum &&
+          shoff <= n && (uint64_t)shnum <= (n - shoff) / 64) {
+          const uint8_t *strsec = b + shoff + (uint64_t)shstrndx * 64;
+          uint64_t stroff = uk_e64(strsec + 24);
+          uint64_t strfsz = uk_e64(strsec + 32);
+          if (stroff <= n && strfsz <= n - stroff) {
+              int si;
+              for (si = 0; si < shnum; si++) {
+                  const uint8_t *s = b + shoff + (uint64_t)si * 64;
+                  uint32_t nameoff = uk_e32(s);
+                  uint64_t ssize = uk_e64(s + 32);
+                  const char *nm;
+                  size_t avail;
+                  if (!ssize || nameoff >= strfsz) continue;
+                  nm = (const char *)b + stroff + nameoff;
+                  avail = (size_t)(strfsz - nameoff);
+                  if (!memchr(nm, 0, avail)) continue;
+                  if (!strcmp(nm, ".rela.plt")) sec_need_jmprel = 1;
+                  else if (!strcmp(nm, ".rela.dyn")) sec_need_rela = 1;
+                  else if (!strcmp(nm, ".rel.dyn")) sec_need_rel = 1;
+                  else if (!strcmp(nm, ".relr.dyn")) sec_need_relr = 1;
+              }
+          }
+      } }
+    if (!dyn_fsz && (sec_need_rela || sec_need_jmprel ||
+                     sec_need_rel || sec_need_relr))
+        return -8;
     if (dyn_fsz) {
         uint64_t rela = 0, relasz = 0, jmprel = 0, pltrelsz = 0, k;
         uint64_t arr[3] = {0, 0, 0}, arrsz[3] = {0, 0, 0};
         uint64_t strtab = 0, strsz = 0;
+        /* RB9-LOADER-FIX phase1: 必需 tag 齐备校验 (健壮性
+         * phase126-132)。旧面校验尺寸 tag 门控: 删 PLTRELSZ/
+         * RELASZ 连带关闭三元组校验、DT_NULL 中途截断整段
+         * 必需 tag 连带缺失、指针零值落 va=0 段内蒙混,
+         * guest 均 rc=139。现记在场位, 任一族成员在场则
+         * 全族齐备且尺寸/指针非零; DT_NULL 后残留非零条目
+         * (截断形) 与无 DT_NULL 终止一律 ENOEXEC。 */
+        int p_rela = 0, p_relasz = 0, p_relaent = 0, p_relacount = 0;
+        int p_jmprel = 0, p_pltrelsz = 0, p_pltrel = 0, p_pltgot = 0;
+        int p_strtab = 0, p_strsz = 0, p_symtab = 0;
+        int p_versym = 0, p_verneed = 0, p_verneednum = 0;
+        int p_verdef = 0, p_verdefnum = 0;
+        int p_rel = 0, p_relsz = 0, p_relent = 0;
+        /* RB9-LOADER-FIX phase2: REL/RELR 几何与计数値面。 */
+        int p_relcount = 0, p_relr = 0, p_relrsz = 0, p_relrent = 0;
+        uint64_t rel = 0, relsz = 0, relacount = 0, relcount = 0;
+        uint64_t relr = 0, relrsz = 0;
+        uint64_t relent_val = 0, relrent_val = 0; /* phase7 */
+        int arrpres[3] = {0, 0, 0}, arrszpres[3] = {0, 0, 0};
+        int seen_null = 0, bind_now = 0;
+        uint64_t pltgot = 0, symtab = 0, versym = 0, verneed = 0;
+        uint64_t verdef = 0;
         int t;
         for (k = 0; k + 16 <= dyn_fsz; k += 16) {
             int64_t tag = (int64_t)uk_e64(b + dyn_off + k);
             uint64_t val = uk_e64(b + dyn_off + k + 8);
-            if (!tag) break;
+            if (!tag) {
+                uint64_t r;
+                seen_null = 1;
+                /* DT_NULL 后只许零填充; 非零残留 = 中途截断
+                 * 变异 (phase126 十八位置 rc=139) 或畸形表。 */
+                for (r = k + 16; r + 16 <= dyn_fsz; r += 16)
+                    if (uk_e64(b + dyn_off + r) ||
+                        uk_e64(b + dyn_off + r + 8))
+                        return -8;
+                break;
+            }
             switch (tag) {
             case 1: inf->has_needed = 1; break;      /* DT_NEEDED */
-            case 7: rela = val; break;               /* DT_RELA */
-            case 8: relasz = val; break;             /* DT_RELASZ */
-            case 9: if (val != 24) return -8; break; /* DT_RELAENT */
-            case 23: jmprel = val; break;            /* DT_JMPREL */
-            case 2: pltrelsz = val; break;           /* DT_PLTRELSZ */
-            case 20: if (val != 7) return -8; break; /* DT_PLTREL=RELA */
-            case 5: strtab = val; break;             /* DT_STRTAB */
-            case 10: strsz = val; break;             /* DT_STRSZ */
-            case 25: arr[0] = val; break;            /* DT_INIT_ARRAY */
-            case 27: arrsz[0] = val; break;          /* DT_INIT_ARRAYSZ */
-            case 26: arr[1] = val; break;            /* DT_FINI_ARRAY */
-            case 28: arrsz[1] = val; break;          /* DT_FINI_ARRAYSZ */
-            case 32: arr[2] = val; break;            /* DT_PREINIT_ARRAY */
-            case 33: arrsz[2] = val; break;          /* DT_PREINIT_ARRAYSZ */
-            /* RB9 dynamic 面 (phase10 五例): 指针型 val 须落在
-             * PT_LOAD memsz 内, 高字节变异成天文地址即拒绝,
-             * 不等 ld.so 解引用静默 139。PLTGOT/HASH/SYMTAB/
-             * INIT/FINI/GNU_HASH/VERSYM/VERNEED/VERDEF 同口径。 */
-            case 0x6ffffff9: case 0x6ffffffa:  /* RELACOUNT/RELCOUNT */
-            case 0x6fffffff: case 0x6ffffffd:  /* VERNEEDNUM/VERDEFNUM */
+            case 7: rela = val; p_rela = 1; break;   /* DT_RELA */
+            case 8: relasz = val; p_relasz = 1; break; /* DT_RELASZ */
+            case 9: p_relaent = 1;                   /* DT_RELAENT */
+                if (val != 24) return -8; break;
+            case 23: jmprel = val; p_jmprel = 1; break; /* DT_JMPREL */
+            case 2: pltrelsz = val; p_pltrelsz = 1; break; /* PLTRELSZ */
+            case 20: p_pltrel = 1;                   /* DT_PLTREL */
+                if (val != 7) return -8; break;
+            case 5: strtab = val; p_strtab = 1; break; /* DT_STRTAB */
+            case 10: strsz = val; p_strsz = 1; break;  /* DT_STRSZ */
+            case 6: symtab = val; p_symtab = 1; break; /* DT_SYMTAB */
+            case 11: break;  /* DT_SYMENT: phase6 値面定版,
+             * ld.so 不读 SYMENT (用 sizeof), 0/1/8/16/32/
+             * 巨大 oracle 均 rc=0, 旧面 !=24 拒属过拒;
+             * RELAENT 错値 oracle 127 维持严口径。 */
+            case 3: pltgot = val; p_pltgot = 1; break; /* DT_PLTGOT */
+            case 17: rel = val; p_rel = 1; break;    /* DT_REL */
+            case 18: relsz = val; p_relsz = 1; break; /* DT_RELSZ */
+            case 19: p_relent = 1; relent_val = val; break;
+                /* DT_RELENT: RB9-LOADER-FIX phase7 値面定版,
+                 * 不完整 REL 族 ld.so 整族忽略 (单加
+                 * RELENT=24 oracle rc=0), 完整族才核 16。 */
+            case 24: bind_now = 1; break;            /* DT_BIND_NOW */
+            case 30: if (val & 8) bind_now = 1; break; /* FLAGS BIND_NOW */
+            case 0x6ffffffb:                         /* DT_FLAGS_1 */
+                if (val & 1) bind_now = 1; break;    /* DF_1_NOW */
+            case 25: arr[0] = val; arrpres[0] = 1; break;
+            case 27: arrsz[0] = val; arrszpres[0] = 1; break;
+            case 26: arr[1] = val; arrpres[1] = 1; break;
+            case 28: arrsz[1] = val; arrszpres[1] = 1; break;
+            case 32: arr[2] = val; arrpres[2] = 1; break;
+            case 33: arrsz[2] = val; arrszpres[2] = 1; break;
+            case 0x6ffffff0: versym = val; p_versym = 1; break;
+            case 0x6ffffffe: verneed = val; p_verneed = 1; break;
+            case 0x6ffffffc: verdef = val; p_verdef = 1; break;
+            /* RB9 dynamic 面 (phase10 五例): 指针型 val 须非零
+             * 且落在 PT_LOAD memsz 内 (零值面 phase119/122:
+             * INIT/FINI/GNU_HASH=0 落 va=0 段内旧面蒙混,
+             * ld.so 调/读 0 地址 rc=139), 高字节变异成
+             * 天文地址即拒绝。DT_DEBUG 值可为 0 不在此列。 */
+            case 0x6ffffff9: p_relacount = 1;        /* RELACOUNT */
+                relacount = val;
                 if (val > 65536) return -8;
                 break;
-            case 3: case 4: case 6: case 12: case 13:
-            case 0x6ffffef5: case 0x6ffffff0:
-            case 0x6ffffffe: case 0x6ffffffc: {
+            case 0x6ffffffa: p_relcount = 1;         /* RELCOUNT */
+                relcount = val;
+                /* phase7: RELCOUNT 单加 (含巨大) oracle rc=0
+                 * (aarch64 ld.so 忽略 DT_REL 面), 不设扫描
+                 * 上限; 完整 REL 族才核计数<=条目数。
+                 * RELACOUNT 不同: 单留 oracle 崩维持拒。 */
+                break;
+            /* RB9-LOADER-FIX phase5: 计数値面定版。ld.so 沿
+             * VERNEED/VERDEF 链表走, VERNEEDNUM/VERDEFNUM
+             * =0/70000 oracle 均 rc=0 真跑, 旧面零値/超限
+             * 拒属过拒, 现只记在场不核値 (phase2 严口径
+             * 撤销)。RELR 三元组同 RELA 口径, RELRENT 须 8。 */
+            case 0x6fffffff: p_verneednum = 1;       /* VERNEEDNUM */
+                break;
+            case 0x6ffffffd: p_verdefnum = 1;        /* VERDEFNUM */
+                break;
+            case 0x6fffe000: relr = val; p_relr = 1; break; /* RELR */
+            case 0x6fffe001: relrsz = val; p_relrsz = 1; break;
+            case 0x6fffe002: p_relrent = 1; relrent_val = val;
+                break; /* DT_RELRENT: phase7 同 RELENT 口径,
+                 * 不完整 RELR 族忽略, 完整族才核 8。 */
+            case 4: case 12: case 13:                /* HASH/INIT/FINI */
+            case 0x6ffffef5: {                       /* GNU_HASH */
                 int j, ok = 0;
+                if (!val) return -8;
                 for (j = 0; j < nload && !ok; j++)
                     if (val >= load[j].va &&
                         val - load[j].va < load[j].msz)
@@ -165,18 +387,352 @@ static int uk_elf_info_parse(const uint8_t *b, size_t n, uk_elf_info *inf) {
             default: break;
             }
         }
-        if (strtab || strsz) {
+        if (!seen_null) return -8;   /* dynamic 无 DT_NULL 终止 */
+        /* 三元组齐备: 任一成员 (含 RELACOUNT/PLTGOT 旁证)
+         * 在场则全族在场、地址/尺寸非零。单删/双删/三删
+         * (phase127/128/132) 不再因尺寸 tag 缺失关闭校验。 */
+        if ((p_rela || p_relasz || p_relaent || p_relacount) &&
+            !(p_rela && p_relasz && p_relaent && rela && relasz))
+            return -8;
+        if ((p_jmprel || p_pltrelsz || p_pltrel || p_pltgot) &&
+            !(p_jmprel && p_pltrelsz && p_pltrel && jmprel &&
+              pltrelsz))
+            return -8;
+        /* RB9-LOADER-FIX phase7: REL 不完整族容忍。单加/
+         * 双加 REL/RELSZ/RELENT/RELCOUNT (含垃圾指针/错
+         * 条目宽/奇尺寸/巨大计数) oracle 全 rc=0, ld.so
+         * 不完整即整族忽略, 旧面三元组齐备拒属过拒;
+         * RELA/JMPREL 不完整 oracle 崩维持上严口径。
+         * 完整 REL 族仍严: 指针/尺寸非零、RELENT=16、
+         * 内容几何 (phase2 口径不变)。 */
+        if (p_rel && p_relsz && p_relent &&
+            !(rel && relsz && relent_val == 16))
+            return -8;
+        /* RB9-LOADER-FIX phase4: 过拒六形定版 (健壮性
+         * phase139-144, QEMU oracle 实证)。PLTGOT 只在懒绑定
+         * (!bind_now) 时必需: BIND_NOW 在场删 PLTGOT oracle
+         * rc=0 真跑, 双清 NOW+删 PLTGOT oracle 崩仍拒。 */
+        if (p_jmprel && !bind_now && !(p_pltgot && pltgot))
+            return -8;
+        /* RB9-LOADER-FIX phase2: RELR 三元组齐备非零; 计数
+         * 不得超表条目数 (RELACOUNT>RELASZ/24 旧面 rc=139);
+         * 节头旁证必需 tag 缺失 (四删) 拒。 */
+        /* phase7: RELR 不完整族同 REL 口径容忍 (单/双加
+         * oracle rc=0, glibc 须三元组齐备才处理); 完整
+         * 族仍严: 非零 + RELRENT=8 + 内容 (phase3)。 */
+        if (p_relr && p_relrsz && p_relrent &&
+            !(relr && relrsz && relrent_val == 8))
+            return -8;
+        if (p_relacount && relacount > relasz / 24) return -8;
+        if (p_rel && p_relsz && p_relent && p_relcount &&
+            relcount > relsz / 16) return -8;
+        if ((sec_need_rela && !p_rela) ||
+            (sec_need_jmprel && !p_jmprel) ||
+            (sec_need_rel && !p_rel) ||
+            (sec_need_relr && !p_relr))
+            return -8;
+        /* REL/RELR 表几何: 尺寸整除条目宽、表落 PT_LOAD
+         * filesz 内; REL 逐条 r_offset 8 对齐且落可写 LOAD
+         * (type 0 填充跳过, 同 RELA 口径)。旧面畸形全 rc=0
+         * (aarch64 ld.so 忽略 DT_REL/RELR 面, 严口径登记)。 */
+        if (p_rel && p_relsz && p_relent) { /* phase7 完整族 */
+            uint64_t foff = 0; int found = 0, j;
+            if (relsz % 16 || relsz / 16 > 65536) return -8;
+            for (j = 0; j < nload && !found; j++)
+                if (rel >= load[j].va && rel - load[j].va < load[j].fsz &&
+                    relsz <= load[j].fsz - (rel - load[j].va)) {
+                    foff = load[j].off + (rel - load[j].va);
+                    found = foff <= n && relsz <= n - foff;
+                }
+            if (!found) return -8;
+            for (k = 0; k < relsz / 16; k++) {
+                uint64_t roff = uk_e64(b + foff + k * 16);
+                int ok = 0;
+                if ((uk_e64(b + foff + k * 16 + 8) & 0xffffffffu) == 0)
+                    continue;
+                if (roff & 7) return -8;
+                for (j = 0; j < nload && !ok; j++)
+                    if ((load[j].flags & 2) && roff >= load[j].va &&
+                        roff - load[j].va <= load[j].msz &&
+                        load[j].msz - (roff - load[j].va) >= 8)
+                        ok = 1;
+                if (!ok) return -8;
+            }
+        }
+        if (p_relr && p_relrsz && p_relrent) { /* phase7 */
+            uint64_t foff = 0, where = 0; int found = 0, j;
+            if (relrsz % 8 || relrsz / 8 > 65536) return -8;
+            for (j = 0; j < nload && !found; j++)
+                if (relr >= load[j].va &&
+                    relr - load[j].va < load[j].fsz &&
+                    relrsz <= load[j].fsz - (relr - load[j].va)) {
+                    foff = load[j].off + (relr - load[j].va);
+                    found = foff <= n && relrsz <= n - foff;
+                }
+            if (!found) return -8;
+            /* RB9-LOADER-FIX phase3: RELR 条目内容面 (glibc
+             * dl-relr 语义)。偶条目=地址本身重定位, where
+             * 进到下一字; 奇条目=位图, bit i+1 对应
+             * where+i*8, where 前进 63 字。位图先于地址、
+             * 目标非 8 对齐/不在可写 LOAD 内一律拒 (旧面
+             * 只验表几何, 内容畸形照跑)。 */
+            for (k = 0; k < relrsz / 8; k++) {
+                uint64_t e = uk_e64(b + foff + k * 8);
+                if (!(e & 1)) {
+                    int ok = 0;
+                    if (e & 7) return -8;
+                    for (j = 0; j < nload && !ok; j++)
+                        if ((load[j].flags & 2) && e >= load[j].va &&
+                            e - load[j].va <= load[j].msz &&
+                            load[j].msz - (e - load[j].va) >= 8)
+                            ok = 1;
+                    if (!ok) return -8;
+                    where = e + 8;
+                } else {
+                    int i2;
+                    if (!where) return -8;
+                    for (i2 = 0; i2 < 63; i2++) {
+                        uint64_t tgt; int ok = 0;
+                        if (!((e >> (i2 + 1)) & 1)) continue;
+                        tgt = where + (uint64_t)i2 * 8;
+                        for (j = 0; j < nload && !ok; j++)
+                            if ((load[j].flags & 2) &&
+                                tgt >= load[j].va &&
+                                tgt - load[j].va <= load[j].msz &&
+                                load[j].msz - (tgt - load[j].va) >= 8)
+                                ok = 1;
+                        if (!ok) return -8;
+                    }
+                    where += 63 * 8;
+                }
+            }
+        }
+        /* 版本族: VERSYM 在场须 VERNEED 或 VERDEF (删
+         * VERNEED 留 VERSYM 为崩溃面仍拒)。RB9-LOADER-FIX
+         * phase4 过拒定版: VERNEEDNUM 非必需 (ld.so 沿
+         * VERNEED 链表走, 单删计数 oracle rc=0), 计数单留
+         * (删 VERNEED+VERSYM) 亦容忍 oracle rc=0; VERNEED
+         * 无 VERSYM 且无计数 (删计数+VERSYM) oracle 崩仍拒,
+         * VERNEED+计数无 VERSYM 旧面容忍维持登记。
+         * VERDEF/VERDEFNUM 同对维持 (值面严口径 phase2/3)。 */
+        if (p_versym && !p_verneed && !p_verdef) return -8;
+        /* RB9-LOADER-FIX phase5: del25 反向分叉收紧。
+         * VERNEED 在场无 VERSYM oracle 崩 (-11, 含计数
+         * 在场形), 旧面计数在场容忍 rc=0; rootfs 1081
+         * 个 dynamic ELF 无一例 VERNEED 无 VERSYM, 收紧
+         * 不误伤。VERDEFNUM 可删/値任意 (oracle rc=0)。
+         * RB9-LOADER-FIX phase7: VERDEFNUM 单加 (无
+         * VERDEF, 値 0/1/巨大) oracle rc=0, 旧面计数
+         * 单留拒属过拒 (健壮性 phase149 登记), 现容忍;
+         * libc 删 VERDEF 本体形 guest ld.so 自身响亮
+         * 127 (同 oracle), 不靠 loader 拒。 */
+        if (p_verneed && !p_versym) return -8;
+        (void)p_verdefnum;
+        if (p_verneed && !inf->has_needed) return -8;
+        /* 字符串/符号表: STRTAB 非零必需, STRSZ 可缺
+         * (RB9-LOADER-FIX phase4 过拒定版: 单删 STRSZ
+         * oracle rc=0, ld.so 读 NUL 终止串不靠尺寸; 单删
+         * STRTAB oracle 崩仍拒); 有 NEEDED 须 STRTAB/SYMTAB
+         * 齐备 (phase127)。 */
+        if (p_strsz && !p_strtab) return -8;
+        (void)strsz;  /* phase5: STRSZ 値不核, 见偏移面 */
+        if (p_strtab && !strtab) return -8;
+        if (p_symtab && !(symtab && p_strtab)) return -8;
+        if (inf->has_needed && !(p_strtab && p_symtab)) return -8;
+        /* 数组/尺寸: 指针在场须尺寸 (删尺寸 oracle 崩仍
+         * 拒), 尺寸单留容忍 (phase4 过拒定版: 删
+         * INIT/FINI_ARRAY 指针留尺寸 oracle rc=0, ld.so
+         * 无指针不读数组); 数组指针非零 (零值面 phase119)。 */
+        for (t = 0; t < 3; t++) {
+            if (arrpres[t] && !arrszpres[t]) return -8;
+            if (arrpres[t] && !arr[t]) return -8;
+        }
+        /* 存储型指针非零且落 PT_LOAD 内 (PLTGOT/SYMTAB/
+         * VERSYM/VERNEED/VERDEF 同 HASH 口径)。 */
+        { uint64_t ptrs[5] = {pltgot, symtab, versym, verneed, verdef};
+          int pres[5] = {p_pltgot, p_symtab, p_versym, p_verneed,
+                         p_verdef};
+          int pi;
+          for (pi = 0; pi < 5; pi++) {
+              int j, ok = 0;
+              if (!pres[pi]) continue;
+              /* RB9-LOADER-FIX phase5: PLTGOT=0 且 BIND_NOW
+               * 在场同删 PLTGOT 面 oracle rc=0 容忍; 懒绑定
+               * PLTGOT=0 oracle 崩仍拒 (上方 phase4 面)。 */
+              if (pi == 0 && bind_now && !ptrs[pi]) continue;
+              if (!ptrs[pi]) return -8;
+              for (j = 0; j < nload && !ok; j++)
+                  if (ptrs[pi] >= load[j].va &&
+                      ptrs[pi] - load[j].va < load[j].msz)
+                      ok = 1;
+              if (!ok) return -8;
+          } }
+        /* RB9-LOADER-FIX phase7: VERDEF 链几何。VERDEF 指
+         * 向 versym/strtab 等非链内容 oracle 崩 (-11)、
+         * 旧面只核指针落 LOAD 照跑 rc=0 (反向分叉)。
+         * 只核 vd_next 链: 每项 20B 落 PT_LOAD filesz
+         * 内、vd_next 为 0 终止或 >=20 前进、步数有界;
+         * vd_version/cnt/aux/name 面 oracle 容忍不核
+         * (探针实证), 不扩大严口径。 */
+        if (p_verdef) {
+            uint64_t pos = verdef; int steps;
+            for (steps = 0; steps < 8192; steps++) {
+                uint64_t foff = 0; int found = 0, j;
+                uint32_t nxt;
+                for (j = 0; j < nload && !found; j++)
+                    if (pos >= load[j].va &&
+                        pos - load[j].va < load[j].fsz &&
+                        load[j].fsz - (pos - load[j].va) >= 20) {
+                        foff = load[j].off + (pos - load[j].va);
+                        found = foff <= n && 20 <= n - foff;
+                    }
+                if (!found) return -8;
+                nxt = uk_e32(b + foff + 16); /* vd_next */
+                if (!nxt) break;
+                if (nxt < 20 || pos + nxt < pos) return -8;
+                pos += nxt;
+            }
+            if (steps >= 8192) return -8;
+        }
+        /* RB9-LOADER-FIX phase8: VERNEED 链几何 (同 phase7
+         * VERDEF 口径)。vn_next=1/巨大、vn_aux=4/巨大、
+         * vna_next 巨大、vn_file 巨大 oracle 崩 (-11)、
+         * 旧面 rc=0/1 照跑或 guest 响亮 (反向分叉)。
+         * 只核链几何: 每项 16B 落 PT_LOAD filesz 内、
+         * vn_next/vna_next 为 0 终止或 >=16 前进、vn_aux
+         * 为 0 (双 rc=1 响亮不拒) 或 >=16、vn_file/
+         * vna_name 为 STRTAB 内 NUL 终止串偏移、步数有界;
+         * vn_version/vn_cnt 面 oracle 容忍/响亮不核。 */
+        if (p_verneed) {
+            uint64_t pos = verneed, str_avail = 0, str_foff = 0;
+            int steps, j;
+            if (p_strtab)
+                for (j = 0; j < nload; j++)
+                    if (strtab >= load[j].va &&
+                        strtab - load[j].va < load[j].fsz) {
+                        str_avail = load[j].fsz - (strtab - load[j].va);
+                        str_foff = load[j].off + (strtab - load[j].va);
+                        if (str_foff > n || str_avail > n - str_foff)
+                            str_avail = 0;
+                        break;
+                    }
+            for (steps = 0; steps < 8192; steps++) {
+                uint64_t foff = 0, apos; int found = 0, asteps;
+                uint32_t vn_file, vn_aux, vn_next;
+                for (j = 0; j < nload && !found; j++)
+                    if (pos >= load[j].va &&
+                        pos - load[j].va < load[j].fsz &&
+                        load[j].fsz - (pos - load[j].va) >= 16) {
+                        foff = load[j].off + (pos - load[j].va);
+                        found = foff <= n && 16 <= n - foff;
+                    }
+                if (!found) return -8;
+                vn_file = uk_e32(b + foff + 4);
+                vn_aux = uk_e32(b + foff + 8);
+                vn_next = uk_e32(b + foff + 12);
+                if (vn_file >= str_avail ||
+                    !memchr(b + str_foff + vn_file, 0,
+                            (size_t)(str_avail - vn_file)))
+                    return -8;
+                if (vn_aux) {
+                    if (vn_aux < 16 || pos + vn_aux < pos)
+                        return -8;
+                    apos = pos + vn_aux;
+                    for (asteps = 0; asteps < 8192; asteps++) {
+                        uint64_t afoff = 0; int afound = 0;
+                        uint32_t vna_name, vna_next;
+                        for (j = 0; j < nload && !afound; j++)
+                            if (apos >= load[j].va &&
+                                apos - load[j].va < load[j].fsz &&
+                                load[j].fsz - (apos - load[j].va) >= 16) {
+                                afoff = load[j].off + (apos - load[j].va);
+                                afound = afoff <= n && 16 <= n - afoff;
+                            }
+                        if (!afound) return -8;
+                        vna_name = uk_e32(b + afoff + 8);
+                        vna_next = uk_e32(b + afoff + 12);
+                        if (vna_name >= str_avail ||
+                            !memchr(b + str_foff + vna_name, 0,
+                                    (size_t)(str_avail - vna_name)))
+                            return -8;
+                        if (!vna_next) break;
+                        if (vna_next < 16 || apos + vna_next < apos)
+                            return -8;
+                        apos += vna_next;
+                    }
+                    if (asteps >= 8192) return -8;
+                }
+                if (!vn_next) break;
+                if (vn_next < 16 || pos + vn_next < pos)
+                    return -8;
+                pos += vn_next;
+            }
+            if (steps >= 8192) return -8;
+        }
+        /* 字符串偏移型 tag (NEEDED/SONAME/RPATH/RUNPATH/
+         * AUDIT/AUXILIARY/FILTER/USED): 偏移须落 STRTAB
+         * 所在 LOAD filesz 内且串 NUL 终止。RB9-LOADER-FIX
+         * phase5 値面定版: STRSZ=0/1/巨大 oracle 均 rc=0
+         * (ld.so 不靠 STRSZ 读串), 旧面偏移>=STRSZ 与
+         * STRSZ 几何拒属过拒; 改核真实文件面, 偏移越
+         * filesz (oracle 崩) 仍拒。STRTAB 仍必需。 */
+        { uint64_t str_avail = 0, str_foff = 0; int j;
+          if (p_strtab)
+              for (j = 0; j < nload; j++)
+                  if (strtab >= load[j].va &&
+                      strtab - load[j].va < load[j].fsz) {
+                      str_avail = load[j].fsz - (strtab - load[j].va);
+                      str_foff = load[j].off + (strtab - load[j].va);
+                      if (str_foff > n || str_avail > n - str_foff)
+                          str_avail = 0;
+                      break;
+                  }
+          for (k = 0; k + 16 <= dyn_fsz; k += 16) {
+              int64_t tag = (int64_t)uk_e64(b + dyn_off + k);
+              uint64_t val = uk_e64(b + dyn_off + k + 8);
+              if (!tag) break;
+              if (tag == 1 || tag == 14 || tag == 15 || tag == 29 ||
+                  tag == 0x7ffffffb || tag == 0x7ffffffd ||
+                  tag == 0x7ffffffe || tag == 0x7fffffff) {
+                  if (!p_strtab || val >= str_avail ||
+                      !memchr(b + str_foff + val, 0,
+                              (size_t)(str_avail - val)))
+                      return -8;
+              }
+          } }
+        /* BIND_NOW 双缺失面 (phase130-132): PLT 重定位目标
+         * 落 GNU_RELRO (full RELRO .got.plt) 而 FLAGS/
+         * FLAGS_1 均无 NOW 时懒绑定必写只读 GOT 崩
+         * rc=139 (oracle 同崩), loader 期 ENOEXEC。
+         * partial RELRO 目标在 RELRO 外不拦, 任一 NOW
+         * 在场不拦。逐目标核在下方重定位循环。
+         * VENV-STUBBORN phase1: 判据须跳过 .got.plt 头部
+         * 3 个保留槽 (24B, ld.so 写于 RELRO mprotect 前)。
+         * Ubuntu python3.12 partial RELRO: PLTGOT=0xa1ffe8
+         * 落 RELRO [0xa1fd98,+0x268) 尾页内, 首个跳槽恰在
+         * RELRO 末端 0xa20000, 旧判据以 PLTGOT 本体入
+         * RELRO 误拒合法镜像 ENOEXEC, python/venv 全灭。
+         * 以首跳槽 pltgot+24 入 RELRO 为拦据, 逐目标核
+         * (下方循环) 不变。 */
+        if (p_jmprel && !bind_now && relro_msz && p_pltgot &&
+            pltgot + 24 >= relro_va &&
+            pltgot + 24 - relro_va < relro_msz)
+            return -8;
+        if (p_strtab) {
             int j, ok = 0;
             for (j = 0; j < nload && !ok; j++)
+                /* phase5: STRSZ 値不核几何 (巨大値 oracle
+                 * rc=0), 只核 STRTAB 本体落 LOAD filesz。 */
                 if (strtab >= load[j].va &&
-                    strtab - load[j].va <= load[j].fsz &&
-                    strsz <= load[j].fsz - (strtab - load[j].va))
+                    strtab - load[j].va <= load[j].fsz)
                     ok = 1;
             if (!ok) return -8;
         }
         for (t = 0; t < 3; t++) {
             int j, ok = 0;
-            if (!arr[t] && !arrsz[t]) continue;
+            /* phase4: 尺寸单留 (指针已删) 不核几何, ld.so
+             * 无指针不读数组; 旧面 arr=0 落 va=0 段蒙混。 */
+            if (!arrpres[t]) continue;
             if (arrsz[t] % 8) return -8;
             for (j = 0; j < nload && !ok; j++)
                 if (arr[t] >= load[j].va &&
@@ -200,10 +756,22 @@ static int uk_elf_info_parse(const uint8_t *b, size_t n, uk_elf_info *inf) {
             for (k = 0; k < sz / 24; k++) {
                 uint64_t roff = uk_e64(b + foff + k * 24);
                 int ok = 0;
+                /* apt phase2: R_AARCH64_NONE (type 0) 尾填充
+                 * 条目 r_offset=0 合法 (ldconfig.real static-pie
+                 * 尾 3 条), 跳过校验, 否则 ENOEXEC 打断
+                 * libc-bin postinst。 */
+                if ((uk_e64(b + foff + k * 24 + 8) &
+                     0xffffffffu) == 0)
+                    continue;
                 /* RB9 例3: r_offset 0x1ff10->0x1ffdf 非 8 对齐;
                  * 重定位目标须 8 对齐且落在某 PT_LOAD memsz 内
                  * (含 +8), 否则 ld.so/guest 写故障静默 139。 */
                 if (roff & 7) return -8;
+                /* RB9-LOADER-FIX: PLT 目标落 RELRO 且无
+                 * BIND_NOW (PLTGOT 被删的超集形同拦)。 */
+                if (t == 1 && !bind_now && relro_msz &&
+                    roff >= relro_va && roff - relro_va < relro_msz)
+                    return -8;
                 for (j = 0; j < nload && !ok; j++)
                     if ((load[j].flags & 2) && roff >= load[j].va &&
                         roff - load[j].va <= load[j].msz &&
@@ -280,19 +848,104 @@ static uint32_t uk_build_stack(uk_kernel *k, char *const argv[],
       uk_put64(k->mem, w, 0); w += 8;
       for (i = 0; i < envc; i++) { uk_put64(k->mem, w, envp_addr[i]); w += 8; }
       uk_put64(k->mem, w, 0); w += 8;
-      for (i = 0; i < naux; i++) {
-          uint64_t type = auxv[i * 2], val = auxv[i * 2 + 1];
-          if (type == 31) val = execfn;          /* AT_EXECFN */
-          if (type == 25) val = random_addr;     /* AT_RANDOM */
-          uk_put64(k->mem, w, type); uk_put64(k->mem, w + 8, val);
-          w += 16;
-      }
-      uk_put64(k->mem, w, 0); uk_put64(k->mem, w + 8, 0);
+      { uk_proc *ap = uk_cur_proc(k); int na = 0;
+        /* DIRECT-EXEC-INIT18: 快照实际写栈的 auxv 对供
+         * /proc/<pid>/auxv (修正后指针同栈上真值)。 */
+        for (i = 0; i < naux; i++) {
+            uint64_t type = auxv[i * 2], val = auxv[i * 2 + 1];
+            if (type == 31) val = execfn;          /* AT_EXECFN */
+            if (type == 25) val = random_addr;     /* AT_RANDOM */
+            uk_put64(k->mem, w, type); uk_put64(k->mem, w + 8, val);
+            w += 16;
+            if (na + 2 <= (int)(sizeof(ap->auxv) /
+                                sizeof(ap->auxv[0])) - 2) {
+                ap->auxv[na++] = type; ap->auxv[na++] = val;
+            }
+        }
+        uk_put64(k->mem, w, 0); uk_put64(k->mem, w + 8, 0);
+        ap->auxv[na++] = 0; ap->auxv[na++] = 0;  /* AT_NULL */
+        ap->auxv_len = (uint32_t)na * 8; }
     }
     return sp;
 }
+/* SELinux 可执行机制 phase34: execve/直通初始段
+ * READ_IMPLIES_EXEC 重算。guest arm64 模型 personality 每
+ * exec 由最终 ELF PT_GNU_STACK 重算 (显式可执行/缺失置
+ * RIE, RW 清位, INIT47 同口径), mmap/mprotect/堆创建面
+ * 已按 RIE 有效 prot 升 EXEC (phase29/31), 唯初始
+ * PT_LOAD 段登记按 flags 原样 (数据 RW、只读 R) 与
+ * personality 面不一致。宿主 x86_64 三形 personality 恒
+ * 0 (64 位不置 RIE, phase30 钉版) 不作 guest 口径。现
+ * 初始可读段 RIE 时升 EXEC (数据 RWX、只读 RX, interp
+ * 段随主镜像 RIE 同升), 可写可读段升执行记 file
+ * execute+execmod point=exec_rie_execmod 每镜像恰一次
+ * (成功点调用, 只放行 FINDING granted=1)。 */
+static int uk_elf_read_implies_exec(const uint8_t *buf, size_t n) {
+    uint64_t phoff; uint16_t phnum, phent; int j;
+    if (n < 64 || memcmp(buf, "\177ELF", 4) || buf[4] != 2 ||
+        buf[5] != 1)
+        return 0;
+    phoff = uk_e64(buf + 32);
+    phnum = uk_e16(buf + 56); phent = uk_e16(buf + 54);
+    if (phent < 8 || phoff > n) return 0;
+    for (j = 0; j < phnum; j++) {
+        const uint8_t *ph;
+        if ((uint64_t)j > (n - phoff) / phent) break;
+        ph = buf + phoff + (uint64_t)j * phent;
+        if (uk_e32(ph) == 0x6474e551u) /* PT_GNU_STACK */
+            return (uk_e32(ph + 4) & 1u) != 0;
+    }
+    return 1; /* 缺失 GNU_STACK 置 RIE (INIT47 口径) */
+}
+/* SELinux phase37: execmod 段判据 W 且 (已 X 或 R 且 RIE
+ * 升 X)。旧面只认 RW 非 X 被 RIE 升执行, real_ld 原始段
+ * 路径绕 uk_arm64_load_elf_api W+X 校验的主/interp RWX
+ * 段照载 prot RWX 却零记录, 与 mmap 初 RWX 记 execmod
+ * 不一致。mini dep/interp RWX 仍被加载器 W+X 校验拒。 */
+static int uk_elf_rie_writable_load(const uint8_t *buf, size_t n,
+                                    int rie) {
+    uint64_t phoff; uint16_t phnum, phent; int j;
+    if (n < 64 || memcmp(buf, "\177ELF", 4) || buf[4] != 2 ||
+        buf[5] != 1)
+        return 0;
+    phoff = uk_e64(buf + 32);
+    phnum = uk_e16(buf + 56); phent = uk_e16(buf + 54);
+    if (phent < 8 || phoff > n) return 0;
+    for (j = 0; j < phnum; j++) {
+        const uint8_t *ph; uint32_t fl;
+        if ((uint64_t)j > (n - phoff) / phent) break;
+        ph = buf + phoff + (uint64_t)j * phent;
+        if (uk_e32(ph) != 1 || !uk_e64(ph + 40)) continue;
+        fl = uk_e32(ph + 4);
+        if ((fl & 2u) && ((fl & 1u) || (rie && (fl & 4u))))
+            return 1; /* phase37 */
+    }
+    return 0;
+}
+static void uk_elf_rie_execmod_hook_point(uk_kernel *k,
+                                          const char *path,
+                                          const char *point) {
+    static const char *ep[] = { "execute", "execmod" };
+    if (!path || !path[0]) return;
+    (void)uk_hook_named_path(k, uk_label_for_path(k->pol, path),
+                             path, "file", ep, 2, point);
+}
+/* SELinux phase38/39: 平坦 asm/bin 镜像初始 RWX execmod
+ * 记录在 uk_register_flat_image 单源 (ukernel.c, CLI/
+ * context/JNI 三面同口径), 本处不再留分叉 hook。 */
+static void uk_elf_rie_execmod_hook(uk_kernel *k,
+                                    const uint8_t *buf, size_t n,
+                                    const char *path) {
+    if (!uk_elf_rie_writable_load(
+            buf, n, uk_elf_read_implies_exec(buf, n)))
+        return; /* phase37: RWX 段不依赖 RIE */
+    uk_elf_rie_execmod_hook_point(k, path, "exec_rie_execmod");
+}
 static void uk_register_image_maps(uk_kernel *k, const uint8_t *buf,
-                                   size_t n, uint32_t bias) {
+                                   size_t n, uint32_t bias,
+                                   const char *path, int rie) {
+    /* SELinux phase10: path 为该镜像客体 guest 路径 (主镜像/
+     * interp 分开登记, 旧面 mprotect/maps 全按 exe 近似)。 */
     uk_elf_info inf; int i;
     if (uk_elf_info_parse(buf, n, &inf)) return;
     for (i = 0; i < inf.phnum; i++) {
@@ -307,12 +960,30 @@ static void uk_register_image_maps(uk_kernel *k, const uint8_t *buf,
         prot = ((uk_e32(p + 4) & 4) ? 1 : 0) |
                ((uk_e32(p + 4) & 2) ? 2 : 0) |
                ((uk_e32(p + 4) & 1) ? 4 : 0);
+        if (rie && (prot & 1)) prot |= 4; /* phase34 初始段 RIE */
+        /* RB9-LOADER-FIX phase6: 可执行 LOAD 去 R 位 oracle
+         * rc=0 真跑 (映射面 X 蕴含 R), 旧面 prot --x 使
+         * ld.so 读主镜像 dynamic/symtab ACCERR rc=139。 */
+        if (prot & 4) prot |= 1;
         slot = uk_map_slot(k);
         if (slot < 0) return;
         memset(&k->maps[slot], 0, sizeof(k->maps[slot]));
         k->maps[slot].used = 1; k->maps[slot].addr = a;
         k->maps[slot].len = e - a; k->maps[slot].prot = prot;
         k->maps[slot].file = -2;
+        k->maps[slot].image = 1; /* SELinux phase8 */
+        /* NATIVE-STATS-FIX11: 精确段范围供 plan 统计 */
+        k->maps[slot].image_lo = bias + (uint32_t)uk_e64(p + 16);
+        k->maps[slot].image_hi = bias +
+            (uint32_t)(uk_e64(p + 16) + uk_e64(p + 40));
+        /* NATIVE-STATS-FIX12: 主镜像/interp 可执行节范围;
+         * FIX13: 入口覆盖核对防节表谎报藏代码 */
+        uk_image_exec_sections(&k->maps[slot], buf, n, bias,
+                               uk_e64(p + 16), uk_e64(p + 40),
+                               inf.entry);
+        if (path) snprintf(k->maps[slot].image_path,
+                           sizeof(k->maps[slot].image_path), "%s",
+                           path); /* phase10 */
         for (pg = a / UK_PG; pg < e / UK_PG; pg++) k->pg_state[pg] = 1;
     }
 }
@@ -337,6 +1008,30 @@ static int uk_load_segments_raw(uk_kernel *k, const uint8_t *buf, size_t n,
         if (fsz) memcpy(k->mem + bias + va, buf + off, (size_t)fsz);
         if (msz > fsz) memset(k->mem + bias + va + fsz, 0,
                               (size_t)(msz - fsz));
+    }
+    return 0;
+}
+/* SELinux 可执行机制 phase30: 显式 PT_GNU_STACK 可执行判定
+ * 单源 (execve/直通 arm64+x86 栈区 prot 与 exec_stack 记录
+ * 同判)。宿主探针钉版: RWE 形 [stack] rwx、数据段仍 rw;
+ * RW 形 [stack] rw-; 缺失 GNU_STACK 宿主栈 rw-, 故缺失
+ * 不算可执行 (与 READ_IMPLIES_EXEC 缺失置位口径不同,
+ * 不混)。只认 ELF64 小端最终镜像 (脚本取解释器同
+ * setid 口径, 调用方传最终 buf)。 */
+static int uk_elf_gnu_stack_exec(const uint8_t *buf, size_t n) {
+    uint64_t phoff; uint16_t phnum, phent; int j;
+    if (n < 64 || memcmp(buf, "\177ELF", 4) || buf[4] != 2 ||
+        buf[5] != 1)
+        return 0;
+    phoff = uk_e64(buf + 32);
+    phnum = uk_e16(buf + 56); phent = uk_e16(buf + 54);
+    if (phent < 8 || phoff > n) return 0;
+    for (j = 0; j < phnum; j++) {
+        const uint8_t *ph;
+        if ((uint64_t)j > (n - phoff) / phent) break;
+        ph = buf + phoff + (uint64_t)j * phent;
+        if (uk_e32(ph) == 0x6474e551u) /* PT_GNU_STACK */
+            return (uk_e32(ph + 4) & 1u) != 0;
     }
     return 0;
 }
@@ -365,6 +1060,10 @@ static int uk_exec_load(uk_kernel *k, const char *guest,
     uk_elf_ctx dcx; uint8_t *main_mod = NULL;
     uk_arm64_image img; int drc = 1, i, real_ld = 0, deps_missing = 0;
     uint32_t entry, interp_bias = 0;
+    int interp_rie_wr = 0; /* SELinux phase35 */
+    /* SELinux phase36: dep execmod 待记账本 (成功点记) */
+    char rie_dep_paths[UK_ELF_MAXOBJ][UK_PATH_CAP];
+    int n_rie_dep = 0;
     uint8_t *ibuf = NULL; size_t in = 0;
     /* x86fix6: 嵌套 execve 目标为 x86-64 ELF (e_machine=62) 时
      * 再翻译为 arm64-v8a 机器码嵌套运行, 与 arm64 目标同 svc 面。
@@ -410,7 +1109,7 @@ static int uk_exec_load(uk_kernel *k, const char *guest,
            * 防 mmap 顶向下踩翻译码, brk 上界同栈区地板。 */
           uint64_t phoff = uk_e64(buf + 32);
           int phnum = uk_e16(buf + 56), phent = uk_e16(buf + 54), j;
-          struct { uint32_t a, e, prot; } regs[20];
+          struct { uint32_t a, e, prot, stack, image; } regs[20] = {{0}};
           int nr = 0; uint64_t minv = ~0ull, xbias = 0;
           for (j = 0; j < phnum; j++) {
               const uint8_t *ph = buf + phoff + (uint64_t)j * phent;
@@ -435,10 +1134,24 @@ static int uk_exec_load(uk_kernel *k, const char *guest,
               if (regs[nr].e > UK_MEM) regs[nr].e = UK_MEM;
               regs[nr].prot = ((fl & 4) ? 1 : 0) | ((fl & 2) ? 2 : 0) |
                               ((fl & 1) ? 4 : 0);
+              if (uk_elf_read_implies_exec(buf, n) &&
+                  (regs[nr].prot & 1))
+                  regs[nr].prot |= 4; /* phase34 初始段 RIE */
+              if (regs[nr].prot & 4) regs[nr].prot |= 1; /* phase6 X 蕴含 R */
+              regs[nr].image = 1; /* SELinux phase8 */
               nr++;
           }
+          /* SELinux 可执行机制 phase7: 嵌套 x86 栈区标 stack,
+           * mprotect 升执行评 process:execstack 而非 execmem
+           * (区末 code_base 不在 arm64 主栈顶区判据内, 旧面
+           * 未标误记 execmem)。 */ 
           regs[nr].a = (ximg.stack_top - (1u << 20)) & ~(UK_PG - 1);
-          regs[nr].e = ximg.code_base; regs[nr].prot = 3; nr++;
+          regs[nr].e = ximg.code_base;
+          /* phase30: 显式可执行 GNU_STACK 栈区 prot=RWX
+           * (旧面恒 RW, maps 显 rw- 且栈页 mprotect RX
+           * 再记一次); 数据段 phase34 按 RIE 升。 */
+          regs[nr].prot = uk_elf_gnu_stack_exec(buf, n) ? 7 : 3;
+          regs[nr].stack = 1; nr++;
           regs[nr].a = ximg.code_base;
           regs[nr].e = (ximg.code_end + UK_PG - 1) & ~(UK_PG - 1);
           regs[nr].prot = 5; nr++;
@@ -450,6 +1163,12 @@ static int uk_exec_load(uk_kernel *k, const char *guest,
               k->maps[slot].addr = regs[j].a;
               k->maps[slot].len = regs[j].e - regs[j].a;
               k->maps[slot].prot = regs[j].prot;
+              k->maps[slot].stack = (uint8_t)regs[j].stack;
+              k->maps[slot].image = (uint8_t)regs[j].image;
+              if (regs[j].image)
+                  snprintf(k->maps[slot].image_path,
+                           sizeof(k->maps[slot].image_path), "%s",
+                           guest); /* phase10 */
               k->maps[slot].file = -2;
               for (pg = regs[j].a / UK_PG; pg < regs[j].e / UK_PG; pg++)
                   k->pg_state[pg] = 1;
@@ -458,6 +1177,28 @@ static int uk_exec_load(uk_kernel *k, const char *guest,
         uk_mem_apply_prot(k);
         *entry_out = ximg.entry;
         *sp_out = ximg.stack_top;
+        /* CVE phase34: exec 入 x86 镜像置人格;
+         * CVE phase35: 清序列抑制态防跨镜像泄漏 */
+        uk_cur_proc(k)->x86_personality = 1;
+        /* DIRECT-EXEC-INIT19: auxv 快照换 x86 面 (旧面保留
+         * exec 前 arm64 快照, proc auxv 与新栈不一致)。 */
+        memcpy(pr->auxv, ximg.auxv, sizeof(pr->auxv));
+        pr->auxv_len = ximg.auxv_len;
+        uk_tls_seccomp_x86_seq_depth = 0;
+        uk_tls_seccomp_x86_seq_evaluated = 0;
+        uk_tls_seccomp_x86_direct_pending = 0;
+        uk_tls_seccomp_x86_valid = 0;
+        /* phase30: exec_stack 记录入 uk_exec_load 成功点
+         * 单源 (execve/直通/终端同面, 旧 execve 成功点
+         * 钩子移除防双记; 直通旧面无记录)。只放行。 */
+        if (uk_elf_gnu_stack_exec(buf, n))
+            uk_secore_proc_hook(k, pr, "execstack", "exec_stack");
+        /* phase34: 直通 personality RIE 重算同 execve 面
+         * (旧面直通不重算, execstack 镜像 personality 恒
+         * 0 与栈 RWX/段面不一致); 初始可写段升执行记录。 */
+        uk_extra_personality_exec(k, pr->pid, pr->exec_secure,
+                                  uk_elf_read_implies_exec(buf, n));
+        uk_elf_rie_execmod_hook(k, buf, n, guest);
         uk_x86_image_free(&ximg);
         return 0;
 #else
@@ -569,7 +1310,8 @@ static int uk_exec_load(uk_kernel *k, const char *guest,
         if (uk_load_segments_raw(k, buf, n, bias)) { free(ibuf); return -8; }
         k->memused = bias + (uint32_t)inf.span;
         entry = bias + (uint32_t)inf.entry;
-        uk_register_image_maps(k, buf, n, bias);
+        uk_register_image_maps(k, buf, n, bias, guest,
+                              uk_elf_read_implies_exec(buf, n)); /* phase34 */
     } else {
         memset(&img, 0, sizeof(img));
         if (uk_arm64_load_elf_api(main_mod ? main_mod : buf, n, bias,
@@ -584,13 +1326,20 @@ static int uk_exec_load(uk_kernel *k, const char *guest,
         k->memused = img.data_end;
         entry = img.entry;
         uk_arm64_image_free(&img);
-        uk_register_image_maps(k, buf, n, bias);
+        uk_register_image_maps(k, buf, n, bias, guest,
+                              uk_elf_read_implies_exec(buf, n)); /* phase34 */
+        /* SELinux phase35: deps 段随主 RIE 升+逐库记录;
+         * phase36 记录延至本函数成功点 (interp 载入后),
+         * 账本先取走再释放 ctx。 */
+        dcx.rie = uk_elf_read_implies_exec(buf, n);
         if (drc == 0 && dcx.nobj > 1 && uk_elf_deps_load(&dcx)) {
             snprintf(k->audit, sizeof(k->audit), "execve: %s", dcx.err);
             free(ibuf);
             uk_elf_ctx_free(&dcx);
             return -UK_ENOMEM;
         }
+        n_rie_dep = uk_elf_deps_rie_take(&dcx, rie_dep_paths,
+                                         UK_ELF_MAXOBJ);
     }
     uk_elf_ctx_free(&dcx);
     if (inf.interp[0]) {
@@ -629,46 +1378,20 @@ static int uk_exec_load(uk_kernel *k, const char *guest,
         }
         if (k->memused < interp_bias + (uint32_t)iinf.span)
             k->memused = interp_bias + (uint32_t)iinf.span;
-        uk_register_image_maps(k, ibuf, in, interp_bias);
+        uk_register_image_maps(k, ibuf, in, interp_bias, inf.interp,
+                              uk_elf_read_implies_exec(buf, n)); /* phase34 interp 随主 RIE */
+        /* SELinux phase35: interp 可写段随主 RIE 升执行
+         * 记录面 (ibuf 释放前判定, 成功点记恰一次)。 */
+        interp_rie_wr = uk_elf_rie_writable_load(
+            ibuf, in, uk_elf_read_implies_exec(buf, n));
         free(ibuf);
     }
     { uk_proc *p = uk_cur_proc(k);
-      uint64_t hwcap = (1ull << 0) | (1ull << 1) | (1ull << 7);
-      uint64_t hwcap2 = 0, h2s = 0, hwcap3 = 0;
-      /* AT_HWCAP 与 CPU 画像同源派生 (batch-85), 不虚报未实现位 */
-      /* phase72: 选 --chip 时 auxv SVE/SME 位与 chip runnable
-       * conf 同源派生 (无 SVE/SME 预设清对应位, 不沿用默认画像
-       * 虚报); 无预设逐字旧口径。真 ld.so 路径下方仍掩码少报。 */
-      uk_arm64_sve_hwcap(uk_guest_chip ? uk_guest_chip->sve_ver : 0,
-                         uk_guest_chip ? uk_guest_chip->sve_vl : 0,
-                         uk_guest_chip ? uk_guest_chip->sve_sub : 0,
-                         &hwcap, &hwcap2);
-      hwcap |= (1ull << 0) | (1ull << 1) | (1ull << 7);
-      { uint64_t hs = 0;  /* phase64 AT_HWCAP SME 位同源 (默认画像无 TMOP/MOP4 声明恒 0) */
-        if (uk_arm64_sme_hwcap_pair(uk_guest_chip ? uk_guest_chip->sme_svl : 0,
-                                    uk_guest_chip ? uk_guest_chip->sme_sub : 0,
-                                    &hs, &h2s) == 0) {
-            hwcap |= hs; hwcap2 |= h2s;
-        }
-        /* phase79: AT_HWCAP3 随 SME2P3 画像派生 (无预设恒 0) */
-        uk_arm64_sme_hwcap3(uk_guest_chip ? uk_guest_chip->sme_svl : 0,
-                            uk_guest_chip ? uk_guest_chip->sme_sub : 0,
-                            &hwcap3);
-        { uint64_t v3 = 0; /* phase81: SVE2p3 画像同源并入 */
-          uk_arm64_sve_hwcap3(uk_guest_chip ? uk_guest_chip->sve_ver : 0,
-                              uk_guest_chip ? uk_guest_chip->sve_vl : 0,
-                              uk_guest_chip ? uk_guest_chip->sve_sub : 0,
-                              &v3);
-          hwcap3 |= v3; } }
-      { /* phase20 auxv 同步: PAC/BTI 位与解释器画像同源派生;
-         * UK_PAC_BTI=off 时与执行门一致清位。真 ld.so 路径下方
-         * 仍掩码清零 (glibc ifunc 启用面未差分, 少报登记)。 */
-        const char *pe = getenv("UK_PAC_BTI");
-        int pac_off = pe && (!strcmp(pe, "off") || !strcmp(pe, "0"));
-        uint64_t ph = 0, ph2 = 0;
-        uk_arm64_pac_bti_hwcap(pac_off ? -1 : 0, &ph, &ph2);
-        hwcap |= ph; hwcap2 |= ph2;
-      }
+      uint64_t hwcap, hwcap2, hwcap3;
+      /* AT_HWCAP 与 CPU 画像同源派生 (batch-85; MODULE-EMBED-API
+       * phase5 抽单源 helper 与嵌入 API 初始栈共用), 不虚报
+       * 未实现位。真 ld.so 路径下方仍掩码少报。 */
+      uk_guest_auxv_hwcap(&hwcap, &hwcap2, &hwcap3);
       if (real_ld) {
           /* 真 ld.so 路径: AT_HWCAP 只宣称解释器完整实现的位。
            * NEON Q 访存族已差分补齐 (tests/arm64_neon_mem_check.py,
@@ -725,13 +1448,41 @@ static int uk_exec_load(uk_kernel *k, const char *guest,
           k->maps[slot].used = 1;
           k->maps[slot].addr = UK_MEM - stack_sz;
           k->maps[slot].len = stack_sz;
-          k->maps[slot].prot = 3; k->maps[slot].file = -2;
+          /* phase30: 显式可执行 GNU_STACK 栈区 prot=RWX
+           * (旧面恒 RW); 数据段 phase34 按 RIE 升。 */
+          k->maps[slot].prot =
+              uk_elf_gnu_stack_exec(buf, n) ? 7 : 3;
+          k->maps[slot].file = -2;
+          k->maps[slot].stack = 1; /* SELinux phase5 */
           for (pg = (UK_MEM - stack_sz) / UK_PG; pg < UK_NPG; pg++)
               k->pg_state[pg] = 1;
       } }
     k->prot_dirty = 1;
     uk_mem_apply_prot(k);
     *entry_out = entry;
+    /* CVE phase34: exec 入 arm64 镜像清 x86 人格;
+     * CVE phase35: 清序列抑制态防 arm64 面被抑制 */
+    uk_cur_proc(k)->x86_personality = 0;
+    uk_tls_seccomp_x86_seq_depth = 0;
+    uk_tls_seccomp_x86_seq_evaluated = 0;
+    uk_tls_seccomp_x86_direct_pending = 0;
+    uk_tls_seccomp_x86_valid = 0;
+    /* phase30: exec_stack 记录入 uk_exec_load 成功点单源
+     * (同 x86 分支; 直通旧面无记录)。只放行。 */
+    if (uk_elf_gnu_stack_exec(buf, n))
+        uk_secore_proc_hook(k, uk_cur_proc(k), "execstack",
+                            "exec_stack");
+    /* phase34: 直通 personality RIE 重算同 execve 面 (旧面
+     * 直通不重算); 初始可写段升执行 execmod 记录。 */
+    uk_extra_personality_exec(k, uk_cur_proc(k)->pid,
+                              uk_cur_proc(k)->exec_secure,
+                              uk_elf_read_implies_exec(buf, n));
+    uk_elf_rie_execmod_hook(k, buf, n, guest);
+    if (interp_rie_wr)
+        uk_elf_rie_execmod_hook_point(k, inf.interp,
+                                      "exec_rie_execmod_interp");
+    /* SELinux phase36: dep execmod 成功点记 (失败不记) */
+    uk_elf_rie_dep_hook_paths(k, rie_dep_paths, n_rie_dep);
     return 0;
 }
 static int uk_read_str_array(uk_kernel *k, uint32_t addr, char ***out) {
@@ -804,11 +1555,53 @@ static int uk_exec_file_creds(uk_kernel *k, const char *guest,
         struct stat st;
         if (stat(hostpath, &st) == 0 && S_ISREG(st.st_mode)) {
             *mode = (uint32_t)st.st_mode;
-            *uid = (uint32_t)st.st_uid; *gid = (uint32_t)st.st_gid;
+            /* DIRECT-EXEC-INIT15: 下层属主同 stat 视图
+             * uk_lower_owner (INIT13): 宿主 0/0 重映射调用者,
+             * setuid/setgid 不再凭 0/0 落 euid/egid 0 与
+             * stat/DAC 面分叉; 单边零与非零照宿主值。 */
+            uk_lower_owner(k, &st, uid, gid);
             return 0;
         }
     }
     return -1;
+}
+/* DIRECT-EXEC-INIT5: exec 本体 x 位统一判定 (直通/execve/
+ * shebang 解释器三面同源)。旧面 execve 只判 memfs/persist
+ * 上层条目, 宿主下层 (发行版 rootfs 文件) 无 x 位照跑:
+ * 0644 脚本/ELF 直通与 execve 均真执行, 与 guest stat
+ * 报告的 0644 及 AT_EXECVE_CHECK (guest phase30, 宿主
+ * 下层任一 x 位口径) 自相矛盾。现上层走 uk_dac_check
+ * 真 DAC, 下层 INIT12 起 uk_lower_exec_x 类选择同
+ * AT_EXECVE_CHECK: 无任一 x 位连 guest root 亦 EACCES
+ * (Linux root 须任一 x 位同形); 非普通
+ * 文件 EACCES。解析/属主信息缺失时不新造拒绝 (回 0,
+ * 既有 ENOENT/格式面照旧)。SELinux 只放行不变。 */
+static int32_t uk_exec_x_check(uk_kernel *k, const char *guest,
+                               const char *hostpath) {
+    char resolved[UK_PATH_CAP], mpath[UK_PATH_CAP], host[1024];
+    int32_t fi;
+    struct stat st;
+    if (uk_path_normalize(k->cwd, guest, resolved, sizeof(resolved)))
+        return 0;
+    /* DIRECT-EXEC-INIT7: guest 形展开失败 (直通 prog 在 guest
+     * 树外, guest=/basename 树内无此名) 不再整面放行, 落到
+     * 下方宿主 prog stat 判 x 位; 展开成功才查 memfs 上层。 */
+    if (!uk_expand_links(k, resolved, sizeof(resolved), 1, 0, "/",
+                         NULL)) {
+        uk_memfs_path(k, resolved, mpath, sizeof(mpath));
+        fi = uk_file_find(k, mpath);
+        if (fi >= 0 && (k->files[fi].mode & 0170000u) != 0040000u &&
+            (k->files[fi].mode & 0170000u) != 0120000u)
+            return uk_dac_check(k, fi, 1u, 0) ? -UK_EACCES : 0;
+    }
+    /* DIRECT-EXEC-INIT12: 下层类选择 (uk_lower_exec_x),
+     * 不再任一 x 位。 */
+    if (hostpath && hostpath[0] && stat(hostpath, &st) == 0)
+        return uk_lower_exec_x_path(k, &st, hostpath);
+    if (uk_host_resolve(k, resolved, host, sizeof(host), 1) == 0 &&
+        stat(host, &st) == 0)
+        return uk_lower_exec_x_path(k, &st, host);
+    return 0;
 }
 static int32_t uk_execve_argv(uk_kernel *k, const char *guest,
                               char **argv, char **envp) {
@@ -819,6 +1612,8 @@ static int32_t uk_execve_argv(uk_kernel *k, const char *guest,
      * (ASan stack-use-after-scope 实证, MM-UAF-fix 同修) */
     int rc, depth;
     int suid_file = 0, sgid_file = 0;
+    int exec_dac_pending = 0; /* intercept phase41 */
+    int exec_search_pending = 0; /* intercept phase43 */
     int fcaps = 0, fcaps_eff = 0;   /* guest phase17 文件能力 */
     uint32_t fcaps_perm[2] = {0, 0}, fcaps_inh[2] = {0, 0};
     uint32_t suid_uid = 0, sgid_gid = 0;
@@ -897,11 +1692,36 @@ static int32_t uk_execve_argv(uk_kernel *k, const char *guest,
             if (de) { rc = de; goto out; } }
           uk_memfs_path(k, resolved, mpath, sizeof(mpath));
           fi = uk_file_find(k, mpath);
+          /* intercept phase43: 主文件祖先目录搜索 x 靠
+           * cap 放行此前零决策。只记 pending, load 成功
+           * 点记 dac_read_search; exec_fd 面无路径遍历
+           * 不计, 失败/ENOEXEC 不决策。intercept
+           * phase47: 链接链+展开目标双面去重并集
+           * (此前只记展开后目标侧 resolved)。 */
+          if (!k->exec_fd_target)
+              exec_search_pending +=
+                  uk_ancestor_search_link_count(k, guest,
+                                                resolved, 0);
+          /* DIRECT-EXEC-INIT5: 非上层普通文件 (宿主下层)
+           * 同判任一 x 位, 旧面 0644 下层文件照跑 */
+          if (!(fi >= 0 &&
+                (k->files[fi].mode & 0170000u) != 0040000u &&
+                (k->files[fi].mode & 0170000u) != 0120000u)) {
+              int32_t de = uk_exec_x_check(k, guest, hostpath);
+              if (de) { rc = de; goto out; }
+          }
           if (fi >= 0 &&
               (k->files[fi].mode & 0170000u) != 0040000u &&
               (k->files[fi].mode & 0170000u) != 0120000u) {
               int32_t de = uk_dac_check(k, fi, 1u, 0);
               if (de) { rc = de; goto out; }
+              /* intercept phase41: class 位面不授 x 而 DAC
+               * 靠 cap 放行 (root 任一 x 位) 的成功依赖
+               * CAP_DAC_OVERRIDE。此处只记 pending, load
+               * 成功点才评估: ENOEXEC/格式/load 失败不
+               * 决策 (成功点深序), 脚本面同挂主文件。 */
+              if (!(uk_mode_class_bits(k, fi) & 1u))
+                  exec_dac_pending++;
           }
       } }
     /* guest phase14: MS_NOEXEC 挂载 execve EACCES (展开后
@@ -919,7 +1739,7 @@ static int32_t uk_execve_argv(uk_kernel *k, const char *guest,
      * phase17: no_new_privs 下 setid 同不生效。 */
     { uint32_t fm = 0, fu = 0, fg = 0; int ns = 0;
       if (!(n >= 2 && buf[0] == '#' && buf[1] == '!') &&
-          !p->no_new_privs &&
+          !uk_nnp_get(k, p, uk_tls_tid) && /* CVE phase31 */
           uk_exec_file_creds(k, guest, hostpath, &fm, &fu, &fg,
                              &ns) == 0 && !ns) {
           if (fm & 04000u) { suid_file = 1; suid_uid = fu; }
@@ -961,11 +1781,43 @@ static int32_t uk_execve_argv(uk_kernel *k, const char *guest,
         rc = uk_read_guest_file(k, interp, &buf, &n,
                                 hostpath, sizeof(hostpath));
         if (rc) goto out;
+        /* DIRECT-EXEC-INIT5: 解释器本体同判 x 位 (旧面
+         * 0644 解释器脚本照跑) */
+        rc = uk_exec_x_check(k, interp, hostpath);
+        if (rc) goto out;
+        /* intercept phase42: 解释器文件 class 位面不授 x
+         * 而 DAC 靠 cap 放行 (root 任一 x 位) 此前零决策
+         * (phase41 登记, 只挂了脚本主文件)。同主文件
+         * 只记 pending, load 成功点评估; 解释器下层
+         * 属主未映射不接, 位面授 x 不决策。脚本与
+         * 解释器双缺 x 各记一笔。只放行结果不变。 */
+        { char resolved[UK_PATH_CAP], orig[UK_PATH_CAP],
+               mpath[UK_PATH_CAP];
+          int32_t ifi;
+          if (!uk_path_normalize(k->cwd, interp, orig,
+                                 sizeof(orig)) &&
+              (snprintf(resolved, sizeof(resolved), "%s", orig),
+               !uk_expand_links(k, resolved, sizeof(resolved),
+                                1, 0, "/", NULL))) {
+              uk_memfs_path(k, resolved, mpath, sizeof(mpath));
+              ifi = uk_file_find(k, mpath);
+              if (ifi >= 0 &&
+                  (k->files[ifi].mode & 0170000u) != 0040000u &&
+                  (k->files[ifi].mode & 0170000u) != 0120000u &&
+                  !(uk_mode_class_bits(k, ifi) & 1u))
+                  exec_dac_pending++;
+              /* intercept phase43: 解释器祖先搜索 x 同
+               * 主文件 pending (与脚本祖先分别遍历各计);
+               * intercept phase47: 双面去重并集 */
+              exec_search_pending +=
+                  uk_ancestor_search_link_count(k, orig,
+                                                resolved, 0);
+          } }
         guest = argv[0];
     }
     /* guest phase17: 文件能力取最终执行文件 (脚本取解释器,
      * 脚本自身能力忽略同 setid); nosuid/no_new_privs 不生效。 */
-    if (!p->no_new_privs) {
+    if (!uk_nnp_get(k, p, uk_tls_tid)) { /* CVE phase31 */
         char resolved[UK_PATH_CAP], mpath[UK_PATH_CAP];
         if (!uk_path_normalize(k->cwd, guest, resolved,
                                sizeof(resolved)) &&
@@ -1006,10 +1858,15 @@ static int32_t uk_execve_argv(uk_kernel *k, const char *guest,
           free(new_pg); free(new_pgprot);
           rc = -UK_ENOMEM; goto out;
       }
-      uk_proc_close_fds(k, p, 1);          /* CLOEXEC */
-      /* phase71: 合成 DRM fd cloexec 同点关闭
-       * (per-fd 标志 phase69, 非 cloexec 保活) */
-      if (k->vgpu) uk_vgpu_guest_fd_close_cloexec(k->vgpu);
+      /* SUBPROCESS-FD-fix: CLOEXEC 关闭推迟到 uk_exec_load
+       * 成功后 (见下方成功点)。旧面 load 前先关: load 失败
+       * (坏 ELF/解释器缺失/ENOMEM) 时旧程序继续却已丢全部
+       * cloexec fd——subprocess 子进程 errpipe 写端 (cloexec)
+       * 被误关, 父进程读 errpipe 提前 EOF 误判 exec 成功,
+       * 子进程 errno 无处写回只剩 _exit(255) + 捕获为空
+       * (外部 Seltran 1.0.4 直通 subprocess 255/空捕获同形,
+       * 本树坏 ELF 探针确定性复现)。Linux exec 失败 fd 表
+       * 不变, cloexec 只在成功点关闭。 */
       uk_proc_switch(k, p->pid);
       k->mem = new_mem; k->pg_state = new_pg; k->pg_prot = new_pgprot;
       memset(k->maps, 0, sizeof(k->maps));
@@ -1025,6 +1882,13 @@ static int32_t uk_execve_argv(uk_kernel *k, const char *guest,
             if (p->handler[i] > 1) p->handler[i] = 0;
         uk_sig_frames_clear(p); p->alt_sp = 0; p->alt_size = 0;
         p->execed = 1;
+        /* CVE phase31: exec 保留执行线程 NNP 并同步
+         * leader 镜像/槽 (Linux 执行线程成 leader;
+         * 本模型 tid 不变, de_thread 未建模登记) */
+        p->no_new_privs = uk_nnp_get(k, p, uk_tls_tid);
+        { int gi = uk_gthr_find(k, p->pid);
+          if (gi >= 0) k->gthr[gi].no_new_privs =
+              p->no_new_privs; }
         /* EXEC-PATH-fix: exe 记录链接展开后的 guest 真文件
          * (/usr/bin/python3 -> /usr/bin/python3.12, 同 Linux
          * /proc/self/exe); 展开失败回规范化 guest 路径。 */
@@ -1034,7 +1898,9 @@ static int32_t uk_execve_argv(uk_kernel *k, const char *guest,
               snprintf(p->exe, sizeof(p->exe), "%s", ex);
           else
               snprintf(p->exe, sizeof(p->exe), "%s", guest); }
+        p->exe_deleted = 0; /* phase15 exec 新镜像清闩 */
         uk_proc_set_cmdline(k, p, argv);
+        uk_proc_set_environ(p, envp); /* DIRECT-EXEC-INIT17 */
         { const char *bn = strrchr(guest, '/');
           snprintf(p->comm, sizeof(p->comm), "%.15s", bn ? bn + 1 : guest);
           snprintf(k->comm, sizeof(k->comm), "%s", p->comm);
@@ -1048,12 +1914,16 @@ static int32_t uk_execve_argv(uk_kernel *k, const char *guest,
        * AT_UID/AT_EUID/AT_SECURE 同源), load 失败回滚旧凭据
        * (exec 失败旧程序继续, Linux 不改凭据)。k->uid/k->gid
        * 为 euid/egid 镜像同写。 */
-      { uint32_t oe = p->euid, os = p->suid, oge = p->egid,
+      { uk_cap_ensure(p); /* INIT48: 旧 permitted 快照先物化 */
+        uint32_t oe = p->euid, os = p->suid, oge = p->egid,
                  ogs = p->sgid, ofs = p->fsuid, ofg = p->fsgid;
         int ofss = p->fsuid_set, ofgs = p->fsgid_set;
         int ocap_init = p->cap_init, osecure = p->exec_secure;
         int okeepcaps = p->cap_keepcaps; /* guest phase19 */
+        int onotdump = p->not_dumpable; /* CVE phase27 */
+        uint32_t ombregs = p->membarrier_regs; /* intercept phase66 */
         int osecurebits = p->cap_securebits; /* guest phase20 */
+        int opers = uk_extra_personality(k, p->pid); /* INIT45 */
         uint32_t ocap_eff[2], ocap_perm[2], ocap_amb[2];
         memcpy(ocap_eff, p->cap_eff, sizeof(ocap_eff));
         memcpy(ocap_perm, p->cap_perm, sizeof(ocap_perm));
@@ -1078,7 +1948,8 @@ static int32_t uk_execve_argv(uk_kernel *k, const char *guest,
           memcpy(fp, fcaps_perm, sizeof(fp));
           memcpy(fi_, fcaps_inh, sizeof(fi_));
           /* guest phase20: NOROOT(1) 时 exec 不给 root 全集。 */
-          if (!p->no_new_privs && !(p->cap_securebits & 1) &&
+          if (!uk_nnp_get(k, p, uk_tls_tid) &&
+              !(p->cap_securebits & 1) && /* CVE phase31 */
               (!p->uid || !p->euid)) {
               fp[0] = 0xffffffffu; fp[1] = 0x1ffu;
               fi_[0] = 0xffffffffu; fi_[1] = 0x1ffu;
@@ -1091,10 +1962,55 @@ static int32_t uk_execve_argv(uk_kernel *k, const char *guest,
                                p->cap_amb[i];
           for (i = 0; i < 2; i++)
               p->cap_eff[i] = fe ? p->cap_perm[i] : p->cap_amb[i];
-          p->exec_secure = priv || p->uid != p->euid ||
-                           p->gid != p->egid;
+          /* DIRECT-EXEC-INIT47/48: secureexec 判定修正 (宿主
+           * 探针: setuid 同属主/setgid 同组/uid!=euid plain
+           * exec 均保留 0x360000)。bprm_filluid 只在结果
+           * euid/egid 与旧值不同时置 secureexec; 能力面按
+           * 变换后新 permitted 是否非旧 permitted 子集判定
+           * (INIT48: F(perm) 被 bset 截断无抬升不置,
+           * P(inh)&F(inh) 交集抬升置, root 全集回升同面),
+           * 不再以文件 permitted 原值比较。ambient 清除
+           * 仍按特权文件 priv 面不变。DIRECT-EXEC-INIT49
+           * 钉版: root 降 permitted 后 plain exec 全集回升
+           * 同公式置 secureexec (NOROOT 时不回升不置);
+           * ambient plain exec 保留、特权文件清除, 清除
+           * 本身无 permitted 抬升不置 secureexec。 */
+          p->exec_secure =
+              (suid_file && suid_uid != oe) ||
+              (sgid_file && sgid_gid != oge) ||
+              ((p->cap_perm[0] & ~ocap_perm[0]) ||
+               (p->cap_perm[1] & ~ocap_perm[1]));
+          /* CVE phase27: exec dumpable 重置 (would_dump 口径:
+           * secureexec 或 uid-gid 不等 -> suid_dumpable 默认
+           * 0, 否则 1; load 失败回滚) */
           p->cap_keepcaps = 0; /* guest phase19: exec 清 keepcaps */
           p->cap_securebits &= ~16; /* phase20: KEEP_CAPS 同步清 */
+          p->not_dumpable = (p->exec_secure || p->uid != p->euid ||
+                             p->gid != p->egid) ? 1 : 0;
+          p->membarrier_regs = 0; /* intercept phase66: exec 新 mm 清注册 */
+          /* DIRECT-EXEC-INIT45/47: secureexec 清 personality
+           * PER_CLEAR_ON_SETID 四位 (0x740000);
+           * READ_IMPLIES_EXEC 按最终 ELF PT_GNU_STACK 重算
+           * (缺失/可执行栈置位, RW 栈清位, 脚本取解释器);
+           * load 失败下方回滚 opers。 */
+          { int rie = 1;
+            if (n >= 64 && !memcmp(buf, "\177ELF", 4) &&
+                buf[4] == 2) {
+                uint64_t phoff = uk_e64(buf + 32);
+                uint16_t phnum = uk_e16(buf + 56); int j;
+                for (j = 0; j < phnum; j++) {
+                    const uint8_t *ph;
+                    if (phoff > n || (uint64_t)j > (n - phoff) / 56)
+                        break;
+                    ph = buf + phoff + (uint64_t)j * 56;
+                    if (uk_e32(ph) == 0x6474e551u) {
+                        rie = (uk_e32(ph + 4) & 1u) != 0;
+                        break;
+                    }
+                }
+            }
+            uk_extra_personality_exec(k, p->pid,
+                                      p->exec_secure, rie); }
         }
         rc = uk_exec_load(k, guest, hostpath, buf, n, argv, envp, 0,
                           &entry, &sp);
@@ -1104,7 +2020,10 @@ static int32_t uk_execve_argv(uk_kernel *k, const char *guest,
                   p->fsgid = ofg; p->fsgid_set = ofgs;
                   p->cap_init = ocap_init; p->exec_secure = osecure;
                   p->cap_keepcaps = okeepcaps;
+                  p->not_dumpable = onotdump; /* CVE phase27 */
+                  p->membarrier_regs = ombregs; /* intercept phase66 */
                   p->cap_securebits = osecurebits;
+                  uk_extra_personality_restore(k, p->pid, opers);
                   memcpy(p->cap_eff, ocap_eff, sizeof(ocap_eff));
                   memcpy(p->cap_perm, ocap_perm, sizeof(ocap_perm));
                   memcpy(p->cap_amb, ocap_amb, sizeof(ocap_amb));
@@ -1126,20 +2045,48 @@ static int32_t uk_execve_argv(uk_kernel *k, const char *guest,
           uk_mem_apply_prot(k);
           goto out;
       }
+      /* SUBPROCESS-FD-fix: exec 成功点才关 CLOEXEC (含 phase71
+       * 合成 DRM fd 同点, per-fd 标志 phase69, 非 cloexec
+       * 保活); load 失败路径 fd 表原样保留。 */
+      uk_proc_close_fds(k, p, 1);
+      if (k->vgpu) uk_vgpu_guest_fd_close_cloexec(k->vgpu);
+      uk_proc_switch(k, p->pid);
       /* RSEQ-TIMEOUT-fix: exec 成功点 (load 已成, 失败路径不
        * 清): rseq/POSIX timer 随旧镜像消亡, itimer 保留。 */
+      /* CVE phase33: de_thread 兄弟按线程退出面消亡
+       * (旧 mm robust OWNER_DIED + clear 写 0 + 唤醒),
+       * 执行线程注册清零在 uk_extra_on_exec。 */
+      uk_de_thread_sibling_exit(k, p->pid,
+                                uk_tls_tid ? uk_tls_tid : p->pid,
+                                saved_mem, saved_pg, saved_maps);
       uk_extra_on_exec(k, p->pid);
+      /* SELinux 可执行机制 phase2/30: PT_GNU_STACK 可执行栈
+       * process:execstack 记录已入 uk_exec_load 成功点单源
+       * (execve/直通同面恰记一次, 此处不再双记)。 */
+      while (exec_dac_pending-- > 0) /* intercept phase41 成功点, phase42 计数 */
+          uk_cap_hook(k, "dac_override", "execve");
+      while (exec_search_pending-- > 0) /* intercept phase43 祖先搜索 */
+          uk_cap_hook(k, "dac_read_search", "execve");
       memset(&cf, 0, sizeof(cf)); uk_chip_apply_conf_k(&cf, k);
       cf.mem = k->mem; cf.memsz = UK_MEM; cf.memsz_ptr = &uk_mem_sz; cf.memsz_cap = UK_MEM_MAX; cf.entry = entry;
       cf.sp_init = sp; cf.reg = p->reg; cf.svc = a64_svc;
       cf.opaque = k; cf.maxsteps = 200000000000ull; /* apt phase2: py_compile 276 文件超 2e9 步撞限静默 127, 长驻进程放宽 100x */
+      cf.wall_idle_ms = UK_WALL_IDLE_DEFAULT_MS; /* RB1 phase2 默认无进展界 */
       cf.svc_thread = a64_svc_thread; cf.main_tid = p->pid;
       cf.weakness_permille = -1; cf.rcpc_tier = -1;
       cf.excl_false_fail_permille = -1; cf.strict_smc = -1;
       depth = ++k->run_depth;
+      uk_tls_exec_depth++; /* CVE phase24: 本层故障深度标记 */
       { int ldepth = uk_kern_drop_all();
         rrc = uk_arm64_run_guarded(k, &cf, &steps, &ec, err, sizeof(err));
         uk_kern_resume_all(k, ldepth, p->pid); }
+      /* CVE phase24: 本层 guarded 故障 (深度相等且 ec=128+sig)
+       * 交收尾层写 zombie 信号编码; 内层故障深度更深不冒认,
+       * 外层合法 exit(139) 维持退出码形。 */
+      uk_tls_exec_fault_sig =
+          (uk_tls_fault_sig && uk_tls_fault_depth == uk_tls_exec_depth &&
+           ec == 128 + uk_tls_fault_sig) ? uk_tls_fault_sig : 0;
+      uk_tls_exec_depth--;
       k->run_depth = depth - 1;
       if (rrc) {
           snprintf(k->audit, sizeof(k->audit), "execve: %s: %s", guest, err);
@@ -1191,9 +2138,18 @@ static int32_t uk_execve_sys(uk_kernel *k, const char *guest,
     if (argv[0]) {
         int drc = 0;
         if (uk_init_cmd(k, guest, argv, envp, &drc)) {
+            /* CVE phase33: dispatcher 模拟 exec 同 de_thread
+             * (旧面不走 uk_extra_on_exec, 兄弟槽/注册残留;
+             * 完成收尾整组退出同面)。当前 mm 即旧 mm。 */
+            { uk_proc *dp = uk_cur_proc(k);
+              uk_de_thread_sibling_exit(
+                  k, dp->pid, uk_tls_tid ? uk_tls_tid : dp->pid,
+                  k->mem, k->pg_state, k->maps);
+              uk_extra_on_exec(k, dp->pid); }
             uk_free_str_array(argv);
             uk_free_str_array(envp);
             uk_tls_exec_done = 1; uk_tls_exec_exit = drc;
+            uk_tls_exec_fault_sig = 0; /* CVE phase24 dispatcher 非故障 */
             return 0;
         }
     }

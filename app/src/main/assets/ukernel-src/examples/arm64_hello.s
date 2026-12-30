@@ -42,7 +42,7 @@ _start:
     svc #0
     bl putdec
 
-    ; ---- UK_SET_PROP (1042): property_service:set 应被 SELinux 拒绝 ----
+    ; ---- UK_SET_PROP (1042): property_service:set 策略计算 would-deny 登记, allow-only 只放行返回 0 ----
     adr x1, prop_s
     mov x0, #1
     mov x2, #0
