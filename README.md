@@ -334,6 +334,11 @@ PTY 原生库已重写为 Rust（`rust/crates/pty`、`rust/crates/seltran-pty`�
   `ukernel run [--api N] [--permissive] [--root-direct] [--distro alpine|ubuntu2404|debian13] [--seccomp app|system|none] [--arm64 [--arm64-dis|--arm64-trace|--arm64-emit f|--arm64-bin --arm64-entry a]] <程序>`
   （兼容旧开关 `--root` / `--seccomp-auto` / `--seccomp-trace` / `--seccomp <f.bpf>`；诊断开关 `--dump-distros` / `--dump-ksp` / `--ksp-selftest` / `--real-seccomp-selftest`；示例 `linux_distro.ukl` / `real_seccomp.ukl` / `root_direct.ukl`）。
   （`ukernel <程序>` 等价 `run`；示例名可省略 `examples/` 与 `.ukl/.s` 后缀）。
+  **完整安卓对齐能力面（只读校验/解析/模型，三处入口 SeltranShell / Ubuntu / 终端对等，退出码 0 ok / 2 格式 / 3 不一致 / 4 缺失）**：
+  `ukernel avb [info|verify] <镜像> [分区...]`（AVB 2.0 vbmeta 头/描述符/RSA 验签）、`ukernel apex [info|verify] <.apex>`（APEX 四件套 + payload AVB + pubkey 绑定）、
+  `ukernel vintf [info|check] <manifest> [matrix]`（VINTF HAL 清单/兼容性）、`ukernel ota <脚本>`（OTA A/B 状态机）、`ukernel input <脚本>`（InputFlinger 派发）、
+  `ukernel module <模块> [cert=.. chain=.. crl=.. ocsp=.. policy=..]`（内核模块签名验真）、`ukernel identity selftest|verify|keystore`（身份请求证明 X.509 P-256 自有测试根 + 密钥库，恒 `SOFTWARE(0)` 不伪造 TEE）、
+  `ukernel selinux-api <op>`（libselinux 形 API + 策略请求，只放行）、`ukernel gpu-displays`（双显示）、`ukernel avc-stats`（AVC 缓存命中统计）、`ukernel exec-surface machine|distro`（执行面切换）、`ukernel boot [check|doctor|status|init]`（公共 rootfs-boot 引导链）。
   **`ukernel exec` 完整 shell 执行器**：`ukernel exec '<shell 脚本>'` / `ukernel exec -f <脚本文件>` 走 anbash
   （cwd 固定到终端 `/workspace` 宿主目录，注入 `UKERNEL_HOME`/`UKERNEL_EXAMPLES`/`UKERNEL_POLICIES`/`WORKSPACE`），
   支持 `2>&1` / 管道 / for 循环 / 批量回归 / 退出码统计 / 工具链组合；脚本里可直接调 `ukernel run` 与全部 SeltranShell 命令。
@@ -372,7 +377,7 @@ PTY 原生库已重写为 Rust（`rust/crates/pty`、`rust/crates/seltran-pty`�
   目标 android-26/27 编译直接 `glob undeclared`，硬跑到低版本会 `cannot locate symbol`。
 - **`ubuntu`：Ubuntu 24.04 LTS 用户空间真执行（含真实 apt/dpkg 包管理）**（SeltranShell 安卓层一等公民，**无 rootfs / 无 proot**）：
   与终端 Alpine（`linux` 工具）和 `ukernel --distro ubuntu2404` 字符串画像都不同 —— 这里**真执行 Ubuntu 官方 arm64 glibc ELF**。
-  随包 `assets/ukernel/userspace/ubuntu2404.pkg`（38.33MiB / 111 个官方 arm64 包：由 `scripts/build-ubuntu-package-root.py` 下载官方 noble .deb 并校验 SHA256 解包，
+  随包 `assets/ukernel/userspace/ubuntu2404.pkg`（38.51MiB / 112 个官方 arm64 包：由 `scripts/build-ubuntu-package-root.py` 下载官方 noble .deb 并校验 SHA256 解包，
   含 `ld-linux-aarch64.so.1`、`libc.so.6` 2.39、`libstdc++6`、`libapt-pkg6.0t64`、`libgnutls30t64` 等全部运行库，
   `apt`/`apt-get`/`apt-cache`/`apt-config`/`dpkg`/`dpkg-deb`/`dpkg-query`/`gpgv` + `ca-certificates`（含合并 `/etc/ssl/certs/ca-certificates.crt`）
   + `python3` 3.12 / `pip3` / `venv`（含 ssl/sqlite3/zlib/json 等 stdlib）+ coreutils/dash/grep/sed/tar/getent 等，
@@ -385,7 +390,7 @@ PTY 原生库已重写为 Rust（`rust/crates/pty`、`rust/crates/seltran-pty`�
   **网络/DNS**：`uk_net.inc` 把 socket 族 syscall 宿主透传（guest 网络 = 宿主 App 网络，受 INTERNET 权限与 Android SELinux 约束；非阻塞 connect + poll(POLLOUT) + SO_ERROR），
   `injectNetworkViews` 读宿主 `net.dns1..4` 写 `/etc/resolv.conf` + `/etc/hosts` + `/etc/nsswitch.conf`，`getent`/`getaddrinfo` 真解析；非 guest 独立协议栈。
   实现 `data/UbuntuUserspace.kt` + `shell/kit/engine/CmdUbuntu.java`；命令：`ubuntu run <程序> [参数]`、`ubuntu sh '<脚本>'`、`ubuntu status`、`ubuntu reset`（`ubuntu doctor` 仅作环境诊断，不作为玩法入口）。
-  **两套 rootfs 各自独立、互不劫持**：默认私有 Ubuntu 24.04 rootfs 走 `--rootfs + --guest-prog + --arm64` 直通（不传 `--rootfs-boot`）；公共存储 rootfs（`--rootfs-boot` / `uk_rootfs_boot.inc`，默认 `/storage/emulated/0/ukernel/rootfs`）由 `ubuntu boot [--rootfs DIR] [--init PATH] [--check]` 显式引导，公共 init 缺执行位时明确报错、不擅自改用户文件权限。
+  **两套 rootfs 各自独立、互不劫持**：默认私有 Ubuntu 24.04 rootfs 走 `--rootfs + --guest-prog + --arm64` 直通（不传 `--rootfs-boot`）；公共存储 rootfs（`--rootfs-boot` / `uk_rootfs_boot.inc`，默认 `/storage/emulated/0/ukernel/rootfs`）由 `ubuntu boot [--rootfs DIR] [--init PATH] [--check] [--doctor] [--status]` 显式引导（`--exec-surface distro` 声明执行面），公共 init 缺执行位时明确报错、不擅自改用户文件权限。
   **三通道投递**：root / ADB / Shizuku 特权通道（含 ADB 融合/ADB 模式与 API `exec`）均可直接投递 `ubuntu` 命令，入口识别后路由到 App 进程内 ukernel 真执行（统一分发 `CmdUbuntu.dispatch` ← `UbuntuUserspace.execLine` ← `PrivilegedShell.execTagged`），回显身份 `ukernel`。
   **身份分层**：guest 内 `id=uid0(root)` 是 ukernel 用户态内核模拟的 L3 guest UID0（SELinux allow-only、256MiB~1GiB 动态、可写 guest / 与 /etc，不碰真机 /data、/system），
   宿主真机进程仍是 `u0_a* / u:r:untrusted_app:s0`，无真机 Android root / L0 root，与终端 Alpine proot -0 不同。
@@ -403,19 +408,19 @@ PTY 原生库已重写为 Rust（`rust/crates/pty`、`rust/crates/seltran-pty`�
 - **`selinux`：Android 12–17 SELinux 可执行机制**（门 + 执行 + 身份 + 请求 + 证明 + 读写删，SeltranShell 一等公民，与 `bootchain` 共用同一特权通道与随包真 AOSP 资产）。
   门 = 特权通道 + 宿主 App 全部权限 + enforcing/AVC 强制门；请求 = `/sys/fs/selinux/access` 真机 AVC 访问向量计算（内核安全服务器真实回答允许/拒绝）；证明 = 真机实测回显 + 随包 **96 项真 SELinux 源码**钉版 commit+sha256（libselinux / checkpolicy / secilc / libsepol / sestatus + 内核 LSM hooks/avc/selinuxfs/policydb/services）。
   玩法：`selinux status` 门状态自检 → `selinux gate [--enforce 0|1|permissive|enforcing]` 权限门与强制门（可真机切换） → `selinux probe` 全链只读探测 →
-  `selinux enforce [0|1]` / `context [路径]` / `request <sctx> <tctx> <tclass> <perm>` / `avc` 拒绝审计 / `sepolicy [args]` / `identity` / `perm` 分组真机执行 →
+  `selinux enforce [0|1|permissive|enforcing]` / `context [路径]` / `request <sctx> <tctx> <tclass> <perm>` / `avc` 拒绝审计 / `sepolicy [args]` / `identity` / `perm` 分组真机执行 →
   `selinux read/write/delete <路径>` 真机读写删、`selinux restorecon <路径>` / `chcon <ctx> <路径>` 真机上下文写 →
   `selinux assets [API]` 查真清单与来源证明 → `selinux source [API] <文件名|selinux>` 回显真源码原文（如 `selinux source 37 hooks.c`）→ `selinux exec '<命令>'` 透传。
 - **`admit`：Android 12–17 身份命牌本土化 → 身份请求令牌 + 握手协议 + 拒绝诊断 + 放行执行**（SeltranShell 一等公民）。
   锚定 Key Attestation 扩展 `1.3.6.1.4.1.11129.2.1.17`、`KM_ATTESTATION_APPLICATION_ID` ASN.1、`signature2SHA256`、`sec_key_att_app_id_provider`、Binder `getCallingUid`、`/sys/fs/selinux/access`、`property_service` SELinux 门、`su.cpp` uid 白名单。
-  玩法：`admit why <命令或权限>` 按真实拒绝层归因并给放行路径 → `admit handshake new` 生成一次性 challenge（≤ `kMaxChallengeSizeV2=64`）→ `admit token prove` 用 AndroidKeyStore EC P-256 + `setAttestationChallenge` 生成命牌并签发 ES256 身份请求令牌（IRT）→ `admit token verify` 7 项校验 → `admit grant <令牌>` 落 uid 白名单 → `admit run <命令>` 按正确通道执行；`admit allow/revoke/list/policy/aosp` 补全。无硬件命牌如实标 NONE，不伪造系统签名/SELinux/root。
+  玩法：`admit` / `admit status` 看身份状态 → `admit why <命令或权限>` 按真实拒绝层归因并给放行路径 → `admit handshake [new]` 生成一次性 challenge（≤ `kMaxChallengeSizeV2=64`）→ `admit token prove` 用 AndroidKeyStore EC P-256 + `setAttestationChallenge` 生成命牌并签发 ES256 身份请求令牌（IRT）→ `admit token show` / `admit token verify` 类型化校验 → `admit grant <令牌>` 落 uid 白名单 → `admit run <命令>` 按正确通道执行；`admit allow <包名> [--exec]` / `revoke` / `list` / `policy` / `aosp` 补全。无硬件命牌如实标 NONE，不伪造系统签名/SELinux/root。
 - **`rompatch`：真机 factory / boot / init_boot / vendor_boot / vbmeta 完整修补引擎**（Android 12–17 全系统通用，含国内 ROM，SeltranShell 一等公民）。
   基本条件 = 特权通道就绪 + bootloader 解锁（`ro.boot.flash.locked=0` / `verifiedbootstate=orange`），不满足如实给拒绝原因与放行路径，不伪造。解析与字节布局锚定随包真 `bootimg.h` v0–v4 + `avbtool.py` + `avb_vbmeta_image.h` + `avb_slot_verify.c` + `bootloader_message.cpp` + `dm-verity-target.c`；通用探测 `/dev/block/by-name/` 与 A/B 槽位，适配 AOSP/Pixel 与国内各 ROM；写前强制备份到 `/data/local/tmp/seltran-rom-backup/` 并留身份记录，随时可还原。
-  玩法：`rompatch status` 判基本条件 → `partitions` / `header` / `avb` 探测解析 → `backup pre` → `vbmeta-disable` 按真 flags=3（`HASHTREE_DISABLED|VERIFICATION_DISABLED`）生成无签名 vbmeta 写回放行（零 Python 依赖）→ `boot-patch <boot|init_boot> <rc|prop|文件> <内容>` 解包→注入→重打包→写回（真 unpack/repack_bootimg.py，`avb_slot_verify.c` 见 VERIFICATION_DISABLED 置位跳过 descriptor 校验）→ `verify` / `restore pre`；`factory` 出厂分区读写、`bcb` 写 `/misc` 进 recovery/bootloader、`tools/source/aosp` 查真工具与源码 commit+sha256、`admit` 复用身份/握手闭环。
+  玩法：`rompatch status` 判基本条件 → `partitions` / `header` / `avb` 探测解析 → `backup pre` → `vbmeta-disable` 按真 flags=3（`HASHTREE_DISABLED|VERIFICATION_DISABLED`）生成无签名 vbmeta 写回放行（零 Python 依赖）→ `boot-patch <boot|init_boot> <rc|prop|文件> <内容>` 解包→注入→重打包→写回（真 unpack/repack_bootimg.py，`avb_slot_verify.c` 见 VERIFICATION_DISABLED 置位跳过 descriptor 校验）→ `verify` / `restore pre`；`factory` 出厂分区读写、`bcb` 写 `/misc` 进 recovery/bootloader、`tools/source/aosp` 查真工具与源码 commit+sha256、`admit` 复用身份/握手闭环、`probe`/`exec` 探环境与透传。
 - **`secpatch`：安卓 8–17 公开安全修复对照**（275 CVE / 275 份去重原始补丁 / 五方向，与 ukernel 五能力面一一对应，严格只读、不含 PoC、不改真机系统）。
   随包 `assets/secpatch/index.tsv`（348 行 17 列）+ `checksums.sha256` + `patches/<CVE>.patch`；
   玩法：`secpatch stats` 总览 → `dirs` 五方向×ukernel 对照 → `list --dir X --sev X --month YYYY-MM --limit N` 过滤 →
-  `show <CVE>` 元数据 → `get <CVE>` 原始补丁 diff 全文 → `verify [CVE]` SHA-256 完整性校验 → `search <关键词>` → `guide` 应用前核对流程（dry-run / git apply / git am）与五方向编译落点。
+  `show <CVE>` 元数据 → `get <CVE>` 原始补丁 diff 全文 → `verify [CVE]` SHA-256 完整性校验 → `search <关键词>` → `months` 月份分布；`list` 另支持 `--status/--offset/--cve`。
   与 `bootchain` 配合：`bootchain` 取真机实测与随包真源码，`secpatch` 查补丁对照。
 - **`rga`：按功能反查入口（不要求记得命令叫什么）**。
   一百多条命令、十几万行索引，靠 `help` 翻全表或凭记忆猜都不成立 —— 猜错就是一轮白跑的工具调用。
@@ -491,8 +496,8 @@ PTY 原生库已重写为 Rust（`rust/crates/pty`、`rust/crates/seltran-pty`�
 - 对外入口 `content://com.seltran.shell.gateway`（`ContentProvider.call`，协议 v2）：
   - `ping` / `status`（需 `SHELL`）：握手与通道/权限快照。
   - `exec`（需 `SHELL_EXEC`）：借 root / ADB / Shizuku 特权通道跑真机 shell 命令，且这三条通道都可直接投递 `ubuntu` 命令（入口路由到 App 内 ukernel 真执行，回显身份 `ukernel`，guest uid0 ≠ 真机 root）。
-  - `run`（需 `SHELL_EXEC`）：接通 SeltranShell 进程内**全部能力命令**（ukernel / ubuntu / secpatch / bootchain / selinux / admit / rompatch / bash / uid0 / api / sysprop / settings / dumpsys / content / web / hub / app / screen / plugin 等 126 条，身份 = 本 App），外部应用由此可调用全部能力面。
-  - 不持权者在 AMS 的 IPC 入口就被拒，provider 内再按方法二次校验；接入方式见 `priv api`。
+  - `run`（需 `SHELL_EXEC`）：接通 SeltranShell 进程内**全部能力命令**（ukernel / ubuntu / secpatch / bootchain / selinux / admit / rompatch / bash / uid0 / api / sysprop / settings / dumpsys / content / web / hub / app / screen / plugin 等全部能力命令，实测条数用 `list` 看，身份 = 本 App），外部应用由此可调用全部能力面。
+  - 不持权者在 AMS 的 IPC 入口就被拒，provider 内再按方法二次校验；接入方式见 `priv custom`（自定义权限与 gateway 接入方法）、宿主 shell 权限见 `shellperm`。
 - **没有**给 `MainActivity` 与 `ShowerBinderReceiver` 挂 manifest 权限 —— 挂了就断链（前者要 `startActivity`，后者发送方是不持签名权限的 `app_process` 进程）。
 
 ### 3.9 脚本匣 SeltranBox

@@ -37,6 +37,11 @@ def method_str(body, name):
     m = re.search(r'String\s+' + name + r'\s*\([^)]*\)\s*(?::\s*String\s*)?\{?\s*(?:return\s*)?"([^"]*)"', body)
     return m.group(1) if m else None
 
+def kotlin_method_str(body, name):
+    """Kotlin override fun name(): String = "..." / { return "..." }。"""
+    m = re.search(r'fun\s+' + name + r'\s*\([^)]*\)\s*:\s*String\s*(?:=\s*|\{\s*(?:return\s*)?)"([^"]*)"', body)
+    return m.group(1) if m else None
+
 # 1) 按类扫描所有实现 Shell.Command 的类
 declared = {}     # 类名 -> (命令名, desc, usage, 文件)
 all_classes = set()
@@ -63,6 +68,19 @@ for p in files:
                         r'String\s+' + method + r'\s*\([^)]*\)[^;{]*\{[^}]*return\s+\w+\s*\(\s*\)',
                         body) else ''
                 declared[cls] = (n, value('desc'), value('usage'), base)
+    # Kotlin 匿名 object : Shell.Command 赋给 val Xxx（如 CmdPriv.kt 的 ExecCmd/PrivCmd/ShellPermCmd）
+    for m in re.finditer(r'val\s+(\w+)\s*=\s*object\s*:\s*Shell\.Command\s*\{', src):
+        cls = m.group(1)
+        end = block(src, m.end() - 1)
+        body = src[m.end():end]
+        all_classes.add(cls)
+        n = kotlin_method_str(body, 'name')
+        if n:
+            def kvalue(method):
+                v = kotlin_method_str(body, method)
+                if v is not None: return v
+                return 'x' if re.search(r'fun\s+' + method + r'\s*\([^)]*\)\s*:\s*String\s*=\s*buildString', body) else ''
+            declared[cls] = (n, kvalue('desc'), kvalue('usage'), base)
 
 # 2) 注册链：Shell.java 里 Xxx.register(this) -> 对应文件的 register 方法 -> new 了哪些类
 reg_files = set(re.findall(r'\b([A-Za-z_]\w*)\.register\(this\)', shell))
@@ -74,11 +92,20 @@ for p in files:
     if base not in reg_files:
         continue
     register_found.add(base)
-    for m in re.finditer(r'(?:(?:public|private|protected|static|final|@JvmStatic)\s+)*void\s+register\s*\([^)]*Shell[^)]*\)\s*\{', src):
-        end = block(src, src.index('{', m.start()))
-        body = src[m.end():end]
-        for n in re.findall(r'new\s+([A-Za-z_]\w*)\s*\(', body):
-            registered[n] = base
+    reg_pats = [
+        r'(?:(?:public|private|protected|static|final|@JvmStatic)\s+)*void\s+register\s*\([^)]*Shell[^)]*\)\s*\{',
+        r'(?:@JvmStatic\s+)*fun\s+register\s*\([^)]*Shell[^)]*\)\s*\{',
+    ]
+    for rp in reg_pats:
+        for m in re.finditer(rp, src):
+            end = block(src, src.index('{', m.start()))
+            body = src[m.end():end]
+            for n in re.findall(r'new\s+([A-Za-z_]\w*)\s*\(', body):
+                registered[n] = base
+            # Kotlin: sh.register(ExecCmd) / sh.register(PrivCmd)（仅 .kt；排除 Java 的 CmdsSig.register(sh)）
+            if p.endswith('.kt'):
+                for n in re.findall(r'\b\w+\.register\s*\(\s*([A-Za-z_]\w*)\s*\)', body):
+                    registered[n] = base
 
 print('SeltranShell API 面静态核对')
 print('─' * 60)

@@ -66,6 +66,7 @@ public final class CmdUbuntu {
       + "  ubuntu sh '<脚本>'                在 /bin/sh(dash) 跑脚本（管道/循环/fork，如 `ubuntu sh 'seq 1 100 | wc -l'`）\n"
       + "  ubuntu boot [--rootfs DIR]        公共存储 rootfs-boot 引导（第二套 rootfs，与私有 Ubuntu 独立不劫持；\n"
       + "             [--init PATH] [--check]   默认 /storage/emulated/0/ukernel/rootfs，--check 只校验不 exec）\n"
+      + "             [--doctor] [--status]     ukernel 引导链自检/状态（--boot-doctor / --rootfs-status，只读不 exec）\n"
       + "  ubuntu status                     资产/就绪状态 + 可用命令清单 + 网络/root/持久分层\n"
       + "  ubuntu reset                      强制重解用户态资产并清持久 overlay（并刷新宿主 DNS 视图）\n"
       + "  ubuntu help                       本帮助\n"

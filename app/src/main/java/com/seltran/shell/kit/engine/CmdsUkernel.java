@@ -73,6 +73,18 @@ public final class CmdsUkernel {
       + "  ukernel x86                      x86-64 ELF 解释器用法（--x86 / --x86-dis / --x86-emit-image）\n"
       + "  ukernel hash                     内核镜像/模块哈希登记校验（--kernel-hash*）\n"
       + "  ukernel persist                  持久 overlay（--persist-dir / --persist-reset）\n"
+      + "  ukernel avb [info|verify] <镜像> [分区...]  AVB 2.0 vbmeta 解析/签名验真（--avb-info/--avb-verify）\n"
+      + "  ukernel apex [info|verify] <.apex>        APEX 包解析/payload AVB 验签+pubkey 绑定\n"
+      + "  ukernel vintf [info|check] <manifest> [matrix]  VINTF HAL 清单/兼容性判定\n"
+      + "  ukernel ota <脚本>                OTA A/B 更新状态机（--ota-update）\n"
+      + "  ukernel input <脚本>              InputFlinger 派发模型（--input-dispatch）\n"
+      + "  ukernel module <内核模块> [cert=.. chain=.. crl=..]  内核模块签名验真（--module-signature）\n"
+      + "  ukernel identity selftest|verify|keystore  身份命牌自检/验真/密钥库（TEE 不伪造，恒 SOFTWARE）\n"
+      + "  ukernel selinux-api <op> [参数...]  libselinux 形 API（getcon/identity/request 等，只放行）\n"
+      + "  ukernel gpu-displays             双显示 GPU 面（--gpu-displays）\n"
+      + "  ukernel avc-stats                AVC 缓存命中统计（--avc-stats，allow-only）\n"
+      + "  ukernel exec-surface [machine|distro]  执行面切换（--exec-surface）\n"
+      + "  ukernel boot [check|doctor|status|init] [目录]  公共存储 rootfs-boot 引导链（--boot-*）\n"
       + "  ukernel examples                 列出内置示例（.ukl / .s）及其调用方式\n"
       + "  ukernel policy [API]             列出策略文件（或某个 API 的策略路径/大小）\n"
       + "  ukernel run [选项] <程序>        运行（.ukl 字节码 / .s 汇编 / .elf / --arm64-bin 的 raw）\n"
@@ -111,6 +123,11 @@ public final class CmdsUkernel {
       + "  --seccomp app|system|none  启用 AOSP 分代 seccomp 画像门禁（在 syscall 分派前、先于 AVC）\n"
       + "  --distro <id>      Linux 发行版画像 alpine|ubuntu2404|debian13（影响 uname/UK_DISTRO/UK_LIBC）\n"
       + "  --dump-distros / --dump-ksp / --ksp-selftest / --real-seccomp-selftest\n"
+      + "  --avb-info|--avb-verify <镜像>  --apex-info|--apex-verify <.apex>  --vintf-info <m>|--vintf-check <m> <matrix>\n"
+      + "  --ota-update <脚本>  --input-dispatch <脚本>  --module-signature <模块> [cert=.. chain=.. crl=..]\n"
+      + "  --identity-attestation-selftest|--identity-attestation-verify <c> <a> <k> <s>|--identity-keystore <dir> <op>\n"
+      + "  --selinux-api <op> [参数...]  --gpu-displays  --avc-stats  --exec-surface machine|distro\n"
+      + "  --boot-check|--boot-doctor|--rootfs-boot|--rootfs-status[=<目录>]  --boot-init <目录>  --android17[=scripted|present|absent]\n"
       + "  兼容旧开关（保留以兼容旧脚本/提示词，优先用上面的新能力）：\n"
       + "    --root(uid0+全41caps, 保持原域) / --seccomp-auto(等价 --seccomp app) /\n"
       + "    --seccomp-trace(出口打印决策统计) / --seccomp <f.bpf>(迁移提示+按 app 画像执行)\n"
@@ -141,7 +158,10 @@ public final class CmdsUkernel {
         "--api", "--policy", "--arm64-emit", "--arm64-entry", "--arm64-elf-bias", "--arm64-guest-trap", "--seccomp", "--distro",
         "--x86-emit-image", "--hw-chan", "--persist-dir", "--persist-reset", "--guest-mem-mb",
         "--kernel-hash", "--kernel-hash-register", "--kernel-hash-verify", "--tty-input",
-        "--seed", "--sleep-budget-ms", "--uid", "--gid", "--rootfs", "--finding-export", "--arm64-elf"
+        "--seed", "--sleep-budget-ms", "--uid", "--gid", "--rootfs", "--finding-export", "--arm64-elf",
+        "--avb-info", "--avb-verify", "--apex-info", "--apex-verify", "--vintf-info",
+        "--ota-update", "--input-dispatch", "--module-signature", "--identity-keystore",
+        "--boot-init", "--exec-surface", "--rootfs-boot", "--rootfs-status", "--boot-doctor"
     );
     /** 常见的 shell 重定向 token：ukernel 原生 CLI 不解析重定向，剥离后由 run() 合并 out/err。 */
     private static final java.util.regex.Pattern REDIRECT =
@@ -198,6 +218,14 @@ public final class CmdsUkernel {
             }
             if (first.equals("persist")) {
                 return persistInfo(ctx);
+            }
+            if (first.equals("avb") || first.equals("apex") || first.equals("vintf") ||
+                first.equals("ota") || first.equals("input") || first.equals("module") ||
+                first.equals("identity") || first.equals("selinux-api") || first.equals("gpu-displays") ||
+                first.equals("avc-stats") || first.equals("exec-surface") || first.equals("boot")) {
+                List<String> sw = newAndroidSwitchArgs(ctx, first, argv);
+                if (sw == null) return "✘ " + first + " 参数不足或非法\n" + USAGE;
+                return run(ctx, sw, sh);
             }
             if (first.equals("examples") || first.equals("example")) {
                 return examples(ctx);
@@ -478,6 +506,125 @@ public final class CmdsUkernel {
           + "验证：\n"
           + "  ukernel run --persist-dir /workspace/uk-persist --rootfs <dir> <程序>\n"
           + "  ukernel --persist-reset /workspace/uk-persist";
+    }
+
+    /**
+     * 把新合入的「完整安卓对齐」子命令翻译成原生 CLI 开关。
+     * 这些开关全部由 ukernel 二进制直接执行并立即返回，不加载 .ukl/ELF；
+     * 文件参数统一经 [UkernelRunner.mapGuestPath] 映射终端 /workspace 路径，
+     * 不做 examples 短名补全（它们是镜像/清单/脚本路径，不是示例程序）。
+     */
+    private static List<String> newAndroidSwitchArgs(Context ctx, String sub, String[] argv) {
+        List<String> a = new ArrayList<>();
+        int n = argv.length - 1; // 去掉 argv[0]=sub
+        switch (sub) {
+            case "avb": {
+                String mode = n >= 1 ? argv[1] : "info";
+                if (mode.equals("verify")) {
+                    a.add("--avb-verify");
+                    if (n < 2) return null;
+                    for (int i = 2; i < argv.length; i++) a.add(UkernelRunner.mapGuestPath(ctx, argv[i]));
+                } else {
+                    a.add("--avb-info");
+                    if (n < 2) return null;
+                    a.add(UkernelRunner.mapGuestPath(ctx, argv[2]));
+                }
+                break;
+            }
+            case "apex": {
+                String mode = n >= 1 ? argv[1] : "info";
+                if (!mode.equals("info") && !mode.equals("verify")) return null;
+                a.add(mode.equals("verify") ? "--apex-verify" : "--apex-info");
+                if (n < 2) return null;
+                a.add(UkernelRunner.mapGuestPath(ctx, argv[2]));
+                break;
+            }
+            case "vintf": {
+                String mode = n >= 1 ? argv[1] : "info";
+                if (mode.equals("check")) {
+                    a.add("--vintf-check");
+                    if (n < 3) return null;
+                    a.add(UkernelRunner.mapGuestPath(ctx, argv[2]));
+                    a.add(UkernelRunner.mapGuestPath(ctx, argv[3]));
+                } else {
+                    a.add("--vintf-info");
+                    if (n < 2) return null;
+                    a.add(UkernelRunner.mapGuestPath(ctx, argv[2]));
+                }
+                break;
+            }
+            case "ota":
+                if (n < 1) return null;
+                a.add("--ota-update"); a.add(UkernelRunner.mapGuestPath(ctx, argv[1]));
+                break;
+            case "input":
+                if (n < 1) return null;
+                a.add("--input-dispatch"); a.add(UkernelRunner.mapGuestPath(ctx, argv[1]));
+                break;
+            case "module": {
+                if (n < 1) return null;
+                a.add("--module-signature"); a.add(UkernelRunner.mapGuestPath(ctx, argv[1]));
+                for (int i = 2; i < argv.length; i++) {
+                    String t = argv[i];
+                    int eq = t.indexOf('=');
+                    if (eq > 0) {
+                        String k = t.substring(0, eq + 1), v = t.substring(eq + 1);
+                        if (!k.equals("cert-time=")) v = UkernelRunner.mapGuestPath(ctx, v);
+                        a.add(k + v);
+                    } else a.add(t);
+                }
+                break;
+            }
+            case "identity": {
+                String op = n >= 1 ? argv[1] : "selftest";
+                if (op.equals("verify")) {
+                    if (n < 5) return null;
+                    a.add("--identity-attestation-verify");
+                    for (int i = 2; i <= 5; i++) a.add(UkernelRunner.mapGuestPath(ctx, argv[i]));
+                } else if (op.equals("keystore")) {
+                    if (n < 3) return null;
+                    a.add("--identity-keystore");
+                    a.add(UkernelRunner.mapGuestPath(ctx, argv[2]));
+                    for (int i = 3; i < argv.length; i++) a.add(argv[i]);
+                } else if (op.equals("selftest")) {
+                    a.add("--identity-attestation-selftest");
+                    if (n >= 2) a.add(UkernelRunner.mapGuestPath(ctx, argv[2]));
+                } else return null;
+                break;
+            }
+            case "selinux-api":
+                if (n < 1) return null;
+                a.add("--selinux-api");
+                for (int i = 1; i < argv.length; i++) a.add(argv[i]);
+                break;
+            case "gpu-displays":
+                a.add("--gpu-displays");
+                break;
+            case "avc-stats":
+                a.add("--avc-stats");
+                break;
+            case "exec-surface":
+                a.add("--exec-surface");
+                if (n >= 1) a.add(argv[1]);
+                break;
+            case "boot": {
+                String op = n >= 1 ? argv[1] : "check";
+                if (op.equals("check") || op.equals("rootfs")) {
+                    a.add("--boot-check");
+                } else if (op.equals("doctor")) {
+                    a.add(n >= 2 ? "--boot-doctor=" + UkernelRunner.mapGuestPath(ctx, argv[2]) : "--boot-doctor");
+                } else if (op.equals("status")) {
+                    a.add(n >= 2 ? "--rootfs-status=" + UkernelRunner.mapGuestPath(ctx, argv[2]) : "--rootfs-status");
+                } else if (op.equals("init")) {
+                    if (n < 2) return null;
+                    a.add("--boot-init"); a.add(UkernelRunner.mapGuestPath(ctx, argv[2]));
+                } else return null;
+                break;
+            }
+            default:
+                return null;
+        }
+        return a;
     }
 
     private static String examples(Context ctx) {

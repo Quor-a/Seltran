@@ -42,7 +42,8 @@ public final class CliComplete {
         ENUMS.put("sysprop", new String[]{"get", "set", "list", "find", "clear", "reset"});
         ENUMS.put("service", new String[]{"list", "check", "find", "call"});
         ENUMS.put("help", new String[]{"help", "pipe", "watch", "priv", "env", "export", "unset", "which", "man", "jobs", "alias", "script", "init", "save"});
-        ENUMS.put("priv", new String[]{"status", "channels", "grant", "perms", "check", "custom", "shellperm"});
+        ENUMS.put("priv", new String[]{"status", "channels", "grant", "perms", "check", "custom", "own", "seltran"});
+        ENUMS.put("shellperm", new String[]{"status", "show", "open", "check"});
         ENUMS.put("alias", new String[]{"list", "set", "rm", "clear"});
         ENUMS.put("script", new String[]{"list", "show", "run", "add", "rm", "exec"});
         ENUMS.put("init", new String[]{"show", "set", "clear", "run"});

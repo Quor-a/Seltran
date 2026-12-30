@@ -349,6 +349,29 @@ with zipfile.ZipFile(APK) as z:
     check(b"exitCode" in dex_blob and b"getLastExitCode" in dex_blob,
           "引擎桥协议携带真实退出码 (ukernel exec $? 不再恒 0)")
 
+    print("=== 2j. 新合入安卓对齐能力面接入三处入口 (SeltranShell/Ubuntu/终端) ===")
+    # 新内核 --avb/--apex/--vintf/--ota/--input/--module-signature/
+    # --identity-attestation/--identity-keystore/--selinux-api/--gpu-displays/
+    # --avc-stats/--exec-surface/--boot-* 已在二进制编译, 三处入口须给对等接口。
+    def dex_has(*s):
+        blob = b"".join(z.read(n) for n in names if n.startswith("classes") and n.endswith(".dex"))
+        return all(x.encode() in blob for x in s)
+    check(dex_has("newAndroidSwitchArgs", "--avb-info", "--apex-verify", "--vintf-check",
+                  "--ota-update", "--input-dispatch", "--module-signature",
+                  "--identity-keystore", "--selinux-api", "--gpu-displays",
+                  "--avc-stats", "--exec-surface", "--boot-init"),
+          "SeltranShell CmdsUkernel 接入全部新安卓对齐开关")
+    check(dex_has("shellperm", "admit", "rompatch", "priv custom", "secpatch months",
+                  "bootchain assets official", "shellperm open"),
+          "AI 工具描述/提示词接入 admit/rompatch/shellperm/priv custom")
+    check(dex_has("--exec-surface", "bootPublic", "--boot-doctor", "--rootfs-status"),
+          "Ubuntu 24.04 LTS 接入 --exec-surface distro 与引导链 doctor/status")
+    check(dex_has("ukernel avb", "ukernel apex", "ukernel vintf", "ukernel identity",
+                  "ukernel selinux-api", "ukernel gpu-displays"),
+          "系统提示词/工具描述登记新能力子命令")
+    check(not dex_has("secpatch guide", "priv api"),
+          "无幻觉接口 (secpatch guide / priv api 已清除)")
+
     print("=== 3. proot loader ===")
     check("assets/linux_env/libproot-loader.so" in names, "libproot-loader.so")
 

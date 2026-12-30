@@ -519,6 +519,47 @@ case "${'$'}sub" in
     echo "ukernel 持久 overlay（--persist-dir <宿主目录> / 环境 UK_PERSIST_DIR，重启保留；--persist-reset 工厂重置）"
     echo "  终端侧可用: ukernel run --persist-dir /workspace/uk-persist ...（/workspace 与 App 侧共用）"
     exit 0 ;;
+  avb)
+    mode="${'$'}2"; shift 2
+    if [ "${'$'}mode" = "verify" ]; then exec "${'$'}BIN" --avb-verify "${'$'}@"; fi
+    exec "${'$'}BIN" --avb-info "${'$'}@" ;;
+  apex)
+    mode="${'$'}2"; shift 2
+    if [ "${'$'}mode" = "verify" ]; then exec "${'$'}BIN" --apex-verify "${'$'}@"; fi
+    exec "${'$'}BIN" --apex-info "${'$'}@" ;;
+  vintf)
+    mode="${'$'}2"; shift 2
+    if [ "${'$'}mode" = "check" ]; then exec "${'$'}BIN" --vintf-check "${'$'}@"; fi
+    exec "${'$'}BIN" --vintf-info "${'$'}@" ;;
+  ota)
+    shift; exec "${'$'}BIN" --ota-update "${'$'}@" ;;
+  input)
+    shift; exec "${'$'}BIN" --input-dispatch "${'$'}@" ;;
+  module)
+    shift; exec "${'$'}BIN" --module-signature "${'$'}@" ;;
+  identity)
+    op="${'$'}2"; shift 2
+    case "${'$'}op" in
+      verify) exec "${'$'}BIN" --identity-attestation-verify "${'$'}@" ;;
+      keystore) exec "${'$'}BIN" --identity-keystore "${'$'}@" ;;
+      *) exec "${'$'}BIN" --identity-attestation-selftest "${'$'}@" ;;
+    esac ;;
+  selinux-api)
+    shift; exec "${'$'}BIN" --selinux-api "${'$'}@" ;;
+  gpu-displays)
+    exec "${'$'}BIN" --gpu-displays ;;
+  avc-stats)
+    exec "${'$'}BIN" --avc-stats ;;
+  exec-surface)
+    shift; exec "${'$'}BIN" --exec-surface "${'$'}@" ;;
+  boot)
+    op="${'$'}2"; shift 2
+    case "${'$'}op" in
+      doctor) [ "${'$'}#" -gt 0 ] && exec "${'$'}BIN" --boot-doctor="${'$'}1" || exec "${'$'}BIN" --boot-doctor ;;
+      status) [ "${'$'}#" -gt 0 ] && exec "${'$'}BIN" --rootfs-status="${'$'}1" || exec "${'$'}BIN" --rootfs-status ;;
+      init) exec "${'$'}BIN" --boot-init "${'$'}@" ;;
+      *) exec "${'$'}BIN" --boot-check ;;
+    esac ;;
   selftest|--selftest)
     exec "${'$'}BIN" --selftest ;;
   help|--help|-h|-?)
@@ -541,6 +582,13 @@ case "${'$'}sub" in
     echo "  ukernel run --allow-control --api 37 examples/hw_gpu_demo.ukl  （虚拟 GPU）"
     echo "  ukernel caps  /  ukernel --kernel-hash-selftest  （能力指纹 / 内核哈希自检）"
     echo "  ukernel gpu / x86 / hash / persist               （新能力说明）"
+    echo "  ukernel avb [info|verify] <镜像> [分区...]       （AVB 2.0 vbmeta 解析/验真）"
+    echo "  ukernel apex [info|verify] <.apex>              （APEX 包解析/payload 验签）"
+    echo "  ukernel vintf [info|check] <manifest> [matrix]  （VINTF HAL 兼容性）"
+    echo "  ukernel ota <脚本> / input <脚本> / module <模块> [cert=..]  （OTA/Input/模块签名）"
+    echo "  ukernel identity selftest|verify|keystore       （身份命牌/密钥库，恒 SOFTWARE）"
+    echo "  ukernel selinux-api <op> [参数...]              （libselinux 形 API，只放行）"
+    echo "  ukernel gpu-displays / avc-stats / exec-surface [machine|distro] / boot [check|doctor|status|init]"
     echo "  uid0 status                          （无 root 真机 UID0 分层方法矩阵）"
     exit 0 ;;
   policy|policies)
@@ -630,7 +678,10 @@ while [ "${'$'}cnt" -gt 0 ]; do
     --api|--policy|--arm64-emit|--arm64-entry|--arm64-elf-bias|--arm64-guest-trap|--distro|\
     --x86-emit-image|--hw-chan|--persist-dir|--persist-reset|--guest-mem-mb|\
     --kernel-hash|--kernel-hash-register|--kernel-hash-verify|--tty-input|\
-    --finding-export|--seed|--sleep-budget-ms|--uid|--gid|--rootfs|--seccomp|--arm64-elf)
+    --finding-export|--seed|--sleep-budget-ms|--uid|--gid|--rootfs|--seccomp|--arm64-elf|\
+    --avb-info|--avb-verify|--apex-info|--apex-verify|--vintf-info|--vintf-check|\
+    --ota-update|--input-dispatch|--module-signature|--identity-keystore|\
+    --boot-init|--exec-surface|--rootfs-boot|--rootfs-status|--boot-doctor)
       prev_takes=1
       set -- "${'$'}@" "${'$'}a" ;;
     -*)

@@ -148,6 +148,15 @@ object Tools {
                     "私有 syscall 1081..1090，`--distro <id>` / `--root-direct` / `--dump-ksp` / " +
                     "`--ksp-selftest` / `--real-seccomp-selftest` / `--dump-distros`，" +
                     "示例 `linux_distro.ukl` / `real_seccomp.ukl` / `root_direct.ukl`。" +
+                    "ukernel 完整安卓对齐能力面（`ukernel <子命令>` 或 `--开关`，均只读校验/解析/模型，不伪造 TEE/真机 root，退出码 0 ok/2 格式/3 不一致/4 缺失）：" +
+                    "`ukernel avb [info|verify] <镜像> [分区...]`（AVB 2.0 vbmeta 解析/签名验真）、" +
+                    "`ukernel apex [info|verify] <.apex>`（APEX 包解析/payload AVB 验签+pubkey 绑定）、" +
+                    "`ukernel vintf [info|check] <manifest> [matrix]`（VINTF HAL 清单/兼容性）、" +
+                    "`ukernel ota <脚本>`（OTA A/B 状态机）、`ukernel input <脚本>`（InputFlinger 派发）、" +
+                    "`ukernel module <模块> [cert=.. chain=.. crl=..]`（内核模块签名验真）、" +
+                    "`ukernel identity selftest|verify|keystore`（身份请求证明 X.509 P-256 自有测试根 + 密钥库，恒 SOFTWARE(0)）、" +
+                    "`ukernel selinux-api <op>`（libselinux 形 API + 策略请求，只放行）、" +
+                    "`ukernel gpu-displays` / `avc-stats` / `exec-surface machine|distro` / `boot [check|doctor|status|init]`。" +
                     "内置 `uid0` 命令：无 root 真机「以 UID0 执行」的分层方法矩阵（先 `uid0 status` 真值探测，不写死单一路径）：" +
                     "L0 真机内核 uid0(仅设备已 root/su 经 exec 可达，无 root 拿不到，内核+SELinux 硬边界)、" +
                     "L1 shell(2000)(Shizuku/无线ADB/USB ADB，非 uid0 但能 pm grant/动系统，多数「以为要 root」的事这条就够)、" +
@@ -167,19 +176,28 @@ object Tools {
                     "root/ADB/Shizuku 三条特权通道均可投递 `ubuntu` 命令（入口路由到 App 内 ukernel 真执行，回显身份 ukernel ≠ 真机 root）。" +
                     "内置 `secpatch` 命令：安卓 8–17 公开安全修复对照（275 CVE / 275 份去重原始补丁 / 五方向，与 ukernel 五能力面一一对应，严格只读、不含 PoC、不改真机系统）；" +
                     "随包 assets/secpatch/index.tsv（348 行 17 列）+ patches/<CVE>.patch + checksums.sha256；" +
-                    "`secpatch stats` 总览 / `dirs` 五方向×ukernel 对照 / `list --dir X --sev X --month YYYY-MM --limit N` 过滤 / " +
-                    "`show <CVE>` 元数据 / `get <CVE>` 原始补丁 diff 全文 / `verify [CVE]` SHA-256 完整性校验 / `search <关键词>` 检索 / `guide` 应用前核对流程（dry-run/git apply/git am）与五方向编译落点。" +
+                    "`secpatch stats` 总览 / `dirs` 五方向×ukernel 对照 / `list --dir X --sev X --month YYYY-MM --status X --offset N --cve X --limit N` 过滤 / " +
+                    "`show <CVE>` 元数据 / `get <CVE>` 原始补丁 diff 全文 / `verify [CVE]` SHA-256 完整性校验 / `search <关键词>` 检索 / `months` 月份分布。" +
+                    "内置 `admit` 命令（身份/请求/证明/放行执行闭环）：`admit status` 看身份状态 / `admit why <命令或权限>` 拒绝归因与放行路径 / " +
+                    "`admit handshake [new]` 获取握手协议 / `admit token prove` 用 AndroidKeyStore 真生成身份请求令牌 IRT（Key Attestation 扩展 OID 1.3.6.1.4.1.11129.2.1.17，无 TEE 如实标 NONE，不伪造系统签名/root） / " +
+                    "`admit token show` / `admit token verify [令牌]` 类型化校验 / `admit grant <令牌>` 放行 / `admit run <命令...>` 放行执行 / " +
+                    "`admit allow <包名> [--exec]` / `admit revoke [包名]` / `admit list` / `admit policy` / `admit aosp [API] [关键词]`。" +
+                    "内置 `rompatch` 命令（真机 factory/boot/init_boot/vendor_boot 启动分区修补，须特权通道 + bootloader 解锁，写前强制备份到 /data/local/tmp/seltran-rom-backup/<tag>/）：" +
+                    "`rompatch status` / `probe` / `partitions` / `header [boot|init_boot|vendor_boot]` / `avb [分区]` / `backup [标签]` / `verify [标签]` / `restore [标签]` / " +
+                    "`vbmeta-disable [--slot a|b]` / `boot-patch <boot|init_boot> <rc|prop|文件> <内容...>` / `factory [list|info|read|write|backup]` / `bcb <boot-recovery|bootloader|clear>` / " +
+                    "`tools [API]` / `source [API] <文件名|分类>` / `aosp [API]` / `admit [...]` / `exec`。" +
+                    "内置 `shellperm`（宿主 shell 权限状态/show/open/check）与 `priv custom`（自定义权限与对外 gateway 接入方法；`action=priv name=custom` 可直达）。" +
                     "内置 `bootchain` 命令：Android 12–17 真内核 / bootloader / AVB·模块签名 / AIDL Binder / 完整 root / init-boot 引导 / 分区 / 模块加载 / 构建系统 / SPL 真机执行编排（SeltranShell 一等公民）；" +
                     "经特权通道（root/ADB/Shizuku）真机实际执行、原样回显，执行+权限+身份/请求/证明+读写删全能力，不含手写画像/推演，无通道明确报错不退化。" +
-                    "随包 `assets/aosp/` 是真 AOSP 镜像（USTC）按 android-12..17 真标签逐文件精提的 652 项源码/工具/身份材料，原样保留、钉版 commit+sha256 见 manifest.json，零手写，覆盖 Android 12.0.0–17.0.0 七代（API 31–37）11 类：kernel/avb/binder/aidl/bootloader/root/initboot/partition/build/identity/selinux（含 keymaster/security/update_engine/recovery 四仓库真源码），另有 provenance.csv 承载总包 7代×10仓库 70 行钉版来源证明。" +
+                    "随包 `assets/aosp/` 是真 AOSP 镜像（USTC）按 android-12..17 真标签逐文件精提的 680 项源码/工具/身份材料，原样保留、钉版 commit+sha256 见 manifest.json，零手写，覆盖 Android 12.0.0–17.0.0 七代（API 31–37）12 类：kernel/avb/binder/aidl/bootloader/root/initboot/partition/build/identity/selinux（含 keymaster/security/update_engine/recovery 四仓库真源码），另有 provenance.csv 承载 77 行钉版来源证明、assets/aosp/official-stack/ 20 项官方栈对照。" +
                     "`bootchain status` 通道自检 / `probe` 全链真机执行 / `kernel`·`bootloader`·`avb`·`binder [--service X]`·`root`·`initboot`·`partition`·`modules`·`perm`·`identity`·`patches` 分组真机执行 / " +
-                    "`read`·`write`·`delete <路径>` 真机读写删 / `assets [API]` 查真清单与来源证明 / `provenance [版本]` 查 70 行钉版来源证明 / `source [API] <文件名|分类>` 回显真源码原文 / `avbtool <args> [--api 37]` 解包真 avbtool.py 真机执行 / `exec '<命令>'` 透传。" +
+                    "`read`·`write`·`delete <路径>` 真机读写删 / `assets [API|official [文件名]]` 查真清单与来源证明 / `provenance [版本]` 查 77 行钉版来源证明 / `source [API] <文件名|分类>` 回显真源码原文 / `avbtool <args> [--api 37]` 解包真 avbtool.py 真机执行 / `exec '<命令>'` 透传。" +
                     "内置 `selinux` 命令：Android 12–17 SELinux 可执行机制（门+执行+身份+请求+证明+读写删，与 bootchain 共用特权通道与随包真 AOSP 资产）；" +
                     "门 = 特权通道 + 宿主 App 全部权限（Manifest 普通+特殊）+ enforcing/AVC 强制门；" +
                     "请求 = `/sys/fs/selinux/access` 真机 AVC 访问向量计算；证明 = 真机实测回显 + 随包 96 项真 SELinux 源码钉版 commit+sha256（libselinux/checkpolicy/secilc/libsepol/sestatus + 内核 LSM hooks/avc/selinuxfs/policydb/services）。" +
-                    "`selinux status` / `gate [--enforce 0|1|permissive|enforcing]` 权限门与强制门切换 / `probe` 全链探测 / `enforce [0|1]` / `context [路径]` / `request <sctx> <tctx> <tclass> <perm>` / `avc` 拒绝审计 / `sepolicy [args]` / `identity` / `perm` / " +
+                    "`selinux status` / `gate [--enforce 0|1|permissive|enforcing]` 权限门与强制门切换 / `probe` 全链探测 / `enforce [0|1|permissive|enforcing]` / `context [路径]` / `request <sctx> <tctx> <tclass> <perm>` / `avc` 拒绝审计 / `sepolicy [args]` / `identity` / `perm` / " +
                     "`read`·`write`·`delete <路径>` 真机读写删 / `restorecon <路径>`·`chcon <ctx> <路径>` 上下文写 / `assets [API]` / `source [API] <文件名|selinux>` 回显真源码 / `exec '<命令>'` 透传。" +
-                    "对外 API `content://com.seltran.shell.gateway`（v2，需 SHELL_EXEC）：`run` 接通进程内全部 124 条能力命令，`exec` 借特权通道跑真机 shell，`status`/`ping` 查状态。" +
+                    "对外 API `content://com.seltran.shell.gateway`（v2，需 SHELL_EXEC）：`run` 接通进程内全部能力命令（实测用 `list` 看最新条数），`exec` 借特权通道跑真机 shell，`status`/`ping` 查状态。" +
                     "判断「设置表能不能写」只用 `diag write`（真写临时键→读回→删除）的实测结果，" +
                     "**不要**用权限位或权限数量推断 —— 实测存在「权限位 GRANTED 但 SettingsProvider 仍拒写」的机型。" +
                     "问「相机/麦克风/悬浮窗这类能力有没有权限」用 `perm faces`（按能力面列声明状态 + AppOps 操作码）；" +
@@ -206,7 +224,7 @@ object Tools {
                             put("type", "string")
                             put("description",
                                 "help 时=命令名（如 settings、binder、cmd）；" +
-                                "priv 时=子命令：channels（通道状态）/ grant（补授宿主权限）/ perms（权限现状）/ check（自检）")
+                                "priv 时=子命令：channels（通道状态）/ grant（补授宿主权限）/ perms（权限现状）/ check（自检）/ custom（自定义权限与对外 gateway 接入方法）")
                         })
                     })
                     put("required", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("action")) })
@@ -369,7 +387,8 @@ object Tools {
                         .joinToString("\n") { p ->
                             (if (p.ok) "✔ " else "✘ ") + p.what + if (p.detail.isNotBlank()) " — " + p.detail else ""
                         }.ifBlank { "自检未返回结果" }
-                    else -> "未知 priv 子命令：$sub（可用 channels / grant / perms / check）"
+                    "custom", "own", "seltran" -> com.seltran.shell.kit.SeltranShellEngine.runForAi("priv custom")
+                    else -> "未知 priv 子命令：$sub（可用 channels / grant / perms / check / custom）"
                 }
                 else -> "未知 action：$act（可用 run / exec / priv / help / list）"
             }

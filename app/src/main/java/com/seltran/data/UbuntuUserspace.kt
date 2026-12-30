@@ -313,6 +313,7 @@ object UbuntuUserspace {
             bin.absolutePath,
             "--api", "37",
             "--guest-mem-mb", "1024",
+            "--exec-surface", "distro",
             "--distro", "ubuntu2404",
             "--uid", "0", "--gid", "0",
         )
@@ -373,12 +374,21 @@ object UbuntuUserspace {
                 bootArgv += listOf("--boot-init", argv[++i])
             } else if (a == "--check") {
                 bootArgv += "--boot-check"
+            } else if (a == "--doctor") {
+                bootArgv += if (i + 1 < argv.size && !argv[i + 1].startsWith("-"))
+                    "--boot-doctor=" + argv[++i] else "--boot-doctor"
+            } else if (a == "--status") {
+                bootArgv += if (i + 1 < argv.size && !argv[i + 1].startsWith("-"))
+                    "--rootfs-status=" + argv[++i] else "--rootfs-status"
             } else {
-                return Result(2, "", "未知参数：$a（ubuntu boot 支持 --rootfs DIR / --init PATH / --check）")
+                return Result(2, "", "未知参数：$a（ubuntu boot 支持 --rootfs DIR / --init PATH / --check / --doctor / --status）")
             }
             i++
         }
-        if (!bootArgv.contains("--rootfs-boot") && bootArgv.none { it.startsWith("--rootfs-boot=") })
+        if (!bootArgv.contains("--rootfs-boot") && bootArgv.none { it.startsWith("--rootfs-boot=") } &&
+            !bootArgv.contains("--boot-check") && !bootArgv.contains("--boot-doctor") &&
+            bootArgv.none { it.startsWith("--boot-doctor=") } &&
+            !bootArgv.contains("--rootfs-status") && bootArgv.none { it.startsWith("--rootfs-status=") })
             bootArgv += "--rootfs-boot"
         return exec(bootArgv, ctx, 600_000)
     }
