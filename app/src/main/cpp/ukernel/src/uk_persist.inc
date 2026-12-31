@@ -32,15 +32,18 @@
  *   大闭包), statfs 报 guest 配额视图; 超限写回失败记 ENOSPC
  *   errseq 并响亮计数, 不假成功。
  *
- * 第十九阶段 A: memfs 动态扩容 (单文件 UK_FILE_MAX=256MiB,
- * 文件数 1024) 后本层即宿主后备: 上层大文件装入/copy-up 不再
- * 8KiB 截断; 写穿透对 >1MiB 文件节流 (增长满 1MiB 才落盘,
- * 避免 apt lists 逐块写平方级全量重写), fsync/flush/close/
- * rename 强制落盘, 崩溃语义同真 fs (未 fsync 的尾部可丢)。
+ * 第十九阶段 A: memfs 动态扩容 (单文件 UK_FILE_MAX=512MiB,
+ * 文件表按需倍增到 UK_NFILE_MAX=131072) 后本层即宿主后备:
+ * 上层大文件装入/copy-up 不再 8KiB 截断; 写穿透对 >1MiB 文件
+ * 节流 (增长满 1MiB 才落盘, 避免 apt lists 逐块写平方级全量
+ * 重写), fsync/flush/close/rename 强制落盘, 崩溃语义同真 fs
+ * (未 fsync 的尾部可丢)。
  *
  * 诚实限制 (继承 memfs 载体, 本层不冒充突破):
- * - 上层装入受 UK_NFILE=8192 / UK_FILE_MAX 约束: 超限的上层
- *   文件加载时跳过并响亮计数 (不截断冒充)。
+ * - 上层装入受 UK_NFILE_MAX=131072 / UK_FILE_MAX=512MiB 约束:
+ *   超限的上层文件加载时跳过并响亮计数 (不截断冒充)。
+ *   本层跟踪表同步动态倍增 (UK_PERSIST_NTRACK_MAX=131072),
+ *   Go/Node/JDK/Rust 大量小文件不再因固定 8192 槽 ENOSPC。
  * - hardlink 上层各存一份内容副本; rootfs-boot phase33 起
  *   linkgrp 随 meta 落盘, 重启后同组 nlink/ino 与组同步
  *   (内容/xattr) 恢复, ino 跨重启稳定; phase34 起 meta
@@ -72,7 +75,8 @@ static uk_proc *uk_cur_proc(uk_kernel *k);
  * Python 子进程随 overlay 增长逐步变慢的来源)。表容量放到与
  * UK_NFILE 同量级并配 O(1) 路径哈希索引, 查找不再线性扫。 */
 #define UK_PERSIST_NTRACK 8192
-#define UK_PERSIST_THASH 16384 /* 2x NTRACK, 开放寻址线性探测 */
+#define UK_PERSIST_NTRACK_MAX 131072u /* 动态扩容硬上限 (对齐文件表) */
+#define UK_PERSIST_THASH 16384 /* 初始哈希槽, 2x NTRACK, 开放寻址线性探测 */
 #define UK_PERSIST_NWH 512
 
 static char uk_persist_dir[448];     /* 空 = 未指定 (层关闭) */
@@ -127,11 +131,29 @@ typedef struct {
     uint64_t lower_dev, lower_ino; /* guest phase59: copy-up 下层身份 (meta lower 同源) */
     int64_t last_ms; /* P0 apt: 上次落盘墙钟, 写穿透节流 */
 } uk_persist_track;
-static uk_persist_track uk_persist_tracks[UK_PERSIST_NTRACK];
-/* persist phase142: 跟踪表路径哈希索引 (开放寻址). -1=空, -2=墓碑
- * (删除留墓碑防断探测链, 重建时统一清)。 */
-static int32_t uk_persist_thash[UK_PERSIST_THASH];
+/* phase-X: 跟踪表/哈希索引动态扩容 (文件表可扩到 UK_NFILE_MAX,
+ * 旧静态 8192 表满后新文件不再跟踪、删除不立 whiteout、重启复活)。
+ * 初始 8192/16384, 满时倍增 (硬上限 UK_PERSIST_NTRACK_MAX)。 */
+static uk_persist_track *uk_persist_tracks;
+static uint32_t uk_persist_ntrack;
+static int32_t *uk_persist_thash;
+static uint32_t uk_persist_thash_cap;
 static int uk_persist_thash_ready;
+static int uk_persist_tables_ensure(void) {
+    if (!uk_persist_tracks) {
+        uk_persist_tracks = (uk_persist_track *)calloc(
+            UK_PERSIST_NTRACK, sizeof(uk_persist_track));
+        if (!uk_persist_tracks) return -1;
+        uk_persist_ntrack = UK_PERSIST_NTRACK;
+    }
+    if (!uk_persist_thash) {
+        uk_persist_thash = (int32_t *)malloc(
+            sizeof(int32_t) * UK_PERSIST_THASH);
+        if (!uk_persist_thash) return -1;
+        uk_persist_thash_cap = UK_PERSIST_THASH;
+    }
+    return 0;
+}
 
 static uint32_t uk_persist_path_hash(const char *s) {
     uint32_t h = 2166136261u;
@@ -139,15 +161,21 @@ static uint32_t uk_persist_path_hash(const char *s) {
     return h;
 }
 static void uk_persist_thash_clear(void) {
-    memset(uk_persist_thash, 0xFF, sizeof(uk_persist_thash));
+    if (uk_persist_tables_ensure() != 0) {
+        uk_persist_thash_ready = 0; return;
+    }
+    memset(uk_persist_thash, 0xFF,
+           sizeof(int32_t) * uk_persist_thash_cap);
     uk_persist_thash_ready = 1;
 }
 static void uk_persist_thash_put(int32_t idx) {
-    uint32_t mask = UK_PERSIST_THASH - 1, i, n;
+    uint32_t mask, i, n;
     uint32_t tomb = 0xFFFFFFFFu;
     if (!uk_persist_thash_ready) uk_persist_thash_clear();
+    if (!uk_persist_thash_ready) return;
+    mask = uk_persist_thash_cap - 1;
     i = uk_persist_path_hash(uk_persist_tracks[idx].path) & mask;
-    for (n = 0; n < UK_PERSIST_THASH; n++, i = (i + 1) & mask) {
+    for (n = 0; n < uk_persist_thash_cap; n++, i = (i + 1) & mask) {
         int32_t v = uk_persist_thash[i];
         if (v == -1) break;
         if (v == -2) {
@@ -160,20 +188,46 @@ static void uk_persist_thash_put(int32_t idx) {
     uk_persist_thash[i] = idx;
 }
 static void uk_persist_thash_del(int32_t idx) {
-    uint32_t mask = UK_PERSIST_THASH - 1, i, n;
+    uint32_t mask, i, n;
     if (!uk_persist_thash_ready) return;
+    mask = uk_persist_thash_cap - 1;
     i = uk_persist_path_hash(uk_persist_tracks[idx].path) & mask;
-    for (n = 0; n < UK_PERSIST_THASH; n++, i = (i + 1) & mask) {
+    for (n = 0; n < uk_persist_thash_cap; n++, i = (i + 1) & mask) {
         int32_t v = uk_persist_thash[i];
         if (v == -1) return;
         if (v == idx) { uk_persist_thash[i] = -2; return; }
     }
 }
 static void uk_persist_thash_rebuild(void) {
-    int i;
+    uint32_t i;
     uk_persist_thash_clear();
-    for (i = 0; i < UK_PERSIST_NTRACK; i++)
+    if (!uk_persist_thash_ready) return;
+    for (i = 0; i < uk_persist_ntrack; i++)
         if (uk_persist_tracks[i].used) uk_persist_thash_put((int32_t)i);
+}
+/* 跟踪表满: 容量/哈希同步倍增后重建索引 (指针仅在
+ * uk_persist_track_new 内返回, 调用方不跨扩容持有)。 */
+static int uk_persist_track_grow(void) {
+    uint32_t oldn = uk_persist_ntrack, newn, oldh = uk_persist_thash_cap, newh;
+    uk_persist_track *nt;
+    int32_t *nh;
+    if (!uk_persist_tracks || oldn >= UK_PERSIST_NTRACK_MAX) return -1;
+    newn = oldn * 2;
+    if (newn > UK_PERSIST_NTRACK_MAX) newn = UK_PERSIST_NTRACK_MAX;
+    newh = oldh ? oldh : UK_PERSIST_THASH;
+    while (newh < newn * 2) newh <<= 1;
+    nt = (uk_persist_track *)calloc(newn, sizeof(uk_persist_track));
+    nh = (int32_t *)malloc(sizeof(int32_t) * newh);
+    if (!nt || !nh) { free(nt); free(nh); return -1; }
+    memcpy(nt, uk_persist_tracks, sizeof(uk_persist_track) * oldn);
+    free(uk_persist_tracks);
+    uk_persist_tracks = nt;
+    uk_persist_ntrack = newn;
+    free(uk_persist_thash);
+    uk_persist_thash = nh;
+    uk_persist_thash_cap = newh;
+    uk_persist_thash_rebuild();
+    return 0;
 }
 
 static int uk_persist_active(void) { return uk_persist_dir[0] != 0; }
@@ -601,29 +655,35 @@ static uint32_t uk_lower_nlink_face(uk_kernel *k,
 
 /* ---- 跟踪表 ---- */
 static uk_persist_track *uk_persist_track_find(const char *mpath) {
-    uint32_t mask = UK_PERSIST_THASH - 1, i, n;
-    if (!uk_persist_thash_ready) return NULL;
+    uint32_t mask, i, n;
+    if (!uk_persist_thash_ready || !uk_persist_thash) return NULL;
+    mask = uk_persist_thash_cap - 1;
     i = uk_persist_path_hash(mpath) & mask;
-    for (n = 0; n < UK_PERSIST_THASH; n++, i = (i + 1) & mask) {
+    for (n = 0; n < uk_persist_thash_cap; n++, i = (i + 1) & mask) {
         int32_t v = uk_persist_thash[i];
         if (v == -1) return NULL;
-        if (v >= 0 && uk_persist_tracks[v].used &&
+        if (v >= 0 && (uint32_t)v < uk_persist_ntrack &&
+            uk_persist_tracks[v].used &&
             !strcmp(uk_persist_tracks[v].path, mpath))
             return &uk_persist_tracks[v];
     }
     return NULL;
 }
 static uk_persist_track *uk_persist_track_new(const char *mpath) {
-    int i;
-    for (i = 0; i < UK_PERSIST_NTRACK; i++)
-        if (!uk_persist_tracks[i].used) {
-            uk_persist_track *t = &uk_persist_tracks[i];
-            memset(t, 0, sizeof(*t));
-            t->used = 1;
-            snprintf(t->path, sizeof(t->path), "%s", mpath);
-            uk_persist_thash_put((int32_t)i);
-            return t;
-        }
+    int i, pass;
+    if (uk_persist_tables_ensure() != 0) return NULL;
+    for (pass = 0; pass < 2; pass++) {
+        for (i = 0; i < (int)uk_persist_ntrack; i++)
+            if (!uk_persist_tracks[i].used) {
+                uk_persist_track *t = &uk_persist_tracks[i];
+                memset(t, 0, sizeof(*t));
+                t->used = 1;
+                snprintf(t->path, sizeof(t->path), "%s", mpath);
+                uk_persist_thash_put((int32_t)i);
+                return t;
+            }
+        if (pass == 0 && uk_persist_track_grow() != 0) break;
+    }
     return NULL;
 }
 static void uk_persist_track_drop(const char *mpath) {
@@ -1036,6 +1096,7 @@ static int uk_restorecon_vfs_apply_paths(
     char (*lower_m)[UK_PATH_CAP] = NULL; /* phase66 下层命中 */
     uk_restorecon_stats st;
     uint32_t i, j, ntab = 0, n = 0, skipped = 0, miss = 0;
+    size_t pcap;
     uint32_t nexcluded = 0, nlower = 0;
     uint32_t ncopyup = 0, ncopyup_skipped = 0;
     uint8_t *root_skip = NULL; /* phase72 digest 命中 root */
@@ -1192,7 +1253,7 @@ static int uk_restorecon_vfs_apply_paths(
                              !S_ISLNK(lst.st_mode)) ||
                             (S_ISREG(lst.st_mode) &&
                              lst.st_size > (off_t)UK_FILE_MAX) ||
-                            nlower >= UK_NFILE)
+                            nlower >= k->file_cap)
                             /* phase69: 超 UK_NFILE 命中计
                              * skipped, 走树继续计数准确 */
                             ncopyup_skipped++;
@@ -1268,10 +1329,11 @@ static int uk_restorecon_vfs_apply_paths(
         }
         free(lower_g);
     }
-    paths = (const char **)xmalloc(sizeof(*paths) * UK_NFILE);
-    cur = (const char **)xmalloc(sizeof(*cur) * UK_NFILE);
-    out = (const char **)xmalloc(sizeof(*out) * UK_NFILE);
-    for (i = 0; i < UK_NFILE; i++) {
+    pcap = (size_t)k->file_cap + (size_t)nlower + 16;
+    paths = (const char **)xmalloc(sizeof(*paths) * pcap);
+    cur = (const char **)xmalloc(sizeof(*cur) * pcap);
+    out = (const char **)xmalloc(sizeof(*out) * pcap);
+    for (i = 0; i < k->file_cap; i++) {
         if (!k->files[i].used) continue;
         if (mroots) {
             int hit = 0, xhit = 0;
@@ -1325,7 +1387,7 @@ static int uk_restorecon_vfs_apply_paths(
         /* phase66: 下层命中条目虚拟入 plan (cur 无显式标),
          * changed/-o 预览与非 dry copy-up 后同口径, 不落标
          * 不 copy-up 无副作用。 */
-        for (j = 0; j < nlower && n < UK_NFILE; j++) {
+        for (j = 0; j < nlower && n < pcap; j++) {
             paths[n] = lower_m[j]; cur[n] = NULL; n++;
         }
         if (j < nlower) ncopyup_skipped += nlower - j;
@@ -1335,7 +1397,7 @@ static int uk_restorecon_vfs_apply_paths(
             int found = 0;
             if (root_skip && root_skip[j]) continue;
             char host[1024];
-            for (i = 0; i < UK_NFILE && !found; i++)
+            for (i = 0; i < k->file_cap && !found; i++)
                 if (k->files[i].used)
                     found = uk_restorecon_root_hit(
                         mroots[j], k->files[i].path, 1);
@@ -1448,7 +1510,7 @@ static int uk_persist_sync_idx2_body(uk_kernel *k, int32_t fi, int force) {
     uint64_t hash;
     char host[1024];
     uint32_t type;
-    if (!uk_persist_active() || fi < 0 || fi >= UK_NFILE) return 0;
+    if (!uk_persist_active() || fi < 0 || fi >= k->file_cap) return 0;
     f = &k->files[fi];
     if (!f->used || uk_persist_excluded(f->path) ||
         uk_persist_type_excluded(f->mode) ||
@@ -1758,7 +1820,7 @@ static void uk_persist_relabel_tree(uk_kernel *k, const char *new_mpath,
           if (sync) (void)uk_persist_sync_force(k, fi);
           return;
       } }
-    for (i = 0; i < UK_NFILE; i++) {
+    for (i = 0; i < k->file_cap; i++) {
         const char *p;
         if (!k->files[i].used) continue;
         p = k->files[i].path;
@@ -2015,7 +2077,7 @@ static void uk_persist_exchange(uk_kernel *k, const char *guest_o,
         const char *from = pass == 0 ? mo : pass == 1 ? mn : tmp;
         const char *to = pass == 0 ? tmp : pass == 1 ? mo : mn;
         size_t fl = strlen(from);
-        for (j = 0; j < UK_PERSIST_NTRACK; j++)
+        for (j = 0; j < (int)uk_persist_ntrack; j++)
             if (uk_persist_tracks[j].used &&
                 (!strcmp(uk_persist_tracks[j].path, from) ||
                  uk_persist_path_under(uk_persist_tracks[j].path,
@@ -2070,7 +2132,7 @@ static void uk_persist_exchange(uk_kernel *k, const char *guest_o,
             uk_persist_delete(k, list[i]);
     free(list);
     /* 现存条目同名 whiteout 清除 (含祖先 delete 误立面) */
-    for (i = 0; i < UK_NFILE; i++)
+    for (i = 0; i < k->file_cap; i++)
         if (k->files[i].used &&
             (!strcmp(k->files[i].path, mo) ||
              !strcmp(k->files[i].path, mn) ||
@@ -2099,11 +2161,11 @@ static void uk_persist_flush(uk_kernel *k) {
     uint32_t i;
     int j;
     if (!uk_persist_active() || !uk_persist_loaded) return;
-    for (i = 0; i < UK_NFILE; i++)
+    for (i = 0; i < k->file_cap; i++)
         if (k->files[i].used) (void)uk_persist_sync_force(k, (int32_t)i);
-    for (j = 0; j < UK_PERSIST_NTRACK; j++) {
+    for (j = 0; j < (int)uk_persist_ntrack; j++) {
         char path[UK_PERSIST_MAXPATH];
-        if (!uk_persist_tracks[j].used) continue;
+        if (!uk_persist_tracks || !uk_persist_tracks[j].used) continue;
         snprintf(path, sizeof(path), "%s", uk_persist_tracks[j].path);
         /* phase32: 挂载下跟踪项被 shadow 隐藏改名, 非真删除 */
         if (!uk_persist_under_mount(k, path) &&
@@ -2539,7 +2601,7 @@ static void uk_persist_link_reconcile(uk_kernel *k, uint32_t grp) {
     uint64_t wxfp;
     char *xd = NULL;
     size_t xl = 0;
-    for (i = 0; i < UK_NFILE; i++) {
+    for (i = 0; i < k->file_cap; i++) {
         if (!k->files[i].used || k->files[i].link_grp != grp ||
             k->files[i].nlink < 2)
             continue;
@@ -2550,7 +2612,7 @@ static void uk_persist_link_reconcile(uk_kernel *k, uint32_t grp) {
     if (cnt < 2 || win < 0) return;
     w = &k->files[win];
     wxfp = ukx_xattr_persist_fp(k, w->path);
-    for (i = 0; i < UK_NFILE && !diverged; i++) {
+    for (i = 0; i < k->file_cap && !diverged; i++) {
         uk_file *o = &k->files[i];
         if (!o->used || o->link_grp != grp || o->nlink < 2 ||
             i == win)
@@ -2568,7 +2630,7 @@ static void uk_persist_link_reconcile(uk_kernel *k, uint32_t grp) {
     }
     if (!diverged && !w->meta_hash_bad) return;
     xd = ukx_xattr_persist_dump(k, w->path, &xl);
-    for (i = 0; i < UK_NFILE; i++) {
+    for (i = 0; i < k->file_cap; i++) {
         uk_file *o = &k->files[i];
         uk_persist_track *t;
         if (!o->used || o->link_grp != grp || o->nlink < 2)
@@ -2622,19 +2684,22 @@ static void uk_persist_link_reconcile(uk_kernel *k, uint32_t grp) {
  * 映射 (跟踪面不符触发 flush 重写其 meta)。组号异常
  * 大 (非本实现可产出) 不推进计数, 同碰撞重映射。 */
 static void uk_persist_link_finalize(uk_kernel *k) {
-    uint32_t grps[UK_NFILE]; int ng = 0, i, j;
-    /* phase34: 成组最终组号 (含重映射) 供装载对账; 单
-     * 实例全局模型同 persist 其余会话表, static 免栈膨胀 */
-    static uint32_t fgrps[UK_NFILE];
+    /* phase-X: 动态文件表下组表按当前容量堆分配 (不可再按固定
+     * 8192 栈/静态数组, 否则扩容后组号丢失) */
+    uint32_t *grps = (uint32_t *)xmalloc(
+        sizeof(uint32_t) * (k->file_cap ? k->file_cap : 1));
+    uint32_t *fgrps = (uint32_t *)xmalloc(
+        sizeof(uint32_t) * (k->file_cap ? k->file_cap : 1));
+    int ng = 0, i, j;
     int nfg = 0;
-    for (i = 0; i < UK_NFILE; i++) {
+    for (i = 0; i < k->file_cap; i++) {
         uint32_t g;
         if (!k->files[i].used || k->files[i].nlink != 0) continue;
         g = k->files[i].link_grp;
         for (j = 0; j < ng; j++) if (grps[j] == g) break;
         if (j == ng) grps[ng++] = g;
     }
-    if (!ng) return;
+    if (!ng) { free(grps); free(fgrps); return; }
     for (j = 0; j < ng; j++) {
         uint32_t g = grps[j], cnt = 0, newg = 0;
         int conflict = 0;
@@ -2647,7 +2712,7 @@ static void uk_persist_link_finalize(uk_kernel *k) {
             if (uk_file_gen_ctr < g) uk_file_gen_ctr = g;
         } else conflict = 1;
         { uint32_t truth = 0;
-        for (i = 0; i < UK_NFILE; i++) {
+        for (i = 0; i < k->file_cap; i++) {
             if (!k->files[i].used || k->files[i].link_grp != g)
                 continue;
             if (k->files[i].nlink == 0) {
@@ -2663,7 +2728,7 @@ static void uk_persist_link_finalize(uk_kernel *k) {
         if (cnt >= 1 && truth >= 2 && conflict)
             newg = ++uk_file_gen_ctr;
         if (cnt >= 2) fgrps[nfg++] = newg ? newg : g;
-        for (i = 0; i < UK_NFILE; i++) {
+        for (i = 0; i < k->file_cap; i++) {
             if (!k->files[i].used || k->files[i].nlink != 0 ||
                 k->files[i].link_grp != g)
                 continue;
@@ -2689,7 +2754,7 @@ static void uk_persist_link_finalize(uk_kernel *k) {
     /* 与恢复组号 (原值) 碰撞的既有单员换新组号, 防
      * ino 同值与组传播误伤 (单员 link_grp 本为其 gen,
      * 本会话装载序可与上会话组号重合)。 */
-    for (i = 0; i < UK_NFILE; i++) {
+    for (i = 0; i < k->file_cap; i++) {
         if (!k->files[i].used || k->files[i].nlink != 1 ||
             !k->files[i].link_grp)
             continue;
@@ -2702,6 +2767,7 @@ static void uk_persist_link_finalize(uk_kernel *k) {
     /* phase34: 恢复组内容对账 (崩溃分叉装载即收敛) */
     for (j = 0; j < nfg; j++)
         uk_persist_link_reconcile(k, fgrps[j]);
+    free(grps); free(fgrps);
 }
 
 /* 指定持久目录 (CLI --persist-dir / JNI 宿主面): 建三棵子树+标记。
@@ -2740,7 +2806,9 @@ static void uk_persist_reset_session(void) {
     uk_persist_used = 0;
     uk_wh_n = 0;
     uk_destroyed_n = 0; /* phase66 */
-    memset(uk_persist_tracks, 0, sizeof(uk_persist_tracks));
+    if (uk_persist_tracks)
+        memset(uk_persist_tracks, 0,
+               sizeof(uk_persist_track) * uk_persist_ntrack);
     uk_persist_thash_clear(); /* phase142: 索引同清 */
 }
 
@@ -2969,7 +3037,7 @@ static int32_t uk_overlay_lower_sibling(uk_kernel *k,
     if (uk_host_resolve(k, guest, host, sizeof(host), 0) != 0 ||
         lstat(host, &st) != 0 || !S_ISREG(st.st_mode))
         return -1;
-    for (i = 0; i < UK_NFILE; i++)
+    for (i = 0; i < k->file_cap; i++)
         if (k->files[i].used && k->files[i].lower_ino &&
             k->files[i].lower_ino == (uint64_t)st.st_ino &&
             k->files[i].lower_dev == (uint64_t)st.st_dev &&
@@ -3009,7 +3077,7 @@ static int32_t uk_overlay_copyup_body(uk_kernel *k, const char *guest,
          * 为准防已删名加回), persist meta linkgrp/nlink/
          * lower 同普通文件面跨重启同源。 */
         int32_t sib = -1; uint32_t i, cnt = 0, nl;
-        for (i = 0; i < UK_NFILE; i++)
+        for (i = 0; i < k->file_cap; i++)
             if (k->files[i].used && k->files[i].lower_ino &&
                 k->files[i].lower_ino == (uint64_t)st.st_ino &&
                 k->files[i].lower_dev == (uint64_t)st.st_dev &&
@@ -3069,14 +3137,14 @@ static int32_t uk_overlay_copyup_body(uk_kernel *k, const char *guest,
         }
         k->files[fi].lower_dev = (uint64_t)st.st_dev;
         k->files[fi].lower_ino = (uint64_t)st.st_ino;
-        for (i = 0; i < UK_NFILE; i++)
+        for (i = 0; i < k->file_cap; i++)
             if (k->files[i].used &&
                 k->files[i].link_grp == k->files[fi].link_grp)
                 cnt++;
         nl = sib >= 0 ? k->files[sib].nlink
                       : (st.st_nlink > 0 ? uk_lower_nlink_face(k, &st) : 1); /* phase66 */
         if (nl < cnt) nl = cnt;
-        for (i = 0; i < UK_NFILE; i++)
+        for (i = 0; i < k->file_cap; i++)
             if (k->files[i].used &&
                 k->files[i].link_grp == k->files[fi].link_grp &&
                 k->files[i].nlink < nl)
@@ -3096,7 +3164,7 @@ static int32_t uk_overlay_copyup_body(uk_kernel *k, const char *guest,
      * 拒, 重建新文件 lower 身份不同不继承。 */
     {
         int32_t sib = -1; uint32_t i, cnt = 0, nl;
-        for (i = 0; i < UK_NFILE; i++)
+        for (i = 0; i < k->file_cap; i++)
             if (k->files[i].used && k->files[i].lower_ino &&
                 k->files[i].lower_ino == (uint64_t)st.st_ino &&
                 k->files[i].lower_dev == (uint64_t)st.st_dev &&
@@ -3161,7 +3229,7 @@ static int32_t uk_overlay_copyup_body(uk_kernel *k, const char *guest,
         /* guest phase58: copy-up 来源下层身份盖章 */
         k->files[fi].lower_dev = (uint64_t)st.st_dev;
         k->files[fi].lower_ino = (uint64_t)st.st_ino;
-        for (i = 0; i < UK_NFILE; i++)
+        for (i = 0; i < k->file_cap; i++)
             if (k->files[i].used &&
                 k->files[i].link_grp == k->files[fi].link_grp)
                 cnt++;
@@ -3171,7 +3239,7 @@ static int32_t uk_overlay_copyup_body(uk_kernel *k, const char *guest,
         nl = sib >= 0 ? k->files[sib].nlink
                       : (st.st_nlink > 0 ? uk_lower_nlink_face(k, &st) : 1); /* phase66 */
         if (nl < cnt) nl = cnt;
-        for (i = 0; i < UK_NFILE; i++)
+        for (i = 0; i < k->file_cap; i++)
             if (k->files[i].used &&
                 k->files[i].link_grp == k->files[fi].link_grp &&
                 k->files[i].nlink < nl)
@@ -3257,14 +3325,14 @@ static void uk_overlay_transfer_lower(uk_kernel *k, int32_t fi,
     char base[1024];
     uint32_t i;
     int budget = 200000;
-    if (fi < 0 || fi >= UK_NFILE || !k->files[fi].used ||
+    if (fi < 0 || fi >= k->file_cap || !k->files[fi].used ||
         !k->files[fi].lower_ino ||
         ((k->files[fi].mode & 0170000u) != 0100000u &&
          (k->files[fi].mode & 0170000u) != 0120000u) ||
         k->files[fi].nlink < 2 || !k->rootfs_host[0])
         return; /* rootfs-boot phase65: 链接末上层员同转移 */
     /* 尚有其他上层组员承接内容时不扫树 */
-    for (i = 0; i < UK_NFILE; i++)
+    for (i = 0; i < k->file_cap; i++)
         if (k->files[i].used && (int32_t)i != fi &&
             k->files[i].lower_ino == k->files[fi].lower_ino &&
             k->files[i].lower_dev == k->files[fi].lower_dev &&
@@ -3299,7 +3367,7 @@ static void uk_overlay_lower_name_destroyed(uk_kernel *k,
         (!S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode)) ||
         st.st_nlink < 2)
         return; /* rootfs-boot phase65: 链接下层名销毁同递减 */
-    for (i = 0; i < UK_NFILE; i++)
+    for (i = 0; i < k->file_cap; i++)
         if (k->files[i].used &&
             k->files[i].lower_ino == (uint64_t)st.st_ino &&
             k->files[i].lower_dev == (uint64_t)st.st_dev &&
@@ -3315,7 +3383,7 @@ static void uk_overlay_lower_name_destroyed(uk_kernel *k,
                        (uint64_t)st.st_ino,
                        (uint32_t)st.st_mode); }
     if (!cnt) return;
-    for (i = 0; i < UK_NFILE; i++)
+    for (i = 0; i < k->file_cap; i++)
         if (k->files[i].used &&
             k->files[i].lower_ino == (uint64_t)st.st_ino &&
             k->files[i].lower_dev == (uint64_t)st.st_dev &&

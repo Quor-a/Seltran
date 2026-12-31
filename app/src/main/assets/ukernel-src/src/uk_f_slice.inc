@@ -517,7 +517,7 @@ static void uk_fd_obj_ref(uk_kernel *k, uk_fd *f, int delta) {
             /* rwd phase6: FIFO pipe 回收清条目关联, 防
              * pipe 槽复用后旧 FIFO 节点误接新管道。 */
             { uint32_t i_;
-              for (i_ = 0; i_ < UK_NFILE; i_++)
+              for (i_ = 0; i_ < k->file_cap; i_++)
                   if (k->files[i_].fifo_pipe ==
                       (uint32_t)f->obj + 1)
                       k->files[i_].fifo_pipe = 0; }
@@ -590,7 +590,7 @@ static void uk_close_fd_at(uk_kernel *k, int fd) {
     uk_fd *f;
     if (fd < 0 || fd >= UK_NFD || !k->fds[fd].used) return;
     f = &k->fds[fd];
-    if (f->kind == UK_FD_FILE && f->file < UK_NFILE)
+    if (f->kind == UK_FD_FILE && f->file < k->file_cap)
         (void)uk_persist_sync_idx(k, (int32_t)f->file); /* apt phase2: close 改可 defer (dpkg 逐文件 close force+fsync 使 tzdata 解包数小时); fsync/flush/exit 仍强制 */
     if (f->kind == UK_FD_BINDER) uk_binder_fd_close(k, (uint32_t)fd);
     if (f->kind == UK_FD_INPUT) k->input_grabbed = 0;
@@ -601,13 +601,13 @@ static void uk_close_fd_at(uk_kernel *k, int fd) {
     { int32_t tfi = ((f->kind == UK_FD_FILE ||
                       /* rwd phase7: 已删 FIFO 节点隐藏条目
                        * 末关回收同 FILE 面 */
-                      (f->kind == UK_FD_PIPE && f->file < UK_NFILE &&
+                      (f->kind == UK_FD_PIPE && f->file < k->file_cap &&
                        k->files[f->file].used &&
                        (k->files[f->file].mode & 0170000u) ==
                            0010000u &&
                        k->files[f->file].fifo_pipe ==
                            (uint32_t)(f->obj + 1))) &&
-                     f->file < UK_NFILE &&
+                     f->file < k->file_cap &&
                      k->files[f->file].used &&
                      (strstr(k->files[f->file].path, "/.uk-tmpfile-") ||
                       /* rwd phase2: open 后 unlink 保活的隐藏
@@ -678,7 +678,7 @@ static void uk_hostfile_rebind(uk_kernel *k, int fd) {
     h = &k->hostfiles[f->obj];
     if (!h->used || h->is_dir || h->gen || h->hostfd < 0 ||
         !h->snap_ino) return;
-    for (i = 0; i < UK_NFILE; i++) {
+    for (i = 0; i < k->file_cap; i++) {
         uk_file *e = &k->files[i];
         if (!e->used || e->lower_ino != h->snap_ino) continue;
         if ((e->mode & 0170000u) != 0100000u) continue;
@@ -1506,7 +1506,7 @@ static void uk_notify_event2(uk_kernel *k, const char *guest,
                 dp = k->hostfiles[f->obj].dir_canon[0]
                          ? k->hostfiles[f->obj].dir_canon
                          : k->hostfiles[f->obj].guest;
-            else if (f->kind == UK_FD_FILE && f->file < UK_NFILE &&
+            else if (f->kind == UK_FD_FILE && f->file < k->file_cap &&
                      (k->files[f->file].mode & 0170000u) ==
                          0040000u)
                 dp = k->files[f->file].path;
@@ -1573,7 +1573,7 @@ static int uk_alias_lower(uk_kernel *k, const char *ga,
 static int uk_lease_fd_id(uk_kernel *k, const uk_fd *f,
                           uint64_t *dev, uint64_t *ino) {
     if (!f) return 0;
-    if (f->kind == UK_FD_FILE && f->file < UK_NFILE &&
+    if (f->kind == UK_FD_FILE && f->file < k->file_cap &&
         k->files[f->file].lower_ino) {
         *dev = k->files[f->file].lower_dev;
         *ino = k->files[f->file].lower_ino;
@@ -1632,8 +1632,8 @@ static int uk_lease_break_open(uk_kernel *k, int32_t nfd) {
             if (o->lease == 2) continue;
             if (o->lease == 0 && !(nf->flags & 3u)) continue;
             if (nf->kind == UK_FD_FILE &&
-                f->kind == UK_FD_FILE && f->file < UK_NFILE &&
-                nf->file < UK_NFILE)
+                f->kind == UK_FD_FILE && f->file < k->file_cap &&
+                nf->file < k->file_cap)
                 same = f->file == nf->file ||
                     (k->files[nf->file].link_grp &&
                      k->files[f->file].link_grp ==
@@ -1657,7 +1657,7 @@ static int uk_lease_break_open(uk_kernel *k, int32_t nfd) {
              * lease / 别名读 open 对 copy-up lease,
              * 下层同 inode 即同文件。 */
             else if (nf->kind == UK_FD_FILE &&
-                     nf->file < UK_NFILE &&
+                     nf->file < k->file_cap &&
                      (f->kind == UK_FD_HOSTFILE ||
                       f->kind == UK_FD_DIR) &&
                      f->obj >= 0 && f->obj < UK_NHOSTF &&
@@ -1670,7 +1670,7 @@ static int uk_lease_break_open(uk_kernel *k, int32_t nfd) {
                      nf->obj >= 0 && nf->obj < UK_NHOSTF &&
                      k->hostfiles[nf->obj].used &&
                      !k->hostfiles[nf->obj].is_dir &&
-                     f->kind == UK_FD_FILE && f->file < UK_NFILE)
+                     f->kind == UK_FD_FILE && f->file < k->file_cap)
                 same = uk_alias_lower(
                     k, k->files[f->file].path,
                     k->hostfiles[nf->obj].guest);
@@ -1680,7 +1680,7 @@ static int uk_lease_break_open(uk_kernel *k, int32_t nfd) {
                        nf_ino == o->lease_ino;
                 if (!same && nf->kind == UK_FD_FILE &&
                     f->kind == UK_FD_FILE &&
-                    f->file < UK_NFILE && nf->file < UK_NFILE &&
+                    f->file < k->file_cap && nf->file < k->file_cap &&
                     (f->file == nf->file ||
                      (k->files[nf->file].link_grp &&
                       k->files[f->file].link_grp ==
@@ -1728,7 +1728,7 @@ static int uk_lease_break_open(uk_kernel *k, int32_t nfd) {
 static int uk_lease_break_truncate(uk_kernel *k, int32_t fi,
                                    int32_t excl_ofd) {
     int i, j, broke = 0, nseen = 0, seen[64];
-    if (!k->files || fi < 0 || fi >= UK_NFILE ||
+    if (!k->files || fi < 0 || fi >= k->file_cap ||
         !k->files[fi].used) return 0;
     for (i = -1; i < UK_NPROC; i++) {
         uk_fd *tab = i < 0 ? k->fds : k->procs[i].fds;
@@ -1750,7 +1750,7 @@ static int uk_lease_break_truncate(uk_kernel *k, int32_t fi,
                 goto lease58_break;
             if (o->lease_ino && k->files[fi].lower_ino &&
                 !(f->kind == UK_FD_FILE &&
-                  f->file < UK_NFILE &&
+                  f->file < k->file_cap &&
                   (f->file == (uint32_t)fi ||
                    (k->files[fi].link_grp &&
                     k->files[f->file].link_grp ==
@@ -1762,7 +1762,7 @@ static int uk_lease_break_truncate(uk_kernel *k, int32_t fi,
                 continue;
             if (o->lease_ino && !k->files[fi].lower_ino &&
                 !(f->kind == UK_FD_FILE &&
-                  f->file < UK_NFILE &&
+                  f->file < k->file_cap &&
                   f->file == (uint32_t)fi &&
                   k->files[f->file].lower_ino ==
                       o->lease_ino))
@@ -1790,7 +1790,7 @@ static int uk_lease_break_truncate(uk_kernel *k, int32_t fi,
                         k->files[fi].path))
                     continue;
             } else if (f->kind != UK_FD_FILE ||
-                       f->file >= UK_NFILE)
+                       f->file >= k->file_cap)
                 continue;
             else if (!(f->file == (uint32_t)fi ||
                   (k->files[fi].link_grp &&
@@ -2117,7 +2117,7 @@ static void uk_service_waiters_once(uk_kernel *k) {
                 int eof = 0, wait_src = 0;
                 if (n > space) n = space;
                 if (n > sizeof(bounce)) n = sizeof(bounce);
-                if (skind == 0 && sidx < UK_NFILE) {
+                if (skind == 0 && sidx < k->file_cap) {
                     uk_file *f = &k->files[sidx];
                     uint64_t off = w->iov[1][0];
                     if (off < f->len) {
@@ -2273,7 +2273,7 @@ static void uk_service_waiters_once(uk_kernel *k) {
                 if (n > sp->len) n = sp->len;
                 if (n > sizeof(bounce)) n = sizeof(bounce);
                 if (tkind == 0) {
-                    if (tidx >= UK_NFILE || off >= UK_FILE_MAX) {
+                    if (tidx >= k->file_cap || off >= UK_FILE_MAX) {
                         w->used = 0;
                         uk_wake_tid(k, w->tid, -UK_ENOSPC,
                                     w->depth, w->pid);
@@ -2518,7 +2518,7 @@ static void uk_service_waiters_once(uk_kernel *k) {
                 continue;
             }
             /* 重读源 (未消费口径同入队快照) */
-            if (skind == 0 && sidx < UK_NFILE) {
+            if (skind == 0 && sidx < k->file_cap) {
                 uk_file *f = &k->files[sidx];
                 uint64_t off = w->iov[1][0];
                 if (off < f->len) {
@@ -4306,7 +4306,7 @@ static int uk_hostfile_alloc(uk_kernel *k, const char *guest,
           if (sfi < 0) { char mpath[UK_PATH_CAP];
               uk_memfs_path(k, guest, mpath, sizeof(mpath));
               sfi = uk_file_find(k, mpath); }
-          if (sfi >= 0 && sfi < UK_NFILE && k->files[sfi].used) {
+          if (sfi >= 0 && sfi < k->file_cap && k->files[sfi].used) {
               uk_file *sf = &k->files[sfi];
               h->snap_atime_s = sf->atime_s;
               h->snap_atime_ns = sf->atime_ns;
@@ -4511,7 +4511,7 @@ static void uk_dir_snapshot(uk_kernel *k, uk_hostfile *h, const char *guest) {
     }
     uk_memfs_path(k, guest, mpath, sizeof(mpath));
     gl = strlen(mpath);
-    for (i = 0; i < UK_NFILE; i++) {
+    for (i = 0; i < k->file_cap; i++) {
         const char *rest, *sl, *ep; char name[256]; size_t nl;
         if (!k->files[i].used) continue;
         ep = k->files[i].path;
@@ -9001,9 +9001,9 @@ static int uk_procfs_gen_canon36(uk_kernel *k, const char *guest,
         }
         if (!strcmp(leaf, "inode-nr")) {
             if (k->files)
-                for (j = 0; j < UK_NFILE; j++)
+                for (j = 0; j < k->file_cap; j++)
                     if (k->files[j].used) used++;
-            return snprintf(out, cap, "%u\t%d\n", used, UK_NFILE);
+            return snprintf(out, cap, "%u\t%d\n", used, UK_NFILE_MAX);
         }
         return -1;
     }
@@ -9400,7 +9400,7 @@ static int uk_procfs_gen_canon36(uk_kernel *k, const char *guest,
                     uk_sanitize_guest_path(k, m->image_path,
                                            exe_g, sizeof(exe_g));
                     pn = exe_g;
-                } else if (m->file >= 0 && m->file < UK_NFILE &&
+                } else if (m->file >= 0 && m->file < k->file_cap &&
                            k->files[m->file].used) {
                     /* rwd phase5: display 单源 (memfd/tmpfile
                      * 合成名不泄漏) */
@@ -9565,7 +9565,7 @@ static int uk_is_dir_guest(uk_kernel *k, const char *guest) {
         (k->files[fi].mode & 0170000u) != 0120000u)
         return 0;
     gl = strlen(mpath);
-    for (i = 0; i < UK_NFILE; i++)
+    for (i = 0; i < k->file_cap; i++)
         if (k->files[i].used && !strncmp(k->files[i].path, mpath, gl) &&
             k->files[i].path[gl] == '/') return 1;
     if (uk_persist_whiteouted(k, guest)) return 0; /* whiteout 遮蔽下层目录 */
@@ -9704,7 +9704,7 @@ static int uk_fd_link_target(uk_kernel *k, uk_fd *f, char *out, size_t cap) {
         /* rwd phase7: FIFO 节点 fd readlink 回节点路径
          * (删后 +(deleted), rename 跟新名), 匿名 pipe 才
          * pipe:[...]。 */
-        if (f->file < UK_NFILE && k->files[f->file].used &&
+        if (f->file < k->file_cap && k->files[f->file].used &&
             (k->files[f->file].mode & 0170000u) == 0010000u &&
             k->files[f->file].fifo_pipe == (uint32_t)(f->obj + 1)) {
             uk_file_display_path(k, (int32_t)f->file,
@@ -9766,7 +9766,7 @@ static int uk_fd_link_target(uk_kernel *k, uk_fd *f, char *out, size_t cap) {
                      f->obj == 1 ? "/dev/stdout" : "/dev/stderr");
         return 0; }
     default:
-        if (f->file < UK_NFILE && k->files[f->file].used) {
+        if (f->file < k->file_cap && k->files[f->file].used) {
             /* rwd phase3/5: display 单源, 已删/memfd/tmpfile
              * 不泄漏隐藏/合成名 */
             uk_file_display_path(k, (int32_t)f->file,
@@ -10035,7 +10035,7 @@ static int32_t uk_f_open(uk_kernel *k, const char *guest, uint32_t flags) {
            * 登记; file-max 豁免维持 phase7 口径 (OFD
            * 分配失败回落共享源 OFD)。 */
           if (tab[srcfd].kind == UK_FD_FILE &&
-              tab[srcfd].file < UK_NFILE &&
+              tab[srcfd].file < k->file_cap &&
               k->files[tab[srcfd].file].used &&
               ((k->files[tab[srcfd].file].mode & 0170000u) == 0 ||
                (k->files[tab[srcfd].file].mode & 0170000u) ==
@@ -11215,7 +11215,7 @@ static int uk_f_stat(uk_kernel *k, const char *guest, uint32_t buf,
                      uk_chardev_mode(k, f, 0020620u); } /* rwd phase10 */
               ino = 0;
               if ((f->kind == UK_FD_FILE || f->kind == UK_FD_PIPE) &&
-                  f->file < UK_NFILE && k->files[f->file].used &&
+                  f->file < k->file_cap && k->files[f->file].used &&
                   (f->kind == UK_FD_FILE ||
                    ((k->files[f->file].mode & 0170000u) == 0010000u &&
                     k->files[f->file].fifo_pipe ==
@@ -11290,7 +11290,7 @@ static int uk_f_stat(uk_kernel *k, const char *guest, uint32_t buf,
                     k, &k->hostfiles[tab[srcfd].obj])) &&
               tab[srcfd].kind != UK_FD_FILE &&
               !(tab[srcfd].kind == UK_FD_PIPE &&
-                tab[srcfd].file < UK_NFILE &&
+                tab[srcfd].file < k->file_cap &&
                 k->files[tab[srcfd].file].used &&
                 (k->files[tab[srcfd].file].mode & 0170000u) ==
                     0010000u &&
@@ -11329,7 +11329,7 @@ static int uk_f_stat(uk_kernel *k, const char *guest, uint32_t buf,
           /* rootfs-boot phase54: proc fd 链接/对象面时间
            * 取墙钟 (旧面恒零); 真文件条目已有时间不覆盖。 */
           if (follow && tab[srcfd].kind == UK_FD_FILE &&
-              tab[srcfd].file < UK_NFILE &&
+              tab[srcfd].file < k->file_cap &&
               k->files[tab[srcfd].file].used &&
               k->files[tab[srcfd].file].atime_s) {
               uk_file *fe54 = &k->files[tab[srcfd].file];
@@ -12241,7 +12241,7 @@ static int uk_mount_hide_tree(uk_kernel *k, const char *tgt,
     uk_memfs_path(k, tgt, mp, sizeof(mp));
     snprintf(pre, sizeof(pre), "\001ukshadow%u", gen);
     /* 预检长度: 任一隐藏名超限整 mount 失败零副作用 */
-    for (i = 0; i < UK_NFILE; i++)
+    for (i = 0; i < k->file_cap; i++)
         if (k->files[i].used && uk_shadow_under(k->files[i].path, mp) &&
             strlen(pre) + strlen(k->files[i].path) >= UK_PATH_CAP)
             return -UK_ENAMETOOLONG;
@@ -12249,11 +12249,12 @@ static int uk_mount_hide_tree(uk_kernel *k, const char *tgt,
         if (uk_shadow_under(uk_wh_paths[j], mp) &&
             strlen(pre) + strlen(uk_wh_paths[j]) >= UK_PATH_CAP)
             return -UK_ENAMETOOLONG;
-    for (i = 0; i < UK_NFILE; i++)
+    for (i = 0; i < k->file_cap; i++)
         if (k->files[i].used && uk_shadow_under(k->files[i].path, mp)) {
             char np[UK_PATH_CAP];
             snprintf(np, sizeof(np), "%s%s", pre, k->files[i].path);
             snprintf(k->files[i].path, UK_PATH_CAP, "%s", np);
+            uk_file_hash_dirty(k);
         }
     for (j = 0; j < uk_wh_n; j++)
         if (uk_shadow_under(uk_wh_paths[j], mp)) {
@@ -12272,7 +12273,7 @@ static int uk_file_fd_refs(uk_kernel *k, uint32_t fi) {
     for (j = 0; j < UK_NFD; j++)
         if (k->fds[j].used && k->fds[j].file == fi &&
             (k->fds[j].kind == UK_FD_FILE ||
-             (k->fds[j].kind == UK_FD_PIPE && fi < UK_NFILE &&
+             (k->fds[j].kind == UK_FD_PIPE && fi < k->file_cap &&
               k->files[fi].used &&
               (k->files[fi].mode & 0170000u) == 0010000u &&
               k->files[fi].fifo_pipe ==
@@ -12285,7 +12286,7 @@ static int uk_file_fd_refs(uk_kernel *k, uint32_t fi) {
                 k->procs[i].fds[j].file == fi &&
                 (k->procs[i].fds[j].kind == UK_FD_FILE ||
                  (k->procs[i].fds[j].kind == UK_FD_PIPE &&
-                  fi < UK_NFILE && k->files[fi].used &&
+                  fi < k->file_cap && k->files[fi].used &&
                   (k->files[fi].mode & 0170000u) == 0010000u &&
                   k->files[fi].fifo_pipe ==
                       (uint32_t)(k->procs[i].fds[j].obj + 1))))
@@ -12306,7 +12307,7 @@ static void uk_mount_restore_tree(uk_kernel *k, const char *tgt,
      * 挂载期在挂载点下建的下层条目 (mnt_below_id=本挂载)
      * 与兄弟 ns 内容不删。open fd 引用者改名隐藏保活不删
      * (Linux umount EBUSY 面登记偏差)。 */
-    for (i = 0; i < UK_NFILE; i++)
+    for (i = 0; i < k->file_cap; i++)
         if (k->files[i].used && uk_shadow_under(k->files[i].path, mp) &&
             k->files[i].mnt_id == mnt_id &&
             !k->files[i].mnt_below_id) {
@@ -12318,6 +12319,7 @@ static void uk_mount_restore_tree(uk_kernel *k, const char *tgt,
                     snprintf(np, sizeof(np), "%s%s", leak,
                              k->files[i].path);
                     snprintf(k->files[i].path, UK_PATH_CAP, "%s", np);
+                    uk_file_hash_dirty(k);
                     continue;
                 }
             }
@@ -12331,13 +12333,14 @@ static void uk_mount_restore_tree(uk_kernel *k, const char *tgt,
     /* 恢复隐藏树 (改名去前缀); 与挂载期残留同名时隐藏者胜
      * (残留已删/改名, 正常不冲突)。lk28: 恢复条目盖章
      * 不变, 兄弟挂载仍 live 时其视图仍由盖章过滤。 */
-    for (i = 0; i < UK_NFILE; i++)
+    for (i = 0; i < k->file_cap; i++)
         if (k->files[i].used &&
             !strncmp(k->files[i].path, pre, pl) &&
             k->files[i].path[pl] == '/') {
             char np[UK_PATH_CAP];
             snprintf(np, sizeof(np), "%s", k->files[i].path + pl);
             snprintf(k->files[i].path, UK_PATH_CAP, "%s", np);
+            uk_file_hash_dirty(k);
         }
     for (j = 0; j < uk_wh_n; j++)
         if (!strncmp(uk_wh_paths[j], pre, pl) &&
@@ -12428,7 +12431,7 @@ static int uk_dir_nonempty(uk_kernel *k, const char *guest,
     char host[1024];
     DIR *d;
     struct dirent *de;
-    for (i = 0; i < UK_NFILE; i++)
+    for (i = 0; i < k->file_cap; i++)
         if (k->files[i].used && uk_rename_path_under(k->files[i].path, mpath))
             return 1;
     if (uk_host_resolve(k, guest, host, sizeof(host), 0) != 0)
@@ -12467,7 +12470,7 @@ static int uk_rename_subtree_fits(uk_kernel *k, const char *mo,
     size_t ol = strlen(mo), nl = strlen(mn);
     uint32_t i;
     int j;
-    for (i = 0; i < UK_NFILE; i++)
+    for (i = 0; i < k->file_cap; i++)
         if (k->files[i].used &&
             (!strcmp(k->files[i].path, mo) ||
              uk_rename_path_under(k->files[i].path, mo)) &&
@@ -12484,7 +12487,7 @@ static int uk_rename_subtree_fits(uk_kernel *k, const char *mo,
  * 如父 ns 把下层文件改入子 ns 挂载点下, 归属随目标)。 */
 static void uk_restamp_under(uk_kernel *k, const char *mn) {
     uint32_t i; int j;
-    for (i = 0; i < UK_NFILE; i++)
+    for (i = 0; i < k->file_cap; i++)
         if (k->files[i].used &&
             (!strcmp(k->files[i].path, mn) ||
              uk_rename_path_under(k->files[i].path, mn)))
@@ -12506,7 +12509,7 @@ static void uk_rename_subtree(uk_kernel *k, const char *mo,
     for (j = uk_wh_n - 1; j >= 0; j--)
         if (uk_rename_path_under(uk_wh_paths[j], mn))
             uk_wh_remove(uk_wh_paths[j]);
-    for (i = 0; i < UK_NFILE; i++)
+    for (i = 0; i < k->file_cap; i++)
         if (k->files[i].used &&
             (!strcmp(k->files[i].path, mo) ||
              uk_rename_path_under(k->files[i].path, mo))) {
@@ -12514,6 +12517,7 @@ static void uk_rename_subtree(uk_kernel *k, const char *mo,
             snprintf(np, sizeof(np), "%s%s", mn,
                      k->files[i].path + ol);
             snprintf(k->files[i].path, UK_PATH_CAP, "%s", np);
+            uk_file_hash_dirty(k);
         }
     for (j = 0; j < uk_wh_n; j++)
         if (!strcmp(uk_wh_paths[j], mo) ||
@@ -12523,8 +12527,8 @@ static void uk_rename_subtree(uk_kernel *k, const char *mo,
                      uk_wh_paths[j] + ol);
             snprintf(uk_wh_paths[j], UK_PERSIST_MAXPATH, "%s", np);
         }
-    for (j = 0; j < UK_PERSIST_NTRACK; j++)
-        if (uk_persist_tracks[j].used &&
+    for (j = 0; j < (int)uk_persist_ntrack; j++)
+        if (uk_persist_tracks && uk_persist_tracks[j].used &&
             (!strcmp(uk_persist_tracks[j].path, mo) ||
              uk_rename_path_under(uk_persist_tracks[j].path, mo))) {
             char np[UK_PATH_CAP];
@@ -12954,7 +12958,7 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
              * 时正典不符时不刷 (guest 形陈旧会误落同名新
              * 目录), 登记边界。只放行, 写/读/删保留。 */
             int renamed28 = 0;
-            if (h->dir_fi >= 0 && h->dir_fi < UK_NFILE &&
+            if (h->dir_fi >= 0 && h->dir_fi < k->file_cap &&
                 k->files[h->dir_fi].used &&
                 k->files[h->dir_fi].gen == h->dir_gen) {
                 char mp28[UK_PATH_CAP];
@@ -13509,7 +13513,7 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
                                     k->mounts[i].guest))
                             shared = 1;
                     if (!shared) {
-                        for (fi2 = 0; fi2 < UK_NFILE; fi2++) {
+                        for (fi2 = 0; fi2 < k->file_cap; fi2++) {
                             if (!k->files[fi2].used ||
                                 strcmp(k->files[fi2].path, mp))
                                 continue;
@@ -14167,7 +14171,7 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
             if (a0 >= UK_NFD || !k->fds[a0].used) return -UK_EBADF;
             if (k->fds[a0].kind == UK_FD_DIR) return -UK_EACCES;
             if (k->fds[a0].kind == UK_FD_FILE &&
-                k->fds[a0].file < UK_NFILE &&
+                k->fds[a0].file < k->file_cap &&
                 (k->files[k->fds[a0].file].mode & 0170000u) ==
                     0040000u)
                 return -UK_EACCES;
@@ -14210,7 +14214,7 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
                 cr = -UK_EACCES; /* 管道/socket/pty 等 */
             else if (k->exec_fd_target && a0 < UK_NFD &&
                      k->fds[a0].kind == UK_FD_FILE &&
-                     k->fds[a0].file < UK_NFILE)
+                     k->fds[a0].file < k->file_cap)
                 fi = (int32_t)k->fds[a0].file;
             else {
                 snprintf(resolved, sizeof(resolved), "%s", path);
@@ -14542,7 +14546,7 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
                              ? k->hostfiles[f137->obj].dir_canon
                              : k->hostfiles[f137->obj].guest);
             else if (f137->kind == UK_FD_FILE &&
-                     f137->file < UK_NFILE &&
+                     f137->file < k->file_cap &&
                      k->files[f137->file].used) {
                 const char *fp137 = k->files[f137->file].path;
                 size_t rl137 = strlen(p->root_prefix);
@@ -14571,19 +14575,19 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
              * 已用字节真账。 */
             uint64_t quota = uk_persist_quota(), used = 0, freeb;
             uint32_t fi2;
-            for (fi2 = 0; fi2 < UK_NFILE; fi2++)
+            for (fi2 = 0; fi2 < k->file_cap; fi2++)
                 if (k->files[fi2].used) used += k->files[fi2].len;
             freeb = quota > used ? quota - used : 0;
             uk_put64(v, 16, quota / 4096);
             uk_put64(v, 24, freeb / 4096);
             uk_put64(v, 32, freeb / 4096);
         }
-        uk_put64(v, 40, UK_NFILE);          /* f_files */
+        uk_put64(v, 40, UK_NFILE_MAX);      /* f_files: 动态扩容硬上限 */
         { uint32_t fi2, nused = 0;          /* f_ffree 真账 (phase26:
                                                旧恒 =UK_NFILE 假空闲) */
-          for (fi2 = 0; fi2 < UK_NFILE; fi2++)
+          for (fi2 = 0; fi2 < k->file_cap; fi2++)
               if (k->files[fi2].used) nused++;
-          uk_put64(v, 48, UK_NFILE - nused); }
+          uk_put64(v, 48, UK_NFILE_MAX - nused); }
         /* distro137: f_fsid 随文件系统面区分, 根面旧值不变 */
         uk_put64(v, 56, uk_statfs_type137(sfpath137) == 0x858458f6ull
                              ? 0x756bull
@@ -14689,7 +14693,7 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
              * 匿名文件永不可落名。源取 fd 条目路径。 */
             if (od >= UK_NFD || !k->fds[od].used ||
                 k->fds[od].kind != UK_FD_FILE ||
-                k->fds[od].file >= UK_NFILE ||
+                k->fds[od].file >= k->file_cap ||
                 !k->files[k->fds[od].file].used)
                 return -UK_EBADF;
             snprintf(oldp, sizeof(oldp), "%s",
@@ -14722,7 +14726,7 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
                         if (v < 0 || v >= UK_NFD ||
                             !k->fds[v].used ||
                             k->fds[v].kind != UK_FD_FILE ||
-                            k->fds[v].file >= UK_NFILE ||
+                            k->fds[v].file >= k->file_cap ||
                             !k->files[k->fds[v].file].used)
                             return -UK_ENOENT;
                         snprintf(oldp, sizeof(oldp), "%s",
@@ -14979,7 +14983,7 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
                     const char *to = pass == 0 ? tmp :
                                      pass == 1 ? mo : mn;
                     size_t fl = strlen(from);
-                    for (i = 0; i < UK_NFILE; i++)
+                    for (i = 0; i < k->file_cap; i++)
                         if (k->files[i].used &&
                             (!strcmp(k->files[i].path, from) ||
                              uk_rename_path_under(k->files[i].path,
@@ -14989,6 +14993,7 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
                                      k->files[i].path + fl);
                             snprintf(k->files[i].path, UK_PATH_CAP,
                                      "%s", np);
+                            uk_file_hash_dirty(k);
                         }
                 }
                 /* distro phase75: 持久整树同步 (whiteout/跟踪
@@ -15128,7 +15133,7 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
                 remain59[0] = 0;
                 if (rn_dst_grp) {
                     uint32_t i59;
-                    for (i59 = 0; i59 < UK_NFILE; i59++)
+                    for (i59 = 0; i59 < k->file_cap; i59++)
                         if (k->files[i59].used &&
                             (int32_t)i59 != ex &&
                             k->files[i59].link_grp == rn_dst_grp) {
@@ -15157,6 +15162,7 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
                              "\001ukunlinked%u-%u:%s",
                              (unsigned)ex,
                              (unsigned)++k->fd_gen_ctr, orig59);
+                    uk_file_hash_dirty(k);
                     /* rootfs-boot phase61: 被覆盖条目 xattr
                      * 键先迁隐藏名, 后续源键迁移清 mn 键
                      * 不误清被覆盖 inode 值。 */
@@ -15170,6 +15176,7 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
                 }
             }
             snprintf(k->files[fi].path, sizeof(k->files[fi].path), "%s", mn);
+            uk_file_hash_dirty(k);
             ukx_xattr_rename(k, mo, mn); /* phase30 键迁移 */
             uk_restamp_under(k, mn); /* lk28 */
             uk_persist_rename(k, mo, mn); /* 宿主 rename 原子迁移 */
@@ -15187,7 +15194,7 @@ static int32_t uk_f_sys(uk_kernel *k, uint32_t nr) {
                 int remain13 = 0;
                 if (rn_dst_grp) {
                     uint32_t i_;
-                    for (i_ = 0; i_ < UK_NFILE; i_++)
+                    for (i_ = 0; i_ < k->file_cap; i_++)
                         if (k->files[i_].used &&
                             k->files[i_].link_grp == rn_dst_grp)
                             remain13 = 1;

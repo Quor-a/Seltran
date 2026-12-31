@@ -371,7 +371,7 @@ static int uk_extra_watch_path_busy(uk_kernel *k,
     int fi;
     if (!path[0]) return 0;
     if (uk_path_under_mount(path, m->guest, gl)) return 1;
-    for (fi = 0; fi < UK_NFILE; fi++)
+    for (fi = 0; fi < k->file_cap; fi++)
         if (k->files[fi].used && k->files[fi].mnt_id == cid &&
             !strcmp(k->files[fi].path, path))
             return 1;
@@ -541,7 +541,7 @@ static void uk_extra_io_account(uk_kernel *k, uint32_t nr,
     if (fd < UK_NFD && k->fds[fd].used) {
         if (k->fds[fd].kind == UK_FD_HOSTFILE) regular = 1;
         else if (k->fds[fd].kind == UK_FD_FILE &&
-                 k->fds[fd].file < UK_NFILE &&
+                 k->fds[fd].file < k->file_cap &&
                  ((k->files[k->fds[fd].file].mode & 0170000u) ==
                       0100000u ||
                   !(k->files[k->fds[fd].file].mode & 0170000u)))
@@ -1014,7 +1014,7 @@ static int ukx_path_is_dir(uk_kernel *k, const char *path) {
     int32_t fi = uk_file_find(k, path); uint32_t i; size_t pl;
     if (fi >= 0 && (k->files[fi].mode & 0170000u) == 0040000u) return 1;
     pl = strlen(path);
-    for (i = 0; i < UK_NFILE; i++) {
+    for (i = 0; i < k->file_cap; i++) {
         if (!k->files[i].used) continue;
         if (!strncmp(k->files[i].path, path, pl) &&
             k->files[i].path[pl] == '/' && k->files[i].path[pl + 1])
@@ -1058,7 +1058,7 @@ static int ukx_collect_children(uk_kernel *k, const char *path,
                                 ukx_child **outp, int *capp) {
     uint32_t i; size_t pl = strlen(path); int n = 0;
     ukx_child *out;
-    for (i = 0; i < UK_NFILE; i++) {
+    for (i = 0; i < k->file_cap; i++) {
         const char *rest;
         if (!k->files[i].used) continue;
         if (strncmp(k->files[i].path, path, pl) ||
@@ -1785,7 +1785,7 @@ static int32_t ukx_xattr_anchor(uk_kernel *k,
         lstat(host, &st) != 0 ||
         (!S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode)))
         return -1; /* rootfs-boot phase65: 链接余名同锚 */
-    for (i = 0; i < UK_NFILE; i++)
+    for (i = 0; i < k->file_cap; i++)
         if (k->files[i].used && k->files[i].lower_ino &&
             k->files[i].lower_ino == (uint64_t)st.st_ino &&
             k->files[i].lower_dev == (uint64_t)st.st_dev)
@@ -1800,7 +1800,7 @@ static int ukx_xattr_find(uk_kernel *k, const char *mpath,
     if (idx >= 0) return idx;
     anchor = ukx_xattr_anchor(k, mpath);
     if (anchor < 0) return -1;
-    for (i = 0; i < UK_NFILE; i++) {
+    for (i = 0; i < k->file_cap; i++) {
         if (!ukx_xattr_same_inode(k, anchor, (int32_t)i))
             continue;
         idx = ukx_xattr_idx(s, k->files[i].path, name, 0);
@@ -1815,7 +1815,7 @@ static int ukx_xattr_path_in_group(uk_kernel *k,
     if (!strcmp(path, mpath)) return 1;
     anchor = ukx_xattr_anchor(k, mpath);
     if (anchor < 0) return 0;
-    for (i = 0; i < UK_NFILE; i++)
+    for (i = 0; i < k->file_cap; i++)
         if (k->files[i].used &&
             !strcmp(k->files[i].path, path) &&
             ukx_xattr_same_inode(k, anchor, (int32_t)i))
@@ -1836,7 +1836,7 @@ static void ukx_xattr_group_sync(uk_kernel *k, const char *mpath,
     if (!remove_ && val && vlen <= sizeof(vbuf)) {
         memcpy(vbuf, val, vlen); val = vbuf;
     }
-    for (i = 0; i < UK_NFILE; i++) {
+    for (i = 0; i < k->file_cap; i++) {
         int idx;
         if (!k->files[i].used || (int32_t)i == fi ||
             !ukx_xattr_same_inode(k, anchor, (int32_t)i))
@@ -1952,7 +1952,7 @@ static int ukx_xattr_hostfile_migrate(uk_kernel *k,
     uint32_t i; char key[UK_PATH_CAP];
     uint64_t ldev, lino;
     if (fi >= 0) {
-        if (fi >= UK_NFILE || !k->files[fi].used ||
+        if (fi >= k->file_cap || !k->files[fi].used ||
             !k->files[fi].lower_ino ||
             ((k->files[fi].mode & 0170000u) != 0100000u &&
              (k->files[fi].mode & 0170000u) != 0120000u))
@@ -1970,7 +1970,7 @@ static int ukx_xattr_hostfile_migrate(uk_kernel *k,
         ldev = (uint64_t)st.st_dev;
         lino = (uint64_t)st.st_ino;
     }
-    for (i = 0; i < UK_NFILE; i++)
+    for (i = 0; i < k->file_cap; i++)
         if ((int32_t)i != fi && k->files[i].used &&
             k->files[i].lower_ino == lino &&
             k->files[i].lower_dev == ldev)
@@ -2238,7 +2238,7 @@ static void ukx_xattr_meta(uk_kernel *k, int32_t fi,
         uk_persist_excluded(mpath)) return;
     (void)uk_persist_write_meta(k, &k->files[fi]);
     /* guest phase61: 组员 meta 同落, 任一名重启可见 */
-    for (i = 0; i < UK_NFILE; i++)
+    for (i = 0; i < k->file_cap; i++)
         if ((int32_t)i != fi &&
             ukx_xattr_same_inode(k, fi, (int32_t)i) &&
             !uk_persist_excluded(k->files[i].path))
@@ -2736,7 +2736,7 @@ static int ukx_fd_path(uk_kernel *k, uint32_t fd, char *mpath,
                        size_t cap) {
     if (fd >= UK_NFD || !k->fds[fd].used) return -UK_EBADF;
     if (k->fds[fd].kind == UK_FD_FILE &&
-        k->fds[fd].file < UK_NFILE && k->files[k->fds[fd].file].used) {
+        k->fds[fd].file < k->file_cap && k->files[k->fds[fd].file].used) {
         snprintf(mpath, cap, "%s", k->files[k->fds[fd].file].path);
         return 0;
     }
@@ -2773,7 +2773,7 @@ static int ukx_fd_xattr_path(uk_kernel *k, uint32_t fd,
              ? lstat(h->host, &st) : stat(h->host, &st)) != 0 ||
         (!S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode)))
         return 0; /* rootfs-boot phase65 */
-    for (i = 0; i < UK_NFILE; i++) {
+    for (i = 0; i < k->file_cap; i++) {
         if (!k->files[i].used || !k->files[i].lower_ino ||
             k->files[i].lower_ino != (uint64_t)st.st_ino ||
             k->files[i].lower_dev != (uint64_t)st.st_dev)
@@ -3081,7 +3081,7 @@ static int32_t ukx_fan_read(uk_kernel *k, uk_fd *f, uint32_t buf,
         uk_put32(v, 20, (int32_t)uk_pid_for_viewer(k,
                      uk_cur_proc(k), s->fan[f->obj].q[h].pid));
         if (s->fan[f->obj].q[h].file >= 0 &&
-            s->fan[f->obj].q[h].file < (int32_t)UK_NFILE &&
+            s->fan[f->obj].q[h].file < (int32_t)k->file_cap &&
             k->files[s->fan[f->obj].q[h].file].used) {
             evfd = uk_alloc_fd(k);
             if (evfd >= 0) {
@@ -5625,7 +5625,7 @@ static int ukx_quota_idx(uk_extra_state *s, uint32_t type, uint32_t id,
 static uint64_t ukx_quota_curspace(uk_kernel *k, uint32_t type,
                                    uint32_t id) {
     uint64_t total = 0; int i;
-    for (i = 0; i < UK_NFILE; i++) {
+    for (i = 0; i < k->file_cap; i++) {
         if (!k->files[i].used) continue;
         if (type == 0 && k->files[i].uid != id) continue;
         if (type == 1 && k->files[i].gid != id) continue;
@@ -7565,7 +7565,7 @@ static int32_t uk_extra_sys(uk_kernel *k, uint32_t nr) {
             if (a0 >= UK_NFD || !k->fds[a0].used ||
                 k->fds[a0].kind != UK_FD_FILE) return -UK_EBADF;
             { uint32_t fi = k->fds[a0].file;
-              if (fi >= UK_NFILE || !k->files[fi].used)
+              if (fi >= k->file_cap || !k->files[fi].used)
                   return -UK_EBADF;
               if (k->files[fi].len < 18 || !k->files[fi].data ||
                   memcmp(k->files[fi].data, "\x7f" "ELF", 4) ||

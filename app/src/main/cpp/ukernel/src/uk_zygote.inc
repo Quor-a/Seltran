@@ -1699,7 +1699,7 @@ static void uk_zyg_par_futex_guard(uk_zyg_par_arg *a) {
         uk_file *f;
         int j, pslot = -1;
         if (!key->used || key->key_file < 0 ||
-            key->key_file >= UK_NFILE)
+            key->key_file >= k->file_cap)
             continue;
         f = &k->files[key->key_file];
         if (!f->used || key->key_addr + 4 > f->len) continue;
@@ -1746,7 +1746,7 @@ static int64_t uk_zyg_now_ns(clockid_t clk) {
 static uk_mmap_region *uk_zyg_shared_region(uk_kernel *k,
                                             uint32_t addr) {
     uk_mmap_region *r = uk_region_at(k, addr);
-    if (!r || !r->shared || r->file < 0 || r->file >= UK_NFILE)
+    if (!r || !r->shared || r->file < 0 || r->file >= k->file_cap)
         return NULL;
     return r;
 }

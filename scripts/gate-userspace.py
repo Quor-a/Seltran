@@ -480,6 +480,19 @@ with zipfile.ZipFile(APK) as z:
           "persist 跟踪表 8192 + 路径哈希索引 O(1), 去 127 路径截断 (退出全量重写修复)")
     check(b"uk_persist_thash_rebuild();" in f_fix,
           "子树 rename 后重建 persist 路径索引")
+    check(b"UK_NFILE 8192u" in c_fix and b"UK_NFILE_MAX 131072u" in c_fix and
+          b"uk_file_table_reserve" in c_fix and b"uk_file_table_grow" in c_fix and
+          b"uk_file_slot_alloc" in c_fix and b"uk_file_hash_rebuild" in c_fix and
+          b"file_cap" in c_fix and b"file_alloc_hint" in c_fix and
+          b"uk_file_hash_dirty" in c_fix,
+          "文件表动态扩容 8192→131072 (mmap 预留+mprotect 倍增) + 路径哈希索引 O(1), Go/Node/JDK 大量小文件不 ENOSPC")
+    check(b"UK_PERSIST_NTRACK_MAX 131072u" in p_inc and
+          b"uk_persist_track_grow" in p_inc and
+          b"uk_persist_tables_ensure" in p_inc and
+          b"uk_persist_ntrack" in p_inc and
+          b"uk_persist_thash_cap" in p_inc and
+          b"for (j = 0; j < (int)uk_persist_ntrack; j++)" in p_inc,
+          "persist 跟踪表动态倍增 8192→131072 + 路径哈希同步扩容, 大量小文件重启不复活")
     check(b"upper_dir = S_ISDIR(st.st_mode)" in p_inc and
           b"if (!upper_dir && fi >= 0" in p_inc,
           "目录 rename 走整树宿主 rename, 不再 unlink 目录丢子文件")

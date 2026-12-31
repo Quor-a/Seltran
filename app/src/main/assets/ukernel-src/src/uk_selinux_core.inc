@@ -960,7 +960,7 @@ static int32_t uk_secore_label_anchor(uk_kernel *k,
         lstat(host, &st) != 0 ||
         (!S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode)))
         return -1; /* rootfs-boot phase65: 链接余名同锚 */
-    for (i = 0; i < UK_NFILE; i++)
+    for (i = 0; i < k->file_cap; i++)
         if (k->files[i].used && k->files[i].lower_ino &&
             k->files[i].lower_ino == (uint64_t)st.st_ino &&
             k->files[i].lower_dev == (uint64_t)st.st_dev)
@@ -1056,7 +1056,7 @@ static int32_t uk_secore_xattr(uk_kernel *k, int mode,
             /* phase64: 组员 meta 同落 (touch 已传播标签),
              * 任一名重启同标不分叉。 */
             uint32_t i;
-            for (i = 0; i < UK_NFILE; i++)
+            for (i = 0; i < k->file_cap; i++)
                 if (k->files[i].used &&
                     ((int32_t)i == fi ||
                      (k->files[fi].link_grp &&
@@ -1104,7 +1104,7 @@ static int32_t uk_secore_xattr(uk_kernel *k, int mode,
          * 否则 write_meta 的推导回填使 CREATE 误判 EEXIST。
          * phase64: 组员同落同清。 */
         uint32_t i;
-        for (i = 0; i < UK_NFILE; i++)
+        for (i = 0; i < k->file_cap; i++)
             if (k->files[i].used &&
                 ((int32_t)i == fi ||
                  (k->files[fi].link_grp &&

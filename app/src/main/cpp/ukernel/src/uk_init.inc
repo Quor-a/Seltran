@@ -792,7 +792,7 @@ static void uk_init_out(uk_kernel *k, const char *s) {
                f->obj < UK_NTTY) {
         uk_tty_slave_write(k, &k->ttys[f->obj], (const uint8_t *)s,
                            (uint32_t)n);
-    } else if (f->used && f->kind == UK_FD_FILE && f->file < UK_NFILE) {
+    } else if (f->used && f->kind == UK_FD_FILE && f->file < k->file_cap) {
         uk_file *mf = &k->files[f->file];
         if ((f->flags & 0x400u)) f->off = mf->len;
         if (!uk_file_ensure(mf, f->off + (uint32_t)n)) {
@@ -3400,7 +3400,7 @@ static void uk_svc_apply_dropins(uk_kernel *k, uk_svc *s,
         /* memfs 上层枚举 (guest 写/删即时同源) */
         uk_memfs_path(k, gdir, mdir, sizeof(mdir));
         { size_t ml = strlen(mdir);
-          for (i = 0; i < UK_NFILE; i++) {
+          for (i = 0; i < k->file_cap; i++) {
               const char *rest; size_t nl;
               if (!k->files[i].used) continue;
               if (strncmp(k->files[i].path, mdir, ml) ||
@@ -3623,16 +3623,17 @@ static int32_t uk_init_memfs_file(uk_kernel *k, const char *guest,
     uk_memfs_path(k, guest, mpath, sizeof(mpath));
     fi = uk_file_find(k, mpath);
     if (fi >= 0) { if (trunc) k->files[fi].len = 0; return fi; }
-    for (i = 0; i < UK_NFILE; i++) if (!k->files[i].used) {
-        uk_file *mf = &k->files[i];
+    fi = uk_file_slot_alloc(k); /* 动态文件表: 满则扩容, 硬上限 -1 */
+    if (fi >= 0) {
+        uk_file *mf = &k->files[fi];
         memset(mf, 0, sizeof(*mf));
         mf->used = 1; mf->mode = 0100644u; mf->gen = 1;
         snprintf(mf->path, sizeof(mf->path), "%s", mpath);
         mf->data = (uint8_t *)calloc(1, UK_FILESZ);
         mf->cap = mf->data ? UK_FILESZ : 0;
-        return i;
+        uk_file_hash_insert(k, fi);
     }
-    return -1;
+    return fi;
 }
 /* phase65: 长度版 (-o -0 清单含内嵌 \0 分隔符)。 */
 static void uk_init_memfs_write_len(uk_kernel *k, const char *guest,
@@ -6583,7 +6584,7 @@ static void uk_socket_release_all(uk_kernel *k, uk_svc *s,
                 pp->opath_refs <= 0) {
                 uint32_t i_;
                 pp->used = 0;
-                for (i_ = 0; i_ < UK_NFILE; i_++)
+                for (i_ = 0; i_ < k->file_cap; i_++)
                     if (k->files[i_].fifo_pipe ==
                         (uint32_t)s->sock_obj[q] + 1)
                         k->files[i_].fifo_pipe = 0;
@@ -7027,7 +7028,7 @@ static int uk_restorecon_read_stdin(uk_kernel *k, char *out,
         out[0] = 0; return 0; /* EOF 空表 */
     case UK_FD_FILE: {
         uk_file *mf;
-        if (f->file >= UK_NFILE) return -1;
+        if (f->file >= k->file_cap) return -1;
         mf = &k->files[f->file];
         if (f->off < mf->len) {
             len = mf->len - f->off;
@@ -7567,7 +7568,7 @@ static int uk_restorecon_cmd(uk_kernel *k, char **argv,
             char mpath[UK_PATH_CAP], host[1024]; int found = 0;
             uint32_t fi;
             uk_memfs_path(k, roots[i], mpath, sizeof(mpath));
-            for (fi = 0; fi < UK_NFILE && !found; fi++)
+            for (fi = 0; fi < k->file_cap && !found; fi++)
                 if (k->files[fi].used)
                     found = uk_restorecon_root_hit(
                         mpath, k->files[fi].path, 1);

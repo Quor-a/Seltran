@@ -4067,7 +4067,7 @@ static void uk_boot_chain_mark(uk_kernel *k, const char *stage,
       uk_init_memfs_write(k, "/run/uk-init/boot-chain", line);
       /* 未盖章前 uk_file_find 可见性过滤查不到, 直扫表 */
       { int q; fi = -1;
-        for (q = 0; q < UK_NFILE; q++)
+        for (q = 0; q < k->file_cap; q++)
             if (k->files[q].used &&
                 !strcmp(k->files[q].path, mp)) { fi = q; break; } }
       for (mi = 0; mi < UK_NMOUNT; mi++)
@@ -4301,7 +4301,7 @@ static void uk_boot_chain_mark(uk_kernel *k, const char *stage,
                     uk_memfs_path(k, names[ni], hp,
                                   sizeof(hp));
                     hi = -1;
-                    for (q = 0; q < UK_NFILE; q++)
+                    for (q = 0; q < k->file_cap; q++)
                         if (k->files[q].used &&
                             !strcmp(k->files[q].path, hp)) {
                             hi = q; break;
