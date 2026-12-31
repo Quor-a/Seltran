@@ -514,6 +514,36 @@ with zipfile.ZipFile(APK) as z:
           b"if (k->sleep_budget_ns &&\n                want > k->sleep_budget_ns - k->sleep_used_ns)" in c_fix,
           "默认不限睡眠预算 (不伪造无信号 EINTR, 修 Python time.sleep 自旋/subprocess.run 卡死)")
 
+    print("=== 2t. A64 解释性能 + 执行统计 + 跨版本持久化 ===")
+    check(b"ukernel: stats steps=%llu" in c_fix and
+          b"--stats" in c_fix and b"uk_stats_on" in c_fix and
+          b"uk_overlay_copyup_body" in p_inc and
+          b"uk_persist_sync_idx2_body" in p_inc,
+          "ukernel --stats 执行统计 (指令/syscall/文件/fork-exec/等时/overlay/最后 PC)")
+    check(b"if (uk_arm64_stats_on)" in a64_src and
+          b"uk_arm64_last_svc_pc" in a64_src,
+          "解释器记录最后执行 PC/指令字/SVC PC")
+    check(b"gen_epoch" in a64_src and b"a64_wm_gen" in a64_src and
+          b"A64_PRE_N 8192u" in a64_src and
+          b"b_sysreg" in a64_src and b"b_barriers" in a64_src and
+          b"b_dcops" in a64_src and b"b_hints" in a64_src,
+          "A64 解释器: 预解码内容校验 + gen_epoch + 8192 表 + 0xD5 特权指令快路")
+    check(b"pslot = (unsigned)((c->pc >> 2) & (A64_PRE_N - 1u))" in a64_src,
+          "A64 运行循环内联预解码命中快路")
+    check(b"if (bucket == B_BRANCH) {" in a64_src and
+          b"if (bucket == B_DPREG) {" in a64_src and
+          b"if (bucket == B_LDST) {" in a64_src,
+          "A64 分桶谓词冗余消除 (a64_classify 单源)")
+    check(b"uk_tls_in_svc++" in c_fix and b"prot_lift_pg[64]" in c_fix and
+          b"uk_prot_next_restricted" in c_fix,
+          "内核懒抬升 (SVC 窗口单页 mprotect + 8 页跳读, 消 mprotect 风暴)")
+    check(dex_has("assetFingerprint", "ukernel: stats ", "[stats ", "--stats", "fp="),
+          "Ubuntu 执行统计回执 + 资产指纹戳 (App 侧)")
+    if os.path.exists(disk):
+        b = open(disk, "rb").read()
+        check(b"ukernel: stats steps=%llu" in b and b"overlay_r_ms=" in b,
+              "磁盘 libukernel.so 含 --stats 执行统计回执 (与源码同源)")
+
     print("=== 3. proot loader ===")
     check("assets/linux_env/libproot-loader.so" in names, "libproot-loader.so")
 

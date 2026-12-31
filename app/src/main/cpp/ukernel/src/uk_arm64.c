@@ -492,6 +492,9 @@ struct a64_wm {
                             * 统计不变 (apt store 解压热路径) */
     uint32_t *block_ver; uint32_t nblocks;      /* 64B 块版本 (监视失效) */
     uint32_t *code_gen; uint32_t npages;        /* 每页预解码 generation */
+    uint32_t gen_epoch;  /* 全局失效纪元: 有效 gen = code_gen[p] + gen_epoch,
+                          * 全页失效 (SVC 接缝/IC IALLU) 只需 O(1) 递增,
+                          * 不再逐页 (1GiB 档 262144 页) 扫描递增 (性能) */
     uint64_t *d_dirty, *i_stale;                /* strict A 档行位图 (64 行/页) */
     uint8_t *fetch_view;                        /* strict A 档取指快照 */
     /* apt-store-perf: 预解码缓存 256->4096 并缓存分类桶 (bucket,
@@ -499,7 +502,7 @@ struct a64_wm {
      * 抖动使每指令重走 SME/MOPS/LDRA/SVE/crypto/桶分类链;
      * 桶仅由 insn 字决定 (纯函数), 失效仍靠 pc+code_gen+insn
      * 三重校验, 与旧预解码同口径。 */
-#define A64_PRE_N 4096u
+#define A64_PRE_N 8192u
     struct { uint64_t pc; uint32_t gen, insn; int valid; int bucket; }
         pre[A64_PRE_N];
     /* 性能/JIT 缓存 phase1: 基本块缓存。直映 512 块, 每块至多
@@ -549,6 +552,9 @@ struct a64_wm {
     uint64_t last_fetch_pc; int last_fetch_valid;
     uk_arm64_weakmem_stats st;
 };
+static uint32_t a64_wm_gen(a64_cpu *c, uint64_t pg) {
+    return pg < c->wm->npages ? c->wm->code_gen[pg] + c->wm->gen_epoch : 0;
+}
 static uint64_t a64_wm_rng(a64_cpu *c) {   /* xorshift64*, 调度随机流 */
     uint64_t z = c->wm->rng;
     z ^= z >> 12; z ^= z << 25; z ^= z >> 27; c->wm->rng = z;
@@ -564,13 +570,38 @@ static void a64_wm_bump_blocks(a64_cpu *c, uint64_t addr, unsigned n) {
 static void a64_wm_touch_code(a64_cpu *c, a64_mem *M, uint64_t addr, unsigned n) {
     uint64_t p0, p1, p; (void)M;
     if (!n) return;
+    c->wm->st.icache_invalidations++;
+    if (!c->wm->perf_on) return;   /* 预解码按内容校验, code_gen 只服务块缓存 */
     p0 = addr / A64_WM_PAGE; p1 = (addr + n - 1) / A64_WM_PAGE;
     for (p = p0; p <= p1 && p < c->wm->npages; p++) c->wm->code_gen[p]++;
-    c->wm->st.icache_invalidations++;
+}
+/* 小端定长写字节 (宿主/客体均 LE): 1/2/4/8 用定长 memcpy 走寄存器,
+ * 免可变长 memcpy 触发 __memcpy_chk 调用 (drain/store 热路径)。 */
+static __attribute__((always_inline)) inline
+void a64_put_le(uint8_t *dst, uint64_t v, unsigned n) {
+    switch (n) {
+    case 1: dst[0] = (uint8_t)v; break;
+    case 2: { uint16_t t = (uint16_t)v; memcpy(dst, &t, 2); break; }
+    case 4: { uint32_t t = (uint32_t)v; memcpy(dst, &t, 4); break; }
+    case 8: memcpy(dst, &v, 8); break;
+    default: { unsigned i; for (i = 0; i < n; i++) dst[i] = (uint8_t)(v >> (8 * i)); break; }
+    }
+}
+static __attribute__((always_inline)) inline
+void a64_copy_le(uint8_t *dst, const uint8_t *src, unsigned n) {
+    uint64_t v = 0;
+    switch (n) {
+    case 1: dst[0] = src[0]; break;
+    case 2: { uint16_t t; memcpy(&t, src, 2); memcpy(dst, &t, 2); break; }
+    case 4: { uint32_t t; memcpy(&t, src, 4); memcpy(dst, &t, 4); break; }
+    case 8: memcpy(dst, src, 8); break;
+    default:
+        memcpy(&v, src, n); a64_put_le(dst, v, n); break;
+    }
 }
 /* 数据写落全局内存的统一后处理: 块版本 + code_gen + strict 脏行 */
 static void a64_wm_global_written(a64_cpu *c, a64_mem *M, uint64_t addr, unsigned n) {
-    a64_wm_bump_blocks(c, addr, n);
+    if (c->wm->perf_on) a64_wm_bump_blocks(c, addr, n);
     a64_wm_touch_code(c, M, addr, n);
     if (c->wm->strict_smc && n) {
         int idc = (c->wm->ctr_el0 >> 28) & 1, dic = (c->wm->ctr_el0 >> 29) & 1;
@@ -587,14 +618,16 @@ static void a64_wm_global_written(a64_cpu *c, a64_mem *M, uint64_t addr, unsigne
         }
     }
 }
-static void a64_sb_page_add(a64_cpu *c, uint64_t addr, unsigned n, int delta) {
+static __attribute__((always_inline)) inline
+void a64_sb_page_add(a64_cpu *c, uint64_t addr, unsigned n, int delta) {
     uint64_t p0, p1, p;
     if (!c->wm->sb_page_cnt || !n) return;
     p0 = addr / A64_WM_PAGE; p1 = (addr + n - 1) / A64_WM_PAGE;
     for (p = p0; p <= p1 && p < c->wm->npages; p++)
         c->wm->sb_page_cnt[p] = (uint32_t)((int32_t)c->wm->sb_page_cnt[p] + delta);
 }
-static int a64_sb_page_any(a64_cpu *c, uint64_t addr, unsigned n) {
+static __attribute__((always_inline)) inline
+int a64_sb_page_any(a64_cpu *c, uint64_t addr, unsigned n) {
     uint64_t p0, p1, p;
     if (!c->wm->sb_n) return 0;
     if (!c->wm->sb_page_cnt || !n) return 1;
@@ -608,10 +641,18 @@ static int a64_sb_page_any(a64_cpu *c, uint64_t addr, unsigned n) {
 static void a64_wm_drain_at(a64_cpu *c, a64_mem *M, unsigned idx) {
     a64_sb_entry e = c->wm->sb[idx]; unsigned i;
     a64_sb_page_add(c, e.addr, e.size, -1);
-    for (i = 0; i < e.size; i++)
-        if (e.addr + i < M->sz) M->m[e.addr + i] = e.bytes[i];
-    memmove(&c->wm->sb[idx], &c->wm->sb[idx + 1],
-            (c->wm->sb_n - idx - 1) * sizeof(a64_sb_entry));
+    if (e.addr + e.size <= M->sz)
+        a64_copy_le(M->m + e.addr, e.bytes, e.size); /* 快路径: 定长直拷 */
+    else
+        for (i = 0; i < e.size; i++)
+            if (e.addr + i < M->sz) M->m[e.addr + i] = e.bytes[i];
+    { unsigned rem = c->wm->sb_n - idx - 1, k;
+      if (rem <= 4) {
+          for (k = 0; k < rem; k++)
+              c->wm->sb[idx + k] = c->wm->sb[idx + k + 1];
+      } else
+          memmove(&c->wm->sb[idx], &c->wm->sb[idx + 1],
+                  rem * sizeof(a64_sb_entry)); }
     c->wm->sb_n--; c->wm->st.drained++;
     a64_wm_global_written(c, M, e.addr, e.size);
 }
@@ -665,7 +706,7 @@ static int a64_wm_store(a64_cpu *c, a64_mem *M, uint64_t addr, uint64_t val,
     a64_sb_page_add(c, addr, n, 1);
     e->addr = addr; e->size = (uint8_t)n; e->is_release = (uint8_t)is_release;
     e->seq = ++c->wm->seq;
-    for (i = 0; i < n; i++) e->bytes[i] = (uint8_t)(val >> (8 * i));
+    a64_put_le(e->bytes, val, n);   /* 小端定长写 (宿主/客体均 LE) */
     c->wm->st.enqueued++;
     a64_wm_touch_code(c, M, addr, n);   /* 写命中页失效预解码 (58 §1.1) */
     return 0;
@@ -673,17 +714,30 @@ static int a64_wm_store(a64_cpu *c, a64_mem *M, uint64_t addr, uint64_t val,
 /* 读: 全局当前值 + 本缓冲 forwarding 按字节合并 (最新 seq 覆盖);
  * 同址 forwarding 不可绕过, 含 LDAPR (53 §2.2) 与部分重叠。 */
 static uint64_t a64_wm_read(a64_cpu *c, a64_mem *M, uint64_t addr, unsigned n) {
-    uint8_t b[8]; unsigned i, k; uint64_t v = 0; int fwd = 0;
+    uint64_t v = 0;
     if (c->null_fault) return 0;    /* S0: 本指令已 fault, 后续块无副作用 */
     if (!addr && n) { c->null_fault = 1; return 0; }   /* S0: ldr [0] */
-    for (i = 0; i < n && i < 8; i++)
-        b[i] = (addr + i < M->sz) ? M->m[addr + i] : 0;
-    /* apt-store-perf: 逆序扫描 (最新 seq 先覆盖), 字节全覆盖即停;
-     * 旧正序全扫 sb (容量 32) 是 inflate 逐字节 load 热路径。
-     * forwarding_hits 口径不变: 任一重叠即计 (逆序先命中者已置位,
-     * 无重叠时仍全扫确认)。 */
+    if (n && n <= 8 && addr <= M->sz && n <= M->sz - addr) {
+        /* 快路径: 定长小端直读 (宿主/客体均 LE), 免可变长 memcpy 调用 */
+        switch (n) {
+        case 1: v = M->m[addr]; break;
+        case 2: { uint16_t t; memcpy(&t, M->m + addr, 2); v = t; break; }
+        case 4: { uint32_t t; memcpy(&t, M->m + addr, 4); v = t; break; }
+        case 8: { uint64_t t; memcpy(&t, M->m + addr, 8); v = t; break; }
+        default: memcpy(&v, M->m + addr, n);
+                 v &= ((uint64_t)1 << (8 * n)) - 1; break;
+        }
+    } else {
+        uint8_t b[8]; unsigned i;
+        for (i = 0; i < n && i < 8; i++)
+            b[i] = (addr + i < M->sz) ? M->m[addr + i] : 0;
+        memcpy(&v, b, n > 8 ? 8 : n);
+    }
     if (a64_sb_page_any(c, addr, n)) {
-        unsigned covered = 0, full = (n >= 8) ? 0xFFu : ((1u << n) - 1u);
+        uint8_t b[8]; unsigned i, k, covered = 0;
+        unsigned full = (n >= 8) ? 0xFFu : ((1u << n) - 1u);
+        int fwd = 0;
+        memcpy(b, &v, 8);
         for (k = c->wm->sb_n; k-- > 0 && covered != full; ) {
             a64_sb_entry *e = &c->wm->sb[k];
             if (!a64_wm_overlap(e->addr, e->size, addr, n)) continue;
@@ -697,9 +751,11 @@ static uint64_t a64_wm_read(a64_cpu *c, a64_mem *M, uint64_t addr, unsigned n) {
                 }
             }
         }
+        if (fwd) {
+            c->wm->st.forwarding_hits++;
+            memcpy(&v, b, n > 8 ? 8 : n);
+        }
     }
-    if (fwd) c->wm->st.forwarding_hits++;
-    for (i = 0; i < n && i < 8; i++) v |= (uint64_t)b[i] << (8 * i);
     return v;
 }
 /* FP/SIMD 标量访存 (第六阶段 A: 真实发行版 ld.so/libc 内联
@@ -816,10 +872,9 @@ fault:
     return -1;
 }
 static void a64_wm_icache_invalidate(a64_cpu *c, a64_mem *M, uint64_t addr, int all) {
-    uint32_t p;
-    if (all) { for (p = 0; p < c->wm->npages; p++) c->wm->code_gen[p]++; }
-    else if (addr / A64_WM_PAGE < c->wm->npages)
-        c->wm->code_gen[addr / A64_WM_PAGE]++;
+    if (all) c->wm->gen_epoch++;   /* O(1) 全页失效 (有效 gen 全体 +1) */
+    else { uint64_t pg = addr / A64_WM_PAGE;
+           if (pg < c->wm->npages) c->wm->code_gen[pg]++; }
     c->wm->st.icache_invalidations++; (void)M;
 }
 /* strict A 档: DSB 时把维护齐备 (d_dirty=0 且 i_stale=0) 的行同步到取指视图 */
@@ -842,8 +897,13 @@ static void a64_wm_strict_sync(a64_cpu *c, a64_mem *M) {
  * 基本块缓存 (性能/JIT phase1), 未中再查预解码缓存。 */
 static int a64_classify(uint32_t insn);   /* 定义在 a64_step 前 */
 #define A64_BUCKET_BRANCH 4   /* 与下方 enum B_BRANCH 同值, 静态断言钉版 */
-static uint32_t a64_fetch_word(a64_cpu *c, a64_mem *M, uint64_t pc) {
+static __attribute__((always_inline)) inline
+uint32_t a64_fetch_word(a64_cpu *c, a64_mem *M, uint64_t pc) {
     uint32_t insn = 0; unsigned i;
+    if (!c->wm->strict_smc && pc <= M->sz && 4 <= M->sz - pc) {
+        memcpy(&insn, M->m + pc, 4);   /* 快路径: 直读 4 字节小端 */
+        return insn;
+    }
     for (i = 0; i < 4; i++) {
         uint8_t b = 0;
         if (pc + i < M->sz)
@@ -993,12 +1053,9 @@ static int a64_blk_resident(a64_cpu *c, uint64_t pc) {
     if (c->wm->blk[set + 1].valid &&
         c->wm->blk[set + 1].pc == pc) s = set + 1;
     if (!c->wm->blk[s].valid || c->wm->blk[s].pc != pc) return 0;
-    gen = pc / A64_WM_PAGE < c->wm->npages
-        ? c->wm->code_gen[pc / A64_WM_PAGE] : 0;
-    gen2 = c->wm->blk[s].cross &&
-        pc / A64_WM_PAGE + 1 < c->wm->npages
-        ? c->wm->code_gen[pc / A64_WM_PAGE + 1]
-        : c->wm->blk[s].gen2;
+    uint64_t bpg = pc / A64_WM_PAGE;
+    gen = a64_wm_gen(c, bpg);
+    gen2 = c->wm->blk[s].cross ? a64_wm_gen(c, bpg + 1) : c->wm->blk[s].gen2;
     return c->wm->blk[s].gen == gen && c->wm->blk[s].gen2 == gen2;
 }
 /* mode 位: 1 父块命中补形成, 2 直达分支目标预形成,
@@ -1021,12 +1078,10 @@ static void a64_blk_prefetch_chain_budget(a64_cpu *c, a64_mem *M,
         ss = sset;
         if (c->wm->blk[sset + 1].valid &&
             c->wm->blk[sset + 1].pc == spc) ss = sset + 1;
-        sgen = spc / A64_WM_PAGE < c->wm->npages
-             ? c->wm->code_gen[spc / A64_WM_PAGE] : 0;
+        sgen = a64_wm_gen(c, spc / A64_WM_PAGE);
         if (c->wm->blk[ss].valid && c->wm->blk[ss].pc == spc) {
-            sgen2 = c->wm->blk[ss].cross &&
-                spc / A64_WM_PAGE + 1 < c->wm->npages
-                ? c->wm->code_gen[spc / A64_WM_PAGE + 1]
+            sgen2 = c->wm->blk[ss].cross
+                ? a64_wm_gen(c, spc / A64_WM_PAGE + 1)
                 : c->wm->blk[ss].gen2;
             if (c->wm->blk[ss].gen == sgen &&
                 c->wm->blk[ss].gen2 == sgen2) {
@@ -1143,9 +1198,8 @@ static void a64_blk_prefetch_chain_budget(a64_cpu *c, a64_mem *M,
             (spc + 4ull * (slen - 1)) / A64_WM_PAGE !=
             spc / A64_WM_PAGE;
         c->wm->blk[ss].gen2 =
-            c->wm->blk[ss].cross &&
-            spc / A64_WM_PAGE + 1 < c->wm->npages
-            ? c->wm->code_gen[spc / A64_WM_PAGE + 1] : sgen;
+            c->wm->blk[ss].cross
+            ? a64_wm_gen(c, spc / A64_WM_PAGE + 1) : sgen;
         if (c->wm->blk[ss].cross)
             c->wm->st.block_cross_page_formed++;
         c->wm->blk[ss].len = (uint8_t)slen;
@@ -1287,17 +1341,19 @@ static void a64_blk_prefetch_successors(a64_cpu *c, a64_mem *M,
 static uint32_t a64_wm_fetch(a64_cpu *c, a64_mem *M, uint64_t pc,
                              int *bucket_out) {
     unsigned slot = (unsigned)((pc >> 2) & (A64_PRE_N - 1u));
-    uint32_t gen = (pc / A64_WM_PAGE < c->wm->npages)
-                 ? c->wm->code_gen[pc / A64_WM_PAGE] : 0;
+    uint32_t gen = 0;   /* 仅块缓存 (perf_on) 需要逐页 generation */
     uint32_t insn;
-    int entry = !c->wm->last_fetch_valid || pc != c->wm->last_fetch_pc + 4;
-    uint64_t prev_pc = c->wm->last_fetch_pc;
-    int prev_valid = c->wm->last_fetch_valid;
-    c->wm->last_fetch_pc = pc; c->wm->last_fetch_valid = 1;
-    if (a64_wm_drain_overlapping(c, M, pc, 4)) {
+    int entry = 0, prev_valid = 0; uint64_t prev_pc = 0;
+    if (c->wm->perf_on) {   /* 块缓存关时免每指令 last_fetch 记账 */
+        gen = a64_wm_gen(c, pc / A64_WM_PAGE);
+        entry = !c->wm->last_fetch_valid || pc != c->wm->last_fetch_pc + 4;
+        prev_pc = c->wm->last_fetch_pc;
+        prev_valid = c->wm->last_fetch_valid;
+        c->wm->last_fetch_pc = pc; c->wm->last_fetch_valid = 1;
+    }
+    if (c->wm->sb_n && a64_wm_drain_overlapping(c, M, pc, 4)) {
         c->wm->st.fetch_drained++;
-        gen = (pc / A64_WM_PAGE < c->wm->npages)
-            ? c->wm->code_gen[pc / A64_WM_PAGE] : 0;
+        if (c->wm->perf_on) gen = a64_wm_gen(c, pc / A64_WM_PAGE);
     }
     if (c->wm->perf_on && entry && prev_valid &&
         !(prev_pc & 3) && prev_pc + 4 <= M->sz &&
@@ -1504,9 +1560,8 @@ static uint32_t a64_wm_fetch(a64_cpu *c, a64_mem *M, uint64_t pc,
             if (c->wm->blk[bset + 1].valid &&
                 c->wm->blk[bset + 1].pc == pc) bs = bset + 1;
             if (c->wm->blk[bs].valid && c->wm->blk[bs].pc == pc) {
-                uint32_t gen2 = c->wm->blk[bs].cross &&
-                    pc / A64_WM_PAGE + 1 < c->wm->npages
-                    ? c->wm->code_gen[pc / A64_WM_PAGE + 1]
+                uint32_t gen2 = c->wm->blk[bs].cross
+                    ? a64_wm_gen(c, pc / A64_WM_PAGE + 1)
                     : c->wm->blk[bs].gen2;
                 if (c->wm->blk[bs].gen == gen &&
                     c->wm->blk[bs].gen2 == gen2) {
@@ -1611,9 +1666,8 @@ static uint32_t a64_wm_fetch(a64_cpu *c, a64_mem *M, uint64_t pc,
                     c->wm->blk[bs].cross =
                         (pc + 4ull * (len - 1)) / A64_WM_PAGE !=
                         pc / A64_WM_PAGE;
-                    c->wm->blk[bs].gen2 = c->wm->blk[bs].cross &&
-                        pc / A64_WM_PAGE + 1 < c->wm->npages
-                        ? c->wm->code_gen[pc / A64_WM_PAGE + 1] : gen;
+                    c->wm->blk[bs].gen2 = c->wm->blk[bs].cross
+                        ? a64_wm_gen(c, pc / A64_WM_PAGE + 1) : gen;
                     if (c->wm->blk[bs].cross)
                         c->wm->st.block_cross_page_formed++;
                     c->wm->blk[bs].len = (uint8_t)len;
@@ -1647,15 +1701,27 @@ static uint32_t a64_wm_fetch(a64_cpu *c, a64_mem *M, uint64_t pc,
             }
         }
     }
-    if (c->wm->pre[slot].valid && c->wm->pre[slot].pc == pc &&
-        c->wm->pre[slot].gen == gen) {
-        c->wm->st.predecode_hits++;
-        *bucket_out = c->wm->pre[slot].bucket;
-        return c->wm->pre[slot].insn;
+    /* 预解码快路: 内容校验 (取指字与缓存一致即命中)。写/内核拷贝
+     * 命中代码页时指令字本身变化, 下一取指即 miss 重解码; SVC/数据写
+     * 不再靠全页失效清空 4096 项 (旧口径下每次 syscall 全失效, 热代码
+     * 循环每次系统调用后全部重取指重分类)。gen 仅块缓存校验用。 */
+    if (c->wm->pre[slot].valid && c->wm->pre[slot].pc == pc) {
+        uint32_t cur;
+        if (!c->wm->strict_smc && pc <= M->sz && 4 <= M->sz - pc)
+            memcpy(&cur, M->m + pc, 4);
+        else
+            cur = a64_fetch_word(c, M, pc);
+        if (cur == c->wm->pre[slot].insn) {
+            c->wm->st.predecode_hits++;
+            *bucket_out = c->wm->pre[slot].bucket;
+            return cur;
+        }
+        insn = cur;
+    } else {
+        insn = a64_fetch_word(c, M, pc);
     }
     *bucket_out = -1;
     c->wm->st.predecode_misses++;
-    insn = a64_fetch_word(c, M, pc);
     c->wm->pre[slot].pc = pc; c->wm->pre[slot].gen = gen;
     c->wm->pre[slot].insn = insn; c->wm->pre[slot].valid = 1;
     c->wm->pre[slot].bucket = -1;
@@ -14558,6 +14624,11 @@ static int a64_classify(uint32_t insn) {
     if (is_simd_fp(insn)) return B_SIMDFP;
     return B_LDST;
 }
+/* 执行统计 (-stats): 最后执行指令 PC/字、最后 SVC PC。由 ukernel.c
+ * 置开关并读取; 默认关, 每指令只多一次全局判零。 */
+int uk_arm64_stats_on = 0;
+uint64_t uk_arm64_last_pc = 0, uk_arm64_last_svc_pc = 0;
+uint32_t uk_arm64_last_insn = 0;
 static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_t insn,
                     int bucket,
                     int *halt, int *exitcode, char *err, size_t errcap) {
@@ -14605,7 +14676,7 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
     }
 
     /* --- FEAT_SME ZA 教学子集 (位图/锚点见 upstream/A64-SME.md) --- */
-    if (bucket == B_SME || a64_sme_class(insn) != A64_SME_NONE) {
+    if (bucket == B_SME) {
         if (a64_sme_step(c, M, insn, err, errcap)) return -1;
         goto done;
     }
@@ -14643,7 +14714,7 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
 
     /* ---- Data processing -- immediate (op0 = 100x, bits[28:26]=100) ---- */
   b_dpimm:
-    if (bucket == B_DPIMM || is_dp_imm(insn)) {
+    if (bucket == B_DPIMM) {
         sf = insn >> 31; is64 = sf;
         Rd = insn & 31; Rn = (insn >> 5) & 31;
         /* ADR / ADRP */
@@ -14817,7 +14888,7 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
 
     /* ---- Branches, exception generating, system (op0 = 101x) ---- */
   b_branch:
-    if (bucket == B_BRANCH || is_branch(insn)) {
+    if (bucket == B_BRANCH) {
         /* phase35 AUTIA/BSPPC / RETAA/BSPPC 立即数形:
          * 验 LR 双 modifier SP + (PC - imm16*4), label
          * 为对应 PACIASPPC 地址。非 hint 形, PAC 关时
@@ -14929,6 +15000,86 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
             if ((nz && isset) || (!nz && !isset)) next = (uint64_t)((int64_t)c->pc + off);
             goto done;
         }
+        /* BR / BLR / RET 与认证分支 BRAA/BLRAA/BRAB/BLRAB/
+         * BRAAZ 家族/RETAA/RETAB (第十九阶段); ERET/DRPS 为
+         * EL0 UNDEF。此前 RETAA 被当普通 RET 执行 (bits4:0 忽略),
+         * BRAA 落 unsupported。BTI 强制档: BR 须落 BTI j/jc,
+         * BLR 须落 BTI c/jc (plain BTI 两者皆可), 认证分支同查。 */
+        if ((insn & 0xFE000000) == 0xD6000000) {
+            unsigned kind = (insn >> 21) & 15;
+            unsigned rm = insn & 31;
+            int is_call = 0, ok;
+            Rn = (insn >> 5) & 31;
+            r = a64_rg(x, c->sp, Rn);
+            if (insn == 0xD69F03E0u || insn == 0xD6BF03E0u) {
+                why = "UNDEF: ERET/DRPS at EL0"; goto bad;
+            }
+            if (insn == 0xD65F0BFFu || insn == 0xD65F0FFFu) { /* RETAA/RETAB */
+                if (!c->pac_on) { why = "UNDEF: RETAA/RETAB, PAuth not declared"; goto bad; }
+                /* phase36: PACM 置位时第二 modifier=X16 */
+                next = pacm ? a64_pac_auth_x(c, insn == 0xD65F0FFFu,
+                                             c->sp, x[16], 2, x[30], &ok)
+                            : a64_pac_auth(c, insn == 0xD65F0FFFu,
+                                           c->sp, x[30], &ok);
+                if (!ok) { why = "PAC authentication failure (FPAC, RETAA/RETAB)"; goto bad; }
+                if (!next) { why = "guest fault: SIGSEGV addr=0x0 access=exec"; goto bad; }
+                goto done;
+            }
+            if ((insn & 0xFFFFF800u) == 0xD71F0800u ||
+                (insn & 0xFFFFF800u) == 0xD73F0800u) {
+                /* bit10=key B (BRAB/BLRAB), 掩码已清该位 */
+                /* BRAA/BLRAA/BRAB/BLRAB Xn, Xm: 认证 Xn (ctx=Xm) 后跳 */
+                if (!c->pac_on) { why = "UNDEF: authenticated branch, PAuth not declared"; goto bad; }
+                is_call = !!((insn >> 21) & 1);
+                next = a64_pac_auth(c, !!((insn >> 10) & 1),
+                                    a64_rg(x, c->sp, rm), r, &ok);
+                if (!ok) { why = "PAC authentication failure (FPAC, BRAA family)"; goto bad; }
+                if (is_call) x[30] = c->pc + 4;
+                goto bti_check;
+            }
+            if ((insn & 0xFFFFFC1Fu) == 0xD61F081Fu ||
+                (insn & 0xFFFFFC1Fu) == 0xD63F081Fu ||
+                (insn & 0xFFFFFC1Fu) == 0xD61F0C1Fu ||
+                (insn & 0xFFFFFC1Fu) == 0xD63F0C1Fu) {
+                /* BRAAZ/BLRAAZ/BRABZ/BLRABZ Xn: ctx=0 */
+                if (!c->pac_on) { why = "UNDEF: authenticated branch, PAuth not declared"; goto bad; }
+                is_call = !!((insn >> 21) & 1);
+                next = a64_pac_auth(c, !!((insn >> 10) & 1), 0, r, &ok);
+                if (!ok) { why = "PAC authentication failure (FPAC, BRAAZ family)"; goto bad; }
+                if (is_call) x[30] = c->pc + 4;
+                goto bti_check;
+            }
+            if (kind == 0 && rm == 0) { next = r; goto bti_check; }       /* BR */
+            if (kind == 1 && rm == 0) { is_call = 1; x[30] = c->pc + 4; next = r; goto bti_check; } /* BLR */
+            if (kind == 2 && rm == 0) { next = r;                          /* RET (BTI 不查) */
+                if (!next) { why = "guest fault: SIGSEGV addr=0x0 access=exec"; goto bad; }
+                goto done; }
+            why = "UNDEF: branch-register reserved form"; goto bad;
+        bti_check:
+            if (!next) {   /* S0: br/blr 0 不再重执行镜像首指令 */
+                why = "guest fault: SIGSEGV addr=0x0 access=exec";
+                goto bad;
+            }
+            if (c->bti_enforce && c->pac_on) {
+                uint32_t tw = (uint32_t)a64_rd(M, next, 4);
+                unsigned th = (tw >> 5) & 127;
+                int is_bti = (tw & 0xFFFFF01Fu) == 0xD503201Fu &&
+                             (th == 32 || th == 34 || th == 36 || th == 38);
+                int ok_type = is_bti && (th == 32 || th == 38 ||
+                                         (is_call ? th == 34 : th == 36));
+                if (!ok_type) {
+                    why = "BTI landing-pad fault (indirect branch target)";
+                    goto bad;
+                }
+            }
+            goto done;
+        }
+        /* 快速预筛 (性能): BR/BLR/RET 已前移, 本区剩余只可能是
+         * 0xD4/0xD5 系统/异常形; 其余直接 fail-closed, 不再逐表
+         * (gic/tlbi/plbi/at/dc/...) 线性扫描。 */
+        if ((insn >> 24) != 0xD4u && (insn >> 24) != 0xD5u) {
+            why = "unsupported branch/system"; goto bad;
+        }
         /* SVC / HLT / BRK */
         if ((insn & 0xFFE0001F) == 0xD4000001) {
             unsigned i; int32_t rv;
@@ -15036,6 +15187,28 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
             th->exit_code = *exitcode;   /* 多线程时仅本线程退出 */
             goto done;
         }
+        /* 性能快路: Python/musl 高频 0xD5 指令绕过特权 UNDEF 表。
+         * MRS/MSR 系统寄存器 (0xD51x/0xD53x: TLS 读 TPIDR_EL0 等) 与
+         * 0xD503 屏障族 (DMB/DSB/ISB/CLREX/SB) 及已建模 DC/IC 7 形,
+         * 旧顺序排在 gic/tlbi/plbi/at/dcpriv/dcunmod 等 250+ 项特权表
+         * 之后, 每条高频指令线性扫全表。三族前缀与特权表前缀
+         * (0xD508/0xD50C/0xD50E/0xD50B/0xD528) 不重叠, 直跳表后既有
+         * 处理块语义逐条等价。 */
+        if ((insn & 0xFFF00000u) == 0xD5300000u ||
+            (insn & 0xFFF00000u) == 0xD5100000u)
+            goto b_sysreg;
+        if ((insn & 0xFFFFF000u) == 0xD5033000u)
+            goto b_barriers;
+        { uint32_t dw = insn & ~31u;
+          if (dw == 0xD50B7420u || dw == 0xD50B7B20u || dw == 0xD50B7520u ||
+              dw == 0xD50B7A20u || dw == 0xD50B7E20u || dw == 0xD50B7C20u ||
+              dw == 0xD50B7D20u)
+              goto b_dcops; }
+        /* HINT/NOP (0xD503201F 掩码, 含 PACIASP/BTI 形): 编译对齐
+         * 填充 NOP 在解释执行高频出现, 同理由快路直跳 (旧顺序落
+         * sysreg 块后还要扫屏障等分支). */
+        if ((insn & 0xFFFFF01Fu) == 0xD503201Fu)
+            goto b_hints;
         /* phase47 WFET/WFIT (FEAT_WFxT, clang +wfxt/armv8.7-a
          * 锚点 D5031000/D5031020|Rt) 与 CFP/DVP/COSP/CPP RCTX
          * (FEAT_SPECRES/SPECRES2, clang +predres/+predres2 锚点
@@ -15354,6 +15527,7 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
         }
         /* MRS/MSR 系统寄存器子集: NZCV/DAIF/FPCR/FPSR 真存取, 只读 ID 寄存器
            给出与画像一致的合成值 (明示), 其余系统指令按 hint 处理。 */
+  b_sysreg:
         if ((insn & 0xFFC00000) == 0xD5400000 || (insn & 0xFFC00000) == 0xD5000000) {
             unsigned rt = insn & 31; int is_read = (insn >> 21) & 1;
             uint32_t sysreg = insn & 0xFFFFFFE0u;  /* op0/op1/CRn/CRm/op2 (去 L 与 Rt) */
@@ -15588,6 +15762,7 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
         /* 屏障 / CLREX / DC / IC (第四阶段 A, batch-56 §3.3 / 58 §1.1):
          * 不再 NOP 假装——DMB/DSB 真排空, DC/IC 真失效预解码并推进
          * strict 维护状态, ISB 清本线程预解码链, CLREX 清监视。 */
+  b_barriers:
         if ((insn & 0xFFFFF0FFu) == 0xD50330BFu) {              /* DMB */
             /* ISH/SY/NSH/OSH 全排空; ISHLD 简化全排空登记强度损失;
              * ISHST store-store 序排空至该点 (缓冲皆 store, 等价全排空) */
@@ -15631,6 +15806,7 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
                 memset(c->wm->i_stale, 0, c->wm->npages * sizeof(uint64_t));
             c->wm->st.dc_ic_ops++; goto done;
         }
+  b_dcops:
         { static const struct { uint32_t w; int kind; } dcops[] = {
               {0xD50B7420u,0},              /* DC ZVA: 清零 64B 块 (DCZID) */
               {0xD50B7B20u,1},              /* DC CVAU: 推到 PoU */
@@ -15778,6 +15954,7 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
          * PAC/BTI hint 在画像开时真执行 (PACIASP 家族签/验 LR,
          * BTI 为 landing pad); PAC 关时同为 NOP (架构保证旧
          * 硬件兼容)。1716 形签/验 x17, context=x16。 */
+  b_hints:
         if ((insn & 0xFFFFF01Fu) == 0xD503201Fu) {
             unsigned hint = (insn >> 5) & 127;
             int ok;
@@ -15906,86 +16083,12 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
             why = "UNDEF: SYS/AT/TLBI or unknown system instruction at EL0";
             goto bad;
         }
-        /* BR / BLR / RET 与认证分支 BRAA/BLRAA/BRAB/BLRAB/
-         * BRAAZ 家族/RETAA/RETAB (第十九阶段); ERET/DRPS 为
-         * EL0 UNDEF。此前 RETAA 被当普通 RET 执行 (bits4:0 忽略),
-         * BRAA 落 unsupported。BTI 强制档: BR 须落 BTI j/jc,
-         * BLR 须落 BTI c/jc (plain BTI 两者皆可), 认证分支同查。 */
-        if ((insn & 0xFE000000) == 0xD6000000) {
-            unsigned kind = (insn >> 21) & 15;
-            unsigned rm = insn & 31;
-            int is_call = 0, ok;
-            Rn = (insn >> 5) & 31;
-            r = a64_rg(x, c->sp, Rn);
-            if (insn == 0xD69F03E0u || insn == 0xD6BF03E0u) {
-                why = "UNDEF: ERET/DRPS at EL0"; goto bad;
-            }
-            if (insn == 0xD65F0BFFu || insn == 0xD65F0FFFu) { /* RETAA/RETAB */
-                if (!c->pac_on) { why = "UNDEF: RETAA/RETAB, PAuth not declared"; goto bad; }
-                /* phase36: PACM 置位时第二 modifier=X16 */
-                next = pacm ? a64_pac_auth_x(c, insn == 0xD65F0FFFu,
-                                             c->sp, x[16], 2, x[30], &ok)
-                            : a64_pac_auth(c, insn == 0xD65F0FFFu,
-                                           c->sp, x[30], &ok);
-                if (!ok) { why = "PAC authentication failure (FPAC, RETAA/RETAB)"; goto bad; }
-                if (!next) { why = "guest fault: SIGSEGV addr=0x0 access=exec"; goto bad; }
-                goto done;
-            }
-            if ((insn & 0xFFFFF800u) == 0xD71F0800u ||
-                (insn & 0xFFFFF800u) == 0xD73F0800u) {
-                /* bit10=key B (BRAB/BLRAB), 掩码已清该位 */
-                /* BRAA/BLRAA/BRAB/BLRAB Xn, Xm: 认证 Xn (ctx=Xm) 后跳 */
-                if (!c->pac_on) { why = "UNDEF: authenticated branch, PAuth not declared"; goto bad; }
-                is_call = !!((insn >> 21) & 1);
-                next = a64_pac_auth(c, !!((insn >> 10) & 1),
-                                    a64_rg(x, c->sp, rm), r, &ok);
-                if (!ok) { why = "PAC authentication failure (FPAC, BRAA family)"; goto bad; }
-                if (is_call) x[30] = c->pc + 4;
-                goto bti_check;
-            }
-            if ((insn & 0xFFFFFC1Fu) == 0xD61F081Fu ||
-                (insn & 0xFFFFFC1Fu) == 0xD63F081Fu ||
-                (insn & 0xFFFFFC1Fu) == 0xD61F0C1Fu ||
-                (insn & 0xFFFFFC1Fu) == 0xD63F0C1Fu) {
-                /* BRAAZ/BLRAAZ/BRABZ/BLRABZ Xn: ctx=0 */
-                if (!c->pac_on) { why = "UNDEF: authenticated branch, PAuth not declared"; goto bad; }
-                is_call = !!((insn >> 21) & 1);
-                next = a64_pac_auth(c, !!((insn >> 10) & 1), 0, r, &ok);
-                if (!ok) { why = "PAC authentication failure (FPAC, BRAAZ family)"; goto bad; }
-                if (is_call) x[30] = c->pc + 4;
-                goto bti_check;
-            }
-            if (kind == 0 && rm == 0) { next = r; goto bti_check; }       /* BR */
-            if (kind == 1 && rm == 0) { is_call = 1; x[30] = c->pc + 4; next = r; goto bti_check; } /* BLR */
-            if (kind == 2 && rm == 0) { next = r;                          /* RET (BTI 不查) */
-                if (!next) { why = "guest fault: SIGSEGV addr=0x0 access=exec"; goto bad; }
-                goto done; }
-            why = "UNDEF: branch-register reserved form"; goto bad;
-        bti_check:
-            if (!next) {   /* S0: br/blr 0 不再重执行镜像首指令 */
-                why = "guest fault: SIGSEGV addr=0x0 access=exec";
-                goto bad;
-            }
-            if (c->bti_enforce && c->pac_on) {
-                uint32_t tw = (uint32_t)a64_rd(M, next, 4);
-                unsigned th = (tw >> 5) & 127;
-                int is_bti = (tw & 0xFFFFF01Fu) == 0xD503201Fu &&
-                             (th == 32 || th == 34 || th == 36 || th == 38);
-                int ok_type = is_bti && (th == 32 || th == 38 ||
-                                         (is_call ? th == 34 : th == 36));
-                if (!ok_type) {
-                    why = "BTI landing-pad fault (indirect branch target)";
-                    goto bad;
-                }
-            }
-            goto done;
-        }
         why = "unsupported branch/system"; goto bad;
     }
 
     /* ---- Data processing -- register (bits[27:25] = 101) ---- */
   b_dpreg:
-    if (bucket == B_DPREG || is_dp_reg(insn)) {
+    if (bucket == B_DPREG) {
         sf = insn >> 31; is64 = sf;
         Rd = insn & 31; Rn = (insn >> 5) & 31; Rm = (insn >> 16) & 31;
         /* Logical (shifted register) */
@@ -16338,7 +16441,7 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
      * 入缓冲为 L 条目 (排空序约束, 不即时排空); 原子 release 先排空全部
      * 先行再直写全局 (累积性)。 */
   b_atomic:
-    if (bucket == B_ATOMIC || is_atomic(insn)) {
+    if (bucket == B_ATOMIC) {
         unsigned sz = (insn >> 30) & 3;
         /* LSFE size=00 为 BF16 (2 字节), 非 1 字节 (decode phase25) */
         unsigned nbytes = ((insn & 0x3F200C00u) == 0x3C200000u && sz == 0)
@@ -17004,25 +17107,25 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
 
     /* --- FEAT_SVE/SVE2 可变 VL 子集 (解码门在 a64_sve_step 内) --- */
   b_sve:
-    if (bucket == B_SVE || a64_sve_class(insn) != A64_SVE_NONE) {
+    if (bucket == B_SVE) {
         if (a64_sve_step(c, M, insn, err, errcap)) return -1;
         goto done;
     }
     /* --- AdvSIMD crypto 扩展: 位图查表命中即由 crypto 语义接管 --- */
   b_crypto:
-    if (bucket == B_CRYPTO || a64_crypto_find_dec(insn)) {
+    if (bucket == B_CRYPTO) {
         if (a64_crypto_step(c, insn, err, errcap)) return -1;
         goto done;
     }
     /* ---- Advanced SIMD / 浮点 ---- */
   b_simdfp:
-    if (bucket == B_SIMDFP || is_simd_fp(insn)) {
+    if (bucket == B_SIMDFP) {
         if (a64_simd_fp_step(c, M, insn, err, errcap)) return -1;
         goto done;
     }
     /* ---- Loads and stores ---- */
   b_ldst:
-    if (bucket == B_LDST || is_ldst(insn)) {
+    if (bucket == B_LDST) {
         /* PRFM/PRFUM (预取 hint): 架构上不 fault, 无可见效果 */
         if ((insn & 0xFFC00000u) == 0xF9800000u || (insn & 0xFFE00C00u) == 0xF8800000u /* decode phase55: bit21须0, 否则偷LSE acquire */ ||
             (insn & 0xFFE00C00u) == 0xF8A00800u) goto done;
@@ -18211,7 +18314,30 @@ int uk_arm64_run(const uk_arm64_conf *cf, uint64_t *steps, int *exitcode,
                 r = -1; group_exit = 1; break;
             }
             { int bucket;
-            insn = a64_wm_fetch(c, &M, c->pc, &bucket);
+            /* 预解码命中快路内联 (perf_on=0 默认档): 免每指令
+             * 取指函数调用与大栈帧; 校验与 a64_wm_fetch 等价
+             * (未关 strict_smc、无在飞 store、pre 项 pc/insn 相
+             * 符且已分类), 任一不满足回完整取指路径。 */
+            if (!c->wm->perf_on && !c->wm->strict_smc && !c->wm->sb_n) {
+                unsigned pslot = (unsigned)((c->pc >> 2) & (A64_PRE_N - 1u));
+                uint32_t cur;
+                memcpy(&cur, M.m + c->pc, 4);
+                if (c->wm->pre[pslot].valid &&
+                    c->wm->pre[pslot].pc == c->pc &&
+                    c->wm->pre[pslot].insn == cur &&
+                    c->wm->pre[pslot].bucket >= 0) {
+                    insn = cur;
+                    bucket = c->wm->pre[pslot].bucket;
+                    c->wm->st.predecode_hits++;
+                } else {
+                    insn = a64_wm_fetch(c, &M, c->pc, &bucket);
+                }
+            } else {
+                insn = a64_wm_fetch(c, &M, c->pc, &bucket);
+            }
+            if (uk_arm64_stats_on) {
+                uk_arm64_last_pc = c->pc; uk_arm64_last_insn = insn;
+            }
             if (cf->trace) {
                 char b[160];
                 if (nthr > 1)
@@ -18223,27 +18349,32 @@ int uk_arm64_run(const uk_arm64_conf *cf, uint64_t *steps, int *exitcode,
                             (unsigned long long)c->pc, insn,
                             uk_arm64_disasm(insn, c->pc, b, sizeof(b)));
             }
-            th->now_ns = (n + vsteps) * 1000ull;
-            /* RB1 看门狗 phase1: SVC 宿主服务时长 (阻塞读/睡/
-             * 网络等待) 不计入墙钟预算, 等待型 guest 不误杀;
-             * 只在武装时对 SVC 形 (11010100000 imm16 00001)
-             * 计时, 未武装零开销。 */
-            { uint64_t svc_t0 = ((wall_budget_ms || idle_budget_ms ||
-                    svc_budget_ms) &&
-                    (insn & 0xffe0001fu) == 0xd4000001u)
-                    ? a64_wall_now_ns() : 0;
-              if (svc_t0) wall_svc_count++;
-              /* RB1 phase3: 在飞 SVC 登记 (起时/调用号/pc),
-               * 看门狗线程据此判超界打断; 返回即摘登记。 */
-              if (svc_t0 && svc_wd_on) {
-                  svc_wd.svc_blocked = 0; /* phase4: 在飞面 */
-                  svc_wd.svc_nr = c->x[8];
-                  svc_wd.svc_pc = c->pc;
-                  svc_wd.svc_start_ns = svc_t0;
-                  svc_wd.in_svc = 1;
+            /* 虚拟时钟 now_ns 只在 SVC/线程事件点需要 (旧口径逐指令
+             * 乘 1000 + 存); is_svc 判定同时服务看门狗计时。 */
+            { uint64_t svc_t0 = 0; int is_svc;
+              is_svc = (insn & 0xffe0001fu) == 0xd4000001u;
+              if (is_svc) {
+                  if (uk_arm64_stats_on) uk_arm64_last_svc_pc = c->pc;
+                  th->now_ns = (n + vsteps) * 1000ull;
+                  /* RB1 看门狗 phase1: SVC 宿主服务时长 (阻塞读/睡/
+                   * 网络等待) 不计入墙钟预算, 等待型 guest 不误杀;
+                   * 只在武装时计时, 未武装零开销。 */
+                  if (wall_budget_ms || idle_budget_ms || svc_budget_ms) {
+                      svc_t0 = a64_wall_now_ns();
+                      wall_svc_count++;
+                      /* RB1 phase3: 在飞 SVC 登记 (起时/调用号/pc),
+                       * 看门狗线程据此判超界打断; 返回即摘登记。 */
+                      if (svc_wd_on) {
+                          svc_wd.svc_blocked = 0; /* phase4: 在飞面 */
+                          svc_wd.svc_nr = c->x[8];
+                          svc_wd.svc_pc = c->pc;
+                          svc_wd.svc_start_ns = svc_t0;
+                          svc_wd.in_svc = 1;
+                      }
+                  }
               }
               r = a64_step(cf, th, &M, insn, bucket, &halt, &ec, err, errcap);
-              if (svc_wd_on) svc_wd.in_svc = 0;
+              if (svc_wd_on && svc_t0) svc_wd.in_svc = 0;
               if (svc_t0) wall_svc_ns += a64_wall_now_ns() - svc_t0; } }
             if (r) { group_exit = 1; break; }
             n++; ran++;
@@ -18426,6 +18557,7 @@ int uk_arm64_run(const uk_arm64_conf *cf, uint64_t *steps, int *exitcode,
                     th->blocked_pc = c->pc >= 4 ? c->pc - 4 : c->pc;
                     if (ctx->timeout_ns >= 0) {
                         th->has_deadline = 1;
+                        th->now_ns = (n + vsteps) * 1000ull;
                         th->deadline_ns = th->now_ns +
                                           (uint64_t)ctx->timeout_ns;
                     } else th->has_deadline = 0;

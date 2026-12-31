@@ -945,6 +945,8 @@ typedef void (*uk_restorecon_verbose_fn)(void *ctx, const char *path,
 /* phase66: 定义在本文件后段 (overlay copy-up) */
 static int32_t uk_overlay_copyup(uk_kernel *k, const char *guest,
                                  const char *mpath);
+static int32_t uk_overlay_copyup_body(uk_kernel *k, const char *guest,
+                                      const char *mpath);
 /* phase70: 下层走树访问集 (归一 mpath 为键, 开放寻址
  * 线性探查; 空槽以首字节 NUL 标记, mpath 恒非空) */
 typedef struct {
@@ -1440,7 +1442,7 @@ static int uk_restorecon_vfs_apply(uk_kernel *k, int dry_run,
  * force=0 (普通 write 路径): >1MiB 文件节流, 自上次落盘增长
  * 不满 1MiB 时 defer (close/fsync/flush/rename 强制落盘兜底),
  * 避免 apt lists/pkgcache 逐块写触发平方级全量哈希+重写。 */
-static int uk_persist_sync_idx2(uk_kernel *k, int32_t fi, int force) {
+static int uk_persist_sync_idx2_body(uk_kernel *k, int32_t fi, int force) {
     uk_file *f;
     uk_persist_track *t;
     uint64_t hash;
@@ -1632,6 +1634,16 @@ ioerr:
     return -5;
 }
 
+/* 执行统计 (--stats): overlay 上层写回 (overlay_w) 次数/耗时 */
+static int uk_persist_sync_idx2(uk_kernel *k, int32_t fi, int force) {
+    if (!uk_stats_on)
+        return uk_persist_sync_idx2_body(k, fi, force);
+    { uint64_t t0 = uk_stats_now_ns(), w0 = uk_persist_writes;
+      int r = uk_persist_sync_idx2_body(k, fi, force);
+      uk_stats_g.overlay_w_ns += uk_stats_now_ns() - t0;
+      uk_stats_g.overlay_w += uk_persist_writes - w0;
+      return r; }
+}
 static int uk_persist_sync_idx(uk_kernel *k, int32_t fi) {
     return uk_persist_sync_idx2(k, fi, 0);
 }
@@ -2965,8 +2977,8 @@ static int32_t uk_overlay_lower_sibling(uk_kernel *k,
             return (int32_t)i;
     return -1;
 }
-static int32_t uk_overlay_copyup(uk_kernel *k, const char *guest,
-                                 const char *mpath) {
+static int32_t uk_overlay_copyup_body(uk_kernel *k, const char *guest,
+                                      const char *mpath) {
     int32_t fi = uk_file_find(k, mpath);
     char host[1024];
     struct stat st;
@@ -3166,6 +3178,17 @@ static int32_t uk_overlay_copyup(uk_kernel *k, const char *guest,
                 k->files[i].nlink = nl;
         return fi;
     }
+}
+/* 执行统计 (--stats): overlay 读/copy-up (overlay_r) 次数/耗时 */
+static int32_t uk_overlay_copyup(uk_kernel *k, const char *guest,
+                                 const char *mpath) {
+    if (!uk_stats_on)
+        return uk_overlay_copyup_body(k, guest, mpath);
+    { uint64_t t0 = uk_stats_now_ns();
+      int32_t r = uk_overlay_copyup_body(k, guest, mpath);
+      uk_stats_g.overlay_r_ns += uk_stats_now_ns() - t0;
+      uk_stats_g.overlay_r++;
+      return r; }
 }
 
 /* guest phase63: 删已改上层名转移。下层硬链一名已 copy-up

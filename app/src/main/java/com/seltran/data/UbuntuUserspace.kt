@@ -21,7 +21,8 @@ import java.util.concurrent.TimeUnit
  * `filesDir/ukernel/userspace/ubuntu2404/`，再由 [UkernelRunner] 的原生静态二进制
  * `libukernel.so` 在**纯用户态内核 + AArch64 解释器**里真执行这些真实 glibc ELF：
  *   - `--persist-dir <persistDir>` 接入主线持久 overlay（上层写时拷贝），guest 写
- *     `/tmp`、`/etc`、`/var/lib/apt/lists` 等跨调用保留（资产重解时清持久层防新旧混杂）；
+ *     `/tmp`、`/etc`、`/var/lib/apt/lists` 等跨调用保留；APK 升级若资产内容指纹未变
+ *     不重解基础 rootfs，资产变更重解基础 rootfs 也不清 persist 层，只有 `ubuntu reset` 清；
  *   - `--guest-mem-mb 1024` 给 1GiB 逻辑地址空间天花板（最小档 256MiB）；宿主一次性预留 1GiB
  *     虚拟地址但物理页按需惰性分配、用多少占多少，空闲 RSS 仅数 MB，真机不会因 1GiB OOM；
  *   - `--rootfs <最小用户态目录>` 只是宿主侧文件后端，不是 chroot/proot，也不碰终端；
@@ -92,7 +93,9 @@ object UbuntuUserspace {
     class Result(
         @JvmField val code: Int,
         @JvmField val out: String,
-        @JvmField val err: String
+        @JvmField val err: String,
+        /** ukernel 执行统计回执行（`ukernel: stats ...` 去掉前缀），空=未取到。 */
+        @JvmField val stats: String = ""
     ) {
         @get:JvmName("ok")
         val ok: Boolean get() = code == 0
@@ -145,11 +148,26 @@ object UbuntuUserspace {
     }
 
     /**
-     * 解包最小用户态资产（幂等，按 installTime + ASSET_VERSION 打戳）。
+     * 资产内容指纹（读 APK zip 中央目录的 CRC32 + 未压缩大小，不解压不读内容）。
+     * 用它而不是 lastUpdateTime 判「要不要重解」：APK 升级但 Ubuntu 资产字节未变时
+     * 不重解、不碰持久层；资产真换了（指纹变）才重解基础 rootfs。
+     */
+    private fun assetFingerprint(ctx: Context, name: String): String? = runCatching {
+        java.util.zip.ZipFile(ctx.applicationInfo.sourceDir).use { zf ->
+            val e = zf.getEntry("assets/$name") ?: return@use null
+            "${java.lang.Long.toHexString(e.crc)}:${e.size}"
+        }
+    }.getOrNull()
+
+    /**
+     * 解包最小用户态资产（幂等，按安装时间 + ASSET_VERSION + 资产内容指纹打戳）。
      * 🔴 经 [busyboxLauncher] 软链以 `busybox tar xf` 解包：保留符号链接
      *    （bin->usr/bin、lib->usr/lib、/usr/bin/sh->dash），且 filesDir 下不造实体 ELF
      *    （SELinux W^X 只允许 exec nativeLibraryDir；这里的 ELF 只作为 ukernel 的数据读入，
      *     不直接 execve，故 filesDir 存放合法）。
+     * 🔴 持久层策略（跨版本持久化）：资产重解只重建基础 rootfs，**不清** persist overlay；
+     *    只有显式 `ubuntu reset`（force=true）才清。APK 升级若资产内容指纹未变，
+     *    连基础 rootfs 也不重解（只刷 DNS 视图），升级后 guest 装的软件/venv/文件全部保留。
      */
     @JvmStatic
     fun setup(ctx: Context, force: Boolean = false): Boolean {
@@ -158,7 +176,9 @@ object UbuntuUserspace {
         val installTime = runCatching {
             ctx.packageManager.getPackageInfo(ctx.packageName, 0).lastUpdateTime
         }.getOrDefault(0L)
-        val want = "v=$installTime av=$ASSET_VERSION"
+        val resolvedAsset = assetName(ctx)
+        val fp = resolvedAsset?.let { assetFingerprint(ctx, it) } ?: "v=$installTime"
+        val want = "v=$installTime av=$ASSET_VERSION fp=$fp"
         if (!force && ready(ctx) &&
             runCatching { stamp.readText().trim() }.getOrDefault("") == want) {
             injectNetworkViews(dst) // 网络切换后刷新宿主 DNS，不重解资产
@@ -219,8 +239,10 @@ object UbuntuUserspace {
             // 非 root 身份（_apt uid 42）无法遍历 '/'，APT 自动验签/子进程访问
             // EACCES。guest 根目录应为 0755（只改文件系统 mode，不开宿主私有目录）。
             runCatching { android.system.Os.chmod(dst.absolutePath, 493) } // 0755
-            // 资产重解时同步清持久 overlay 上层，避免旧版 guest 文件覆盖新资产导致新旧混杂
-            runCatching { persistDir(ctx).deleteRecursively() }
+            // 🔴 持久层策略：APK 升级/资产重解**保留** persist overlay 上层
+            //    （guest 装的软件包、venv、/root 与 /var/tmp 文件跨版本存活）；
+            //    只有显式 `ubuntu reset`（force=true）才清空 persist 层。
+            if (force) runCatching { persistDir(ctx).deleteRecursively() }
             injectNetworkViews(dst)
             stamp.writeText("$want\n")
             ready(ctx)
@@ -332,6 +354,7 @@ object UbuntuUserspace {
             "--exec-surface", "distro",
             "--distro", "ubuntu2404",
             "--uid", "0", "--gid", "0",
+            "--stats",   // 末行回执执行统计（指令/通道/syscall/文件/等时/持久层/最后 PC）
         )
         if (policy != null) argv += listOf("--policy", policy)
         argv += listOf("--rootfs", rootDir.absolutePath)
@@ -479,6 +502,7 @@ object UbuntuUserspace {
             val p = pb.start()
             runCatching { p.outputStream.close() }
             val out = StringBuilder(); val err = StringBuilder()
+            val stats = StringBuilder()
             val lock = Any()
             val tOut = Thread({
                 // 超时 destroyForcibly() 或进程结束时 close() 管道会让 Android
@@ -505,6 +529,11 @@ object UbuntuUserspace {
                         var kept = 0
                         while (true) {
                             line = r.readLine() ?: break
+                            // 执行统计回执：`ukernel: stats ...`（非客体 stderr，不进 err，单独附 Result.stats）
+                            if (line.startsWith("ukernel: stats ")) {
+                                synchronized(lock) { stats.setLength(0); stats.append(line.removePrefix("ukernel: stats ").trim()) }
+                                continue
+                            }
                             if (isUkernelDiag(line)) continue
                             val s = line + "\n"
                             synchronized(lock) {
@@ -522,7 +551,8 @@ object UbuntuUserspace {
                 return Result(124, synchronized(lock) { out.toString() }, "超时 ${timeoutMs}ms 已强杀")
             }
             tOut.join(2000); tErr.join(2000)
-            Result(p.exitValue(), synchronized(lock) { out.toString() }, synchronized(lock) { err.toString() })
+            Result(p.exitValue(), synchronized(lock) { out.toString() }, synchronized(lock) { err.toString() },
+                synchronized(lock) { stats.toString() })
         } catch (t: Throwable) {
             Result(127, "", "${t.javaClass.simpleName}: ${t.message}")
         }

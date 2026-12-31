@@ -184,6 +184,7 @@ public final class CmdUbuntu {
         }
         if (sb.length() == 0 || sb.charAt(sb.length() - 1) != '\n') sb.append('\n');
         sb.append("[exit ").append(r.code).append(']');
+        if (!r.stats.isEmpty()) sb.append("\n[stats ").append(r.stats).append(']');
         return sb.toString();
     }
 
@@ -198,6 +199,7 @@ public final class CmdUbuntu {
         }
         if (sb.length() == 0 || sb.charAt(sb.length() - 1) != '\n') sb.append('\n');
         sb.append("[exit ").append(r.code).append(']');
+        if (!r.stats.isEmpty()) sb.append("\n[stats ").append(r.stats).append(']');
         return sb.toString();
     }
 }

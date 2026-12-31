@@ -2765,11 +2765,15 @@ static int uk_chip_select(const char *name, const char *src) {
 static uint64_t uk_chip_affinity_query(void *ctx, uint32_t tid);
 static void uk_lift_retighten_hook(void *ctx); /* phase78 定义在 uk_mem_apply_prot 后 */
 static int uk_a64_stop_hook(void *opaque, uint32_t tid); /* killwait P0 phase1 */
+static int uk_host_subpage16k; /* 前向声明 (定义/赋值在 uk_host_init) */
 static void uk_chip_apply_conf_k(uk_arm64_conf *cf, void *k) { /* uk_kernel 类型后置定义, ctx 透传 */
-    /* phase78: lift 单指令收紧钩子与芯片预设无关, 全部
-     * guest 执行入口恒接 (无 lift 时钩子首查即返)。 */
-    cf->step_hook = uk_lift_retighten_hook;
-    cf->step_hook_ctx = k;
+    /* phase78: lift 单指令收紧钩子只在宿主 16KiB 子页模式有实际面
+     * (4KiB 宿主页整页 prot 强制, 无子页 lift 态); 非 16K 宿主不接,
+     * 每指令省一次间接调用+首查 (性能)。 */
+    if (uk_host_subpage16k) {
+        cf->step_hook = uk_lift_retighten_hook;
+        cf->step_hook_ctx = k;
+    }
     /* killwait P0 phase1: 信号/退出抢占检查点, 全部 guest
      * 执行入口恒接 (无挂起信号时每 256 条指令一次空查)。 */
     cf->stop_hook = uk_a64_stop_hook;
@@ -3423,6 +3427,8 @@ typedef struct {
     uint32_t mm_lift_blk; unsigned mm_lift_perm; /* phase67 子页 lift 态 */
     uint32_t mm_heap, mm_brk, mm_used; int mm_dirty;
     uint32_t mm_prot_lo, mm_prot_hi; /* 受限页区间保存态 (P0 扫描优化) */
+    uint32_t mm_prot_lift_n, mm_prot_lift_span; /* 懒抬升页表保存态 */
+    uint32_t mm_prot_lift_pg[64];
     pthread_t host_thr; int host_thr_valid, host_thr_done;
     uint32_t clear_tid_addr; /* fork CLONE_CHILD_CLEARTID 地址 (0=无) */
     uint64_t sigsuspend_saved; int sigsuspend_delivered, sigsuspend_active;
@@ -3991,6 +3997,13 @@ typedef struct uk_kernel_s {
     uint32_t prot_lo, prot_hi; /* 受限 (非 RWX) 页区间 [lo,hi), 空=lo>=hi;
                                   P0: 128/512MiB 档 lift/apply 只扫此区间,
                                   不再每 syscall 全页扫描 */
+    /* 懒抬升 (lazy lift, 4KiB 宿主): syscall 入口不再批量 mprotect 全部
+     * 受限页; 内核直接访问受限页触发宿主 SIGSEGV 时由 fault handler 单页
+     * 抬 RWX 并记入列表重试, 退出 syscall 只恢复列表内页 (O(触碰页数))。
+     * 列表满 64 页回退全量抬升受限区间 (prot_lift_span=1)。 */
+    uint32_t prot_lift_n;      /* 已懒抬页数 */
+    uint32_t prot_lift_span;   /* 1=已全量抬升受限区间 */
+    uint32_t prot_lift_pg[64]; /* 已懒抬页号 */
     uint32_t reg[16]; uint32_t pc, *code, ncode;
     uint32_t stack[256]; uint32_t sp;
     int halted, exitcode;
@@ -4987,6 +5000,27 @@ static __thread volatile sig_atomic_t uk_fault_armed;
 static __thread volatile sig_atomic_t uk_fault_sig;
 static __thread volatile uint32_t uk_fault_addr;
 static __thread int uk_tls_lock_depth;
+/* 执行统计 (--stats): Ubuntu 执行入口一次运行的总账 (指令/通道/
+ * syscall/文件/等时/持久层/最后 PC), 末行以 "ukernel: stats ..."
+ * 回执, 宿主解析成 [stats ...] 展示。未传 --stats 时各记账点只
+ * 多一次判零分支, 零系统调用。 */
+int uk_stats_on = 0;
+static struct {
+    uint64_t syscalls, syscall_ns;
+    uint64_t file_open, file_read, file_read_bytes;
+    uint64_t fork_exec_ns, wait_ns, poll_ns;
+    uint64_t overlay_r, overlay_r_ns, overlay_w, overlay_w_ns;
+    uint64_t last_nr; int64_t last_ret;
+} uk_stats_g;
+static uint64_t uk_stats_now_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) return 0;
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+/* 由 uk_arm64.c 定义: 最后执行指令 PC/字、最后 SVC PC (仅统计时写) */
+extern int uk_arm64_stats_on;
+extern uint64_t uk_arm64_last_pc, uk_arm64_last_svc_pc;
+extern uint32_t uk_arm64_last_insn;
 static __thread int uk_tls_in_svc;        /* >0 时故障属内核路径, 不冒充 guest */
 static __thread int uk_tls_halted, uk_tls_exitcode; /* 本进程 halt 态 */
 static __thread int uk_tls_seccomp_kill; /* CVE phase20: 1=KILL_THREAD
@@ -5126,19 +5160,17 @@ static uk_mmap_region *uk_region_at(uk_kernel *k, uint32_t addr) {
  * 映射 (file=-3) 同理以 snap_len 为界 (rootfs 只读, 长度不变)。 */
 static int uk_region_bus(uk_kernel *k, uk_mmap_region *r, uint32_t addr) {
     uint32_t flen, pos;
-    if (r->file == -1 || r->file == -2) return 0;
-    if (r->file >= 0 && r->shared) {
+    if (r->file == -1 || r->file == -2) return 0;    if (r->file >= 0 && r->shared) {
         uk_file *f = &k->files[r->file];
         flen = (f->used && f->gen == r->gen) ? f->len : 0;
     } else flen = r->snap_len;
     pos = r->file_off + (addr - r->addr);
     return pos >= ((flen + UK_PG - 1) & ~(UK_PG - 1));
 }
-/* access: 1=读 2=写 4=执行。返回 0 可访问, 11=SIGSEGV, 7=SIGBUS。
- * arm64 硬件无只写页: PROT_WRITE 蕴含可读。默认页 (镜像/堆/栈) RWX;
+#define UK_PROT_RWX_V ((uint8_t)(PROT_READ | PROT_WRITE | PROT_EXEC))
+/* access: 1=读 2=写 4=执行。返回 0 可访问, 11=SIGSEGV, 7=SIGBUS。 * arm64 硬件无只写页: PROT_WRITE 蕴含可读。默认页 (镜像/堆/栈) RWX;
  * munmap 空洞 MAPERR; 映射区按 prot, 再查文件尾页 SIGBUS。 */
-static int uk_mem_check(uk_kernel *k, uint32_t addr, uint32_t len, int access) {
-    uint32_t end, a;
+static int uk_mem_check(uk_kernel *k, uint32_t addr, uint32_t len, int access) {    uint32_t end, a;
     if (!len) return addr <= UK_MEM ? 0 : 11;
     /* NULL 隔离 (TESTER S0-2, phase20 收尾): 精确地址 0 数据读写
      * 一律 fault (Linux EFAULT/SIGSEGV), write(1,0)/futex(0)/
@@ -5168,8 +5200,7 @@ static int uk_mem_check(uk_kernel *k, uint32_t addr, uint32_t len, int access) {
     }
     return 0;
 }
-static void uk_guest_fault(uk_kernel *k, int sig, uint32_t addr, int access) {
-    /* addr 为首故障字节; 跨界访问由调用方以越界地址传入时 MAPERR */
+static void uk_guest_fault(uk_kernel *k, int sig, uint32_t addr, int access) {    /* addr 为首故障字节; 跨界访问由调用方以越界地址传入时 MAPERR */
     const char *code = sig == 7 ? "BUS_ADRERR" :
         (addr >= UK_MEM || (k->pg_state && k->pg_state[addr / UK_PG] == 2) ||
          !uk_region_at(k, addr))
@@ -5183,6 +5214,40 @@ static void uk_guest_fault(uk_kernel *k, int sig, uint32_t addr, int access) {
 static void uk_fault_handler(int sig, siginfo_t *si, void *ctx) {
     uintptr_t a = (uintptr_t)si->si_addr;
     uintptr_t base = (uintptr_t)uk_tls_mem;
+    /* 懒抬升 (4KiB 宿主, syscall 内核路径): 宿主页保留客体 RO/RX/PROT_NONE
+     * 强制; 内核直接访问受限页 (copy in/out 等) 触发故障时单页抬 RWX 并
+     * 立即返回重试故障指令, 页号记入 prot_lift_pg 由 syscall 出口 apply 恢复。
+     * 已抬页/非受限页仍故障 = 非 prot 原因, 落下方原链回路径不吞。 */
+    if (sig == SIGSEGV && !uk_host_subpage16k && uk_tls_in_svc > 0 &&
+        uk_tls_mem && uk_cur_kernel && uk_cur_kernel->mem == uk_tls_mem &&
+        uk_cur_kernel->pg_prot && a >= base && a - base < uk_tls_memsz) {
+        uk_kernel *kk = uk_cur_kernel;
+        uint32_t pg = (uint32_t)(a - base) / UK_PG;
+        if (pg < UK_NPG && kk->pg_prot[pg] != UK_PROT_RWX_V) {
+            uint32_t i; int seen = 0;
+            for (i = 0; i < kk->prot_lift_n; i++)
+                if (kk->prot_lift_pg[i] == pg) { seen = 1; break; }
+            if (!seen && !kk->prot_lift_span) {
+                if (kk->prot_lift_n < 64) {
+                    if (mprotect(uk_tls_mem + (size_t)pg * UK_PG, UK_PG,
+                                 PROT_READ | PROT_WRITE | PROT_EXEC) == 0) {
+                        kk->prot_lift_pg[kk->prot_lift_n++] = pg;
+                        kk->prot_lifted = 1;
+                        return;   /* 重试故障访问 */
+                    }
+                } else if (kk->prot_lo < kk->prot_hi) {
+                    /* 列表满: 全量抬升受限区间一次, 出口走全量恢复 */
+                    if (mprotect(kk->mem + (size_t)kk->prot_lo * UK_PG,
+                                 (size_t)(kk->prot_hi - kk->prot_lo) * UK_PG,
+                                 PROT_READ | PROT_WRITE | PROT_EXEC) == 0) {
+                        kk->prot_lift_span = 1;
+                        kk->prot_lifted = 1;
+                        return;
+                    }
+                }
+            }
+        }
+    }
     /* guest 指令执行期 (非 syscall 内核路径) 落在本线程 guest 内存
      * 内的故障即 guest 故障: 记录后 siglongjmp 回运行入口分类。
      * syscall 内故障属内核 bug, 链回旧处理不冒充 guest。 */
@@ -5274,17 +5339,38 @@ static int uk_page_host_prot(uk_kernel *k, uint32_t pg) {
 static __thread uint8_t *uk_prot_seen_pg;
 static __thread uint8_t *uk_prot_seen_mem;
 static __thread uint32_t uk_prot_seen_gen;
+#define UK_PROT_RWX_W 0x0707070707070707ULL
+/* 8 页一次跳读: pg_prot 全 RWX 的字直接跳过 (受限页区间扫描提速 8x,
+ * 不引入额外状态, mm 切换/保存恢复零改动)。 */
+static uint32_t uk_prot_next_restricted(const uint8_t *prot, uint32_t pg,
+                                        uint32_t hi) {
+    while (pg < hi) {
+        if (pg + 8 <= hi) {
+            uint64_t w; memcpy(&w, prot + pg, 8);
+            if (w == UK_PROT_RWX_W) { pg += 8; continue; }
+        }
+        if (prot[pg] != UK_PROT_RWX_V) return pg;
+        pg++;
+    }
+    return hi;
+}
 static void uk_prot_range_sync(uk_kernel *k) {
     uint32_t pg;
     if (uk_prot_seen_pg == k->pg_prot && uk_prot_seen_mem == k->mem &&
         uk_prot_seen_gen == k->mm_gen && k->prot_hi <= UK_NPG)
         return;
     k->prot_lo = UK_NPG; k->prot_hi = 0;
-    for (pg = 0; pg < UK_NPG; pg++)
-        if (k->pg_prot[pg] != (PROT_READ | PROT_WRITE | PROT_EXEC)) {
+    for (pg = 0; pg < UK_NPG; ) {
+        if (pg + 8 <= UK_NPG) {
+            uint64_t w; memcpy(&w, k->pg_prot + pg, 8);
+            if (w == UK_PROT_RWX_W) { pg += 8; continue; }
+        }
+        if (k->pg_prot[pg] != UK_PROT_RWX_V) {
             if (pg < k->prot_lo) k->prot_lo = pg;
             k->prot_hi = pg + 1;
         }
+        pg++;
+    }
     uk_prot_seen_pg = k->pg_prot; uk_prot_seen_mem = k->mem;
     uk_prot_seen_gen = k->mm_gen;
 }
@@ -5314,11 +5400,17 @@ static void uk_mem_apply_prot(uk_kernel *k) {
         k->prot_dirty = 0;
         /* 受限页区间 (P0): lift/apply 后续只扫 [prot_lo,prot_hi) */
         k->prot_lo = UK_NPG; k->prot_hi = 0;
-        for (pg = 0; pg < UK_NPG; pg++)
-            if (k->pg_prot[pg] != (PROT_READ | PROT_WRITE | PROT_EXEC)) {
+        for (pg = 0; pg < UK_NPG; ) {
+            if (pg + 8 <= UK_NPG) {
+                uint64_t w; memcpy(&w, k->pg_prot + pg, 8);
+                if (w == UK_PROT_RWX_W) { pg += 8; continue; }
+            }
+            if (k->pg_prot[pg] != UK_PROT_RWX_V) {
                 if (pg < k->prot_lo) k->prot_lo = pg;
                 k->prot_hi = pg + 1;
             }
+            pg++;
+        }
         if (!k->prot_applied) {
             /* 新 mm 首次: 全域 RWX 打底 (mmap 初始为 RW), 再压受限段 */
             mprotect(k->mem, UK_MEM, PROT_READ | PROT_WRITE | PROT_EXEC);
@@ -5326,6 +5418,28 @@ static void uk_mem_apply_prot(uk_kernel *k) {
         }
         uk_prot_seen_pg = k->pg_prot; uk_prot_seen_mem = k->mem;
         uk_prot_seen_gen = k->mm_gen;
+        k->prot_lift_n = 0; k->prot_lift_span = 0;
+    }
+    if (k->prot_lo >= k->prot_hi) {
+        k->prot_lifted = 0; k->prot_lift_perm = 0;
+        k->prot_lift_n = 0; k->prot_lift_span = 0;
+        return;
+    }
+    /* 懒抬升恢复 (4KiB 宿主): 只恢复本次 syscall 内真被故障抬过的页
+     * (O(触碰页数), 不扫/不碰其它受限页); prot_lift_span 时走下方全量。 */
+    if (!uk_host_subpage16k && !k->prot_lift_span) {
+        uint32_t i;
+        if (!k->prot_lift_n) {
+            k->prot_lifted = 0; k->prot_lift_perm = 0; return;
+        }
+        for (i = 0; i < k->prot_lift_n; i++) {
+            uint32_t lp = k->prot_lift_pg[i];
+            if (lp < UK_NPG)
+                mprotect(k->mem + (size_t)lp * UK_PG, UK_PG,
+                         (int)k->pg_prot[lp]);
+        }
+        k->prot_lift_n = 0; k->prot_lifted = 0; k->prot_lift_perm = 0;
+        return;
     }
     if (uk_host_subpage16k) {
         /* phase20: host 16KB 块权限 = 4 子页 AND (永不并集过度
@@ -5344,17 +5458,17 @@ static void uk_mem_apply_prot(uk_kernel *k) {
         k->prot_lifted = 0; k->prot_lift_perm = 0;
         return;
     }
-    /* 恢复受限页段 (合并相邻同 prot, 只扫受限区间) */
+    /* 恢复受限页段 (合并相邻同 prot, 只扫受限区间; 8 页跳读 RWX) */
     for (pg = k->prot_lo; pg < k->prot_hi; ) {
         uint32_t start; int hp;
-        if (k->pg_prot[pg] == (PROT_READ | PROT_WRITE | PROT_EXEC)) {
-            pg++; continue;
-        }
+        pg = uk_prot_next_restricted(k->pg_prot, pg, k->prot_hi);
+        if (pg >= k->prot_hi) break;
         start = pg; hp = k->pg_prot[pg];
         while (pg < k->prot_hi && k->pg_prot[pg] == hp) pg++;
         mprotect(k->mem + start * UK_PG, (pg - start) * UK_PG, hp);
     }
     k->prot_lifted = 0; k->prot_lift_perm = 0;
+    k->prot_lift_n = 0; k->prot_lift_span = 0;
 }
 /* phase78 lift 单指令收紧 (phase68 retighten_plan 接线):
  * 故障 lift 的块在单条 guest 指令完成后立即收回子页 AND
@@ -5394,6 +5508,7 @@ static void uk_mem_lift(uk_kernel *k) {
         !k->mem || !k->pg_prot) return;
     if (k->prot_dirty) uk_mem_apply_prot(k);
     else uk_prot_range_sync(k);
+    if (k->prot_lo >= k->prot_hi) return;
     if (uk_host_subpage16k) {
         uint32_t blk;
         for (blk = k->prot_lo & ~3u; blk < k->prot_hi; blk += 4) {
@@ -5408,18 +5523,11 @@ static void uk_mem_lift(uk_kernel *k) {
         }
         return;
     }
-    for (pg = k->prot_lo; pg < k->prot_hi; ) {
-        uint32_t start;
-        if (k->pg_prot[pg] == (PROT_READ | PROT_WRITE | PROT_EXEC)) {
-            pg++; continue;
-        }
-        start = pg;
-        while (pg < k->prot_hi &&
-               k->pg_prot[pg] != (PROT_READ | PROT_WRITE | PROT_EXEC)) pg++;
-        mprotect(k->mem + start * UK_PG, (pg - start) * UK_PG,
-                 PROT_READ | PROT_WRITE | PROT_EXEC);
-        k->prot_lifted = 1;
-    }
+    /* 4KiB 宿主: 懒抬升 (lazy lift)。入口不批量 mprotect 受限页; 内核
+     * 直接访问受限页时宿主 SIGSEGV 由 uk_fault_handler 单页抬 RWX 重试,
+     * 出口 apply 按 prot_lift_pg 单页恢复。消除每 syscall 数十次 mprotect
+     * (Python/apt 启动高频 syscall 场景实测宿主 syscall 60%+ 是 mprotect)。
+     * 16KiB 子页模式仍需入口整块抬升 (AND 交集语义), 保持原路径。 */
 }
 /* nanosleep 中断通道: SIGUSR1/SIGALRM 仅唤醒睡眠 (空处理, 无 SA_RESTART
  * 使 nanosleep/clock_nanosleep 返回 EINTR)。惰性安装且不覆盖宿主已有
@@ -5643,6 +5751,11 @@ static void uk_mm_save(uk_kernel *k, uk_proc *pr) {
     pr->mm_lifted = k->prot_lifted; pr->mm_applied = k->prot_applied;
     pr->mm_lift_blk = k->prot_lift_blk; pr->mm_lift_perm = k->prot_lift_perm;
     pr->mm_prot_lo = k->prot_lo; pr->mm_prot_hi = k->prot_hi;
+    pr->mm_prot_lift_n = k->prot_lift_n;
+    pr->mm_prot_lift_span = k->prot_lift_span;
+    if (k->prot_lift_n)
+        memcpy(pr->mm_prot_lift_pg, k->prot_lift_pg,
+               sizeof(pr->mm_prot_lift_pg));
 }
 static void uk_mm_load(uk_kernel *k, uk_proc *pr) {
     k->mem = pr->mm_mem;
@@ -5654,6 +5767,11 @@ static void uk_mm_load(uk_kernel *k, uk_proc *pr) {
     k->prot_lifted = pr->mm_lifted; k->prot_applied = pr->mm_applied;
     k->prot_lift_blk = pr->mm_lift_blk; k->prot_lift_perm = pr->mm_lift_perm;
     k->prot_lo = pr->mm_prot_lo; k->prot_hi = pr->mm_prot_hi;
+    k->prot_lift_n = pr->mm_prot_lift_n;
+    k->prot_lift_span = pr->mm_prot_lift_span;
+    if (k->prot_lift_n)
+        memcpy(k->prot_lift_pg, pr->mm_prot_lift_pg,
+               sizeof(k->prot_lift_pg));
     k->mm_owner = pr->pid;
     k->mm_gen++;
 }
@@ -5686,6 +5804,8 @@ static void uk_mm_detach(uk_kernel *k, uint8_t *mem, uint8_t *pg,
     memset(k->maps, 0, sizeof(k->maps));
     k->prot_dirty = 1; k->prot_lifted = 0; k->prot_applied = 0;
     k->prot_lift_perm = 0; k->prot_lo = UK_NPG; k->prot_hi = 0;
+    k->prot_lift_n = 0; k->prot_lift_span = 0;
+    k->prot_lift_n = 0; k->prot_lift_span = 0;
     k->mm_owner = 1000; k->mm_gen++;
     if (main_p) {
         main_p->mm_mem = k->mem; main_p->mm_pg = k->pg_state;
@@ -5710,6 +5830,7 @@ static int uk_kernel_resize_mem(uk_kernel *k, uint32_t bytes) {
     memset(k->maps, 0, sizeof(k->maps));
     k->memused = 0; k->heap_base = 0; k->brk_cur = 0;
     k->prot_dirty = 1; k->prot_lifted = 0; k->prot_applied = 0; k->prot_lift_perm = 0;
+    k->prot_lift_n = 0; k->prot_lift_span = 0;
     k->mm_owner = pr->pid; k->mm_gen++;
     pr->mm_mem = k->mem; pr->mm_pg = k->pg_state;
     pr->mm_pgprot = k->pg_prot; /* MM-UAF-fix: 先立所有权再 save */
@@ -12829,7 +12950,9 @@ static int32_t uk_sys(uk_kernel *k) {
     uint32_t nr = k->reg[8], a0 = k->reg[0], a1 = k->reg[1],
              a2 = k->reg[2], a3 = k->reg[3], a4 = k->reg[4],
              a5 = k->reg[5];
+    uint64_t uk_st0 = uk_stats_on ? uk_stats_now_ns() : 0;
     uk_cur_kernel = k;
+    uk_tls_in_svc++;   /* 懒抬升窗口: 内核路径访问受限页故障由 handler 单页抬升 */
     uk_persist_ensure(k); /* 首次 syscall 前装入持久上层 */
     k->vclock++;
     /* guest phase35: lift 须在 sync 前。共享 prot0 映射页宿主
@@ -12866,6 +12989,23 @@ static int32_t uk_sys(uk_kernel *k) {
       uk_sc_ring[idx].a[0] = a0; uk_sc_ring[idx].a[1] = a1;
       uk_sc_ring[idx].a[2] = a2; uk_sc_ring[idx].a[3] = a3;
       uk_sc_ring[idx].a[4] = a4; uk_sc_ring[idx].a[5] = a5; }
+    if (uk_stats_on) {
+        uint64_t dt = uk_stats_now_ns() - uk_st0;
+        uk_stats_g.syscalls++;
+        uk_stats_g.syscall_ns += dt;
+        uk_stats_g.last_nr = nr; uk_stats_g.last_ret = r;
+        if (nr == 56 || nr == 437) uk_stats_g.file_open++; /* openat/openat2 */
+        else if (nr == 63 || nr == 67 || nr == 65) {      /* read/pread64/readv */
+            uk_stats_g.file_read++;
+            if (r > 0) uk_stats_g.file_read_bytes += (uint64_t)r;
+        } else if (nr == 220 || nr == 435 || nr == 221 || nr == 322)
+            uk_stats_g.fork_exec_ns += dt;                /* clone/clone3/execve/execveat */
+        else if (nr == 260 || nr == 95) uk_stats_g.wait_ns += dt; /* wait4/waitid */
+        else if (nr == 73 || nr == 72 || nr == 22 || nr == 441 ||
+                 nr == 98 || nr == 101 || nr == 115)
+            uk_stats_g.poll_ns += dt;                     /* ppoll/pselect6/epoll/futex/sleep */
+    }
+    uk_tls_in_svc--;
     return r;
 }
 /* ---- 第五阶段 E: 规格模型接入运行时主路径 ----
@@ -40170,6 +40310,46 @@ static int uk_x86_dis_file(const char *prog, const uint8_t *b, size_t n) {
 
 #endif /* UK_WITH_X86 */
 
+/* 执行统计 (--stats): 单行总账, 宿主解析为 [stats ...]。须在
+ * uk_chan_finish_interp 填好 interp_insns/interp_ns 之后调用。 */
+static void uk_stats_print(const uk_kernel *k, uint64_t steps, int rc, int ec) {
+    (void)k;
+    if (!uk_stats_on) return;
+    fprintf(stderr,
+        "ukernel: stats steps=%llu interp_insns=%llu interp_ms=%.3f "
+        "native_ms=%.3f native_blocks=%llu native_insns=%lld "
+        "fallback=%llu why=%d "
+        "syscalls=%llu syscall_ms=%.3f file_open=%llu file_read=%llu "
+        "file_read_bytes=%llu fork_exec_ms=%.3f wait_ms=%.3f poll_ms=%.3f "
+        "overlay_r=%llu overlay_r_ms=%.3f overlay_w=%llu overlay_w_ms=%.3f "
+        "last_pc=0x%llx last_insn=0x%08x last_svc_pc=0x%llx "
+        "last_syscall=%llu last_syscall_ret=%lld rc=%d exit=%d\n",
+        (unsigned long long)steps,
+        (unsigned long long)g_chan_stats.interp_insns,
+        (double)g_chan_stats.interp_ns / 1e6,
+        (double)g_chan_stats.native_ns / 1e6,
+        (unsigned long long)g_chan_stats.native_blocks,
+        (long long)g_chan_stats.native_insns,
+        (unsigned long long)g_chan_stats.fallback_count,
+        (int)g_chan_stats.why,
+        (unsigned long long)uk_stats_g.syscalls,
+        (double)uk_stats_g.syscall_ns / 1e6,
+        (unsigned long long)uk_stats_g.file_open,
+        (unsigned long long)uk_stats_g.file_read,
+        (unsigned long long)uk_stats_g.file_read_bytes,
+        (double)uk_stats_g.fork_exec_ns / 1e6,
+        (double)uk_stats_g.wait_ns / 1e6,
+        (double)uk_stats_g.poll_ns / 1e6,
+        (unsigned long long)uk_stats_g.overlay_r,
+        (double)uk_stats_g.overlay_r_ns / 1e6,
+        (unsigned long long)uk_stats_g.overlay_w,
+        (double)uk_stats_g.overlay_w_ns / 1e6,
+        (unsigned long long)uk_arm64_last_pc,
+        (unsigned)uk_arm64_last_insn,
+        (unsigned long long)uk_arm64_last_svc_pc,
+        (unsigned long long)uk_stats_g.last_nr,
+        (long long)uk_stats_g.last_ret, rc, ec);
+}
 int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN); /* BD1: guest 网络/管道写不得杀宿主 */
     int api = 37, seccomp_off = 0, verbose = 0, allow_control = 0, seccomp_mode = 0, i;
@@ -40247,6 +40427,7 @@ int main(int argc, char **argv) {
             else { fprintf(stderr,"ukernel: --seccomp 必须是 app|system|none\n"); return 2; }
         } /* 宿主授权 guest 改 enforcing/bool (教学演示) */
         else if (!strcmp(argv[i],"--verbose")) verbose=1;
+        else if (!strcmp(argv[i],"--stats")) { uk_stats_on=1; uk_arm64_stats_on=1; }
         else if (!strcmp(argv[i],"--channel-stats")) channel_stats=1;
         else if (!strcmp(argv[i],"--guest-prog") && i+1<argc) guest_prog_opt=argv[++i];
         else if (!strcmp(argv[i],"--channel-arb-selftest")) {
@@ -41096,6 +41277,7 @@ int main(int argc, char **argv) {
                 tres.guest_mem_mb);
         if (verbose || hw_chan == UK_CHAN_NATIVE)
             uk_chan_stats_print();
+        uk_stats_print(&k, tres.steps, trc, tres.exitcode);
         if (tty_input_path) free((void *)tin);
         uk_policy_free(k.pol);
         if (trc) { fprintf(stderr,"%s\n", tres.err); return 2; }
@@ -41617,6 +41799,7 @@ int main(int argc, char **argv) {
         }
         if (verbose || k.hw_chan_req == UK_CHAN_NATIVE)
             uk_chan_stats_print();
+        uk_stats_print(&k, steps, rc, ec);
         if (arm64_regs && !rc) {
             unsigned v;
             for (v = 0; v < 31; v++)
