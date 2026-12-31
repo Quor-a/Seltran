@@ -79,7 +79,7 @@ object UbuntuUserspace {
     private val ASSET_NAMES = listOf(ASSET, "ukernel/userspace/ubuntu2404.tar.gz", "ukernel/userspace/ubuntu2404.tar")
     // v3：apt sources.list 改 HTTP（避开解释器下 gnutls HTTPS 握手卡点，gpgv 验签不变）
     // + ensurepip 加 -B 与 --no-compile（根治标准 venv 超时）；升版触发已装设备重解资产。
-    private const val ASSET_VERSION = 4
+    private const val ASSET_VERSION = 5
     private const val MAX_OUTPUT_CHARS = 256 * 1024
 
     @Volatile

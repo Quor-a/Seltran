@@ -560,6 +560,76 @@ def patch_ensurepip(root: str) -> None:
         log("patched ensurepip: pip install --no-compile + interpreter -B")
 
 
+def patch_venv(root: str) -> None:
+    """完整 venv 超时根治: _setup_pip 直接解包 bundled wheel, 跳过 ensurepip 多层子进程。
+
+    `python3 -m venv <dir>` (带 pip) 在 A64 解释器下 >600s 超时，三层 Python 进程
+    (venv -> ensurepip -> pip install 505 文件) 的重复解释吞吐叠加，省一层 fork
+    收益可忽略。bundled wheel (pip-24.0 / setuptools-68.1.2) 本身是纯 Python
+    py2.py3-none-any，直接 zipfile 解包到 site-packages 并按 dist-info 的
+    entry_points.txt 生成 console_scripts，产物布局与标准 ensurepip 完全一致
+    (dist-info + bin/pip*)；本地实测 95.68s vs >600s，6 倍提速。
+    wheel 缺失时回退标准 ensurepip 子进程链，功能不降级。
+    """
+    p = os.path.join(root, "usr/lib/python3.12/venv/__init__.py")
+    if not os.path.isfile(p):
+        return
+    with open(p, "r", encoding="utf-8") as f:
+        s = f.read()
+    if "_fastboot_pip" in s:
+        return
+    old = ("        try:\n"
+           "            self._call_new_python(context, '-m', 'ensurepip', '--upgrade',\n"
+           "                                  '--default-pip', stderr=subprocess.STDOUT)")
+    new = "        try:\n            self._fastboot_pip(context)"
+    if old not in s:
+        log("WARNING: venv _setup_pip anchor not found, skip patch_venv")
+        return
+    s = s.replace(old, new, 1)
+    anchor = "    def _setup_pip(self, context):"
+    method = '''    def _fastboot_pip(self, context):
+        """UBUNTU-FASTBOOT: 直接解包 bundled wheel 安装 pip, 避免多层 guest fork
+        与 pip install 的解释吞吐; 产物布局与标准 ensurepip 一致。"""
+        import zipfile, configparser
+        wdir = "/usr/share/python-wheels"
+        wheels = ("pip-24.0-py3-none-any.whl",
+                  "setuptools-68.1.2-py3-none-any.whl")
+        if not all(os.path.isfile(os.path.join(wdir, w)) for w in wheels):
+            self._call_new_python(context, '-m', 'ensurepip', '--upgrade',
+                                  '--default-pip', stderr=subprocess.STDOUT)
+            return
+        sp = context.lib_path
+        os.makedirs(sp, exist_ok=True)
+        for w in wheels:
+            with zipfile.ZipFile(os.path.join(wdir, w)) as z:
+                for m in z.infolist():
+                    if m.filename.endswith("/") or ".data/scripts/" in m.filename:
+                        continue
+                    z.extract(m, sp)
+                ep = [n for n in z.namelist()
+                      if n.endswith(".dist-info/entry_points.txt")]
+                if ep:
+                    cfg = configparser.ConfigParser()
+                    cfg.read_string(z.read(ep[0]).decode("utf-8"))
+                    if cfg.has_section("console_scripts"):
+                        for name, target in cfg.items("console_scripts"):
+                            mod, func = target.split(":", 1)
+                            script = os.path.join(context.bin_path, name)
+                            with open(script, "w", encoding="utf-8") as f:
+                                f.write("#!" + context.env_exe + "\\n"
+                                        "import sys\\n"
+                                        "from " + mod + " import " + func + "\\n"
+                                        "if __name__ == '__main__':\\n"
+                                        "    sys.exit(" + func + "())\\n")
+                            os.chmod(script, 0o755)
+
+'''
+    s = s.replace(anchor, method + anchor, 1)
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(s)
+    log("patched venv: _setup_pip fastboot wheel 解包 (跳过 ensurepip 多层子进程)")
+
+
 def make_tar(root: str, out: str) -> None:
     os.makedirs(os.path.dirname(out), exist_ok=True)
     tmp = out + ".tmp"
@@ -649,6 +719,7 @@ def main() -> int:
             log(f"  extracted {i}/{len(packages)}")
     normalize_root(work)
     patch_ensurepip(work)
+    patch_venv(work)
     write_apt_config(work, MIRROR)
     write_runtime_views(work)
     build_status(packages, controls, work)

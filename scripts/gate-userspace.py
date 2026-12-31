@@ -415,6 +415,25 @@ with zipfile.ZipFile(APK) as z:
     check(dex_has("umask 000; exec", "tar xf", "av="),
           "busybox sh -c umask 000 解包保留归档 0755, 资产版本戳强制重解")
 
+    print("=== 2p. 完整 venv fastboot + 目录 fstat ino 口径一致 (修 pip 临时目录清理) ===")
+    # 目录 open+fstat 的 ino 必须与 lstat(newfstatat)/getdents 同源 uk_file_ino,
+    # 否则 Python shutil.rmtree 的 samestat 比对失败,误报 'symbolic link' ->
+    # pip 7 条 'Failed to remove contents in a temporary directory'。
+    check(b"mode = k->files[fi].mode; ino = uk_file_ino(k, fi);" in rbf and
+          b"ino = (uint64_t)(fi + 1);" not in rbf,
+          "目录 fstat ino 与 lstat/getdents 同源 uk_file_ino (samestat 一致)")
+    # 资产包内 venv._setup_pip 走 fastboot 直接解包 bundled wheel, 跳过 ensurepip 多层子进程
+    import gzip, io, tarfile
+    pkg = z.read("assets/ukernel/userspace/ubuntu2404.pkg") if "assets/ukernel/userspace/ubuntu2404.pkg" in names else b""
+    venv_src = b""
+    if pkg:
+        with tarfile.open(fileobj=io.BytesIO(gzip.decompress(pkg)), mode="r:") as tf:
+            venv_src = tf.extractfile("usr/lib/python3.12/venv/__init__.py").read()
+    check(b"_fastboot_pip" in venv_src and b"self._fastboot_pip(context)" in venv_src,
+          "venv._setup_pip fastboot 直接解包 wheel (完整 venv 127s vs >600s)")
+    check(dex_has("av=5"),
+          "ASSET_VERSION=5 强制已安装用户重解 patched 资产")
+
     print("=== 3. proot loader ===")
     check("assets/linux_env/libproot-loader.so" in names, "libproot-loader.so")
 

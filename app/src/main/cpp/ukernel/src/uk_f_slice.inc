@@ -11497,7 +11497,13 @@ static int uk_f_stat(uk_kernel *k, const char *guest, uint32_t buf,
           uk_memfs_path(k, guest, mpath, sizeof(mpath));
           fi = uk_file_find(k, mpath);
           if (fi >= 0 && (k->files[fi].mode & 0170000u)) {
-              mode = k->files[fi].mode; ino = (uint64_t)(fi + 1);
+              /* rootfs-boot phase69: 目录 ino 与 uk_stat_fill(getdents/
+               * newfstatat) 同源 uk_file_ino(k,fi)。旧面 fi+1 与
+               * link_grp 基数 0x10000 差 65536, 致 shutil.rmtree 的
+               * samestat(lstat, fstat(open(dir))) 判 False 误报
+               * "Cannot call rmtree on a symbolic link", pip 临时目录
+               * 清理全线报 Failed to remove contents 警告。 */
+              mode = k->files[fi].mode; ino = uk_file_ino(k, fi);
               uk_put32(st, 24, k->files[fi].uid);
               uk_put32(st, 28, k->files[fi].gid);
               /* rootfs-boot phase51: 存活目录 fstat/
