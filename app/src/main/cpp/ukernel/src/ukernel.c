@@ -2764,11 +2764,15 @@ static int uk_chip_select(const char *name, const char *src) {
  * init_snapshot 种子 (fork/zygote/原生回退) 画像仍以快照为准。 */
 static uint64_t uk_chip_affinity_query(void *ctx, uint32_t tid);
 static void uk_lift_retighten_hook(void *ctx); /* phase78 定义在 uk_mem_apply_prot 后 */
+static int uk_a64_stop_hook(void *opaque, uint32_t tid); /* killwait P0 phase1 */
 static void uk_chip_apply_conf_k(uk_arm64_conf *cf, void *k) { /* uk_kernel 类型后置定义, ctx 透传 */
     /* phase78: lift 单指令收紧钩子与芯片预设无关, 全部
      * guest 执行入口恒接 (无 lift 时钩子首查即返)。 */
     cf->step_hook = uk_lift_retighten_hook;
     cf->step_hook_ctx = k;
+    /* killwait P0 phase1: 信号/退出抢占检查点, 全部 guest
+     * 执行入口恒接 (无挂起信号时每 256 条指令一次空查)。 */
+    cf->stop_hook = uk_a64_stop_hook;
     if (!uk_guest_chip) return;
     uk_chip_profile_fill_conf(uk_guest_chip, cf);
     /* phase73: 簇几何表已由 fill_conf 同源填, 亲和查询接
@@ -4354,19 +4358,22 @@ static uint32_t uk_host_owner_norm_gid(uint32_t g) {
     if (self != 0 && g == (uint32_t)self) return 0;
     return g;
 }
-/* DIRECT-EXEC-INIT13: 宿主下层属主 guest 视图单源。宿主
- * st_uid/st_gid 双零重映射 k->uid/k->gid (调用者初始身份,
- * 同 uk_f_stat newfstatat 面尾部口径); 宿主 sandbox 自身
- * uid/gid 归一到 guest root 0 (host-rootfix); 其余照报
- * 宿主值。exec 类选择 (INIT12) 与 statx 两下层面共用,
- * 不再各写一份。 */
+/* DIRECT-EXEC-INIT13 + host-rootfix phase144: 宿主下层属主
+ * guest 视图单源。宿主未持有归档属主 (非 root 解包全落宿主
+ * sandbox uid/gid, 或 WSL root 解包全落 0:0), 这些宿主值在
+ * guest 语义统一代表 "rootfs 归档 root:root" -> 一律归一
+ * guest 0:0。旧面双零映射 k->uid/k->gid (当前调用者身份) 是
+ * "查询身份改变文件所有者" bug 的根源: stat 尾部见 0/0 又
+ * 回填 k->uid/k->gid, _apt(42) 查任何 root 属主文件都显示
+ * 42。真 guest 属主只来自 memfs 条目/meta/upper copy-up,
+ * 不经本函数。exec 类选择 (INIT12) 与 statx 两下层面共用。 */
 static void uk_lower_owner(uk_kernel *k, const struct stat *st,
                            uint32_t *uid, uint32_t *gid) {
+    (void)k;
     uint32_t ou = (uint32_t)st->st_uid, og = (uint32_t)st->st_gid;
-    int both_zero = (!ou && !og);
     *uid = uk_host_owner_norm_uid(ou);
     *gid = uk_host_owner_norm_gid(og);
-    if (both_zero) { *uid = k->uid; *gid = k->gid; }
+    if (!ou && !og) { *uid = 0; *gid = 0; }
 }
 /* DIRECT-EXEC-INIT16: 下层 mode 类位单源 (owner 类优先
  * 不落 group/other, 补充组参与, 属主 uk_lower_owner),
@@ -5038,6 +5045,10 @@ static __thread int uk_tls_block_kind;    /* distro phase61/62: 本轮 inner
 static __thread uint32_t uk_tls_rename_flags; /* distro phase73:
                                              renameat2 flags 传 uk_f_sys
                                              case38 (renameat 恒 0) */
+static __thread int uk_tls_stop_sig; /* killwait P0 phase1: a64
+                                             * 检查点命中的致命信号号
+                                             * (0=无); 宿线程收尾据此
+                                             * 写 WTERMSIG 退出状态 */
 static pthread_mutex_t uk_kern_lock;
 static pthread_cond_t uk_kern_cond = PTHREAD_COND_INITIALIZER;
 static pthread_once_t uk_kern_once = PTHREAD_ONCE_INIT;
@@ -5825,7 +5836,14 @@ static void k_zero(uk_kernel *k) {
        不得把语义随机变确定性。k->rng 由宿主在 k_zero 后经
        uk_kernel_set_seed 注入, 0=宿主熵。 */
     k->rng = 0;
-    k->sleep_budget_ns = 10000000000ull;   /* 默认累计睡眠墙钟预算 10s */
+    /* killwait P0 phase2: 默认不限累计睡眠 (0=不限)。旧默认 10s
+     * 到期伪造无信号 EINTR, 违背 nanosleep 语义: 用户态睡眠重试环
+     * (CPython time.sleep 用 clock_nanosleep ABSTIME, EINTR 后按剩余
+     * 时间重试) 因真实时间不前进永不满足, 原地自旋卡死 (subprocess.
+     * run(timeout) 无管道走 _wait 的 time.sleep 轮询, 累计睡满 10s
+     * 即卡死 600s 根因)。真信号中断仍照常 EINTR+rem (语义不变);
+     * 测试要限睡眠仍可宿主显式 --sleep-budget-ms。 */
+    k->sleep_budget_ns = 0;
     k->bctxmgr[0] = k->bctxmgr[1] = k->bctxmgr[2] = -1;
     k->bnext_handle[0] = k->bnext_handle[1] = k->bnext_handle[2] = 1;
     k->bmax_threads = 15; k->periph_batt = -1;
@@ -20543,7 +20561,12 @@ static int32_t uk_sys_inner(uk_kernel *k) {
                       uk_put32(st, 0, 0x7ff);
                       uk_put32(st, 4, 4096);
                       uk_put32(st, 16, 1);
-                      uk_put32(st, 20, k->uid); uk_put32(st, 24, k->gid);
+                      /* phase144: /etc 生成面属主 root:root (同
+                       * newfstatat 面, 不随查询者身份变) */
+                      uk_put32(st, 20, !strncmp(path, "/etc/", 5)
+                               ? 0 : k->uid);
+                      uk_put32(st, 24, !strncmp(path, "/etc/", 5)
+                               ? 0 : k->gid);
                       uk_put32(st, 28, !strncmp(path, "/etc/", 5)
                                ? 0100644u : 0100444u);
                       uk_put64(st, 32, 210);
@@ -20793,7 +20816,10 @@ static int32_t uk_sys_inner(uk_kernel *k) {
             uint64_t want = tmo_ms < 0 ? 10000000000ull
                                        : (uint64_t)tmo_ms * 1000000ull;
             struct timespec req;
-            if (want > k->sleep_budget_ns - k->sleep_used_ns)
+            /* killwait P0 phase2: 仅宿主显式设了睡眠预算才上限,
+             * 默认 (budget=0) 真睡至超时, 不伪造提前返回。 */
+            if (k->sleep_budget_ns &&
+                want > k->sleep_budget_ns - k->sleep_used_ns)
                 want = k->sleep_budget_ns > k->sleep_used_ns
                      ? k->sleep_budget_ns - k->sleep_used_ns : 0;
             req.tv_sec = (time_t)(want / 1000000000ull);
@@ -22921,10 +22947,11 @@ static int32_t uk_sys_inner(uk_kernel *k) {
     case 124: /* sched_yield: zygote 调度 entered 内切下一 app (十一阶段 A), 其余单 PE 回 0 */
         return uk_zygote_sched_entered(k) ? uk_zygote_yield(k) : 0;
     case 101: case 115: /* nanosleep(req,rem) / clock_nanosleep(clock,flags,req,rem):
-               * 真睡全程但受累计墙钟预算约束 (H13): 本次时长与已用之和
-               * 超预算 (默认 10s, 宿主 --sleep-budget-ms 可调) 即不睡、
-               * 返回 -EINTR 且 rem 写全程剩余 (形态写死, 不静默截断
-               * 假装睡满)。预算内切片睡 (5ms): guest 信号 (kill/itimer
+               * 真睡全程; 仅宿主显式 --sleep-budget-ms 设了累计睡眠
+               * 预算时 (默认 0=不限, killwait P0 phase2) 本次与已用之和
+               * 超预算才不睡、返回 -EINTR 且 rem 写全程剩余 (形态写死,
+               * 不静默截断假装睡满; 无信号伪造 EINTR 会令用户态睡眠
+               * 重试环自旋, 默认必须不限)。切片睡 (5ms): guest 信号 (kill/itimer
                * 到期) 到达即中断 -EINTR + rem 真剩余, 永不重启
                * (SA_RESTART 也不重启, signal(7) 口径); 忽略/阻塞/
                * 默认忽略信号不打断; 睡前已 pending 的不算打断。
@@ -22956,8 +22983,9 @@ static int32_t uk_sys_inner(uk_kernel *k) {
             dur_ns = sec > 1000000ull ? UINT64_MAX
                      : sec * 1000000000ull + nsec;
         }
-        if (dur_ns > k->sleep_budget_ns ||
-            k->sleep_used_ns > k->sleep_budget_ns - dur_ns) {
+        if (k->sleep_budget_ns &&
+            (dur_ns > k->sleep_budget_ns ||
+             k->sleep_used_ns > k->sleep_budget_ns - dur_ns)) {
             if (rem) { uint8_t t[16];
                 uk_put64(t, 0, dur_ns == UINT64_MAX ? sec : dur_ns / 1000000000ull);
                 uk_put64(t, 8, dur_ns == UINT64_MAX ? nsec : dur_ns % 1000000000ull);
@@ -28663,10 +28691,40 @@ typedef struct {
     uint32_t *reg; uint32_t clear_addr;
     void *mm_maps, *mm_pg, *mm_pgprot;
 } uk_fork_child_arg;
+/* killwait P0 phase1: a64 每 256 条指令抢占检查点 —— 当前 tid
+ * 所属进程已退出 (state==3) 或挂有不可忽略致命信号 (SIGKILL 等,
+ * 判定同 uk_sig_deliver 口径的 uk_sig_fatal_pending) 时返回 1,
+ * 解释器整组退出; 命中信号号存本宿主线程 TLS 供
+ * uk_fork_child_main 写 WTERMSIG 退出状态。旧面信号只在 SVC
+ * 入口投递, 无 SVC 的纯计算/死循环 guest 被 SIGKILL 后永不死,
+ * 父 wait4 永久阻塞 (subprocess.timeout kill 后 600s 强杀根因)。 */
+static int uk_a64_stop_hook(void *opaque, uint32_t tid) {
+    uk_kernel *k = (uk_kernel *)opaque;
+    uk_proc *p;
+    int gi, sig;
+    uk_kern_acquire();
+    p = uk_proc_by_pid(k, tid);
+    if (!p) {
+        gi = uk_gthr_find(k, tid);
+        if (gi >= 0 && k->gthr[gi].used)
+            p = uk_proc_by_pid(k, k->gthr[gi].pid);
+    }
+    if (p && p->used) {
+        if (p->state == 3) { uk_kern_release(); return 1; }
+        sig = uk_sig_fatal_pending(k, p, tid);
+        if (sig) {
+            uk_tls_stop_sig = sig;
+            uk_kern_release();
+            return 1;
+        }
+    }
+    uk_kern_release();
+    return 0;
+}
 static void *uk_fork_child_main(void *p) {
     uk_fork_child_arg *a = (uk_fork_child_arg *)p;
     uk_kernel *k = a->k;
-    uk_arm64_conf cf; uint64_t steps = 0; int ec = 0, rc;
+    uk_arm64_conf cf; uint64_t steps = 0; int ec = 0, rc, stop_sig;
     char err[256] = "";
     memset(&cf, 0, sizeof(cf)); uk_chip_apply_conf_k(&cf, k);
     /* memsz 与父进程同为 UK_MEM: 附加页仅为 munmap 尺寸兼容保留
@@ -28683,12 +28741,29 @@ static void *uk_fork_child_main(void *p) {
     cf.weakness_permille = -1; cf.rcpc_tier = -1;
     cf.excl_false_fail_permille = -1; cf.strict_smc = -1;
     rc = uk_arm64_run_guarded(k, &cf, &steps, &ec, err, sizeof(err));
+    stop_sig = uk_tls_stop_sig; uk_tls_stop_sig = 0;
     uk_kern_acquire();
     { uk_proc *pr = uk_proc_by_pid(k, a->pid);
       if (pr && pr->state != 3) {
           if (uk_tls_fault_sig)
               uk_proc_exit(k, pr, uk_sig_core_status(
                   k, pr, uk_tls_fault_sig)); /* CVE phase25 */
+          else if (stop_sig) {
+              /* killwait P0 phase1: 检查点命中致命信号 (SIGKILL
+               * 等): 消费进程 pending 位并按信号终止写状态
+               * (WTERMSIG=stop_sig, 子进程宿主线程随之收尾
+               * 置 host_thr_done 唤醒父 wait4)。 */
+              if (stop_sig >= 1 && stop_sig <= 64) {
+                  uint64_t b = 1ull << (stop_sig - 1);
+                  if ((pr->pending & b) &&
+                      (!pr->pending_target[stop_sig] ||
+                       pr->pending_target[stop_sig] == a->pid)) {
+                      pr->pending &= ~b;
+                      pr->pending_target[stop_sig] = 0;
+                  }
+              }
+              uk_proc_exit(k, pr, uk_sig_core_status(k, pr, stop_sig));
+          }
           else if (rc != 0) {
               if (err[0]) fprintf(stderr, "ukernel: 子进程 %u: %s\n",
                                   a->pid, err);
@@ -33083,6 +33158,7 @@ static int uk_arm64_run_guarded(uk_kernel *k, const uk_arm64_conf *cf,
     if (cf->main_tid) { uk_tls_pid = cf->main_tid;
                         uk_tls_tid = cf->main_tid; }
     uk_tls_fault_sig = 0;
+    uk_tls_stop_sig = 0; /* killwait P0 phase1: 每轮运行从零起算 */
     if (sigsetjmp(uk_fault_jmp, 1)) {
         uk_fault_armed = 0;
         uk_tls_fault_sig = (int)uk_fault_sig;

@@ -2082,7 +2082,16 @@ static int32_t uk_execve_argv(uk_kernel *k, const char *guest,
         uk_kern_resume_all(k, ldepth, p->pid); }
       /* CVE phase24: 本层 guarded 故障 (深度相等且 ec=128+sig)
        * 交收尾层写 zombie 信号编码; 内层故障深度更深不冒认,
-       * 外层合法 exit(139) 维持退出码形。 */
+       * 外层合法 exit(139) 维持退出码形。
+       * killwait P0 phase1: 嵌套运行被宿主检查点以不可忽略致命
+       * 信号 (SIGKILL 等) 终止时同口径写 uk_tls_exec_fault_sig,
+       * 外层 exec_done 分支按 uk_sig_core_status 写 WTERMSIG
+       * 退出状态 (旧面 ec=0 落成正常 exit 0, 父 wait 看不到
+       * 信号)。 */
+      if (uk_tls_stop_sig) {
+          uk_tls_exec_fault_sig = uk_tls_stop_sig;
+          uk_tls_stop_sig = 0;
+      } else
       uk_tls_exec_fault_sig =
           (uk_tls_fault_sig && uk_tls_fault_depth == uk_tls_exec_depth &&
            ec == 128 + uk_tls_fault_sig) ? uk_tls_fault_sig : 0;

@@ -4330,6 +4330,11 @@ static int uk_hostfile_alloc(uk_kernel *k, const char *guest,
                   /* GLIBC P0: 身份 ino 同下层路径 stat 面
                    * (硬链双名同 ino, 不同文件不同 ino) */
                   h->snap_ino = (uint64_t)hs.st_ino;
+                  { uint32_t sou, sog; /* phase144: 下层目录 fd 快照
+                    * 属主同 uk_lower_owner, 不再缺省回填 k->uid */
+                    uk_lower_owner(k, &hs, &sou, &sog);
+                    h->snap_uid = sou; h->snap_gid = sog;
+                    h->snap_owner_set = 1; }
                   h->snap_atime_s = hs.st_atim.tv_sec;
                   h->snap_atime_ns = hs.st_atim.tv_nsec;
                   h->snap_mtime_s = hs.st_mtim.tv_sec;
@@ -11078,7 +11083,8 @@ static int uk_f_stat(uk_kernel *k, const char *guest, uint32_t buf,
                      int follow) {
     uint8_t st[128]; struct stat hs; char host[1024];
     uint32_t mode = 0; uint64_t size = 0, ino = 1;
-    int have = 0;
+    int have = 0, owner_set = 0; /* host-rootfix phase144++: 显式属主
+                    * 标记, 尾部 0/0 兜底只在真未写属主时生效 */
     /* phase38: 编码形 (dirfd 换根) 直达合成正典 stat;
      * 视图形盖住判定在各设备面内同源。 */
     char canon38[UK_PATH_CAP];
@@ -11510,6 +11516,8 @@ static int uk_f_stat(uk_kernel *k, const char *guest, uint32_t buf,
               mode = k->files[fi].mode; ino = uk_file_ino(k, fi);
               uk_put32(st, 24, k->files[fi].uid);
               uk_put32(st, 28, k->files[fi].gid);
+              owner_set = 1; /* phase144: 0:0 是 guest root, 不得被
+                              * 尾部回填成查询者 uid (_apt 42) */
               /* rootfs-boot phase51: 存活目录 fstat/
                * newfstatat 时间戳与 nlink 真面 (旧面
                * 时间恒零、nlink 恒 1, 同 statx 面)。 */
@@ -11532,6 +11540,7 @@ static int uk_f_stat(uk_kernel *k, const char *guest, uint32_t buf,
               /* rootfs-boot phase51: 下层目录同上真面,
                * 属主 0/0 重映射同 statx 下层面。 */
               uk_lower_owner(k, &hs, &ou, &og);
+              owner_set = 1;
               { uint32_t nl66 = uk_lower_nlink_face(k, &hs);
                 uk_put32(st, 20, S_ISDIR(hs.st_mode)
                          ? uk_dir_nlink_face(k, guest)
@@ -11570,6 +11579,7 @@ static int uk_f_stat(uk_kernel *k, const char *guest, uint32_t buf,
                             k->synth_dir_inode[si79].uid);
                         uk_put32(st, 28,
                             k->synth_dir_inode[si79].gid);
+                        owner_set = 1;
                     }
                     if (k->synth_dir_inode[si79].times_set) {
                         uk_put64(st, 72, (uint64_t)
@@ -11613,6 +11623,12 @@ static int uk_f_stat(uk_kernel *k, const char *guest, uint32_t buf,
                     !strcmp(guest + strlen(guest) - 6, "/sched"))
                        ? 0100644u : 0100444u;
             size = (uint64_t)gl; have = 1;
+            /* phase144: 生成面 /etc 配置属主固定 root:root (真
+             * Linux 同形); /proc /sys 生成面维持 k->uid 缺省。 */
+            if (!strncmp(guest, "/etc/", 5)) {
+                uk_put32(st, 24, 0); uk_put32(st, 28, 0);
+                owner_set = 1;
+            }
             uk_stat_wall53(k, st); /* rootfs-boot phase53 */ }
         else if (uk_host_resolve(k, guest, host, sizeof(host), follow) == 0 &&
                  (follow ? stat(host, &hs) : lstat(host, &hs)) == 0) {
@@ -11623,6 +11639,7 @@ static int uk_f_stat(uk_kernel *k, const char *guest, uint32_t buf,
              * uk_lower_owner (旧面直抄宿主 st_uid, App 解包
              * rootfs 落成 10506 泄漏到 guest stat/ls)。 */
             uk_lower_owner(k, &hs, &ou, &og);
+            owner_set = 1;
             uk_put32(st, 24, ou);
             uk_put32(st, 28, og);
             uk_put64(st, 72, (uint64_t)hs.st_atime);
@@ -11647,7 +11664,7 @@ static int uk_f_stat(uk_kernel *k, const char *guest, uint32_t buf,
     uk_put64(st, 0, 0x756b); uk_put64(st, 8, ino);
     uk_put32(st, 16, mode);
     if (!uk_e32(st + 20)) uk_put32(st, 20, 1);
-    if (!uk_e32(st + 24) && !uk_e32(st + 28)) {
+    if (!owner_set && !uk_e32(st + 24) && !uk_e32(st + 28)) {
         uk_put32(st, 24, k->uid); uk_put32(st, 28, k->gid);
     }
     uk_put64(st, 48, size); uk_put32(st, 56, 4096);
@@ -11974,6 +11991,39 @@ static int32_t uk_f_ioctl(uk_kernel *k, uint32_t fd, uint32_t cmd,
 
 static int32_t uk_execve_sys(uk_kernel *k, const char *guest,
                              uint32_t argv_addr, uint32_t envp_addr);
+/* killwait P0 phase1: tid 线程是否挂有 "将默认终止" 的未决信号
+ * (SIGKILL 等不可忽略面); 返回信号号, 0=无。与 uk_sig_deliver
+ * 投递判定同口径 (lk53 双队: 进程 pending 按目标匹配本线程 或
+ * 本线程 own pending; 阻塞 mask 除 KILL/STOP 外拦截; SIG_IGN、
+ * 已装 handler、stop 类与默认忽略不终止), 但取显式 tid 的
+ * per-thread mask/own 队 (解释器检查点不在 SVC 上下文, 不能看
+ * uk_tls_tid)。 */
+static int uk_sig_fatal_pending(uk_kernel *k, uk_proc *p, uint32_t tid) {
+    int gi = uk_gthr_find(k, tid);
+    uint64_t own = 0, mask;
+    int sig;
+    if (!p || !p->used) return 0;
+    if (gi >= 0 && k->gthr[gi].pid == p->pid) {
+        own = k->gthr[gi].sig_pending;
+        mask = k->gthr[gi].sig_blocked_valid ? k->gthr[gi].sig_blocked
+                                             : p->blocked;
+    } else mask = p->blocked;
+    for (sig = 1; sig <= 64; sig++) {
+        uint64_t bit = 1ull << (sig - 1);
+        int in_proc = (p->pending & bit) &&
+            (!p->pending_target[sig] || p->pending_target[sig] == tid);
+        int in_own = (own & bit) != 0;
+        if (!in_proc && !in_own) continue;
+        if ((mask & bit) && sig != 9 && sig != 19) continue;
+        if (sig == 18 && p->handler[sig] <= 1) continue;
+        if (p->handler[sig] == 1 && sig != 9 && sig != 19) continue;
+        if (p->handler[sig] > 1 && sig != 9 && sig != 19) continue;
+        if (uk_sig_is_stop(sig)) continue;
+        if (uk_sig_default_ignore(sig)) continue;
+        return sig;
+    }
+    return 0;
+}
 /* 信号投递 (SVC 入口): handler 重定向 / 停止阻塞 / 默认终止。
  * 返回 1 表示本 syscall 不再执行 (ctx 已置 action/redir)。 */
 static int uk_sig_deliver(uk_kernel *k, uk_arm64_thread_ctx *ctx) {

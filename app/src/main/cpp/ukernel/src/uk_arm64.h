@@ -445,6 +445,16 @@ typedef struct {
      * NULL = 旧口径逐字不变 (memset 旧调用方自动 NULL)。 */
     void (*step_hook)(void *ctx);
     void *step_hook_ctx;
+    /* ---- killwait P0 phase1: 宿主可抢占检查点 ----
+     * stop_hook 非 NULL 时运行循环每 256 条 guest 指令回调一次
+     * (opaque, 最近实际执行指令的 tid); 返回非 0 立即终止整组
+     * 循环 (rc=0, 退出语义由宿主按进程态/挂起信号决定)。用途:
+     * guest 进程挂有不可忽略的致命信号 (SIGKILL) 却陷在无 SVC
+     * 的纯计算/死循环里, 旧面只在 SVC 入口投递信号, 永不退出
+     * (父 waitpid 永久阻塞 / 600s 强杀的根因); 宿主检查点主动
+     * 停掉其解释器宿线程供 wait 侧及时回收。NULL = 旧口径逐字
+     * 不变。 */
+    int (*stop_hook)(void *opaque, uint32_t tid);
     /* ---- RB1 看门狗 phase1: wall-clock 双界 ----
      * wall_ms: 可运行执行墙钟预算 (毫秒), 与 maxsteps 步数界
      * 双界先到先停。0=不武装 (默认, 长驻终端/apt 不误杀);

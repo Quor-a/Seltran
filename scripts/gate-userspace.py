@@ -475,6 +475,45 @@ with zipfile.ZipFile(APK) as z:
           b"uk_service_waiters(k);" in c_fix,
           "wait4 kind4 回收守卫 host_thr_done + 子宿主线程收尾后立即服务 waiter")
 
+    print("=== 2s. Guest 属主身份一致 (phase144) + SIGKILL 可抢占检查点 (修主子进程等待挂死) ===")
+    lower_body = (c_fix.split(b"static void uk_lower_owner")[1]
+                  .split(b"/* DIRECT-EXEC-INIT16")[0]
+                  if b"static void uk_lower_owner" in c_fix else b"")
+    check(b"if (!ou && !og) { *uid = 0; *gid = 0; }" in lower_body and
+          b"*uid = k->uid;" not in lower_body and b"(void)k;" in lower_body,
+          "uk_lower_owner 宿主双零归 guest 0:0 (不再映射查询者 k->uid, 修 _apt 42 属主漂移)")
+    check(b"int have = 0, owner_set = 0;" in f_fix and
+          b"if (!owner_set && !uk_e32(st + 24) && !uk_e32(st + 28)) {" in f_fix and
+          b"uk_put32(st, 24, k->uid); uk_put32(st, 28, k->gid);" in f_fix,
+          "uk_f_stat 尾部兜底仅本层未显式写属主时回填 (memfs 0:0 不再被查询者覆盖)")
+    check(b"uk_lower_owner(k, &hs, &sou, &sog);" in f_fix and
+          b"h->snap_owner_set = 1; }" in f_fix,
+          "hostfile 打开快照下层目录属主同 uk_lower_owner 单源")
+    check(b"phase144: /etc" in c_fix and
+          b"root:root" in c_fix and
+          b'uk_put32(st, 20, !strncmp(path, "/etc/", 5)' in c_fix,
+          "statx /etc 生成面属主固定 root:root (不随查询身份变)")
+    a64h = z.read("assets/ukernel-src/src/uk_arm64.h") if "assets/ukernel-src/src/uk_arm64.h" in names else b""
+    fexec = z.read("assets/ukernel-src/src/uk_f_exec.inc") if "assets/ukernel-src/src/uk_f_exec.inc" in names else b""
+    check(b"int (*stop_hook)(void *opaque, uint32_t tid);" in a64h and
+          b"if (cf->stop_hook && !(n & 255ull) &&" in a64_src and
+          b"cf->stop_hook(cf->opaque, th->tid)" in a64_src,
+          "a64 运行循环每 256 指令宿主可抢占检查点 (无 SVC 死循环也能被致命信号停止)")
+    check(b"static int uk_sig_fatal_pending(uk_kernel *k, uk_proc *p, uint32_t tid)" in f_fix and
+          b"static int uk_a64_stop_hook(void *opaque, uint32_t tid)" in c_fix and
+          b"cf->stop_hook = uk_a64_stop_hook;" in c_fix and
+          b"uk_tls_stop_sig = sig;" in c_fix,
+          "检查点判定与 uk_sig_deliver 同口径 (进程已退出/挂 SIGKILL 等默认终止信号)")
+    check(b"else if (stop_sig) {" in c_fix and
+          b"uk_proc_exit(k, pr, uk_sig_core_status(k, pr, stop_sig));" in c_fix and
+          b"if (uk_tls_stop_sig) {" in fexec and
+          b"uk_tls_exec_fault_sig = uk_tls_stop_sig;" in fexec,
+          "检查点命中写 WTERMSIG 退出状态 (fork 主循环 + exec 嵌套运行两层同口径)")
+    check(b"k->sleep_budget_ns = 0;" in c_fix and
+          b"if (k->sleep_budget_ns &&\n            (dur_ns > k->sleep_budget_ns ||" in c_fix and
+          b"if (k->sleep_budget_ns &&\n                want > k->sleep_budget_ns - k->sleep_used_ns)" in c_fix,
+          "默认不限睡眠预算 (不伪造无信号 EINTR, 修 Python time.sleep 自旋/subprocess.run 卡死)")
+
     print("=== 3. proot loader ===")
     check("assets/linux_env/libproot-loader.so" in names, "libproot-loader.so")
 

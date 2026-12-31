@@ -18247,6 +18247,14 @@ int uk_arm64_run(const uk_arm64_conf *cf, uint64_t *steps, int *exitcode,
               if (svc_t0) wall_svc_ns += a64_wall_now_ns() - svc_t0; } }
             if (r) { group_exit = 1; break; }
             n++; ran++;
+            /* killwait P0 phase1: 每 256 条指令宿主可抢占
+             * 检查点 (SIGKILL 等不可忽略致命信号挂起/进程
+             * 已退出 -> 终止整组; 无 SVC 的死循环不再无限
+             * 运行, 父 wait4 可回收)。NULL = 旧口径不变。 */
+            if (cf->stop_hook && !(n & 255ull) &&
+                cf->stop_hook(cf->opaque, th->tid)) {
+                group_exit = 1; break;
+            }
             /* RB1 phase3: SVC 超界闩锁已置且本步未正常退出
              * (halt=exit 类 SVC 终点线不追杀) -> 终止整组,
              * 不把被打断的 EINTR 放回 guest 当进展继续跑。 */
