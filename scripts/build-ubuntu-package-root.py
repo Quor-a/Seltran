@@ -491,6 +491,9 @@ def build_status(packages: List[Package], controls: Dict[str, str], root: str) -
         f.write("\n\n".join(chunks) + "\n")
     # dpkg -L/-S 依赖 /var/lib/dpkg/info/<pkg>.list；此前该目录为空导致
     # "files list file for package X missing"。逐包写出解包时记录的文件清单。
+    # dpkg --audit/-V 还依赖 <pkg>.md5sums；此前控制文件的 md5sums 未落盘，
+    # 112 个预装包被 dpkg --audit 报 "missing md5sums"。按最终镜像内实际
+    # 落盘的普通文件（解包+补丁后）计算 md5，与 .list 逐行对齐。
     info = os.path.join(root, "var", "lib", "dpkg", "info")
     os.makedirs(info, exist_ok=True)
     for pkg in packages:
@@ -499,6 +502,23 @@ def build_status(packages: List[Package], controls: Dict[str, str], root: str) -
                   encoding="utf-8", newline="\n") as f:
             for path in files:
                 f.write(path + "\n")
+        rows: List[str] = []
+        for path in files:
+            rel = path.lstrip("/")
+            if rel.startswith("var/lib/dpkg/info/"):
+                continue
+            full = os.path.join(root, rel)
+            if os.path.islink(full) or not os.path.isfile(full):
+                continue
+            h = hashlib.md5()
+            with open(full, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(chunk)
+            rows.append(f"{h.hexdigest()}  {rel}")
+        with open(os.path.join(info, pkg.name + ".md5sums"), "w",
+                  encoding="utf-8", newline="\n") as f:
+            for row in rows:
+                f.write(row + "\n")
 
 
 def normalize_root(root: str) -> None:

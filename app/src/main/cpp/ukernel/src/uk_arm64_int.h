@@ -12,8 +12,10 @@
 
 #if defined(__GNUC__)
 #define A64_MAYBE_UNUSED __attribute__((unused))
+#define A64_ALWAYS_INLINE __attribute__((always_inline)) inline
 #else
 #define A64_MAYBE_UNUSED
+#define A64_ALWAYS_INLINE inline
 #endif
 
 static A64_MAYBE_UNUSED uint64_t a64_mask(int is64) { return is64 ? UINT64_MAX : (uint64_t)0xFFFFFFFF; }
@@ -144,7 +146,7 @@ static A64_MAYBE_UNUSED int a64_wr(a64_mem *M, uint64_t a, uint64_t v, unsigned 
 }
 
 /* 带进位的加法, 同时给出 NZCV (ARM AddWithCarry) */
-static A64_MAYBE_UNUSED void a64_add_carry(uint64_t x, uint64_t y, unsigned cin, int is64,
+static A64_MAYBE_UNUSED A64_ALWAYS_INLINE void a64_add_carry(uint64_t x, uint64_t y, unsigned cin, int is64,
                           uint64_t *res, uint32_t *f) {
     uint64_t mask = a64_mask(is64), sb = a64_signbit(is64), s, r;
     uint32_t fl = 0;
@@ -159,7 +161,7 @@ static A64_MAYBE_UNUSED void a64_add_carry(uint64_t x, uint64_t y, unsigned cin,
     *res = r; *f = fl;
 }
 
-static A64_MAYBE_UNUSED int a64_cond_true(uint32_t f, unsigned cond) {
+static A64_MAYBE_UNUSED A64_ALWAYS_INLINE int a64_cond_true(uint32_t f, unsigned cond) {
     int N = !!(f & F_N), Z = !!(f & F_Z), C = !!(f & F_C), V = !!(f & F_V);
     switch (cond & 15) {
         case 0:  return Z;                  /* EQ */
@@ -188,7 +190,7 @@ static A64_MAYBE_UNUSED const char *a64_cond_name(unsigned c) {
 }
 
 /* 寄存器操作数 (31 = XZR) */
-static A64_MAYBE_UNUSED uint64_t a64_rg(const uint64_t *x, uint64_t sp, unsigned r) { (void)sp; return r == 31 ? 0 : x[r]; }
+static A64_MAYBE_UNUSED A64_ALWAYS_INLINE uint64_t a64_rg(const uint64_t *x, uint64_t sp, unsigned r) { (void)sp; return r == 31 ? 0 : x[r]; }
 static A64_MAYBE_UNUSED void a64_sr(uint64_t *x, unsigned r, uint64_t v, int is64) {
     if (r == 31) return;
     x[r] = is64 ? v : (v & (uint64_t)0xFFFFFFFF);
@@ -196,7 +198,7 @@ static A64_MAYBE_UNUSED void a64_sr(uint64_t *x, unsigned r, uint64_t v, int is6
 static A64_MAYBE_UNUSED void a64_sr_sp(uint64_t *x, uint64_t *sp, unsigned r, uint64_t v) {
     if (r == 31) *sp = v; else x[r] = v;
 }
-static A64_MAYBE_UNUSED uint64_t a64_rg_sp(const uint64_t *x, uint64_t sp, unsigned r) { return r == 31 ? sp : x[r]; }
+static A64_MAYBE_UNUSED A64_ALWAYS_INLINE uint64_t a64_rg_sp(const uint64_t *x, uint64_t sp, unsigned r) { return r == 31 ? sp : x[r]; }
 
 /* phase49 FEAT_CPA PointerAddCheck (DDI0487 伪代码): 结果顶字节
  * (bits63:56) 与基址不同, 或基址已带毒化标记 (bit55 != bit54,
@@ -212,7 +214,7 @@ static A64_MAYBE_UNUSED uint64_t a64_ptr_check(uint64_t result, uint64_t base) {
     return result;
 }
 
-static A64_MAYBE_UNUSED uint64_t a64_shift(uint64_t v, unsigned type, unsigned amt, int is64) {
+static A64_MAYBE_UNUSED A64_ALWAYS_INLINE uint64_t a64_shift(uint64_t v, unsigned type, unsigned amt, int is64) {
     unsigned bits = is64 ? 64 : 32;
     if (!is64) v &= (uint64_t)0xFFFFFFFF;
     amt &= bits - 1;

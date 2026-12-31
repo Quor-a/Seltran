@@ -126,6 +126,18 @@ with zipfile.ZipFile(APK) as z:
             lists = [n for n in names_tar if n.startswith("var/lib/dpkg/info/") and n.endswith(".list")]
             check(len(lists) >= 100, f"含 /var/lib/dpkg/info/*.list ({len(lists)} 个)")
             check("var/lib/dpkg/info/coreutils.list" in names_tar, "含 coreutils.list (dpkg -L)")
+            # P1 dpkg --audit/-V 依赖 /var/lib/dpkg/info/<pkg>.md5sums (原 112 包全缺)
+            md5s = [n for n in names_tar if n.startswith("var/lib/dpkg/info/") and n.endswith(".md5sums")]
+            check(len(md5s) >= 100, f"含 /var/lib/dpkg/info/*.md5sums ({len(md5s)} 个)")
+            check(len(md5s) >= len(lists), "预装包 md5sums 覆盖全部 .list 包")
+            check("var/lib/dpkg/info/coreutils.md5sums" in names_tar,
+                  "含 coreutils.md5sums (dpkg --audit / dpkg -V)")
+            if "var/lib/dpkg/info/coreutils.md5sums" in names_tar:
+                mf = tf.extractfile("var/lib/dpkg/info/coreutils.md5sums").read().decode("utf-8", "replace")
+                mlines = [l for l in mf.splitlines() if l.strip()]
+                check(bool(mlines) and all(len(l) >= 34 and l[32:34] == "  " and not l.startswith("/")
+                                           for l in mlines),
+                      f"coreutils.md5sums 格式 <md5>  <相对路径> ({len(mlines)} 行)")
             check("etc/mtab" in names_tar, "含 /etc/mtab (df 挂载表)")
             # 本轮新增：python3 官方包 + 合并 CA bundle（apt https 验签所需）
             check("usr/bin/python3.12" in names_tar, "含 python3.12 官方 ELF")
@@ -496,7 +508,7 @@ with zipfile.ZipFile(APK) as z:
     a64h = z.read("assets/ukernel-src/src/uk_arm64.h") if "assets/ukernel-src/src/uk_arm64.h" in names else b""
     fexec = z.read("assets/ukernel-src/src/uk_f_exec.inc") if "assets/ukernel-src/src/uk_f_exec.inc" in names else b""
     check(b"int (*stop_hook)(void *opaque, uint32_t tid);" in a64h and
-          b"if (cf->stop_hook && !(n & 255ull) &&" in a64_src and
+          b"if (__builtin_expect(!(n & 255ull) && cf->stop_hook != NULL, 0) &&" in a64_src and
           b"cf->stop_hook(cf->opaque, th->tid)" in a64_src,
           "a64 运行循环每 256 指令宿主可抢占检查点 (无 SVC 死循环也能被致命信号停止)")
     check(b"static int uk_sig_fatal_pending(uk_kernel *k, uk_proc *p, uint32_t tid)" in f_fix and
@@ -530,6 +542,28 @@ with zipfile.ZipFile(APK) as z:
           "A64 解释器: 预解码内容校验 + gen_epoch + 8192 表 + 0xD5 特权指令快路")
     check(b"pslot = (unsigned)((c->pc >> 2) & (A64_PRE_N - 1u))" in a64_src,
           "A64 运行循环内联预解码命中快路")
+    check(b"sb_bypass" in a64_src and b"count_stats" in a64_src and
+          b"step_halt" in a64_src and b"wm_lin" in a64_src,
+          "A64 解释性能 v6-v9: 单线程 store 直写 + 统计条件化 + 状态局部化")
+    check(b"a64_classify_slow" in a64_src and b"a64_ld32" in a64_src and
+          b"a64_u32u" in a64_src and b"a64_put_le" in a64_src,
+          "A64 解释性能 v6-v9: 指令分类直映缓存 + 非对齐定长访存 (去 fortify memcpy)")
+    a64ih = z.read("assets/ukernel-src/src/uk_arm64_int.h") if "assets/ukernel-src/src/uk_arm64_int.h" in names else b""
+    check(b"A64_ALWAYS_INLINE __attribute__((always_inline)) inline" in a64ih and
+          b"a64_cond_true" in a64ih and b"a64_add_carry" in a64ih,
+          "A64 解释性能 v7: 热小工具 always_inline")
+    check(b"wall_ms=%.3f total_insns=%llu total_interp_ms=%.3f" in c_fix and
+          b"req=%d eff=%d" in c_fix and b"syscall_excl_ms=%.3f" in c_fix and
+          b"syscall_pure_ms=%.3f" in c_fix and b"children_insns=%llu" in c_fix and
+          b"self_interp_ms=%.3f child_interp_ms=%.3f runs=%llu" in c_fix and
+          b"uk_stats_g.total_steps += *steps;" in c_fix and
+          b"uk_stats_run_depth" in c_fix and
+          b"uk_stats_g.start_ns = uk_stats_now_ns();" in c_fix,
+          "stats 口径修正: 全 run 累计 total_insns/wall_ms/self+children + req/eff + 互斥分解")
+    bsrc = os.path.join(os.path.dirname(__file__), "build-ubuntu-package-root.py")
+    btxt = open(bsrc, "rb").read() if os.path.exists(bsrc) else b""
+    check(b".md5sums" in btxt and b"hashlib.md5()" in btxt,
+          "打包脚本为预装包生成 /var/lib/dpkg/info/<pkg>.md5sums")
     check(b"if (bucket == B_BRANCH) {" in a64_src and
           b"if (bucket == B_DPREG) {" in a64_src and
           b"if (bucket == B_LDST) {" in a64_src,

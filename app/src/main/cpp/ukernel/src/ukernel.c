@@ -5011,7 +5011,15 @@ static struct {
     uint64_t fork_exec_ns, wait_ns, poll_ns;
     uint64_t overlay_r, overlay_r_ns, overlay_w, overlay_w_ns;
     uint64_t last_nr; int64_t last_ret;
+    /* 口径修正 (v2): execve/fork 子进程走各自 guarded run, 旧 stats
+     * 只报顶层一次 run 的指令/耗时 (外层 dash 仅 32 万条即此故)。
+     * 现改在 uk_arm64_run_guarded 统一累计所有 run 的总指令/次数,
+     * 并按嵌套深度做互斥解释计时 (self=顶层, child=子 run 互斥,
+     * 两者之和 = 顶层 run 墙钟), wall_ms 为 --stats 开启后的进程总墙钟。 */
+    uint64_t total_steps, self_run_ns, child_run_ns, total_runs, start_ns;
 } uk_stats_g;
+static __thread int uk_stats_run_depth;
+static __thread uint64_t uk_stats_child_stack[8];
 static uint64_t uk_stats_now_ns(void) {
     struct timespec ts;
     if (clock_gettime(CLOCK_MONOTONIC, &ts)) return 0;
@@ -33319,7 +33327,28 @@ static int uk_arm64_run_guarded(uk_kernel *k, const uk_arm64_conf *cf,
         return 0;
     }
     uk_fault_armed = 1;
+    uint64_t stats_t0 = 0;
+    int stats_d = 0;
+    if (uk_stats_on) {
+        stats_t0 = uk_stats_now_ns();
+        stats_d = uk_stats_run_depth;
+        if (stats_d < 8) uk_stats_child_stack[stats_d] = 0;
+        uk_stats_run_depth = stats_d + 1;
+    }
     rc = uk_arm64_run(cf, steps, ec, err, cap);
+    if (uk_stats_on) {
+        uint64_t t1 = uk_stats_now_ns();
+        uint64_t dt = t1 > stats_t0 ? t1 - stats_t0 : 0;
+        uint64_t child = stats_d < 8 ? uk_stats_child_stack[stats_d] : 0;
+        uint64_t excl = dt > child ? dt - child : 0;
+        if (stats_d == 0) uk_stats_g.self_run_ns += excl;
+        else uk_stats_g.child_run_ns += excl;
+        if (stats_d > 0 && stats_d < 8)
+            uk_stats_child_stack[stats_d - 1] += dt;
+        uk_stats_g.total_steps += *steps;
+        uk_stats_g.total_runs++;
+        uk_stats_run_depth = stats_d;
+    }
     uk_fault_armed = 0;
     if (rc && err[0] && strstr(err, "guest fault: SIGSEGV")) {
         /* S0 (phase20): 解释器内精确 NULL 访存故障与宿主 mprotect
@@ -33685,6 +33714,7 @@ static void uk_chan_stats_print(void) {
 /* 解释面收尾: 记步数/耗时/最终通道; fallback=1 时回退计数+1。 */
 static void uk_chan_finish_interp(uint64_t steps, uint64_t t0,
                                   int fallback) {
+    uint64_t el = uk_chan_elapsed_ns(t0);
     g_chan_stats.interp_insns = steps;
     /* MACHINE-DIRECT phase6: 解释真跑步数才记 INTERP;
      * 翻译码经解释载体真跑同记 TRANSLATE。零步不记,
@@ -33697,7 +33727,7 @@ static void uk_chan_finish_interp(uint64_t steps, uint64_t t0,
             uk_route_executed_note(&g_chan_stats.route_executed,
                                    UK_ROUTE_TRANSLATE);
     }
-    g_chan_stats.interp_ns = uk_chan_elapsed_ns(t0);
+    g_chan_stats.interp_ns = el;
     g_chan_stats.final_chan = UK_CHAN_INTERP;
     if (fallback) g_chan_stats.fallback_count++;
     /* MACHINE-DIRECT phase1: 未经 run_native 决策的解释面
@@ -40315,13 +40345,35 @@ static int uk_x86_dis_file(const char *prog, const uint8_t *b, size_t n) {
 static void uk_stats_print(const uk_kernel *k, uint64_t steps, int rc, int ec) {
     (void)k;
     if (!uk_stats_on) return;
+    /* 口径修正 (v2): 报告要求的互斥分解。syscall_ns 内已含
+     * fork_exec/wait/poll 子段(等子进程即执行子进程), 且 overlay
+     * 读写发生在 syscall 内; 这里给出去重后的自耗与纯自耗, 以及
+     * 跨 run 累计的总指令/总解释墙钟。wall_ms 为 --stats 开启后
+     * 到打印时的进程墙钟。req/eff 与 --channel-stats 的
+     * requested/final_chan 对齐 (0=interp,1=native,2=auto)。 */
+    uint64_t now = uk_stats_now_ns();
+    double wall_ms = (uk_stats_g.start_ns && now > uk_stats_g.start_ns)
+        ? (double)(now - uk_stats_g.start_ns) / 1e6 : 0.0;
+    uint64_t child_ns = uk_stats_g.fork_exec_ns + uk_stats_g.wait_ns +
+                        uk_stats_g.poll_ns;
+    uint64_t sc_excl = uk_stats_g.syscall_ns > child_ns
+        ? uk_stats_g.syscall_ns - child_ns : 0;
+    uint64_t ov_ns = uk_stats_g.overlay_r_ns + uk_stats_g.overlay_w_ns;
+    uint64_t sc_pure = sc_excl > ov_ns ? sc_excl - ov_ns : 0;
+    uint64_t self_insns = steps;
+    uint64_t child_insns = uk_stats_g.total_steps > steps
+        ? uk_stats_g.total_steps - steps : 0;
     fprintf(stderr,
         "ukernel: stats steps=%llu interp_insns=%llu interp_ms=%.3f "
         "native_ms=%.3f native_blocks=%llu native_insns=%lld "
-        "fallback=%llu why=%d "
-        "syscalls=%llu syscall_ms=%.3f file_open=%llu file_read=%llu "
+        "fallback=%llu why=%d req=%d eff=%d "
+        "syscalls=%llu syscall_ms=%.3f syscall_excl_ms=%.3f "
+        "syscall_pure_ms=%.3f file_open=%llu file_read=%llu "
         "file_read_bytes=%llu fork_exec_ms=%.3f wait_ms=%.3f poll_ms=%.3f "
         "overlay_r=%llu overlay_r_ms=%.3f overlay_w=%llu overlay_w_ms=%.3f "
+        "wall_ms=%.3f total_insns=%llu total_interp_ms=%.3f "
+        "self_insns=%llu children_insns=%llu "
+        "self_interp_ms=%.3f child_interp_ms=%.3f runs=%llu "
         "last_pc=0x%llx last_insn=0x%08x last_svc_pc=0x%llx "
         "last_syscall=%llu last_syscall_ret=%lld rc=%d exit=%d\n",
         (unsigned long long)steps,
@@ -40332,8 +40384,12 @@ static void uk_stats_print(const uk_kernel *k, uint64_t steps, int rc, int ec) {
         (long long)g_chan_stats.native_insns,
         (unsigned long long)g_chan_stats.fallback_count,
         (int)g_chan_stats.why,
+        (int)g_chan_stats.requested,
+        (int)g_chan_stats.final_chan,
         (unsigned long long)uk_stats_g.syscalls,
         (double)uk_stats_g.syscall_ns / 1e6,
+        (double)sc_excl / 1e6,
+        (double)sc_pure / 1e6,
         (unsigned long long)uk_stats_g.file_open,
         (unsigned long long)uk_stats_g.file_read,
         (unsigned long long)uk_stats_g.file_read_bytes,
@@ -40344,6 +40400,14 @@ static void uk_stats_print(const uk_kernel *k, uint64_t steps, int rc, int ec) {
         (double)uk_stats_g.overlay_r_ns / 1e6,
         (unsigned long long)uk_stats_g.overlay_w,
         (double)uk_stats_g.overlay_w_ns / 1e6,
+        wall_ms,
+        (unsigned long long)uk_stats_g.total_steps,
+        (double)(uk_stats_g.self_run_ns + uk_stats_g.child_run_ns) / 1e6,
+        (unsigned long long)self_insns,
+        (unsigned long long)child_insns,
+        (double)uk_stats_g.self_run_ns / 1e6,
+        (double)uk_stats_g.child_run_ns / 1e6,
+        (unsigned long long)uk_stats_g.total_runs,
         (unsigned long long)uk_arm64_last_pc,
         (unsigned)uk_arm64_last_insn,
         (unsigned long long)uk_arm64_last_svc_pc,
@@ -40427,7 +40491,8 @@ int main(int argc, char **argv) {
             else { fprintf(stderr,"ukernel: --seccomp 必须是 app|system|none\n"); return 2; }
         } /* 宿主授权 guest 改 enforcing/bool (教学演示) */
         else if (!strcmp(argv[i],"--verbose")) verbose=1;
-        else if (!strcmp(argv[i],"--stats")) { uk_stats_on=1; uk_arm64_stats_on=1; }
+        else if (!strcmp(argv[i],"--stats")) { uk_stats_on=1; uk_arm64_stats_on=1;
+            uk_stats_g.start_ns = uk_stats_now_ns(); }
         else if (!strcmp(argv[i],"--channel-stats")) channel_stats=1;
         else if (!strcmp(argv[i],"--guest-prog") && i+1<argc) guest_prog_opt=argv[++i];
         else if (!strcmp(argv[i],"--channel-arb-selftest")) {

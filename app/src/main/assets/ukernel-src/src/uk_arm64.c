@@ -503,7 +503,9 @@ struct a64_wm {
      * 桶仅由 insn 字决定 (纯函数), 失效仍靠 pc+code_gen+insn
      * 三重校验, 与旧预解码同口径。 */
 #define A64_PRE_N 8192u
-    struct { uint64_t pc; uint32_t gen, insn; int valid; int bucket; }
+    /* 性能 v6: 项 24B->16B (gen 仅写不读已删), 8192 项 192KB->128KB,
+     * 单 cache line 可容 4 项, 预解码快路命中路径少读一块 */
+    struct { uint64_t pc; uint32_t insn; int16_t bucket; int8_t valid, pad_; }
         pre[A64_PRE_N];
     /* 性能/JIT 缓存 phase1: 基本块缓存。直映 512 块, 每块至多
      * UK_PERF_BLOCK_MAX_INSN 条顺序指令 (phase2 起可跨页至多
@@ -548,6 +550,9 @@ struct a64_wm {
                      cand2_valid; }
         ind[A64_BLK_N];
     int perf_on; uint32_t blk_cap; uint32_t blk_tick;
+    /* 性能 v6: 单可运行线程档 (sb_bypass=1) store 直写内存, 无观察者
+     * 时延迟可见不可观察, 语义等价; 统计计数器仅 count_stats 时累加 */
+    int sb_bypass, count_stats;
     int blk_cur; unsigned blk_idx; uint64_t blk_next_pc;
     uint64_t last_fetch_pc; int last_fetch_valid;
     uk_arm64_weakmem_stats st;
@@ -570,20 +575,33 @@ static void a64_wm_bump_blocks(a64_cpu *c, uint64_t addr, unsigned n) {
 static void a64_wm_touch_code(a64_cpu *c, a64_mem *M, uint64_t addr, unsigned n) {
     uint64_t p0, p1, p; (void)M;
     if (!n) return;
-    c->wm->st.icache_invalidations++;
+    if (c->wm->count_stats) c->wm->st.icache_invalidations++;
     if (!c->wm->perf_on) return;   /* 预解码按内容校验, code_gen 只服务块缓存 */
     p0 = addr / A64_WM_PAGE; p1 = (addr + n - 1) / A64_WM_PAGE;
     for (p = p0; p <= p1 && p < c->wm->npages; p++) c->wm->code_gen[p]++;
 }
-/* 小端定长写字节 (宿主/客体均 LE): 1/2/4/8 用定长 memcpy 走寄存器,
+/* 性能 v8: 非对齐安全定长访存 (may_alias+aligned(1)) 替代 4/2/8 字节
+ * memcpy —— glibc/NDK fortify 下可变/短 memcpy 会落 __memcpy_chk 调用,
+ * 热路径 (取指/读写/store buffer) 每指令一次调用开销实测约 3-4%。 */
+#if defined(__GNUC__)
+typedef uint16_t __attribute__((aligned(1), may_alias)) a64_u16u;
+typedef uint32_t __attribute__((aligned(1), may_alias)) a64_u32u;
+typedef uint64_t __attribute__((aligned(1), may_alias)) a64_u64u;
+#else
+typedef uint16_t a64_u16u; typedef uint32_t a64_u32u; typedef uint64_t a64_u64u;
+#endif
+static A64_MAYBE_UNUSED A64_ALWAYS_INLINE uint32_t a64_ld32(const uint8_t *p) {
+    return *(const a64_u32u *)p;
+}
+/* 小端定长写字节 (宿主/客体均 LE): 1/2/4/8 用定长访存走寄存器,
  * 免可变长 memcpy 触发 __memcpy_chk 调用 (drain/store 热路径)。 */
 static __attribute__((always_inline)) inline
 void a64_put_le(uint8_t *dst, uint64_t v, unsigned n) {
     switch (n) {
     case 1: dst[0] = (uint8_t)v; break;
-    case 2: { uint16_t t = (uint16_t)v; memcpy(dst, &t, 2); break; }
-    case 4: { uint32_t t = (uint32_t)v; memcpy(dst, &t, 4); break; }
-    case 8: memcpy(dst, &v, 8); break;
+    case 2: *(a64_u16u *)dst = (uint16_t)v; break;
+    case 4: *(a64_u32u *)dst = (uint32_t)v; break;
+    case 8: *(a64_u64u *)dst = v; break;
     default: { unsigned i; for (i = 0; i < n; i++) dst[i] = (uint8_t)(v >> (8 * i)); break; }
     }
 }
@@ -592,9 +610,9 @@ void a64_copy_le(uint8_t *dst, const uint8_t *src, unsigned n) {
     uint64_t v = 0;
     switch (n) {
     case 1: dst[0] = src[0]; break;
-    case 2: { uint16_t t; memcpy(&t, src, 2); memcpy(dst, &t, 2); break; }
-    case 4: { uint32_t t; memcpy(&t, src, 4); memcpy(dst, &t, 4); break; }
-    case 8: memcpy(dst, src, 8); break;
+    case 2: *(a64_u16u *)dst = *(const a64_u16u *)src; break;
+    case 4: *(a64_u32u *)dst = *(const a64_u32u *)src; break;
+    case 8: *(a64_u64u *)dst = *(const a64_u64u *)src; break;
     default:
         memcpy(&v, src, n); a64_put_le(dst, v, n); break;
     }
@@ -654,7 +672,8 @@ static void a64_wm_drain_at(a64_cpu *c, a64_mem *M, unsigned idx) {
           memmove(&c->wm->sb[idx], &c->wm->sb[idx + 1],
                   rem * sizeof(a64_sb_entry)); }
     c->wm->sb_n--; c->wm->st.drained++;
-    a64_wm_global_written(c, M, e.addr, e.size);
+    if (c->wm->perf_on || c->wm->strict_smc || c->wm->count_stats)
+        a64_wm_global_written(c, M, e.addr, e.size);
 }
 static int a64_wm_drainable(a64_cpu *c, unsigned idx) {
     unsigned i;
@@ -696,6 +715,16 @@ static int a64_wm_store(a64_cpu *c, a64_mem *M, uint64_t addr, uint64_t val,
     if (c->null_fault) return -1;   /* S0: 本指令已 fault, 后续块无副作用 */
     if (!addr && n) { c->null_fault = 2; return -1; }  /* S0: str [0] */
     if (!n || n > 8 || n > M->sz || addr > M->sz - n) return -1;
+    if (c->wm->sb_bypass) {
+        /* 单可运行线程: 无其他执行者, 写延迟不可观察; 直写等价 */
+        a64_put_le(M->m + addr, val, n);
+        if (c->wm->count_stats) {
+            c->wm->st.enqueued++; c->wm->st.drained++;
+        }
+        if (c->wm->perf_on || c->wm->strict_smc || c->wm->count_stats)
+            a64_wm_global_written(c, M, addr, n);
+        return 0;
+    }
     if (c->wm->sb_n >= c->wm->capacity) {
         c->wm->st.capacity_blocks++;
         for (i = 0; i < c->wm->sb_n; i++)
@@ -707,7 +736,7 @@ static int a64_wm_store(a64_cpu *c, a64_mem *M, uint64_t addr, uint64_t val,
     e->addr = addr; e->size = (uint8_t)n; e->is_release = (uint8_t)is_release;
     e->seq = ++c->wm->seq;
     a64_put_le(e->bytes, val, n);   /* 小端定长写 (宿主/客体均 LE) */
-    c->wm->st.enqueued++;
+    if (c->wm->count_stats) c->wm->st.enqueued++;
     a64_wm_touch_code(c, M, addr, n);   /* 写命中页失效预解码 (58 §1.1) */
     return 0;
 }
@@ -718,12 +747,12 @@ static uint64_t a64_wm_read(a64_cpu *c, a64_mem *M, uint64_t addr, unsigned n) {
     if (c->null_fault) return 0;    /* S0: 本指令已 fault, 后续块无副作用 */
     if (!addr && n) { c->null_fault = 1; return 0; }   /* S0: ldr [0] */
     if (n && n <= 8 && addr <= M->sz && n <= M->sz - addr) {
-        /* 快路径: 定长小端直读 (宿主/客体均 LE), 免可变长 memcpy 调用 */
+        /* 快路径: 定长直读 (宿主/客体均 LE), 免 memcpy fortify 调用 */
         switch (n) {
         case 1: v = M->m[addr]; break;
-        case 2: { uint16_t t; memcpy(&t, M->m + addr, 2); v = t; break; }
-        case 4: { uint32_t t; memcpy(&t, M->m + addr, 4); v = t; break; }
-        case 8: { uint64_t t; memcpy(&t, M->m + addr, 8); v = t; break; }
+        case 2: v = *(const a64_u16u *)(M->m + addr); break;
+        case 4: v = *(const a64_u32u *)(M->m + addr); break;
+        case 8: v = *(const a64_u64u *)(M->m + addr); break;
         default: memcpy(&v, M->m + addr, n);
                  v &= ((uint64_t)1 << (8 * n)) - 1; break;
         }
@@ -901,8 +930,7 @@ static __attribute__((always_inline)) inline
 uint32_t a64_fetch_word(a64_cpu *c, a64_mem *M, uint64_t pc) {
     uint32_t insn = 0; unsigned i;
     if (!c->wm->strict_smc && pc <= M->sz && 4 <= M->sz - pc) {
-        memcpy(&insn, M->m + pc, 4);   /* 快路径: 直读 4 字节小端 */
-        return insn;
+        return a64_ld32(M->m + pc);   /* 快路径: 直读 4 字节小端 */
     }
     for (i = 0; i < 4; i++) {
         uint8_t b = 0;
@@ -1708,7 +1736,7 @@ static uint32_t a64_wm_fetch(a64_cpu *c, a64_mem *M, uint64_t pc,
     if (c->wm->pre[slot].valid && c->wm->pre[slot].pc == pc) {
         uint32_t cur;
         if (!c->wm->strict_smc && pc <= M->sz && 4 <= M->sz - pc)
-            memcpy(&cur, M->m + pc, 4);
+            cur = a64_ld32(M->m + pc);
         else
             cur = a64_fetch_word(c, M, pc);
         if (cur == c->wm->pre[slot].insn) {
@@ -1722,7 +1750,7 @@ static uint32_t a64_wm_fetch(a64_cpu *c, a64_mem *M, uint64_t pc,
     }
     *bucket_out = -1;
     c->wm->st.predecode_misses++;
-    c->wm->pre[slot].pc = pc; c->wm->pre[slot].gen = gen;
+    c->wm->pre[slot].pc = pc;
     c->wm->pre[slot].insn = insn; c->wm->pre[slot].valid = 1;
     c->wm->pre[slot].bucket = -1;
     return insn;
@@ -14583,6 +14611,9 @@ typedef struct {
      * 时调度器取最老者登记看门狗判逻辑 SVC 超界。 */
     uint64_t blocked_since_ns, blocked_svc_nr, blocked_pc;
     unsigned pending_at_exit; /* 退出排空前滞留 (pending_at_end 口径) */
+    /* 性能 v6: a64_step 出参/错误缓冲随线程传递, 调用参数 9->5 全入寄存器 */
+    int step_halt, step_ec;
+    char *step_err; size_t step_errcap;
 } a64_thread;
 
 /* phase73 落点簇判定: 亲和集最低 cpu 定簇 (getcpu 同源模型);
@@ -14610,7 +14641,7 @@ static int a64_cluster_of(struct a64_wm *wm, uint32_t tid,
 enum { B_SME, B_MOPS, B_LDRA, B_DPIMM, B_BRANCH, B_DPREG, B_ATOMIC,
        B_SVE, B_CRYPTO, B_SIMDFP, B_LDST };
 _Static_assert(B_BRANCH == A64_BUCKET_BRANCH, "perf block branch bucket");
-static int a64_classify(uint32_t insn) {
+static int a64_classify_slow(uint32_t insn) {
     a64_mops_t mm; unsigned kb, wb; int64_t imm;
     if (a64_sme_class(insn) != A64_SME_NONE) return B_SME;
     if (a64_mops_decode(insn, &mm)) return B_MOPS;
@@ -14624,25 +14655,43 @@ static int a64_classify(uint32_t insn) {
     if (is_simd_fp(insn)) return B_SIMDFP;
     return B_LDST;
 }
+/* 性能 v6: 分类是 insn 字纯函数, 按字直映缓存 (1024 项, __thread 无竞争);
+ * 热指令字命中即回桶, 免每次 miss 重走 SME/MOPS/LDRA/SVE/crypto 全链。
+ * 冲突/未命中回落完整分类并回填; 结果与旧链逐位一致 (缓存值即原返回值)。 */
+static int a64_classify(uint32_t insn) {
+    static __thread struct { uint32_t w; int16_t b; uint16_t ok; } cc[1024];
+    unsigned ci = (unsigned)((insn * 2654435761u) >> 22) & 1023u;
+    if (cc[ci].ok && cc[ci].w == insn) return cc[ci].b;
+    { int b = a64_classify_slow(insn);
+      cc[ci].w = insn; cc[ci].b = (int16_t)b; cc[ci].ok = 1;
+      return b; }
+}
 /* 执行统计 (-stats): 最后执行指令 PC/字、最后 SVC PC。由 ukernel.c
  * 置开关并读取; 默认关, 每指令只多一次全局判零。 */
 int uk_arm64_stats_on = 0;
 uint64_t uk_arm64_last_pc = 0, uk_arm64_last_svc_pc = 0;
 uint32_t uk_arm64_last_insn = 0;
 static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_t insn,
-                    int bucket,
-                    int *halt, int *exitcode, char *err, size_t errcap) {
+                    int bucket) {
     a64_cpu *c = &th->cpu;
+    char *err = th->step_err; size_t errcap = th->step_errcap;
+    int *halt = &th->step_halt, *exitcode = &th->step_ec;
     uint64_t next = c->pc + 4, *x = c->x, r;
     unsigned Rd, Rn, Rm, Ra, sf, is64, op, S, opc, cond, shift, imm, N, immr, imms;
     uint32_t f;
     const char *why = "unsupported instruction";
     /* phase36 PSTATE.PACM: 本条指令可见 pacm, 执行后清 0
      * (架构: 除另有规定, 任一指令后 PACM=0; PACM 指令
-     * 本身重新置 1 供下一条)。故障/未定义同样清。 */
-    int pacm = (c->pacm_trivial || !c->pacm_en0 ||
-                !c->pacm_en_hcrx) ? 0 : c->pacm; c->pacm = 0;
-    if (M->szp && *M->szp > M->sz) M->sz = *M->szp; /* 动态增长即见 */
+     * 本身重新置 1 供下一条)。故障/未定义同样清。
+     * 性能 v6: pacm 几乎恒 0, 免每指令 4 次字段读 + 写。 */
+    int pacm = 0;
+    if (c->pacm) {
+        if (!c->pacm_trivial && c->pacm_en0 && c->pacm_en_hcrx)
+            pacm = c->pacm;
+        c->pacm = 0;
+    }
+    /* 内存边界动态增长由运行循环在 SVC 返回后同步 (旧面每指令
+     * 读 M->szp/*M->szp; 仅内核可增长, 语义等价)。 */
     /* af7f7f0 移植: UDF #imm16 (高 16 位全 0, 含 0x00000000) 是 AArch64
      * 永久未定义指令, 不是访存。旧实现 a64_classify 兜底把它归入 B_LDST,
      * 报成误导性的 "unsupported load/store", 掩盖了子进程取指落在零页
@@ -17126,6 +17175,54 @@ static int a64_step(const uk_arm64_conf *cf, a64_thread *th, a64_mem *M, uint32_
     /* ---- Loads and stores ---- */
   b_ldst:
     if (bucket == B_LDST) {
+        /* 性能 v8: 高频整数 unsigned-offset LDR/STR 快路 (size 0..3,
+         * opc 0/1; 语义与下方通用解码逐条一致: 无写回, 零扩展/32位截断)。
+         * Python/musl 热指令占比高, 免 PRFM/MTE/pair/通用 form 解码链。 */
+        { unsigned ff = insn & 0xFFC00000u, fsz = 0, fld = 0, miss = 0;
+          if (ff == 0xF9400000u) { fsz = 8; fld = 1; }
+          else if (ff == 0xF9000000u) fsz = 8;
+          else if (ff == 0xB9400000u) { fsz = 4; fld = 1; }
+          else if (ff == 0xB9000000u) fsz = 4;
+          else if (ff == 0x39400000u) { fsz = 1; fld = 1; }
+          else if (ff == 0x39000000u) fsz = 1;
+          else if (ff == 0x79400000u) { fsz = 2; fld = 1; }
+          else if (ff == 0x79000000u) fsz = 2;
+          else miss = 1;
+          if (!miss) {
+              unsigned Rt = insn & 31, rb = (insn >> 5) & 31;
+              uint64_t ad = a64_rg_sp(x, c->sp, rb)
+                          + (uint64_t)((insn >> 10) & 0xFFFu) * fsz;
+              if (fld) {
+                  uint64_t v;
+                  /* 性能 v8: solo 且无在飞 store 时直读 (与 a64_wm_read 快路径同义) */
+                  if (!c->null_fault && ad && !c->wm->sb_n &&
+                      ad <= M->sz && fsz <= M->sz - ad) {
+                      switch (fsz) {
+                      case 1: v = M->m[ad]; break;
+                      case 2: v = *(const a64_u16u *)(M->m + ad); break;
+                      case 4: v = *(const a64_u32u *)(M->m + ad); break;
+                      default: v = *(const a64_u64u *)(M->m + ad); break;
+                      }
+                  } else {
+                      v = a64_wm_read(c, M, ad, fsz);
+                  }
+                  if (fsz == 4) v &= (uint64_t)0xFFFFFFFF;
+                  a64_sr(x, Rt, v, 1);
+              } else {
+                  uint64_t sv = a64_rg(x, c->sp, Rt);
+                  /* 性能 v8: solo 直写快路 (与 a64_wm_store bypass 等价) */
+                  if (c->wm->sb_bypass && !c->null_fault && ad &&
+                      ad <= M->sz && fsz <= M->sz - ad) {
+                      a64_put_le(M->m + ad, sv, fsz);
+                      if (c->wm->count_stats || c->wm->perf_on ||
+                          c->wm->strict_smc)
+                          a64_wm_global_written(c, M, ad, fsz);
+                  } else {
+                      a64_wm_store(c, M, ad, sv, fsz, 0);
+                  }
+              }
+              goto done;
+          } }
         /* PRFM/PRFUM (预取 hint): 架构上不 fault, 无可见效果 */
         if ((insn & 0xFFC00000u) == 0xF9800000u || (insn & 0xFFE00C00u) == 0xF8800000u /* decode phase55: bit21须0, 否则偷LSE acquire */ ||
             (insn & 0xFFE00C00u) == 0xF8A00800u) goto done;
@@ -17966,6 +18063,8 @@ int uk_arm64_run(const uk_arm64_conf *cf, uint64_t *steps, int *exitcode,
           free(wm); free(threads); return -1;
       }
       wm->perf_on = on; wm->blk_cur = -1;
+      { const char *e2 = getenv("UK_WEAKMEM_STATS");
+        wm->count_stats = (e2 && atoi(e2)) || uk_arm64_stats_on; }
       if (on) {
           uint64_t cap = budget / sizeof(wm->blk[0]);
           wm->blk_cap = 16;
@@ -18301,14 +18400,22 @@ int uk_arm64_run(const uk_arm64_conf *cf, uint64_t *steps, int *exitcode,
         if ((wall_budget_ms || idle_budget_ms) && chunk > 65536) chunk = 65536;
         {
         a64_thread *th = &threads[pick]; a64_cpu *c = &th->cpu;
+        struct a64_wm *wm; int wm_lin;
+        /* 性能 v6: 单可运行线程档 store 直写 (无并发观察者, 语义等价);
+         * step 出参/错误缓冲随线程传递 */
+        th->step_err = err; th->step_errcap = errcap;
+        c->wm->sb_bypass = (nrunnable == 1);
+        { struct a64_wm *wm1 = c->wm;
+          /* 性能 v8: 循环内 wm 指针/取指快路开关局部化 (chunk 内不变) */
+          wm = wm1; wm_lin = !wm1->perf_on && !wm1->strict_smc; }
         uint64_t ran = 0;
         uint64_t wall_t0 = (wall_budget_ms || idle_budget_ms)
             ? a64_wall_now_ns() : 0;
         uint64_t wall_svc_ns = 0; /* 本 chunk SVC 宿主时长 (扣除) */
         uint64_t wall_svc_count = 0; /* phase2: 本 chunk SVC 心跳数 */
         while (ran < chunk && th->state == A64_THR_RUNNABLE) {
-            halt = 0;
-            if ((c->pc & 3) || c->pc + 4 > M.sz) {
+            halt = 0; th->step_halt = 0;
+            if (__builtin_expect((c->pc & 3) || c->pc + 4 > M.sz, 0)) {
                 fail(err, errcap, c->pc, 0,
                      "pc out of range (memsz=%u tid=%u)", M.sz, th->tid);
                 r = -1; group_exit = 1; break;
@@ -18318,27 +18425,26 @@ int uk_arm64_run(const uk_arm64_conf *cf, uint64_t *steps, int *exitcode,
              * 取指函数调用与大栈帧; 校验与 a64_wm_fetch 等价
              * (未关 strict_smc、无在飞 store、pre 项 pc/insn 相
              * 符且已分类), 任一不满足回完整取指路径。 */
-            if (!c->wm->perf_on && !c->wm->strict_smc && !c->wm->sb_n) {
+            if (wm_lin && !wm->sb_n) {
                 unsigned pslot = (unsigned)((c->pc >> 2) & (A64_PRE_N - 1u));
-                uint32_t cur;
-                memcpy(&cur, M.m + c->pc, 4);
-                if (c->wm->pre[pslot].valid &&
-                    c->wm->pre[pslot].pc == c->pc &&
-                    c->wm->pre[pslot].insn == cur &&
-                    c->wm->pre[pslot].bucket >= 0) {
+                uint32_t cur = a64_ld32(M.m + c->pc);
+                if (wm->pre[pslot].valid &&
+                    wm->pre[pslot].pc == c->pc &&
+                    wm->pre[pslot].insn == cur &&
+                    wm->pre[pslot].bucket >= 0) {
                     insn = cur;
-                    bucket = c->wm->pre[pslot].bucket;
-                    c->wm->st.predecode_hits++;
+                    bucket = wm->pre[pslot].bucket;
+                    wm->st.predecode_hits++;
                 } else {
                     insn = a64_wm_fetch(c, &M, c->pc, &bucket);
                 }
             } else {
                 insn = a64_wm_fetch(c, &M, c->pc, &bucket);
             }
-            if (uk_arm64_stats_on) {
+            if (__builtin_expect(uk_arm64_stats_on, 0)) {
                 uk_arm64_last_pc = c->pc; uk_arm64_last_insn = insn;
             }
-            if (cf->trace) {
+            if (__builtin_expect(cf->trace != NULL, 0)) {
                 char b[160];
                 if (nthr > 1)
                     fprintf(cf->trace, "t%u 0x%08llx  %08x  %s\n", th->tid,
@@ -18373,31 +18479,36 @@ int uk_arm64_run(const uk_arm64_conf *cf, uint64_t *steps, int *exitcode,
                       }
                   }
               }
-              r = a64_step(cf, th, &M, insn, bucket, &halt, &ec, err, errcap);
-              if (svc_wd_on && svc_t0) svc_wd.in_svc = 0;
-              if (svc_t0) wall_svc_ns += a64_wall_now_ns() - svc_t0; } }
+              r = a64_step(cf, th, &M, insn, bucket);
+              halt = th->step_halt; ec = th->step_ec;
+              /* 动态增长即见: 仅 SVC 内核路径可扩内存, 返回后同步 */
+              if (is_svc && M.szp && *M.szp > M.sz) M.sz = *M.szp;
+              if (svc_t0) {
+                  if (svc_wd_on) svc_wd.in_svc = 0;
+                  wall_svc_ns += a64_wall_now_ns() - svc_t0;
+              } } }
             if (r) { group_exit = 1; break; }
             n++; ran++;
             /* killwait P0 phase1: 每 256 条指令宿主可抢占
              * 检查点 (SIGKILL 等不可忽略致命信号挂起/进程
              * 已退出 -> 终止整组; 无 SVC 的死循环不再无限
              * 运行, 父 wait4 可回收)。NULL = 旧口径不变。 */
-            if (cf->stop_hook && !(n & 255ull) &&
+            if (__builtin_expect(!(n & 255ull) && cf->stop_hook != NULL, 0) &&
                 cf->stop_hook(cf->opaque, th->tid)) {
                 group_exit = 1; break;
             }
             /* RB1 phase3: SVC 超界闩锁已置且本步未正常退出
              * (halt=exit 类 SVC 终点线不追杀) -> 终止整组,
              * 不把被打断的 EINTR 放回 guest 当进展继续跑。 */
-            if (svc_wd_on && svc_wd.fired && !halt) {
+            if (__builtin_expect(svc_wd_on, 0) && svc_wd.fired && !halt) {
                 svc_limited = 1; wall_pc = svc_wd.svc_pc;
                 wall_tid = th->tid; group_exit = 1; break;
             }
             /* phase78: 单指令后钩子 (lift 收紧); 失败路径不调,
              * 故障 lift 态由运行入口 apply/故障分类收尾。 */
-            if (cf->step_hook) cf->step_hook(cf->step_hook_ctx);
-            if (c->wm->sb_n) a64_wm_schedule(c, &M); /* apt-store-perf: 空缓冲免调用 */
-            if (th->has_pending) {
+            if (__builtin_expect(cf->step_hook != NULL, 0)) cf->step_hook(cf->step_hook_ctx);
+            if (wm->sb_n) a64_wm_schedule(c, &M); /* apt-store-perf: 空缓冲免调用 */
+            if (__builtin_expect(th->has_pending, 0)) {
                 uk_arm64_thread_ctx *ctx = &th->pending; unsigned wi;
                 th->has_pending = 0;
                 /* 唤醒名单先落实 (WAKE/REQUEUE/退出事件外) */
