@@ -452,6 +452,29 @@ with zipfile.ZipFile(APK) as z:
                     tm_mode = ti.mode
     check(tm_mode == 0o1777, "归档内 /tmp 目录 mode 1777 (标准 Ubuntu sticky)")
 
+    print("=== 2r. 宿主属主归一 + persist 哈希索引/目录 rename + wait4 回收 (修 10506/600s 超时/退出卡死) ===")
+    check(b"uk_host_owner_norm_uid" in c_fix and b"uk_host_owner_norm_gid" in c_fix and
+          b"uk_host_owner_norm_uid(ou)" in c_fix,
+          "宿主 sandbox uid/gid 归一 guest root (uk_lower_owner 单源)")
+    check(b"uk_lower_owner(k, &hs, &ou, &og)" in f_fix and
+          b"uk_lower_owner(k, &st, &ou, &og)" in p_inc and
+          b"f->uid = uk_host_owner_norm_uid(uid);" in p_inc,
+          "stat/copy-up/meta 回读统一走 uk_lower_owner (不再泄漏 10506)")
+    check(b"{114,2,2,1}" in c_fix,
+          "a64_svc 参数表登记 clock_getres 114 (time.get_clock_info errno 38)")
+    check(b"UK_PERSIST_NTRACK 8192" in p_inc and b"UK_PERSIST_THASH 16384" in p_inc and
+          b"uk_persist_track_new" in p_inc and b"uk_persist_thash_rebuild" in p_inc and
+          b'"%.127s"' not in p_inc,
+          "persist 跟踪表 8192 + 路径哈希索引 O(1), 去 127 路径截断 (退出全量重写修复)")
+    check(b"uk_persist_thash_rebuild();" in f_fix,
+          "子树 rename 后重建 persist 路径索引")
+    check(b"upper_dir = S_ISDIR(st.st_mode)" in p_inc and
+          b"if (!upper_dir && fi >= 0" in p_inc,
+          "目录 rename 走整树宿主 rename, 不再 unlink 目录丢子文件")
+    check(b"if (c->host_thr_valid && !c->host_thr_done) continue;" in f_fix and
+          b"uk_service_waiters(k);" in c_fix,
+          "wait4 kind4 回收守卫 host_thr_done + 子宿主线程收尾后立即服务 waiter")
+
     print("=== 3. proot loader ===")
     check("assets/linux_env/libproot-loader.so" in names, "libproot-loader.so")
 

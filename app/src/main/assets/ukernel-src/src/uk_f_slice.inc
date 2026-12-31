@@ -3014,6 +3014,10 @@ static void uk_service_waiters_once(uk_kernel *k) {
                 int st = -1, code = 0, status = 0;
                 uint32_t cid;
                 if (!c->used || c->ppid != w->pid) continue;
+                /* 宿主线程收尾完成前不得回收 slot (与 case 260
+                 * pending_done 同口径): 防子宿主线程释放 mm 时
+                 * slot 已复用污染新子进程 */
+                if (c->host_thr_valid && !c->host_thr_done) continue;
                 /* phase9: wait_pid 为等待者视图值, 回值同视图
                  * (等待者在 ns 内比 ns_pid, ns 外比全局 pid) */
                 cid = wp && wp->ns_pid ? uk_view_pid(c) : c->pid;
@@ -11612,10 +11616,15 @@ static int uk_f_stat(uk_kernel *k, const char *guest, uint32_t buf,
             uk_stat_wall53(k, st); /* rootfs-boot phase53 */ }
         else if (uk_host_resolve(k, guest, host, sizeof(host), follow) == 0 &&
                  (follow ? stat(host, &hs) : lstat(host, &hs)) == 0) {
+            uint32_t ou, og;
             mode = (uint32_t)hs.st_mode; size = (uint64_t)hs.st_size;
             ino = (uint64_t)hs.st_ino; have = 1;
-            uk_put32(st, 24, (uint32_t)hs.st_uid);
-            uk_put32(st, 28, (uint32_t)hs.st_gid);
+            /* host-rootfix: 普通下层文件属主同目录/statx 单源
+             * uk_lower_owner (旧面直抄宿主 st_uid, App 解包
+             * rootfs 落成 10506 泄漏到 guest stat/ls)。 */
+            uk_lower_owner(k, &hs, &ou, &og);
+            uk_put32(st, 24, ou);
+            uk_put32(st, 28, og);
             uk_put64(st, 72, (uint64_t)hs.st_atime);
             uk_put64(st, 88, (uint64_t)hs.st_mtime);
             uk_put64(st, 104, (uint64_t)hs.st_ctime);
@@ -12479,6 +12488,7 @@ static void uk_rename_subtree(uk_kernel *k, const char *mo,
             snprintf(uk_persist_tracks[j].path,
                      UK_PERSIST_MAXPATH, "%s", np);
         }
+    uk_persist_thash_rebuild(); /* phase142: 子树路径批量换名后重建路径哈希索引 */
     uk_restamp_under(k, mn); /* lk28 */
 }
 /* distro phase38: 合成面 (/proc//sys//dev) 既有条目判定,

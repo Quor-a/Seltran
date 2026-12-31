@@ -4335,15 +4335,38 @@ static void uk_lease_capture(uk_kernel *k, uk_fd *lf);
 static int uk_has_cap(uk_proc *p, int cap); /* guest phase5/17 */
 static void uk_cap_hook(uk_kernel *k, const char *perm,
                         const char *comm); /* intercept */
+/* host-rootfix: 宿主解包属主归一到 guest root。Android 上 rootfs
+ * 由 App 进程解包 (tar 非 root 不能 chown, 归档 root:root 落成
+ * 宿主 App uid/gid 如 10506), overlay copy-up / 持久 meta 无
+ * meta 回退也把宿主 st_uid 当 guest 属主抄入。旧口径只在
+ * st_uid/st_gid 双零时重映射, 非 root 宿主一律泄漏 10506 到
+ * guest 视图 (ls -l / stat 显示 10506:10506, _apt 等按 uid
+ * 归类也会错)。宿主沙箱自身 uid/gid 在 guest 语义只代表
+ * "rootfs 归档 root" -> 归一为 guest 0; 其它宿主 uid (如
+ * WSL root 双零) 保持既有双零 -> k->uid 语义不变。 */
+static uint32_t uk_host_owner_norm_uid(uint32_t u) {
+    uid_t self = getuid();
+    if (self != 0 && u == (uint32_t)self) return 0;
+    return u;
+}
+static uint32_t uk_host_owner_norm_gid(uint32_t g) {
+    gid_t self = getgid();
+    if (self != 0 && g == (uint32_t)self) return 0;
+    return g;
+}
 /* DIRECT-EXEC-INIT13: 宿主下层属主 guest 视图单源。宿主
  * st_uid/st_gid 双零重映射 k->uid/k->gid (调用者初始身份,
- * 同 uk_f_stat newfstatat 面尾部口径); 单边零与非零照报
+ * 同 uk_f_stat newfstatat 面尾部口径); 宿主 sandbox 自身
+ * uid/gid 归一到 guest root 0 (host-rootfix); 其余照报
  * 宿主值。exec 类选择 (INIT12) 与 statx 两下层面共用,
  * 不再各写一份。 */
 static void uk_lower_owner(uk_kernel *k, const struct stat *st,
                            uint32_t *uid, uint32_t *gid) {
-    *uid = (uint32_t)st->st_uid; *gid = (uint32_t)st->st_gid;
-    if (!*uid && !*gid) { *uid = k->uid; *gid = k->gid; }
+    uint32_t ou = (uint32_t)st->st_uid, og = (uint32_t)st->st_gid;
+    int both_zero = (!ou && !og);
+    *uid = uk_host_owner_norm_uid(ou);
+    *gid = uk_host_owner_norm_gid(og);
+    if (both_zero) { *uid = k->uid; *gid = k->gid; }
 }
 /* DIRECT-EXEC-INIT16: 下层 mode 类位单源 (owner 类优先
  * 不落 group/other, 补充组参与, 属主 uk_lower_owner),
@@ -28419,7 +28442,12 @@ static int32_t a64_svc(void *opaque, int *halt, int *exitcode) {
              * path 指针位, int 参数由 handler 截断校验。 */
             {63,3,2,1},{64,3,2,1},{65,3,2,5},{66,3,2,5},{67,4,2,1},{68,4,2,1},
             {79,4,6,9},{80,2,2,1},{88,4,6,9},{93,1,0,1},{94,1,0,1},{96,1,1,0},
-            {101,2,3,0},{113,2,2,1},{115,4,12,3},{124,0,0,0},{153,1,1,0},
+            /* clock_getres 114 此前未登记: glibc/ctypes 包装器不设
+             * 尾参寄存器高位垃圾时 a64_svc 溢出检查直接回 ENOSYS,
+             * clock_getres 全 clockid 恒 errno=38 (Python
+             * time.get_clock_info 实测 OSError 38)。clockid int、
+             * ts 指针, 与 113 clock_gettime 同形登记。 */
+            {101,2,3,0},{113,2,2,1},{114,2,2,1},{115,4,12,3},{124,0,0,0},{153,1,1,0},
             {160,1,1,0},{166,1,0,1},{167,3,2,1},{168,2,3,0},{169,1,1,0},
             {172,0,0,0},{173,0,0,0},{174,0,0,0},{175,0,0,0},{176,0,0,0},
             {177,0,0,0},{178,0,0,0},{179,1,1,0},{214,1,1,0},{215,2,1,0},
@@ -28695,6 +28723,10 @@ static void *uk_fork_child_main(void *p) {
        * 写回已复用 slot 污染新子进程 mm (ASan 实测崩溃) */
       if (pr) { pr->host_thr_done = 1;
                 if (pr->adopted && pr->state == 3) pr->used = 0; }
+      /* host_thr_done 刚置位: 之前被 kind4 waiter 守卫挡住的
+       * 父进程 wait4/waitid 现在可回收, 重新服务一次 (不依赖
+       * 父下次 syscall/切片, 防全阻塞死等) */
+      uk_service_waiters(k);
       /* MM-UAF-fix: 释放前锁内 detach — k 指针指向本子缓冲
        * 时无论 mm_owner 是否本子 (svc exec 恢复曾留下
        * owner/指针不一致) 都先切回主 mm, 再清保存态指针防
