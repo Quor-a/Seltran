@@ -431,8 +431,26 @@ with zipfile.ZipFile(APK) as z:
             venv_src = tf.extractfile("usr/lib/python3.12/venv/__init__.py").read()
     check(b"_fastboot_pip" in venv_src and b"self._fastboot_pip(context)" in venv_src,
           "venv._setup_pip fastboot 直接解包 wheel (完整 venv 127s vs >600s)")
-    check(dex_has("av=5"),
-          "ASSET_VERSION=5 强制已安装用户重解 patched 资产")
+    check(dex_has("av=6"),
+          "ASSET_VERSION=6 强制已安装用户重解 patched 资产")
+
+    print("=== 2q. Guest 目录权限 (修 _apt 遍历 0700 父目录 EACCES / APT 验签 rc100) ===")
+    p_inc = z.read("assets/ukernel-src/src/uk_persist.inc") if "assets/ukernel-src/src/uk_persist.inc" in names else b""
+    check(b"if (mkdir(buf, 0755) && errno != EEXIST) return -1;" in p_inc and
+          b"if (mkdir(buf, 0700) && errno != EEXIST) return -1;" not in p_inc,
+          "overlay upper 父目录链 mkdir 0755 (不再 0700)")
+    check(b"has_meta" in p_inc and
+          b"lstat(lhost, &lst) == 0 && S_ISDIR(lst.st_mode)" in p_inc,
+          "无 meta 的 upper 目录装载按 lower 校准 mode (旧 0700 自动修复)")
+    check(dex_has("android/system/Os") and dex_has("av=6"),
+          "guest '/' chmod 0755 + ASSET_VERSION=6 强制重解")
+    tm_mode = None
+    if pkg:
+        with tarfile.open(fileobj=io.BytesIO(gzip.decompress(pkg)), mode="r:") as tf2:
+            for ti in tf2:
+                if ti.name.rstrip("/") == "tmp" and ti.isdir():
+                    tm_mode = ti.mode
+    check(tm_mode == 0o1777, "归档内 /tmp 目录 mode 1777 (标准 Ubuntu sticky)")
 
     print("=== 3. proot loader ===")
     check("assets/linux_env/libproot-loader.so" in names, "libproot-loader.so")

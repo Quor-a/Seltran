@@ -264,7 +264,15 @@ static int uk_persist_mkdir_p(const char *path) {
         if (buf[i] == '/' || buf[i] == 0) {
             char save = buf[i];
             buf[i] = 0;
-            if (mkdir(buf, 0700) && errno != EEXIST) return -1;
+            /* guest phase141: upper 父目录链不再用 0700 硬编码。
+             * 旧实现 mkdir(0700) 给 /usr、/usr/lib、/usr/bin、/tmp 的
+             * upper 覆盖层建了 0700 父目录（写入触发 copy-up 时由
+             * uk_persist_parent_p 隐式建，且无 meta 记录 guest mode），
+             * 下次会话装载回读 st_mode=0700 -> Guest 内 _apt 等非 root
+             * 身份无法遍历父目录 EACCES（APT 自动验签 rc100
+             * "Couldn't execute /usr/bin/apt-key"）。目录 0755 可遍历，
+             * guest 自设 0700 仍由 sync 的 chmod(f->mode) 落盘保真。 */
+            if (mkdir(buf, 0755) && errno != EEXIST) return -1;
             if (uk_persist_under_dir(buf) &&
                 (lstat(buf, &st) || S_ISLNK(st.st_mode) ||
                  !S_ISDIR(st.st_mode)))
@@ -2188,7 +2196,33 @@ static void uk_persist_load_walk(uk_kernel *k, const char *hostdir,
         }
         if (S_ISDIR(st.st_mode)) {
             k->files[fi].mode = 0040000u | (uint32_t)(st.st_mode & 07777);
-            uk_persist_read_meta(k, mpath, &k->files[fi]);
+            /* guest phase141: 无 meta 的 upper 目录 mode 以 lower 为准。
+             * 旧版 uk_persist_mkdir_p 用 mkdir(0700) 隐式建出的父目录链
+             * (/usr、/usr/bin、/usr/lib、/tmp 等) 没有 meta, 装载时会把
+             * 宿主 0700 当成 guest mode 回读 -> _apt 等非 root 身份遍历
+             * 被拒 EACCES, APT 自动验签 rc100。guest 自设的 0700/etc
+             * 目录有 meta (mode 记录在案), 仍以 meta 为准不动; 仅当
+             * meta 缺失时回落 lower 同路径 mode (0755/1777), lower 也
+             * 没有则以 0755 兜底, 并同步修正宿主 upper 目录 mode 防复发。 */
+            { char mh[1024]; struct stat mst; int has_meta = 0;
+              if (!uk_persist_host(mh, sizeof(mh), "meta", mpath, ".ukmeta") &&
+                  lstat(mh, &mst) == 0)
+                  has_meta = 1;
+              uk_persist_read_meta(k, mpath, &k->files[fi]);
+              if (!has_meta) {
+                  struct stat lst;
+                  char lhost[1024];
+                  uint32_t gm = 00400755u;
+                  if (k->rootfs_host[0] &&
+                      snprintf(lhost, sizeof(lhost), "%s%s",
+                               k->rootfs_host, mpath) < (int)sizeof(lhost) &&
+                      lstat(lhost, &lst) == 0 && S_ISDIR(lst.st_mode))
+                      gm = 0040000u | (uint32_t)(lst.st_mode & 07777);
+                  if ((k->files[fi].mode & 07777) != (gm & 07777)) {
+                      (void)chmod(host, (mode_t)(gm & 07777));
+                      k->files[fi].mode = gm;
+                  }
+              } }
             uk_persist_load_walk(k, host, mpath);
         } else if (S_ISLNK(st.st_mode)) {
             char tgt[UK_FILESZ];

@@ -79,7 +79,7 @@ object UbuntuUserspace {
     private val ASSET_NAMES = listOf(ASSET, "ukernel/userspace/ubuntu2404.tar.gz", "ukernel/userspace/ubuntu2404.tar")
     // v3：apt sources.list 改 HTTP（避开解释器下 gnutls HTTPS 握手卡点，gpgv 验签不变）
     // + ensurepip 加 -B 与 --no-compile（根治标准 venv 超时）；升版触发已装设备重解资产。
-    private const val ASSET_VERSION = 5
+    private const val ASSET_VERSION = 6
     private const val MAX_OUTPUT_CHARS = 256 * 1024
 
     @Volatile
@@ -215,6 +215,10 @@ object UbuntuUserspace {
             // 原子替换：先删旧 dst 再 rename tmp
             runCatching { dst.deleteRecursively() }
             if (!tmp.renameTo(dst)) { tmp.copyRecursively(dst, overwrite = true); tmp.deleteRecursively() }
+            // guest '/' 即 dst：tmp.mkdirs() 继承 Android 进程 umask 0077 → 0700，
+            // 非 root 身份（_apt uid 42）无法遍历 '/'，APT 自动验签/子进程访问
+            // EACCES。guest 根目录应为 0755（只改文件系统 mode，不开宿主私有目录）。
+            runCatching { android.system.Os.chmod(dst.absolutePath, 493) } // 0755
             // 资产重解时同步清持久 overlay 上层，避免旧版 guest 文件覆盖新资产导致新旧混杂
             runCatching { persistDir(ctx).deleteRecursively() }
             injectNetworkViews(dst)
