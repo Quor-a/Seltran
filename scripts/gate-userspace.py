@@ -480,6 +480,10 @@ with zipfile.ZipFile(APK) as z:
           "persist 跟踪表 8192 + 路径哈希索引 O(1), 去 127 路径截断 (退出全量重写修复)")
     check(b"uk_persist_thash_rebuild();" in f_fix,
           "子树 rename 后重建 persist 路径索引")
+    check(b"#define UK_ELF_MAXOBJ 64" in c_fix and
+          b"#define UK_ELF_MAXNEEDED 32" in c_fix and
+          b"#define UK_ELF_MAXSYM 4096" in c_fix,
+          "ELF 依赖/符号上限 64/32/4096 (JDK libjvm/node/rustc/libstdc++ 等大二进制不超表)")
     check(b"UK_NFILE 8192u" in c_fix and b"UK_NFILE_MAX 131072u" in c_fix and
           b"uk_file_table_reserve" in c_fix and b"uk_file_table_grow" in c_fix and
           b"uk_file_slot_alloc" in c_fix and b"uk_file_hash_rebuild" in c_fix and

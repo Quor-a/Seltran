@@ -31500,9 +31500,12 @@ static int uk_read_guest_file(uk_kernel *k, const char *guest,
  * 但若主/依赖有未定义符号重定位而无提供者, 无论 strict 与否都失败。
  * 不建模: PLT 延迟绑定/IFUNC/TLS/初始化器 (DT_INIT_ARRAY 不执行,
  * 诊断标注)/命名空间可见性。 */
-#define UK_ELF_MAXOBJ 32
-#define UK_ELF_MAXNEEDED 16
-#define UK_ELF_MAXSYM 512
+/* 大型开发工具链 (JDK libjvm/node/rustc/libstdc++ 等) 的 DT_NEEDED 与
+ * dynsym 远超旧 32/16/512 档; 适度上调以支撑「部署/运行任何包」。
+ * ELF 对象表在栈上 (~64*4KiB=256KiB), 符号表按 nsym 堆分配, 不预占。 */
+#define UK_ELF_MAXOBJ 64
+#define UK_ELF_MAXNEEDED 32
+#define UK_ELF_MAXSYM 4096
 typedef struct { char name[96]; uint64_t value; uint16_t shndx; uint8_t info, other; } uk_elf_sym;
 typedef struct { char file[96]; char name[96]; uint32_t hash; uint16_t other, flags; } uk_elf_verneed;
 typedef struct { char name[96]; uint32_t hash; } uk_elf_verdef;
